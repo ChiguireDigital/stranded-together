@@ -973,6 +973,14 @@ void SandboxRules() {
     Check(!te::ParseScenario("role host\n?guest unredirected\nquit\n", &sc, &err), "scenario: guest unredirected cannot be optional");
     Check(te::ScenarioIniKeyAllowed("host_save") && te::ScenarioIniKeyAllowed("coop_test_build") && !te::ScenarioIniKeyAllowed("sandbox_saves"),
           "scenario ini: host_save and coop_test_build allowed, sandbox_saves not");
+    Check(te::ScenarioIniKeyAllowed("cutscene_pause_sync") && te::ScenarioIniKeyAllowed("cutscene_guest_skip") &&
+              te::ScenarioIniKeyAllowed("cutscene_sync") && te::ScenarioIniKeyAllowed("cutscene_hold") && !te::ScenarioIniKeyAllowed("cutscene"),
+          "scenario ini: the round 32 cutscene keys");
+    Check(te::ScenarioIniKeyAllowed("story_follow") && te::ScenarioIniKeyAllowed("story_follow_wait_s") &&
+              te::ScenarioIniKeyAllowed("story_guest_lock") && te::ScenarioIniKeyAllowed("story_warn") && !te::ScenarioIniKeyAllowed("story"),
+          "scenario ini: the round 32 D story follow keys");
+    Check(te::ScenarioIniKeyAllowed("section_follow") && te::ScenarioIniKeyAllowed("section_hold") && !te::ScenarioIniKeyAllowed("section"),
+          "scenario ini: the round 32 E section keys");
     Check(te::ScenarioIniKeyAllowed("coop_test_title_off") && te::ScenarioIniKeyAllowed("guest_skip_logos"),
           "scenario ini: coop_test_title_off and guest_skip_logos allowed");
     Check(te::ScenarioIniKeyAllowed("enemy_take_know") && te::ScenarioIniKeyAllowed("enemy_take_know_secs") && te::ScenarioIniKeyAllowed("enemy_take_camp") &&

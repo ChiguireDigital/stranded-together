@@ -449,13 +449,15 @@ void ConfigureGuestPick(bool on, const std::wstring& dir) noexcept {
 std::uint8_t GuestColour(std::uint8_t cur) noexcept {
     std::uint32_t world = 0;
     const bool ready = coop::WorldReady(&world);
+    // keyed on this game's own world serial (a story-follow load keeps the host's world counter but is a new world here)
+    const std::uint32_t key = coop::LocalWorldSerial();
     AcquireSRWLockExclusive(&g_pick_lock);
     if (!g_pick_on) {
         ReleaseSRWLockExclusive(&g_pick_lock);
         return cur;
     }
-    const bool new_world = ready && world != g_pick.world;
-    const bool changed = ready && g_pick.See(world, cur);
+    const bool new_world = ready && key != g_pick.world;
+    const bool changed = ready && g_pick.See(key, cur);
     // between worlds (a load: her Sam's byte is already the host's again) Fragile keeps what she wore
     const std::uint8_t out = ready ? g_pick.Effective(cur) : g_pick_last_out <= kGold ? g_pick_last_out : cur;
     if (ready) g_pick_last_out = out;
@@ -498,6 +500,7 @@ void GuestTick(std::uintptr_t player, std::uintptr_t byte_addr, int byte_now, in
     const bool wr = wardrobe::Read(&ws);
     std::uint32_t world = 0;
     const bool ready = coop::WorldReady(&world);
+    const std::uint32_t key = coop::LocalWorldSerial();  // this game's own world (a story-follow load is a new one)
     AcquireSRWLockExclusive(&g_pick_lock);
     g_pick.menu_rule = wardrobe::SitesOk();  // checked once (cached); ConfigureGuestPick resets the struct
     const bool rule = g_pick.menu_rule;
@@ -519,9 +522,9 @@ void GuestTick(std::uintptr_t player, std::uintptr_t byte_addr, int byte_now, in
     // alignment (bit 1): a ready world, the menu closed, her Sam's byte readable, 1.5 s into the world
     std::uint8_t write = 0xFF;
     const bool sandbox = automation::SavesRedirected();
-    if (ready && world != g_al.world) {
+    if (ready && key != g_al.world) {
         g_al = Align{};
-        g_al.world = world;
+        g_al.world = key;
         g_al.ready_ms = now_ms;
         g_cap.Reset();
     }
@@ -555,7 +558,7 @@ void GuestTick(std::uintptr_t player, std::uintptr_t byte_addr, int byte_now, in
         unsigned writes = 0;
         std::uint8_t orig = 0xFF;
         AcquireSRWLockExclusive(&g_pick_lock);
-        if (ok && g_al.world == world && g_al.addr == byte_addr) g_al.written = write, ++g_al.writes;
+        if (ok && g_al.world == key && g_al.addr == byte_addr) g_al.written = write, ++g_al.writes;
         writes = g_al.writes, orig = g_al.orig;
         ReleaseSRWLockExclusive(&g_pick_lock);
         Log("[suit] guest: her Sam's suit colour byte %d -> %u (her pick) %s (world #%u, write %u; the world gave %u; the menu opens on it)", byte_now,
@@ -594,12 +597,12 @@ namespace {
 // The world's own byte back when it still holds what we wrote (the off switch, the emergency stop). `why` for the log.
 // Only for the same ready world with the byte seen in the last 2 s: the address is that world's Sam's inventory.
 void RestoreOurs(const char* why) noexcept {
-    std::uint32_t world = 0;
-    const bool ready = coop::WorldReady(&world);
+    const bool ready = coop::WorldReady(nullptr);
+    const std::uint32_t key = coop::LocalWorldSerial();
     AcquireSRWLockExclusive(&g_pick_lock);
     const std::uintptr_t addr = g_al.addr;
     const std::uint8_t orig = g_al.orig, written = g_al.written;
-    const bool live = ready && world == g_al.world && g_al.seen_tick && GetTickCount64() - g_al.seen_tick < 2000;
+    const bool live = ready && key == g_al.world && g_al.seen_tick && GetTickCount64() - g_al.seen_tick < 2000;
     ReleaseSRWLockExclusive(&g_pick_lock);
     std::uint8_t cur = 0xFF;
     const bool ours = live && addr && written <= kGold && Rd(addr, cur) && cur == written && orig <= kGold;
@@ -641,7 +644,7 @@ bool AlignOn() noexcept { return g_align_on; }
 
 const char* DescribeGuest(char* buf, std::size_t cap) noexcept {
     AcquireSRWLockShared(&g_pick_lock);
-    std::snprintf(buf, cap, "guest pick %s: saved %u, menu rule %d, align %d (world #%u gave %u, wrote %u, %u write(s)%s), picks %u", g_pick_on ? "on" : "off",
+    std::snprintf(buf, cap, "guest pick %s: saved %u, menu rule %d, align %d (local world #%u gave %u, wrote %u, %u write(s)%s), picks %u", g_pick_on ? "on" : "off",
                   g_pick.saved, g_pick.menu_rule ? 1 : 0, g_align_on ? 1 : 0, g_al.world, g_al.orig, g_al.written, g_al.writes,
                   g_cap.tripped ? ", CAPPED" : "", g_picks);
     ReleaseSRWLockShared(&g_pick_lock);

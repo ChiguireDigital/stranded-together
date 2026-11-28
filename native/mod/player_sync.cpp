@@ -11,6 +11,7 @@
 #include "audio_probe.hpp"
 #include "body_choice.hpp"
 #include "coop_session.hpp"
+#include "scene_sync.hpp"
 #include "self_voice.hpp"
 #include "partner_sound.hpp"
 #include "partner_voice.hpp"
@@ -18,6 +19,7 @@
 #include "debug_actions.hpp"
 #include "face_sync.hpp"
 #include "game_api.hpp"
+#include "game_actions.hpp"
 #include "link.hpp"
 #include "log.hpp"
 #include "bt_markers.hpp"
@@ -211,6 +213,30 @@ WorldTransform g_pin_wt{};
 
 double g_local_since_ms = 0;        // when the current local player entity appeared
 double g_local_asleep_since_ms = 0;  // 0 while Sam is awake
+
+// Round 32 (docs/real-partner-body.md section 43, session.ini partner_cutscene_hide): the partner body is taken away while
+// either player is in a cutscene. Ours: realbody::LocalCutscene (the self view's rule, computed with the self view off too).
+// The partner's: its poses carry kPoseHidden (no kPoseValid) while it is in one or its Sam has slept for 1 s.
+bool g_local_cut = false;
+double g_local_cut_since_ms = 0;
+bool g_rx_hidden = false;          // the newest pose from the partner is a hidden one
+bool g_rx_hidden_asleep = false;   // ... with kPoseAsleep (its Sam sleeps, not a cutscene: the log's words only)
+double g_rx_hidden_since_ms = 0;   // our clock at the first hidden pose of this run of them
+std::uint32_t g_rx_hidden_seq = 0; // its seq (an older valid pose arriving late does not end the run)
+bool g_rx_hidden_removed = false;  // the body was removed for this run (logged once)
+std::uint32_t g_hidden_tx = 0, g_hidden_rx_runs = 0;
+wire::Pose g_last_good;            // the newest live pose we sent (a hidden pose carries its transform)
+
+// Section 43: whether a sleeping Sam is in a state where the world goes away (the hidden poses' asleep rule): a load or the
+// post-load Setup (game::LoadOrSetup), or the DSGameState flags KnotSpace (0x200), FastTravel (0x1000) or AreaChanging
+// (0x20000000), current or requested. Never with PauseMenu (0x4) or SystemPause (0x10000000) alone: a menu. False when
+// the state cannot be read (a byte check failed): the frozen body, as v0.45.
+bool AsleepWorldGoing() {
+    std::uint64_t gs = 0;
+    if (game::LoadOrSetup(&gs, nullptr)) return true;
+    constexpr std::uint64_t kKnotSpace = 0x200ull, kFastTravel = 0x1000ull, kAreaChanging = 0x20000000ull;
+    return (gs & (kKnotSpace | kFastTravel | kAreaChanging)) != 0;
+}
 
 // ---- the partner's body (docs/partner-hologram.md)
 // holo:   the welcome/collectors hologram (partner_holo.cpp), spawned asynchronously;
@@ -606,6 +632,7 @@ void FollowPeerCharacter(double now) {
 void TrySpawn(const WorldTransform& at, double now) {
     if (g_spawn_disabled || g_spawn_held || g_chain_exhausted || now < g_next_spawn_ms || !g_local) return;
     if (!g_local_active) return;                // never spawn while Sam is asleep (loading, cutscene, knot space)
+    if (g_local_cut || g_rx_hidden) return;     // section 43: nor while either player is in a cutscene
     if (partner::GameRemovingEchoes()) {
         static double logged_ms = -1e9;
         if (now - logged_ms > 30000) {
@@ -889,6 +916,23 @@ void TeardownTriggers(double now) {
         RemoveBody("Sam asleep (load, cutscene or knot space)");
         g_next_spawn_ms = now + 2000;
     }
+    // Section 43: a cutscene here (Sam awake in it: the asleep rule above never sees it). The partner's body would stand in
+    // our cutscene's shots; it comes back 1 s after the cutscene ends (TrySpawn waits; the end sets g_next_spawn_ms).
+    if (BodyPresent() && g_local_cut && now - g_local_cut_since_ms >= 300) {
+        Log("[sync] a cutscene here: the partner body removed (%.1f s in)", (now - g_local_cut_since_ms) / 1000.0);
+        RemoveBody("a cutscene (local)");
+        g_next_spawn_ms = now + 1000;
+    }
+    // The partner is in a cutscene (or its Sam sleeps): its hidden poses for 200 ms.
+    if (g_rx_hidden && now - g_rx_hidden_since_ms >= 200 && (BodyPresent() || !g_rx_hidden_removed)) {
+        const bool had = BodyPresent();
+        if (!g_rx_hidden_removed)
+            Log("[sync] %s: body %s (hidden poses for %.1f s)", g_rx_hidden_asleep ? "partner asleep (a load, knot space)" : "partner in a cutscene",
+                had ? "removed" : "not shown", (now - g_rx_hidden_since_ms) / 1000.0);
+        g_rx_hidden_removed = true;
+        if (had) RemoveBody(g_rx_hidden_asleep ? "the partner's Sam is asleep" : "the partner is in a cutscene");
+        g_next_spawn_ms = now + 1000;
+    }
     if ((BodyPresent() || g_voice.e) && partner::GameRemovingEchoes()) {
         RemoveBody("the game is removing its echoes");
         g_next_spawn_ms = now + 2000;
@@ -1017,6 +1061,10 @@ void Init(const Config& config, const std::wstring& mod_dir) noexcept {
     // Self view (docs/real-partner-body.md section 8): this player sees themself as their own
     // character too. Only for a character other than Sam (ChooseOwn already made the host Sam).
     realbody::ConfigureRoomOutfit(config.room_outfit_black);  // section 34: also with the self view off (STJ1 body_id)
+    realbody::ConfigureCutscene(config.self_cutscene);         // section 43: also with the self view off (the partner rule)
+    Log("[sync] partner_cutscene_hide=%d: %s", config.partner_cutscene_hide ? 1 : 0,
+        config.partner_cutscene_hide ? "the partner body goes while either player is in a cutscene, back 1 s after"
+                                     : "off (v0.45: the partner body stays through cutscenes)");
     if (config.self_character) {
         const bool sam = !g_own_body || g_own_body->id == bodies::Default().id;
         if (sam)
@@ -1101,6 +1149,16 @@ void Tick() noexcept {
     realbody::Tick(g_local, g_local_active && g_local_valid, now);  // pose capture publication, debug bodies
     if (g_local_active || !g_local) g_local_asleep_since_ms = 0;
     else if (g_local_asleep_since_ms == 0) g_local_asleep_since_ms = now;
+    {
+        // Section 43: a cutscene here (realbody's rule: on at once, off 0.3 s after it). The partner body comes back 1 s after.
+        const bool cut = g_cfg.partner_cutscene_hide && g_local && realbody::LocalCutscene();
+        if (cut && !g_local_cut) g_local_cut_since_ms = now;
+        if (!cut && g_local_cut) {
+            if (g_next_spawn_ms < now + 1000) g_next_spawn_ms = now + 1000;
+            Log("[sync] the cutscene here is over after %.1f s: the partner body may come back in 1 s", (now - g_local_cut_since_ms) / 1000.0);
+        }
+        g_local_cut = cut;
+    }
 
     if (g_local_valid && g_prev_pos_ms > 0 && now - g_prev_pos_ms > 1.0) {
         const double dx = g_local_wt.pos.x - g_prev_pos[0], dy = g_local_wt.pos.y - g_prev_pos[1],
@@ -1123,7 +1181,36 @@ void Tick() noexcept {
     if (now >= g_next_send_ms) {
         g_next_send_ms = (now - g_next_send_ms > interval) ? now + interval : g_next_send_ms + interval;
         // (vsync::SendMuted: hidden tests only, action vehicle_sync 10: the partner sees us silent while the link stays up)
-        if (g_local_valid && g_local_active && g_cfg.role != Role::solo && !vsync::SendMuted(now)) {
+        // Section 43 (partner_cutscene_hide): in a cutscene, or with Sam asleep for 1 s (not a menu's first frames), a hidden
+        // pose instead of the live one (pose_wire.hpp kPoseHidden: no kPoseValid, the last good transform, no joints, no
+        // sounds): the partner takes our body away at once instead of holding a frozen pose for 10 s (asleep) or showing
+        // her acting out our cutscene (awake). Asleep, nothing else is sent (as before); in an awake cutscene the other
+        // frames below (STM1, STC1, STR1, STV1, STK1, STD1) still go.
+        const bool send_ok = g_cfg.role != Role::solo && !vsync::SendMuted(now);
+        // Asleep counts only where the world goes away (a load, the post-load Setup, knot space, a fast travel, an area change):
+        // Sam also sleeps in the pause menu (section 24: "Sam asleep (a menu)"), where the partner keeps our body standing
+        // frozen as before, never a teardown and a respawn for every menu opened. And a cutscene counts after 300 ms of it (the
+        // local teardown's threshold): a one-tick state spike here (realbody's 0.3 s fall hold) is never a teardown on the
+        // partner's game, which needs 200 ms of hidden poses.
+        const bool asleep_hide = g_cfg.partner_cutscene_hide && g_local && !g_local_active && g_local_asleep_since_ms > 0 &&
+                                 now - g_local_asleep_since_ms >= 1000 && AsleepWorldGoing();
+        const bool cut_hide = g_local_cut && now - g_local_cut_since_ms >= 300;
+        const bool hide = g_cfg.partner_cutscene_hide && g_local && (cut_hide || asleep_hide);
+        auto hidden_pose = [&]() {
+            wire::Pose h = g_last_good;
+            h.seq = ++g_seq;
+            h.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(now));
+            h.flags = wire::kPoseHidden | (g_local_active || g_local_cut ? 0u : static_cast<std::uint32_t>(wire::kPoseAsleep));
+            h.speed = 0;
+            if (++g_hidden_tx == 1 || g_hidden_tx % 1000 == 0)
+                Log("[sync] sending hidden poses (%s): the partner takes our body away (#%u)", g_local_cut ? "a cutscene here" : "Sam asleep",
+                    g_hidden_tx);
+            return h;
+        };
+        if (send_ok && hide && !g_local_active) {
+            const wire::Pose h = hidden_pose();
+            if (g_net) link::SendPose(h, nullptr);
+        } else if (g_local_valid && g_local_active && send_ok) {
             wire::Pose p;
             p.seq = ++g_seq;
             p.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(now));
@@ -1136,12 +1223,19 @@ void Tick() noexcept {
             p.x = g_local_wt.pos.x, p.y = g_local_wt.pos.y, p.z = g_local_wt.pos.z;
             p.rot = wire::QuatFromMatrix(g_local_wt.rot.m);
             p.speed = g_speed;
+            if (hide) {
+                --g_seq;  // the hidden pose takes this seq
+                p = hidden_pose();
+            } else {
+                g_last_good = p;
+                g_hidden_tx = 0;
+            }
             // Joint pose (STJ1, docs/real-partner-body.md): Sam's captured skeleton pose rides with
             // the transform (same seq and timestamp). In echo it goes through the full encode ->
             // decode path, so the played-back animation is exactly what a peer would receive.
             static wire::JointFrame jf, back;
             double capture_ms = 0;
-            const bool have_joints = realbody::HookInstalled() && realbody::CaptureFrame(&jf, &capture_ms);
+            const bool have_joints = !hide && realbody::HookInstalled() && realbody::CaptureFrame(&jf, &capture_ms);
             if (have_joints) {
                 jf.seq = p.seq;
                 jf.sender_ms = p.sender_ms;
@@ -1162,11 +1256,11 @@ void Tick() noexcept {
             // Partner sounds (STA1, partner_sound.hpp, sound_sync=1): our sound events since the last send ride in the
             // same datagram (same sender_ms axis as the pose); in echo they go through encode / decode back to us.
             static wire::SoundFrame sf, sback;
-            const bool have_sound = psound::TakeSend(g_local, now, &sf);
+            const bool have_sound = psound::TakeSend(g_local, now, &sf) && !hide;  // taken while hidden too (no late burst after)
             if (g_net) {
                 if (have_joints) link::SendPoseAndJoints(p, jf, have_sound ? &sf : nullptr);
                 else link::SendPose(p, have_sound ? &sf : nullptr);
-            } else if (g_ring.Push(p.sender_ms, now, p.x + g_cfg.echo_offset_m, p.y, p.z, p.rot)) {
+            } else if (!hide && g_ring.Push(p.sender_ms, now, p.x + g_cfg.echo_offset_m, p.y, p.z, p.rot)) {
                 g_last_remote_ms = now;
                 g_rx_pos[0] = p.x + g_cfg.echo_offset_m, g_rx_pos[1] = p.y, g_rx_pos[2] = p.z;
                 g_rx_in_vehicle = (p.flags & wire::kPoseInVehicle) != 0;
@@ -1328,6 +1422,7 @@ void Tick() noexcept {
                 facesync::SetPartnerFace(nullptr);
                 gear::SetPartnerGear(nullptr);
                 g_first_joints_wait_ms = 0;
+                g_rx_hidden = g_rx_hidden_removed = false;  // section 43: the new partner starts shown
                 pvoice::NewSession();
                 psound::NewSession();
                 vsync::NewSession();
@@ -1339,7 +1434,31 @@ void Tick() noexcept {
         };
         while (link::PopPose(p, recv, gen)) {
             new_session(gen);
+            // Section 43: a hidden pose (kPoseHidden without kPoseValid): the partner is in a cutscene or its Sam sleeps.
+            // TeardownTriggers takes the body away after 200 ms of them; the ring and the "fresh" clock are not fed (the
+            // transform is the last good one). With partner_cutscene_hide=0 it is dropped, as every older build does.
+            if ((p.flags & wire::kPoseHidden) && !(p.flags & wire::kPoseValid)) {
+                if (!g_cfg.partner_cutscene_hide) continue;
+                if (!g_rx_hidden) {
+                    g_rx_hidden = true;
+                    g_rx_hidden_removed = false;
+                    g_rx_hidden_since_ms = static_cast<double>(recv);
+                    ++g_hidden_rx_runs;
+                }
+                g_rx_hidden_seq = p.seq;
+                g_rx_hidden_asleep = (p.flags & wire::kPoseAsleep) != 0;
+                continue;
+            }
             if (!(p.flags & wire::kPoseValid)) continue;
+            if (g_rx_hidden && p.seq > g_rx_hidden_seq) {
+                // the first live pose after them: the body may come back in 1 s
+                g_rx_hidden = false;
+                const double r = static_cast<double>(recv);
+                if (g_next_spawn_ms < r + 1000) g_next_spawn_ms = r + 1000;
+                Log("[sync] partner %s after %.1f s: its body may come back in 1 s", g_rx_hidden_asleep ? "awake again" : "out of its cutscene",
+                    (r - g_rx_hidden_since_ms) / 1000.0);
+                g_rx_hidden_removed = false;
+            }
             g_rx_pos[0] = p.x, g_rx_pos[1] = p.y, g_rx_pos[2] = p.z;
             g_rx_in_vehicle = (p.flags & wire::kPoseInVehicle) != 0;
             g_rx_flags = p.flags;
@@ -1632,6 +1751,7 @@ void Tick() noexcept {
     odra::Tick(g_local, now);        // odradek_probe=1 only: the local inventory, the request timeouts, the "[odra]" lines
     selfvoice::Tick(g_local, now);   // self_voice muting only: publishes the local player and the menu figure, logs counts
     coop::Tick(now);     // host_save=1 only: the host-held save session (docs/coop-session.md)
+    scene::Tick(now, g_local);  // round 32 B, every mode: the cutscene presence, the guest's hold, the "scene" probe (scene_sync.hpp)
     texshare::Tick(now, coop::WorldReady(nullptr) || (!coop::Active() && g_local_valid));  // Fragile's edited textures over the link (texture_share.hpp)
     if (coop::PlainNoticeWanted()) {   // host_save=0 for a host / guest: the features it costs, on screen
         char off[200];

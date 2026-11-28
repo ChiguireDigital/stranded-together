@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <new>
@@ -24,13 +25,21 @@
 #include "overlay/overlay.hpp"
 #include "overlay/overlay_input.hpp"
 #include "partner_source.hpp"
+#include "player_sync.hpp"
+#include "ride_together.hpp"
+#include "save_guard.hpp"
 #include "save_xfer.hpp"
+#include "scene_rules.hpp"
+#include "scene_sync.hpp"
 #include "steam_owner.hpp"
+#include "story_lock.hpp"
+#include "story_state.hpp"
 #include "title_wait.hpp"
 
 namespace st::coop {
 namespace {
 namespace mem = partner::mem;
+namespace sr = st::storyrules;
 
 constexpr std::uintptr_t kImage = 0x140000000ull;  // the addresses below are ds.exe VAs at its preferred base
 std::uintptr_t A(std::uintptr_t va) noexcept { return mem::Base() + (va - kImage); }
@@ -136,6 +145,10 @@ struct PlainNotice {
     double next_ms = 0, world_since = 0, away_since = 0;
     bool shown = false, published = false;
     char text[200] = {};
+    char scene[240] = {};  // round 32 B: the partner's cutscene banner as published
+    char story[160] = {};  // round 32 D: "your story differs" as published (scene::View::story)
+    double story_since = 0;
+    bool story_banner = false;
 } g_pn;
 bool g_load_call = false;      // guest: the direct load calls passed their byte check
 bool g_quit_ok = false;        // guest: QuitGame passed its byte check
@@ -162,6 +175,7 @@ struct HostEvent {
     std::uint32_t load_counter = 0;
     double t = 0;
     std::uint64_t ft = 0;  // the wall clock (FILETIME) at detection: compared with the slots' write times
+    stx::Story story;      // reason story_follow: the host's story at the save's start (sent as STORY before the OFFER)
 };
 // The host's current world: the slot it was loaded from and when (title Continue / Load, in-world Load, New Game). "The
 // newest save" (Retry, late join) is only ever a slot written since that load, else this slot itself
@@ -170,6 +184,11 @@ char g_world_slot[stx::kSlotNameChars + 1] = {};
 std::uint64_t g_world_ft = 0;
 std::deque<HostEvent> g_events;
 std::uint32_t g_load_counter = 0;
+// Round 32 D: the host's world counter (WorldReady: the world the shared vehicles, world share and BT sync compare across the
+// link) apart from the offer counter (STX1's load_counter). Every real host load (title Continue / Load, New Game's first
+// save, in-world Load, Retry, late join, Command 2) sets both; a story-follow offer moves only the offer counter, so the
+// host's world stays and the guest that follows the story keeps the host's world counter (STORY.world_counter).
+std::uint32_t g_world_counter = 0;
 bool g_new_game = false;          // New Game: the first save is offered when it appears
 bool g_new_game_baseline = false; // the worker takes the slots' write times first
 char g_test_forget[stx::kSlotNameChars + 1] = {};  // hidden tests (Command 9): a slot dropped from the New Game baseline
@@ -185,6 +204,7 @@ double g_host_load_ms = 0;
 // Guest (game thread <-> worker)
 struct PendingLoad {
     bool ready = false;
+    bool taken = false;  // the game thread copied it (its load runs): the worker may no longer replace it
     int slot = -1;
     stx::Offer offer;
     std::string title;   // the save's [Slot] Title
@@ -192,6 +212,10 @@ struct PendingLoad {
 PendingLoad g_pending;
 int g_load_result = -1;          // game thread -> worker: a stx::ResultCode
 bool g_guest_world = false;      // the guest's game is in a world (session and player)
+// Review fix (round 32 D): the guest's own load serial (LocalWorldSerial), moved by every load of a host save that reached
+// the world (a story follow too). The guest's WorldReady counter is the host's world and stays across a story-follow load;
+// what is keyed on "this game's world was rebuilt" (suit_colour) uses this one, as it used the load counter before.
+std::uint32_t g_local_world = 0;
 // The shared vehicles' notice (vehicle_share.cpp: "Summoning...", why the real vehicles are off): shown in the banner
 // while no session notice is.
 char g_vnotice[200] = {};
@@ -232,6 +256,46 @@ struct Ui {
 };
 Ui g_ui;
 
+// Round 32 D, story follow (docs/coop-session.md "Story follow"). Worker <-> game thread under g_mx:
+stx::Story g_story_rx;           // guest: the host's last STORY (its load_counter names the offer)
+bool g_story_rx_valid = false;
+unsigned g_story_mismatch_n = 0; // guest, game thread -> worker: a verify found the story differs (GSTATE refused 7 for 3 s)
+bool g_story_rearm = false;      // host, worker -> game thread: the partner's GSTATE said story_mismatch
+// Game thread only:
+struct StoryHost {
+    int ready = -1;               // -1 not checked yet, 0 off (a byte check failed), 1 on
+    rules::StoryTrigger trig;
+    std::uint32_t world = 0;      // the world counter the baseline belongs to
+    double next_probe_ms = 0;
+    bool was_busy = false;
+    unsigned seen = 0;            // saveguard::FinishedCount as taken
+    sr::Summary snap, queued, last;
+    std::uint32_t salt = 0;       // hidden tests (story_follow 9): a fake story change
+    unsigned fakes = 0;
+    int rearms = 0;               // re-arms after the partner's story_mismatch since the last real change (at most 2)
+    double note_until = 0;        // the host's banner: the partner follows at the next save
+    std::uint32_t last_offer = 0; // the last story-follow offer's load counter
+    bool told_wait = false;
+    std::uint32_t section_seen = 0;  // round 32 E: scene::GetSectionEvents().edges as taken
+    std::uint64_t save_ft = 0;    // the save system went busy (FILETIME, 2 s early): a slot written since is that save's
+};
+StoryHost g_sh;
+struct StoryGuest {
+    std::uint32_t counter = 0;    // the story-follow offer the gate is for (its load_counter)
+    double since = 0, clean_since = 0;
+    char reason[40] = {};         // the block logged last ("" = clean)
+    bool waiting = false;         // the gate holds a received story-follow save (the banner)
+    bool by_cap = false;          // the gate opened by the cap: the load call re-checks StoryCapBlock only (else StoryFollowBlock)
+    bool verify = false;         // after the load: compare our story with the host's STORY
+    stx::Story want;
+    double next_verify = 0, verify_until = 0;
+    double tp_at = 0, tp_until = 0;   // the teleport to the host once its position is known
+    char last[160] = {};          // the last verify, for the status
+    unsigned lock_seen = 0;       // story_guest_lock: the refusals shown (storylock::RefusedCount)
+    double lock_note_until = 0;
+};
+StoryGuest g_sg;
+
 // Worker-only
 stx::Sender g_sender;
 stx::SandboxPartStore* g_store = nullptr;
@@ -255,6 +319,7 @@ const char* ReasonText(stx::Reason r) noexcept {
         case stx::Reason::in_world_load: return "in-world Load";
         case stx::Reason::retry: return "Retry";
         case stx::Reason::late_join: return "late join";
+        case stx::Reason::story_follow: return "story follow";
     }
     return "?";
 }
@@ -435,6 +500,7 @@ void CommitHostLoad(HostEvent ev, const char* where, std::uint64_t extra_reason)
     {
         Lock l;
         ev.load_counter = ++g_load_counter;
+        g_world_counter = g_load_counter;
         g_events.push_back(ev);
         g_new_game = false;
         g_host_load_pending = true;
@@ -719,6 +785,7 @@ struct HostWorker {
     stx::Sender::Phase last_phase = stx::Sender::Phase::idle;
     double gen_ms = 0;
     bool told_no_reply = false;
+    std::vector<std::uint8_t> story_msg;   // the STORY of the current story-follow offer (sent again before a reannounce)
 };
 HostWorker g_hw;
 
@@ -785,6 +852,21 @@ void HostOffer(const HostEvent& ev, double now) {
         return;
     }
     SetOfferProblem("");
+    if (ev.reason == stx::Reason::story_follow) {
+        bool known = false;
+        stx::Sha256 have{};
+        {
+            Lock l;
+            if (g_ui.have_gstate && g_ui.gstate.phase == stx::GuestPhase::world) {
+                known = true;
+                have = g_ui.gstate.loaded_sha;
+            }
+        }
+        if (known && have == stx::Sha256Of(bytes.data(), bytes.size())) {
+            Log("[coop] host: load #%u: the partner has %s already (same sha256): no story follow offer", ev.load_counter, slot.c_str());
+            return;
+        }
+    }
     if (!ev.slot[0] && !ev.approx && !ev.newest) {
         Lock l;
         if (g_world_ft == ev.ft) std::snprintf(g_world_slot, sizeof(g_world_slot), "%s", slot.c_str());   // this world's slot, named now
@@ -804,6 +886,20 @@ void HostOffer(const HostEvent& ev, double now) {
         Log("[coop] host: load #%u: the transfer refused the offer of %s (an older load counter than #%u?)", ev.load_counter, slot.c_str(),
             g_sender.load_counter());
         return;
+    }
+    g_hw.story_msg.clear();
+    if (ev.reason == stx::Reason::story_follow) {
+        // STORY right after Offer() and before the sender's OFFER goes out (HostWork's Build loop runs after this): the same
+        // ordered channel, so the guest has it before the OFFER.
+        stx::Story s = ev.story;
+        s.load_counter = ev.load_counter;
+        std::uint8_t sb[stx::kHeaderSize + stx::kStoryBody];
+        const std::size_t sn = stx::EncodeStory(g_sender.xfer_id(), s, sb, sizeof(sb));
+        if (sn) g_hw.story_msg.assign(sb, sb + sn);
+        const bool sent = sn && link::SendSave(sb, sn);
+        Log("[coop] host: STORY for offer #%u (xfer %u): episode %d, main %u, sub %u done, done crc 0x%08X, world #%u%s", ev.load_counter,
+            g_sender.xfer_id(), s.episode == 0xFF ? -1 : static_cast<int>(s.episode), s.main_done, s.sub_done, s.done_crc, s.world_counter,
+            sent ? "" : " (NOT sent: the partner cannot verify this load)");
     }
     g_hw.offer_ms = now;
     g_hw.retransmits0 = link::GetInfo().rel_retransmits;
@@ -844,6 +940,10 @@ void HostOnMessage(const stx::Message& m, double now) {
         case stx::Kind::gstate: {
             Lock l;
             const bool changed = !g_ui.have_gstate || g_ui.gstate.phase != m.gstate.phase || g_ui.gstate.loaded_load_counter != m.gstate.loaded_load_counter;
+            const std::uint16_t kMismatch = static_cast<std::uint16_t>(stx::ResultCode::story_mismatch);
+            if (m.gstate.phase == stx::GuestPhase::refused && m.gstate.refuse_reason == kMismatch &&
+                !(g_ui.have_gstate && g_ui.gstate.phase == stx::GuestPhase::refused && g_ui.gstate.refuse_reason == kMismatch))
+                g_story_rearm = true;   // the partner's story differs after a story-follow load (HostStoryTick re-arms)
             g_ui.have_gstate = true;
             g_ui.gstate = m.gstate;
             g_ui.last_gstate_ms = now;
@@ -947,6 +1047,7 @@ void HostWork(double now) {
             {
                 Lock l;
                 ev.load_counter = ++g_load_counter;
+                g_world_counter = g_load_counter;
                 g_new_game = false;
                 std::memcpy(g_world_slot, ev.slot, sizeof(g_world_slot));   // the new world's own slot from now on
             }
@@ -987,6 +1088,7 @@ void HostWork(double now) {
             {
                 Lock l;
                 ev.load_counter = ++g_load_counter;
+                g_world_counter = g_load_counter;
             }
             Log("[coop] host: the partner %s: offering the newest save (late join, load #%u)",
                 in_older_world ? "is in an older world" : "is waiting while you are in the world", ev.load_counter);
@@ -1050,6 +1152,8 @@ struct GuestWorker {
     bool told_mismatch = false;
     std::uint32_t logged_offer = 0;
     std::uint32_t logged_wait = 0;
+    unsigned story_mm = 0;            // g_story_mismatch_n as seen
+    double story_refuse_until = 0;    // GSTATE says refused (story_mismatch) until then
 };
 GuestWorker g_gw;
 
@@ -1063,6 +1167,16 @@ std::uint32_t GuestAccount() {
 
 void GuestOnMessage(const stx::Message& m, double now) {
     if (m.h.kind == stx::Kind::gstate || m.h.kind == stx::Kind::want || m.h.kind == stx::Kind::result) return;  // ours, never the host's
+    if (m.h.kind == stx::Kind::story) {
+        Lock l;
+        g_story_rx = m.story;
+        g_story_rx_valid = true;
+        g_ui.last_host_msg_ms = now;
+        Log("[coop] guest: the host's story for offer #%u (xfer %u): episode %d, main %u, sub %u done, done crc 0x%08X, world #%u", m.story.load_counter,
+            m.h.xfer_id, m.story.episode == 0xFF ? -1 : static_cast<int>(m.story.episode), m.story.main_done, m.story.sub_done, m.story.done_crc,
+            m.story.world_counter);
+        return;
+    }
     const bool was_mismatch = g_rx->version_mismatch();
     g_rx->OnMessage(m);
     if (m.h.kind == stx::Kind::offer && m.h.xfer_id != g_gw.logged_offer) {
@@ -1120,6 +1234,26 @@ void GuestWork(double now) {
         Lock l;
         busy = g_pending.ready;
     }
+    // Round 32 D: a story-follow save still waiting at the gate (the game thread has not taken it) gives way to a newer save
+    // of the host's: its RESULT says load_refused (the host has moved on to the newer offer), the newer one is loaded.
+    if (busy && ph == stx::Receiver::Phase::complete && rx.loading()) {
+        std::uint32_t old_counter = 0;
+        bool drop = false;
+        {
+            Lock l;
+            if (g_pending.ready && !g_pending.taken && g_pending.offer.reason == stx::Reason::story_follow &&
+                rx.offer().load_counter > g_pending.offer.load_counter) {
+                drop = true;
+                old_counter = g_pending.offer.load_counter;
+                g_pending.ready = false;
+            }
+        }
+        if (drop) {
+            Log("[coop] guest: the story-follow save #%u was still waiting: the host's newer save #%u replaces it", old_counter, rx.offer().load_counter);
+            rx.LoadDone(stx::ResultCode::load_refused);
+            busy = false;
+        }
+    }
     if (ph == stx::Receiver::Phase::complete && (busy || rx.loading())) {
         // One load at a time (Receiver::TakeComplete): the newer save waits for the running load's result.
         if (g_gw.logged_wait != rx.xfer_id()) {
@@ -1148,6 +1282,7 @@ void GuestWork(double now) {
                     offer.load_counter, slot, bytes.size());
                 Lock l;
                 g_pending.ready = true;
+                g_pending.taken = false;
                 g_pending.slot = slot;
                 g_pending.offer = offer;
                 g_pending.title = info.title;
@@ -1176,6 +1311,21 @@ void GuestWork(double now) {
         g_ui.offer_reason = rx.offer().reason;
     }
     g.phase = rules::GuestPhaseOf(g.phase, title, world);
+    {
+        unsigned mm = 0;
+        {
+            Lock l;
+            mm = g_story_mismatch_n;
+        }
+        if (mm != g_gw.story_mm) {
+            g_gw.story_mm = mm;
+            g_gw.story_refuse_until = now + 3000;
+        }
+        if (now < g_gw.story_refuse_until && g.phase == stx::GuestPhase::world) {   // round 32 D: the host offers its next save
+            g.phase = stx::GuestPhase::refused;
+            g.refuse_reason = static_cast<std::uint16_t>(stx::ResultCode::story_mismatch);
+        }
+    }
     if (connected) {
         const bool changed = g.phase != g_gw.last_gstate.phase || g.loaded_load_counter != g_gw.last_gstate.loaded_load_counter;
         if (changed || now - g_gw.last_gstate_ms >= 1000) {
@@ -1220,6 +1370,7 @@ void OnLinkSession(double now) {
             g_sender.Cancel(stx::AbortCode::superseded);
         } else if (g_sender.busy()) {
             Log("[coop] host: offer #%u announced again (the partner resumes it)", g_sender.load_counter());
+            if (r == stx::Reason::story_follow && !g_hw.story_msg.empty()) link::SendSave(g_hw.story_msg.data(), g_hw.story_msg.size());
             g_sender.Reannounce();
         }
         g_hw.last_state_ms = 0;
@@ -1392,15 +1543,166 @@ void FirstTick() {
         note.c_str());
 }
 
+// ---------------------------------------------------------------- story follow, guest (round 32 D)
+// The gate for a received story-follow save (in the world): loaded once the game has been clean (no cutscene, menu, load,
+// ride, ...: rules::StoryFollowBlock) for 3 s and the banner up for 5 s; at the latest after story_follow_wait_s, unless a
+// cutscene or a load runs then (never cut into). Game thread; reads only.
+struct StoryGs {
+    const char* block = nullptr;  // rules::StoryFollowBlock: the clean gate's first reason
+    const char* cap = nullptr;    // rules::StoryCapBlock: the never-cut-into set (the cap, the re-check after a cap)
+};
+StoryGs ReadStoryGs() {
+    std::uint64_t cur = 0, req = 0;
+    const bool gs_ok = game::ReadGameState(&cur, &req);
+    const std::uint64_t gs = gs_ok ? (cur | req) : 0;
+    std::uint64_t ls = 0;
+    std::uint32_t mask = 0;
+    const char* lo = game::LoadOrSetup(&ls, &mask);
+    StoryGs r;
+    r.block = rules::StoryFollowBlock(gs, gs_ok, lo != nullptr, ride::Carried());
+    r.cap = rules::StoryCapBlock(gs, gs_ok, lo != nullptr);
+    return r;
+}
+bool StoryGateOpen(double now, std::uint32_t counter) {
+    StoryGuest& s = g_sg;
+    if (s.counter != counter || !s.waiting) {
+        s.counter = counter;
+        s.since = now;
+        s.clean_since = 0;
+        s.reason[0] = 0;
+        s.waiting = true;
+        Log("[coop] guest: the host's story moved on: its save #%u is loaded once your game is clear for %.0f s (never in a cutscene; at the "
+            "latest after %d s)",
+            counter, rules::kStoryCleanMs / 1000.0, g_cfg.story_follow_wait_s);
+        g_ts.next_view_ms = 0;
+    }
+    const StoryGs st = ReadStoryGs();
+    const char* why = st.block;
+    if (why) {
+        s.clean_since = 0;
+        if (std::strcmp(why, s.reason) != 0) {
+            std::snprintf(s.reason, sizeof(s.reason), "%s", why);
+            Log("[coop] guest: story follow waits (%s)", why);
+        }
+    } else {
+        if (!s.clean_since) s.clean_since = now;
+        if (s.reason[0]) {
+            Log("[coop] guest: story follow: clear again after %s", s.reason);
+            s.reason[0] = 0;
+        }
+    }
+    // The cap never cuts into a cutscene, a load or a state that ends in the game's own load (rules::StoryCapBlock); without
+    // the game state (its byte check failed, or no read) nothing is known, so the cap never loads either.
+    const rules::StoryGate g = rules::StoryFollowGate(now, s.since, s.clean_since, g_cfg.story_follow_wait_s * 1000.0, st.cap != nullptr, false);
+    if (g == rules::StoryGate::wait) return false;
+    Log("[coop] guest: story follow: loading the host's save #%u after %.1f s (%s%s)", counter, (now - s.since) / 1000.0,
+        g == rules::StoryGate::load ? "clear for 3 s" : "the wait cap; still ", g == rules::StoryGate::load ? "" : (why ? why : "clear"));
+    s.waiting = false;
+    s.by_cap = g == rules::StoryGate::load_cap;
+    g_ts.next_view_ms = 0;
+    return true;
+}
+
+// Just before the in-world load call (review fix): the gate opened at least 200 ms earlier (the slot cache refresh between),
+// so it is checked again. Null: the load goes ahead. Else the gate waits again for this save (its banner time and cap kept).
+const char* StoryGateRecheck() {
+    StoryGuest& s = g_sg;
+    const StoryGs st = ReadStoryGs();
+    const char* why = s.by_cap ? st.cap : st.block;
+    if (!why) return nullptr;
+    Log("[coop] guest: story follow: the load of the host's save #%u waits again (%s came before the load call)", s.counter, why);
+    std::snprintf(s.reason, sizeof(s.reason), "%s", why);
+    s.clean_since = 0;
+    s.waiting = true;   // same counter: StoryGateOpen goes on from here (no new "moved on", the cap counts from the first wait)
+    g_ts.next_view_ms = 0;
+    return why;
+}
+
+// The story-follow load reached the world: the host's world counter kept (its STORY; the host's world did not change), the
+// teleport to the host, then the verify.
+void StoryFollowLoaded(double now, const stx::Offer& offer) {
+    StoryGuest& s = g_sg;
+    bool have = false;
+    {
+        Lock l;
+        if (g_story_rx_valid && g_story_rx.load_counter == offer.load_counter) {
+            have = true;
+            s.want = g_story_rx;
+        }
+    }
+    if (have && s.want.world_counter) g_ts.loaded_counter = s.want.world_counter;
+    else if (!g_ts.loaded_counter) g_ts.loaded_counter = offer.load_counter;
+    Log("[coop] guest: story follow: in the host's world #%u again (save #%u)%s", g_ts.loaded_counter, offer.load_counter,
+        have ? "" : "; no STORY from the host: not verified");
+    s.verify = have;
+    s.next_verify = now + 1000;
+    s.verify_until = now + 20000;
+    s.tp_at = now + 2000;
+    s.tp_until = now + 17000;
+}
+
+void StoryGuestTick(double now, bool in_world) {
+    StoryGuest& s = g_sg;
+    const unsigned refused = storylock::RefusedCount();
+    if (refused != s.lock_seen) {
+        s.lock_seen = refused;
+        s.lock_note_until = now + 8000;
+    }
+    if (!in_world) return;
+    if (s.tp_at && now >= s.tp_at) {
+        double p[3] = {};
+        if (sync::DebugPartnerPosition(p)) {
+            s.tp_at = 0;
+            const std::uint32_t serial = debug::Queue(debug::Action::teleport_to_partner);
+            Log("[coop] guest: story follow: teleport to the host (debug action #%u: Teleport to partner)", serial);
+        } else if (now > s.tp_until) {
+            s.tp_at = 0;
+            Log("[coop] guest: story follow: no position of the host within 15 s: no teleport");
+        }
+    }
+    if (!s.verify || now < s.next_verify) return;
+    s.next_verify = now + 1000;
+    sr::Summary sum;
+    if (story::ReadNow(&sum) && sum.valid) {
+        s.verify = false;
+        const int hep = s.want.episode == 0xFF ? -1 : static_cast<int>(s.want.episode);
+        if (sum.done_crc == s.want.done_crc && sum.episode == hep) {
+            std::snprintf(s.last, sizeof(s.last), "verified (episode %d, main %d, sub %d done, done crc 0x%08X)", sum.episode, sum.main_done, sum.sub_done,
+                          sum.done_crc);
+            Log("[coop] guest: story follow %s", s.last);
+        } else {
+            std::snprintf(s.last, sizeof(s.last), "MISMATCH (host episode %d, main %u, sub %u, crc 0x%08X; ours episode %d, main %d, sub %d, crc 0x%08X)", hep,
+                          s.want.main_done, s.want.sub_done, s.want.done_crc, sum.episode, sum.main_done, sum.sub_done, sum.done_crc);
+            Log("[coop] guest: story follow %s: the host offers its next save", s.last);
+            Lock l;
+            ++g_story_mismatch_n;
+        }
+    } else if (now > s.verify_until) {
+        s.verify = false;
+        std::snprintf(s.last, sizeof(s.last), "not verified (the story probe did not read for 20 s)");
+        Log("[coop] guest: story follow %s", s.last);
+    }
+}
+
 void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, const game::Guid& guid, bool stable) {
     TickState& t = g_ts;
     switch (t.load) {
         case TickState::Load::idle: {
             if (t.quit_at) return;  // QuitGame is on its way to the title: the save is loaded there
+            bool story = false;
+            std::uint32_t story_counter = 0;
             {
                 Lock l;
-                if (!g_pending.ready) return;
+                if (!g_pending.ready) {
+                    g_sg.waiting = false;
+                    return;
+                }
+                story = g_pending.offer.reason == stx::Reason::story_follow;
+                story_counter = g_pending.offer.load_counter;
             }
+            // Round 32 D: a story-follow save in the world waits at its gate (StoryGateOpen).
+            if (story && session != 0 && !StoryGateOpen(now, story_counter)) return;
+            if (session == 0) g_sg.waiting = false;
             // At the title: only once its menu is up (rules::GuestTitleLoadReady: the relabelled title page on screen for
             // a moment, or, without it, the time rule past the boot screens / the teardown after QuitGame). Until then
             // the save waits; nothing of the game is called.
@@ -1418,6 +1720,12 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
                     rules::NativeTitleReady(now, true, t.native_since) ? "the game's own title page is up" : "the time rule");
             t.told_title_wait = false;
             Lock l;
+            // Checked again under the take's own lock (review fix): the worker may have dropped this save (a newer story
+            // follow replaces one that waits) or refilled the slot with another since the check above. Then: the next tick.
+            if (!g_pending.ready || g_pending.taken || g_pending.offer.load_counter != story_counter ||
+                (g_pending.offer.reason == stx::Reason::story_follow) != story)
+                return;
+            g_pending.taken = true;
             t.job = g_pending;
             t.load = TickState::Load::refresh;
             t.load_t = now;
@@ -1430,7 +1738,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
             if (has <= 0) {
                 PostLoadResult(stx::ResultCode::load_refused);
                 Lock l;
-                g_pending.ready = false;
+                if (g_pending.taken && g_pending.offer.load_counter == t.job.offer.load_counter) g_pending.ready = false;   // ours only
                 t.load = TickState::Load::idle;
                 return;
             }
@@ -1441,6 +1749,14 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
         case TickState::Load::call: {
             if (now < t.load_t) return;
             if (session == 0 && !rules::GuestTitleLoadReady(now, t.first_tick_ms, true, t.title_since, t.native_since)) return;   // left a world meanwhile
+            // Review fix: a story-follow load in the world checks its gate again here (a cutscene trigger, a menu, a load may
+            // have come since it opened): back to the gate with the save kept (not taken, so a newer one may replace it).
+            if (session != 0 && t.job.offer.reason == stx::Reason::story_follow && StoryGateRecheck()) {
+                Lock l;
+                if (g_pending.taken && g_pending.offer.load_counter == t.job.offer.load_counter) g_pending.taken = false;
+                t.load = TickState::Load::idle;
+                return;
+            }
             t.load_at_title = session == 0;
             t.start_player = reinterpret_cast<std::uintptr_t>(player);
             t.start_guid = guid;
@@ -1473,7 +1789,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
             }
             {
                 Lock l;
-                g_pending.ready = false;
+                if (g_pending.taken && g_pending.offer.load_counter == t.job.offer.load_counter) g_pending.ready = false;   // ours only
             }
             if (!ok) {
                 PostLoadResult(stx::ResultCode::load_refused);
@@ -1495,7 +1811,12 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
                 Log("[coop] guest: in the world after %.1f s: the host's save #%u (%s, '%s') is loaded", (now - t.load_t) / 1000.0, t.job.offer.load_counter,
                     t.job.offer.slot_name, t.job.title.c_str());
                 PostLoadResult(stx::ResultCode::ok);
-                t.loaded_counter = t.job.offer.load_counter;
+                {
+                    Lock l;
+                    ++g_local_world;
+                }
+                if (t.job.offer.reason == stx::Reason::story_follow) StoryFollowLoaded(now, t.job.offer);
+                else t.loaded_counter = t.job.offer.load_counter;
                 t.title_accepted = false;
                 if (t.job.offer.reason == stx::Reason::late_join && !t.tp_offered) {
                     t.tp_offered = true;
@@ -1534,6 +1855,195 @@ void GuestQuitToTitle(double now, const char* why) {
         return;
     }
     t.quit_at = now;
+}
+
+// ---------------------------------------------------------------- story follow, host (round 32 D)
+// The host's story (story::ReadNow: works without the dev tools) at 1 Hz and at each save's start; a change arms the
+// trigger, the game's own next save of that story is offered (reason 6). Never a forced save. Game thread; reads only (the
+// story probe's two lookups and the save watch are byte-checked; a failed check turns story follow off with one line).
+std::uint32_t StoryKeyOf(const sr::Summary& s) { return rules::StoryKey(s.done_crc ^ g_sh.salt, s.episode); }
+
+void LogStoryEvent(rules::StoryEvent e, const sr::Summary& s, const char* when) {
+    if (e == rules::StoryEvent::armed)
+        Log("[coop] host: story changed%s (episode %d, %d completed, done crc 0x%08X%s): the game's next save is offered to the partner (none is forced)",
+            when, s.episode, s.completed_count, s.done_crc, g_sh.salt ? ", TEST: faked" : "");
+    else if (e == rules::StoryEvent::coalesced)
+        Log("[coop] host: story changed again%s (%d changes coalesced; episode %d, %d completed): still waiting for the next save", when,
+            g_sh.trig.changes, s.episode, s.completed_count);
+    else if (e == rules::StoryEvent::back)
+        Log("[coop] host: story back to the partner's%s: nothing to follow", when);
+}
+
+void HostStoryTick(double now) {
+    StoryHost& h = g_sh;
+    if (!g_cfg.story_follow) return;
+    if (h.ready < 0) {
+        const bool reads = saveguard::EnsureReads();
+        const bool probe = story::ProbeOk();
+        h.ready = reads && probe ? 1 : 0;
+        if (h.ready)
+            Log("[coop] host: story follow on: after a story change the game's own next save is offered to the partner (none is forced)");
+        else
+            Log("[coop] host: story follow OFF: %s", !probe ? "the story probe's byte check failed" : "the save watch's byte check failed");
+        h.seen = saveguard::FinishedCount();
+    }
+    if (h.ready != 1) return;
+    stx::HostPhase phase = stx::HostPhase::title;
+    std::uint32_t world = 0;
+    bool rearm = false, connected = false, partner_world = false, sender_busy = false, mismatch = false;
+    {
+        Lock l;
+        phase = g_host_phase;
+        world = g_world_counter;
+        rearm = g_story_rearm;
+        g_story_rearm = false;
+        connected = g_ui.connected;
+        partner_world = g_ui.have_gstate && g_ui.gstate.phase == stx::GuestPhase::world;
+        sender_busy = g_ui.sender_phase == stx::Sender::Phase::offered || g_ui.sender_phase == stx::Sender::Phase::streaming ||
+                      g_ui.sender_phase == stx::Sender::Phase::ended;
+        mismatch = g_ui.guest_version_mismatch;
+    }
+    if (world != h.world) {   // a real host load: the partner gets that world anyway; the baseline is taken again in it
+        if (h.trig.armed || h.trig.queued) Log("[coop] host: story follow: a new world (#%u): the pending story follow is dropped", world);
+        h.world = world;
+        const double last = h.trig.last_offer_ms;
+        h.trig = rules::StoryTrigger{};
+        h.trig.last_offer_ms = last;
+        h.was_busy = false;
+        h.rearms = 0;
+        h.seen = saveguard::FinishedCount();
+        h.section_seen = scene::GetSectionEvents().edges;  // the new world's own section is its load's (the M1 offer)
+    }
+    if (phase != stx::HostPhase::world) return;   // the state stays (a cutscene's player swap is no new world)
+    // Round 32 E (design section 7): a linear section's start, end or move arms story follow at once, whatever the story: the
+    // game's next save there is offered without the 20 s spacing (scene_sync.cpp's area tracker; none is forced).
+    if (const scene::SectionEvents se = scene::GetSectionEvents(); se.edges != h.section_seen) {
+        sr::Summary s;
+        if (story::ReadNow(&s) && s.valid) {
+            h.section_seen = se.edges;
+            const rules::SectionArm kind = static_cast<rules::SectionArm>(se.edge);
+            const char* name = rules::SectionArmName(kind);
+            const std::uint16_t at = kind == rules::SectionArm::end ? se.to : se.section;  // entering: the target, not the old area
+            const int area = at == 0xFFFF ? -1 : static_cast<int>(at);
+            const char* where = kind == rules::SectionArm::end ? "the open world" : scene::SectionLabel(se.section);
+            if (se.cancelled) {   // review fix: an announced entry that did not come is no load, and its start arm goes
+                const bool dropped = rules::StorySectionCancel(h.trig, StoryKeyOf(s));
+                Log("[coop] host: story follow: section entry cancelled (%s, area %d): %s", scene::SectionLabel(se.section), area,
+                    dropped ? (h.trig.armed ? "its start arm dropped (the story itself still differs: armed as a story change)"
+                                            : "its start arm dropped: nothing to follow")
+                            : "nothing was armed");
+            } else if (!se.story) {
+                Log("[coop] host: story follow: %s (%s, area %d) not followed: reached by a load (its own offer carries it)", name, where, area);
+            } else {
+                rules::StorySectionArm(h.trig, now, StoryKeyOf(s), kind);
+                h.rearms = 0;
+                if (kind != rules::SectionArm::end && st::scenerules::NoSaveArea(area))
+                    Log("[coop] host: story follow: %s (%s, area %d): the game never saves there: the guest follows by the same area change; the game's "
+                        "next save out of it is offered at once (none is forced)",
+                        name, where, area);
+                else
+                    Log("[coop] host: story follow: %s (%s, area %d): the game's next save %s is offered at once (none is forced)", name, where, area,
+                        kind == rules::SectionArm::end ? "out of it" : "there");
+            }
+        }
+    }
+    if (rearm) {
+        sr::Summary s;
+        if (h.rearms < 2 && story::ReadNow(&s) && s.valid) {
+            ++h.rearms;
+            rules::StoryRearm(h.trig, now, StoryKeyOf(s));
+            Log("[coop] host: the partner's story differs after the story-follow load: armed again (%d of 2): the next save is offered", h.rearms);
+        } else {
+            Log("[coop] host: the partner's story still differs after %d story follows: it waits for the next story change", h.rearms);
+        }
+    }
+    const bool busy = saveguard::Busy();
+    if (busy && !h.was_busy) {
+        h.save_ft = Ft(NowFileTime()) - 20000000ull;
+        sr::Summary s;
+        if (story::ReadNow(&s) && s.valid) {
+            const rules::StoryEvent e = rules::StorySaveStarted(h.trig, now, StoryKeyOf(s));
+            if (e == rules::StoryEvent::armed) h.rearms = 0;
+            LogStoryEvent(e, s, " at a save's start");
+            if (h.trig.snap) h.snap = s;
+        }
+    }
+    h.was_busy = busy;
+    int type = -1, index = -1;
+    bool ok = false;
+    if (saveguard::TakeFinished(&h.seen, &type, &index, &ok)) {
+        const bool armed = h.trig.armed, snap = h.trig.snap;
+        // A save to a new slot (the menu's new save, the sandbox's story_save) leaves the save system's slot index at -1:
+        // the slot is the one of that type written since the save started (run 20261128-145355).
+        if (index < 0 && ok && (type == 1 || type == 4) && armed && h.save_ft) {
+            const char* prefix = type == 4 ? "autosave" : "manualsave";
+            const std::size_t pn = std::strlen(prefix);
+            std::string best;
+            std::uint64_t bt = 0;
+            for (const SlotInfo& si : ListSlots(HostAccountDir(nullptr), type == 4))
+                if (si.time >= h.save_ft && si.time > bt && si.name.compare(0, pn, prefix) == 0) best = si.name, bt = si.time;
+            if (!best.empty()) {
+                index = std::atoi(best.c_str() + pn);
+                Log("[coop] host: story follow: the save system gave no slot index (type %d): %s was written since that save started", type, best.c_str());
+            }
+        }
+        if (rules::StorySaveFinished(h.trig, ok, type, index)) {
+            h.queued = h.snap;
+            h.told_wait = false;
+            Log("[coop] host: story follow: your save %s%d has the new story (episode %d, %d completed): it is offered to the partner",
+                type == 4 ? "autosave" : "manualsave", index, h.queued.episode, h.queued.completed_count);
+        } else if (armed) {
+            Log("[coop] host: story follow: the save that finished (type %d, index %d, %s) is not the new story's%s: waiting for the next one", type, index,
+                ok ? "ok" : "NOT ok", snap ? " (the story moved while it was written)" : " (it started before the change)");
+        }
+    }
+    if (now >= h.next_probe_ms) {
+        h.next_probe_ms = now + 1000;
+        sr::Summary s;
+        if (story::ReadNow(&s) && s.valid) {
+            h.last = s;
+            const rules::StoryEvent e = rules::StoryObserve(h.trig, now, StoryKeyOf(s));
+            if (e == rules::StoryEvent::armed) h.rearms = 0;
+            LogStoryEvent(e, s, "");
+        }
+    }
+    if (rules::StoryNoSave(h.trig, now)) {
+        Log("[coop] host: story follow: the story changed %.0f s ago and no save of it was written since: your partner follows at your next save "
+            "(none is forced)",
+            (now - h.trig.armed_ms) / 1000.0);
+        h.note_until = now + 15000;
+    }
+    const bool can = connected && partner_world && !sender_busy && !mismatch;
+    if (h.trig.queued && !can && !h.told_wait) {
+        h.told_wait = true;
+        Log("[coop] host: story follow: the save waits (%s)", !connected ? "not linked"
+                                                             : mismatch ? "game versions differ"
+                                                             : sender_busy ? "a transfer runs"
+                                                                           : "the partner is not in the world");
+    }
+    if (!rules::StoryDue(h.trig, now, can)) return;
+    HostEvent ev;
+    ev.type = h.trig.q_type;
+    ev.index = h.trig.q_index;
+    std::snprintf(ev.slot, sizeof(ev.slot), "%s%d", ev.type == 4 ? "autosave" : "manualsave", ev.index);
+    ev.reason = stx::Reason::story_follow;
+    ev.t = now;
+    const sr::Summary& q = h.queued;
+    ev.story.episode = q.episode >= 0 && q.episode <= 15 ? static_cast<std::uint8_t>(q.episode) : 0xFF;
+    ev.story.main_done = static_cast<std::uint16_t>(q.main_done < 0 ? 0 : q.main_done > 0xFFFF ? 0xFFFF : q.main_done);
+    ev.story.sub_done = static_cast<std::uint16_t>(q.sub_done < 0 ? 0 : q.sub_done > 0xFFFF ? 0xFFFF : q.sub_done);
+    ev.story.done_crc = q.done_crc;   // the real story (a test's fake change is the trigger's only)
+    {
+        Lock l;
+        ev.load_counter = ++g_load_counter;   // the offer counter only: the host's world stays
+        ev.story.world_counter = g_world_counter;
+        g_events.push_back(ev);
+    }
+    h.last_offer = ev.load_counter;
+    const char* sec = rules::SectionArmName(h.trig.q_section);
+    Log("[coop] host: story follow offer (%s%s%s): load #%u, world #%u, episode %d, %d completed", ev.slot, sec[0] ? ", " : "", sec, ev.load_counter,
+        ev.story.world_counter, q.episode, q.completed_count);
+    h.trig.q_section = rules::SectionArm::none;
 }
 
 void BuildView(double now, bool at_title, bool in_world) {
@@ -1639,6 +2149,13 @@ void BuildView(double now, bool at_title, bool in_world) {
             } else if (ui.have_host_state && ui.host_state.phase == stx::HostPhase::title && in_world) {
                 std::snprintf(v.banner, sizeof(v.banner), "%s is at the title screen.", Host);
                 v.banner_warn = true;
+            } else if (g_sg.lock_note_until > now) {
+                std::snprintf(v.banner, sizeof(v.banner), "%s leads the story: main orders start and complete in their game", Host);
+            } else if (g_sg.waiting && t.load == TickState::Load::idle) {
+                if (g_sg.reason[0]) std::snprintf(v.banner, sizeof(v.banner), "Syncing story with %s: once you are clear (%s)", host, g_sg.reason);
+                else std::snprintf(v.banner, sizeof(v.banner), "Syncing story with %s...", host);
+            } else if (loading && t.job.offer.reason == stx::Reason::story_follow) {
+                std::snprintf(v.banner, sizeof(v.banner), "Syncing story with %s: loading their save", host);
             } else if (ui.receiving && ui.size) {
                 std::snprintf(v.banner, sizeof(v.banner), "%s loaded another save: receiving it (%.0f%%)", Host, 100.0 * ui.have / ui.size);
             } else if (t.tp_offer_until > now) {
@@ -1679,6 +2196,8 @@ void BuildView(double now, bool at_title, bool in_world) {
                 std::snprintf(v.banner, sizeof(v.banner), "Partner joining: %s is loading your save", partner);
             } else if (new_game) {
                 std::snprintf(v.banner, sizeof(v.banner), "Your partner joins at your first save");
+            } else if (g_sh.note_until > now) {
+                std::snprintf(v.banner, sizeof(v.banner), "%s follows your story at your next save", Partner);
             } else if (ui.partner_loaded_ms && now - ui.partner_loaded_ms < 8000) {
                 std::snprintf(v.banner, sizeof(v.banner), "%s is in your world", Partner);
             } else if (ui.connected_since && now - ui.connected_since < 10000 && host_phase == stx::HostPhase::title) {
@@ -1693,6 +2212,20 @@ void BuildView(double now, bool at_title, bool in_world) {
                       : ui.gstate.phase == stx::GuestPhase::loading    ? "loading"
                       : ui.gstate.phase == stx::GuestPhase::world      ? "in the world"
                                                                        : "refused");
+    }
+    // Round 32 B (scene_sync.cpp, docs/real-partner-body.md section 44): the partner's cutscene. Its banner goes over a plain
+    // notice, never over a warning; a guest whose host is in a cutscene is held (block_input: input::SetWaitBlock) until it is
+    // over, the link drops or 10 min pass (scene::RefreshView makes the release immediate). The host is never held.
+    if (!g_off[0]) {
+        const scene::View sv = scene::GetView();
+        // Round 32 E: the host's section banner yields to the story follow's own ("Syncing story with ...").
+        const bool story_sync = g_role == 2 && (g_sg.waiting || (g_ts.load != TickState::Load::idle && g_ts.job.offer.reason == stx::Reason::story_follow));
+        if (sv.banner[0] && (!v.banner[0] || !v.banner_warn) && !(sv.section && story_sync)) {
+            std::snprintf(v.banner, sizeof(v.banner), "%s", sv.banner);
+            v.banner_warn = false;
+            v.teleport_offer = false;
+        }
+        if (sv.hold && g_role == 2) v.block_input = true;
     }
     {
         Lock l;
@@ -1879,19 +2412,37 @@ void NoticeTick(const char* features_off, bool local_in_world, double now) noexc
     }
     const bool show = !g_pn.world_since || now - g_pn.world_since < 60000;
     const char* text = features_off && features_off[0] ? features_off : "host_save=0";
-    if (g_pn.published && show == g_pn.shown && std::strcmp(text, g_pn.text) == 0) return;
+    // Round 32 B (scene_sync.cpp, section 44): the partner's cutscene, a banner only here (host_save=0 never holds), over the
+    // OFF notice while it lasts; its seconds change, so it republishes without the notice's log line.
+    const scene::View sv = scene::GetView();
+    // Round 32 D (story_warn=1): the two games' stories differ: amber for a minute after each change, the status line always.
+    if (std::strcmp(sv.story, g_pn.story) != 0) g_pn.story_since = sv.story[0] ? now : 0;
+    const bool story_banner = sv.story[0] && now - g_pn.story_since < 60000;
+    const bool same = g_pn.published && show == g_pn.shown && std::strcmp(text, g_pn.text) == 0;
+    if (same && std::strcmp(sv.banner, g_pn.scene) == 0 && std::strcmp(sv.story, g_pn.story) == 0 && story_banner == g_pn.story_banner) return;
     g_pn.published = true;
     g_pn.shown = show;
     std::snprintf(g_pn.text, sizeof(g_pn.text), "%s", text);
+    std::snprintf(g_pn.scene, sizeof(g_pn.scene), "%s", sv.banner);
+    std::snprintf(g_pn.story, sizeof(g_pn.story), "%s", sv.story);
+    g_pn.story_banner = story_banner;
     overlay::CoopView v;
     v.active = true;   // the menu header's status line
-    std::snprintf(v.status, sizeof(v.status), "OFF: %s", text);
+    std::snprintf(v.status, sizeof(v.status), "OFF: %s%s", text, sv.story[0] ? "; your stories differ" : "");
     if (show) {
         std::snprintf(v.banner, sizeof(v.banner), "Co-op features OFF: %s", text);
         v.banner_warn = true;
     }
+    if (story_banner) {
+        std::snprintf(v.banner, sizeof(v.banner), "%s", sv.story);
+        v.banner_warn = true;
+    }
+    if (sv.banner[0]) {
+        std::snprintf(v.banner, sizeof(v.banner), "%s", sv.banner);
+        v.banner_warn = false;
+    }
     overlay::SetCoopView(v);
-    Log("[coop] notice %s: co-op features OFF: %s", show ? "shown" : "hidden (the menu header keeps it)", text);
+    if (!same) Log("[coop] notice %s: co-op features OFF: %s", show ? "shown" : "hidden (the menu header keeps it)", text);
 }
 
 int SessionRole() noexcept { return g_active.load() ? g_role : 0; }
@@ -1901,12 +2452,22 @@ bool WorldReady(std::uint32_t* load_counter) noexcept {
     Lock l;
     if (g_role == 1) {
         if (g_host_phase != stx::HostPhase::world) return false;
-        if (load_counter) *load_counter = g_load_counter;
+        if (load_counter) *load_counter = g_world_counter;   // round 32 D: not moved by a story-follow offer
         return true;
     }
     if (!g_guest_world || g_ts.load != TickState::Load::idle || g_ts.loaded_counter == 0) return false;
     if (load_counter) *load_counter = g_ts.loaded_counter;
     return true;
+}
+
+std::uint32_t LocalWorldSerial() noexcept {
+    Lock l;
+    return g_role == 1 ? g_world_counter : g_local_world;
+}
+
+void RefreshView() noexcept {
+    g_ts.next_view_ms = 0;
+    g_pn.next_ms = 0;
 }
 
 void SetVehicleNotice(const char* text, bool warn, double until_ms) noexcept {
@@ -2084,6 +2645,8 @@ void Tick(double now) noexcept {
         }
     }
     t.prev_session = session;
+    if (g_role == 1) HostStoryTick(now);
+    else StoryGuestTick(now, in_world);
     if (now >= t.next_view_ms) {
         t.next_view_ms = now + 100;
         BuildView(now, at_title, in_world);
@@ -2157,6 +2720,7 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             ev.t = now;
             Lock l;
             ev.load_counter = ++g_load_counter;
+            g_world_counter = g_load_counter;
             g_events.push_back(ev);
             std::snprintf(msg, cap, "the newest save is offered as load #%u", ev.load_counter);
             return true;
@@ -2251,6 +2815,48 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
     return std::snprintf(msg, cap, "coop_session: 0 log, 1 ms blackout, 2 offer the newest save (host), 3 teleport (guest), 4 slots (host), 5 t i load, "
                                    "6 quit, 7 [1|2] retry [query|forced], 8 0/1/2/3 panel, 9 t i New Game first save (5-9 and 1: hidden tests)"),
            false;
+}
+
+bool StoryFollowCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
+    (void)v;
+    if (g_role == 0) return std::snprintf(msg, cap, "story follow: no host-held save session (host_save=0 or role %s)", RoleName(g_cfg.role)), false;
+    if (!g_active.load()) return std::snprintf(msg, cap, "story follow: the host-held save session is OFF: %s", g_off), false;
+    if (!g_cfg.story_follow) return std::snprintf(msg, cap, "story follow is off (story_follow=0)"), op == 0;
+    switch (op) {
+        case 0: {
+            if (g_role == 1) {
+                const StoryHost& h = g_sh;
+                std::snprintf(msg, cap,
+                              "host: story follow %s; world #%u; %s%s; target 0x%08X (%d changes); queued %s; last offer #%u; last read episode %d, %d "
+                              "completed, done crc 0x%08X%s",
+                              h.ready == 1 ? "on" : h.ready == 0 ? "OFF (byte check)" : "not checked yet", h.world, h.trig.have_base ? "" : "no baseline, ",
+                              h.trig.armed ? "ARMED" : "idle", h.trig.target, h.trig.changes,
+                              h.trig.queued ? (h.trig.q_type == 4 ? "autosave" : "manualsave") : "none", h.last_offer, h.last.episode,
+                              h.last.completed_count, h.last.done_crc, h.salt ? " (test: faked)" : "");
+            } else {
+                const StoryGuest& s = g_sg;
+                std::snprintf(msg, cap, "guest: story follow gate %s%s%s; loaded world #%u; last verify: %s", s.waiting ? "WAITING for save #" : "idle",
+                              s.waiting ? std::to_string(s.counter).c_str() : "", s.reason[0] ? (std::string(" (") + s.reason + ")").c_str() : "",
+                              g_ts.loaded_counter, s.last[0] ? s.last : "none");
+            }
+            Log("[coop] story follow: %s", msg);
+            return true;
+        }
+        case 9: {
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "story follow 9: hidden runs only"), false;
+            if (g_role != 1) return std::snprintf(msg, cap, "story follow 9: host only"), false;
+            if (g_sh.ready != 1) return std::snprintf(msg, cap, "story follow 9: story follow is not on here"), false;
+            ++g_sh.fakes;
+            g_sh.salt = 0x5A170000u + g_sh.fakes;
+            g_sh.next_probe_ms = 0;
+            std::snprintf(msg, cap, "test: a fake story change (#%u): the trigger sees the story's key change at the next read; the next save is offered",
+                          g_sh.fakes);
+            Log("[coop] %s", msg);
+            return true;
+        }
+        default: break;
+    }
+    return std::snprintf(msg, cap, "story_follow: 0 status, 9 a fake story change (hidden runs, host)"), false;
 }
 
 }  // namespace st::coop

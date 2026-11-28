@@ -413,7 +413,11 @@ ini <key>=<value>            an extra session.ini line, for every game of the ru
                              guest_skip_logos=0: the guest's boot logos play)
                              and the BT keys bt_probe, bt_sync, bt_trouble, bt_markers, bt_kill,
                              bt_weather, bt_rain, bt_tar, bt_gazer_mirror, bt_void, bt_void_flash_m,
-                             bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_test_real_save
+                             bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_test_real_save,
+                             the cutscene keys cutscene_sync, cutscene_hold, cutscene_pause_sync,
+                             cutscene_guest_skip, the story follow keys story_follow, story_follow_wait_s,
+                             story_guest_lock, story_warn (round 32 D), the section keys section_follow,
+                             section_hold (round 32 E)
                              (bt_test_real_save=1, usually as @guest ini: a hidden-run guest counts as on
                              her own real save for the BT sync, the host_save=0 legs' stand-in)
                              (testenv_core ScenarioIniKeyAllowed; a scenario

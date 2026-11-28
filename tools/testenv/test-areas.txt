@@ -86,6 +86,9 @@ area bt-catcher          : round 31 stage 7 CS: the partner's catcher state and 
 area bt-extra            : round 31 stage 8: the kill look, RESPAWN, SKY (bt_extra; gates two-games-bt-kill-look, two-games-bt-kill-respawn*, bt-sky-sun)
 area shots                 : the players' shots on the other screen (docs/enemy-sync.md P3a): capture, SFX1, the CreateBullet replay, its damage dropped
 area story                 : story tools, story loads
+area cutscene              : round 32 B / C: the cutscene presence (SCN1, the "<name> is in a cutscene" banner, the guest's hold, linked) and the scene probes; round 32 C: the pause mirror, the host-only skip (gates two-games-cutscene-presence, two-games-cutscene-pause, two-games-cutscene-skip; cutscene-signals-probe / cutscene-pause-probe are select: probe)
+area story-follow          : round 32 D: story follow (reason 6 story_follow, STX1 STORY kind 9, the host's trigger, the guest's gate, the verify and the teleport), the host_save=0 STORYTAG warning, story_guest_lock (gates two-games-story-follow, two-games-story-follow-gate)
+area section-follow        : round 32 E: the linear sections (the host's area tracker, SCN1 AREA, a section start / end arming story follow at once, the guest's section hold and banner, the Game Over / Knot Space / staff roll holds; gates two-games-section-follow)
 area dev-tools             : dev tools: spawn, goto, weather, refill, god mode
 area quickstart            : the hidden runs' quickstart (start line)
 
@@ -122,6 +125,10 @@ tools/testenv/enemy-target-gate.py     none
 tools/testenv/truck-hold.py            none
 tools/testenv/truck-v3.py              none
 tools/testenv/Story-Library.ps1        story
+tools/testenv/cutscenes.txt            story
+tools/testenv/demo-scenes.txt          story
+tools/testenv/movies.txt               story
+tools/re/gen_story_catalogue.py        story
 tools/testenv/*                        testenv
 native/testenv/*                       testenv
 
@@ -165,7 +172,9 @@ native/mod/game_actions.*              boot
 native/mod/dev_tools.*                 dev-tools
 native/mod/dev_rules.hpp               dev-tools
 native/mod/give_rules.hpp              dev-tools
+native/mod/story_lock.*                story-follow
 native/mod/story_*                     story
+native/mod/scene_*                     cutscene
 
 # ---- the mod: research tooling (only the probes use it)
 native/mod/anim_census.*               research
@@ -308,6 +317,25 @@ native/mod/truck_v3*        ~V3                                                 
 native/mod/link.*           ~SOD1|PopOdradek|OdradekCounts|OdradekOversize|kOdradekMax|g_odra  odradek-scan
 native/mod/link.*           ~BTS1|PopBtMessage|BtMessageCounts|g_bt_|RxBt                      bt-sync
 native/mod/debug_actions.*  ~bt_sync|BtSync                                                    bt-sync
+native/mod/link.*           ~SCN1|PopScene|SceneCounts|kSceneMax|g_scn|RxScn                    cutscene
+native/mod/debug_actions.*  ~DoScene|scene_sync|Action::scene                                   cutscene
+native/mod/coop_session.*   ~scene::|[Ss]cene                                                  cutscene
+native/mod/coop_session.*   ~[Ss]tory[A-Z_]|story_follow|g_sh\b|g_sg\b|g_world_counter|storylock  story-follow
+native/mod/coop_rules.hpp   ~[Ss]tory                                                          story-follow
+native/mod/save_xfer*       ~[Ss]tory|story_follow|story_mismatch                              story-follow
+native/mod/save_guard.*     ~EnsureReads|TakeFinished|FinishedCount                            story-follow
+native/mod/scene_sync.*     ~StoryTag|g_stag|story_warn                                        story-follow
+native/mod/config.*         ~story_(follow|guest_lock|warn)                                    story-follow
+native/mod/scene_sync.*     ~[Ss]ection|kCapArea|AreaMsg|g_hs|g_gx|g_pa|g_al|g_pending   section-follow
+native/mod/scene_rules.hpp  ~[Ss]ection|AreaMsg|Moment|kGs|LinearArea|OpenArea                 section-follow
+native/mod/coop_session.*   ~[Ss]ection                                                        section-follow
+native/mod/coop_rules.hpp   ~SectionArm|q_section                                              section-follow
+native/mod/config.*         ~section_(follow|hold)                                             section-follow
+native/mod/debug_actions.*  ~story_follow|StoryFollow                                          story-follow
+native/mod/dllmain.cpp      ~storylock                                                         story-follow
+native/mod/player_sync.*    ~scene::                                                          cutscene
+native/mod/dllmain.cpp      ~scene::|scene_sync                                               cutscene
+native/mod/game_actions.*   ~ReadGameState|ReadArea                                           cutscene
 native/mod/debug_actions.*  ~DoOdra|odradek_scan_sync|odra\s                                    odradek-scan
 native/mod/partner_tackle.* ~QueryHit                                                         enemy-hits
 native/mod/player_sync.*    ~shots::|esync::                                                  shots enemy-mirror
@@ -372,6 +400,8 @@ native/mod/config.*         ~("|bool\s+|int\s+)exo_                             
 native/mod/config.*         ~("|bool\s+)room_outfit                                          private-room
 native/mod/config.*         ~("|bool\s+|int\s+)(fragile_hood|hood_hair|hood_colour|hood_fold_hide) hood
 native/mod/config.*         ~("|bool\s+|int\s+|float\s+)self_(view|character|feet|headgear)   self-view
+native/mod/config.*         ~("|bool\s+|int\s+)(self_cutscene|partner_cutscene_hide)          self-view partner-body private-room
+native/mod/config.*         ~("|bool\s+)cutscene_(sync|hold)                                cutscene
 native/mod/config.*         ~("|bool\s+|int\s+)world_                                        world-sync
 native/mod/config.*         ~("|bool\s+|int\s+)(vehicle_|partner_vehicle|tackle)              vehicle-share
 native/mod/config.*         ~("|bool\s+|int\s+)ride_                                         ride

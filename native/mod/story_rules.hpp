@@ -107,7 +107,14 @@ struct Summary {
     std::uint64_t progress_id[kMaxProgress] = {};
     bool progress_main[kMaxProgress] = {};
     std::uint32_t crc = 0;
+    // Story follow (round 32 D): a CRC-32C over (id, completed) only, so an attempt in progress (order state 2, mission state)
+    // does not move it; completed_count = main_done + sub_done.
+    std::uint32_t done_crc = 0;
+    int completed_count = 0;
 };
+inline std::uint32_t FoldDone(std::uint32_t crc, std::uint64_t id, bool completed) noexcept {
+    return Crc32cByte(Crc32cU64(crc, id), completed ? 1 : 0);
+}
 inline std::uint32_t FoldState(std::uint32_t crc, std::uint64_t id, std::uint8_t order_state, std::uint16_t state) noexcept {
     return Crc32cU64(Crc32cU64(crc, id), (static_cast<std::uint64_t>(order_state) << 16) | state);
 }
@@ -168,6 +175,146 @@ inline devrules::Verdict DecideLoad(const devrules::Session& s) noexcept {
     if (!s.saves_redirected) return v.why = kLoadRealReason, v;
     v.route = s.role == 1 && s.host_save ? devrules::Route::local : devrules::Route::local_only;
     return v;
+}
+
+// ---------------------------------------------------------------- story jumps (docs/dev-tools.md "Story jump tools")
+// Two tiers over DecideLoad: sandbox (story_save, story_area, story_order 1/5, story_episode, story_cut, story_movie) and
+// lab (story_order 2 / 4: they fake an order result the game may report online). lab_ok = a hidden run, or story_lab=1 in
+// session.ini. Reading (story_order 0, story_cut 0 / 4, story_area -2) needs only the dev tools on.
+enum class JumpTier : std::uint8_t { sandbox, lab };
+inline constexpr const char* kJumpRealReason =
+    "refused: this game plays on its real save; a story jump changes what the next autosave keeps (use the launcher's Local "
+    "test with a test save, or a hidden run)";
+inline constexpr const char* kJumpGuestReason =
+    "refused on the guest: the host's game holds the world (jump on the host; story follow brings its next save to you)";
+inline constexpr const char* kJumpLabReason =
+    "refused: lab tool, it fakes an order result the game may report online (hidden runs, or story_lab=1 in session.ini)";
+
+inline devrules::Verdict DecideJump(const devrules::Session& s, JumpTier t, bool lab_ok) noexcept {
+    devrules::Verdict v = DecideLoad(s);
+    if (!v.ok()) {
+        if (v.why == kLoadRealReason) v.why = kJumpRealReason;
+        if (v.why == kLoadGuestReason) v.why = kJumpGuestReason;
+        return v;
+    }
+    if (t == JumpTier::lab && !lab_ok) return devrules::Verdict{devrules::Route::refused, kJumpLabReason};
+    return v;
+}
+// The host of a host-held save session jumps alone (the guest follows only the next offered save): logged once.
+inline bool JumpIsHostOnly(const devrules::Session& s) noexcept { return s.enabled && s.role == 1 && s.host_save; }
+
+// The area table (0x143EA5A60, {world name, area} x 13; RequestSwitchArea refuses any other). 300 (_l300_area03) is a
+// stub world: refused.
+inline constexpr int kAreaCount = 13;
+inline constexpr std::uint16_t kAreas[kAreaCount] = {0, 100, 200, 300, 400, 500, 510, 520, 600, 700, 1100, 1200, 1400};
+inline constexpr std::uint16_t kNoArea = 0xFFFF;  // the area manager's +0x4C while no change is pending
+inline bool KnownArea(int area) noexcept {
+    for (std::uint16_t a : kAreas)
+        if (a == area) return true;
+    return false;
+}
+inline bool ValidJumpArea(int area) noexcept { return KnownArea(area) && area != 300; }
+// The game's world name (the table's strings) and what it is in the story.
+inline const char* AreaWorld(int area) noexcept {
+    switch (area) {
+        case 0: return "_l000_area00";
+        case 100: return "_l100_area01";
+        case 200: return "_l200_area02";
+        case 300: return "_l300_area03";
+        case 400: return "_l400_area04";
+        case 500: return "_l500_warrior01";
+        case 510: return "_l510_warrior02";
+        case 520: return "_l520_warrior03";
+        case 600: return "_l600_beach01";
+        case 700: return "_l700_frange01";
+        case 1100: return "nm01";
+        case 1200: return "nm02";
+        case 1400: return "nm04";
+        default: return "?";
+    }
+}
+// Where a forward area jump lands Sam (the arrival transform the game's own ChangeArea node sets). The linear worlds have no
+// designed spawn: their only AIMarker is P_1, a placeholder at (0, 0, 1990), and with no arrival the spawn put Sam ~100 m under
+// the WW1 terrain (run 20261128-123913). These are the game's own mission locators on the ground (Z-up, read from the
+// archive), +1 m on Z; the spawn adds 0.2 more. Other areas: none (the game's spawn, as before).
+struct ArrivalPose {
+    double pos[3];
+    float rot[9];  // Col0, Col1, Col2 (the WorldTransform layout after the position)
+    const char* locator;
+};
+inline bool ArrivalPoint(int area, ArrivalPose* out) noexcept {
+    constexpr float kId[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const float* rot = kId;
+    constexpr float kYaw36[9] = {0.809017f, 0.587785f, 0, -0.587785f, 0.809017f, 0, 0, 0, 1};
+    switch (area) {
+        case 500: *out = {{-4.907, -65.943, 86.434 + 1.0}, {}, "00320_marker_cliff_area_05"}; rot = kYaw36; break;
+        case 510: *out = {{59.351, 91.847, 103.094 + 1.0}, {}, "locator_00500_marker_gate"}; break;
+        case 520: *out = {{134.859, -76.338, 150.435 + 1.0}, {}, "locator_00630_marker_cliff_01"}; break;
+        case 600: *out = {{10.154, 21.786, 102.252 + 1.0}, {}, "locator_00650_knot_space_sam_position"}; break;
+        default: return false;
+    }
+    for (int i = 0; i < 9; ++i) out->rot[i] = rot[i];
+    return true;
+}
+// After the 3 s stand: Sam fell (no ground at the pose) when he is more than 3 m under it.
+inline bool ArrivalFell(double target_z, double z) noexcept { return z < target_z - 3.0; }
+inline const char* AreaName(int area) noexcept {
+    switch (area) {
+        case 0: return "area00";
+        case 100: return "East (area01)";
+        case 200: return "Central (area02)";
+        case 300: return "area03 (stub)";
+        case 400: return "West (area04)";
+        case 500: return "WW1";
+        case 510: return "WW2";
+        case 520: return "Vietnam";
+        case 600: return "Beach/Higgs/Ending";
+        case 700: return "Frange";
+        case 1100: return "nm01";
+        case 1200: return "nm02";
+        case 1400: return "nm04";
+        default: return "?";
+    }
+}
+// The area a jump may go to, from the user's number: why it is refused, or nullptr.
+inline const char* AreaJumpRefusal(int target, int current) noexcept {
+    if (!KnownArea(target)) return "not a known area";
+    if (target == 300) return "area 300 is a stub world";
+    if (target == current) return "same area";
+    return nullptr;
+}
+
+// ---------------------------------------------------------------- orders: may this one start? (story_order 1)
+// The linear-world orders the game starts from another order's area (m320 WW1, m500 WW2, m615 / m630 Vietnam / Beach, m650):
+// no capacity or area refusal for them (DSMission data, docs/dev-tools.md "Story jump tools").
+inline bool OrderSkipsCapacity(std::uint64_t id) noexcept { return id == 320 || id == 500 || id == 615 || id == 630; }
+inline bool OrderSkipsArea(std::uint64_t id) noexcept { return OrderSkipsCapacity(id) || id == 650; }
+inline constexpr std::uint16_t kStateComplete = 0x800;  // EDSMissionState 2048 (the attempt the game's automation leaves)
+inline bool AttemptRunning(std::uint16_t attempt) noexcept { return attempt == kStateProgress || attempt == kStateComplete; }
+
+struct OrderStartIn {
+    int order_no = 0;
+    std::uint64_t id = 0;
+    std::uint8_t order_state = 0;   // +0x2A
+    std::uint16_t attempt = 0;      // +0x2C
+    int other_running_order = 0;    // another main order with attempt 4 / 0x800 (its Order No.), 0 = none
+    int start_area = -1;            // the order point's area, -1 unknown
+    int current_area = -1;          // the area manager's +0x48, -1 unknown
+};
+// true when the start may be requested; else `why` says why (the page and the log).
+inline bool OrderStartCheck(const OrderStartIn& in, char* why, std::size_t cap) noexcept {
+    if (why && cap) why[0] = 0;
+    auto say = [&](const char* fmt, int a, int b) {
+        if (why && cap) std::snprintf(why, cap, fmt, a, b, b);
+        return false;
+    };
+    if (in.order_state == kOrderCompleted) return say("Order %d is completed in this save; load an earlier story point", in.order_no, 0);
+    if (in.attempt >= 2) return say("Order %d is already running (attempt state %d)", in.order_no, in.attempt);
+    if (in.other_running_order > 0 && in.other_running_order != in.order_no && !OrderSkipsCapacity(in.id))
+        return say("Order %d is in progress; complete it or load a point", in.other_running_order, 0);
+    if (in.start_area >= 0 && in.current_area >= 0 && in.start_area != in.current_area && !OrderSkipsArea(in.id))
+        return say("Order %d starts in area %d; story_area %d first", in.order_no, in.start_area);
+    return true;
 }
 
 // ---------------------------------------------------------------- the [Slot] text of a checkpoint.dat

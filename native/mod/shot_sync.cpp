@@ -2321,13 +2321,13 @@ void Install(const Config& config) noexcept {
     if (g_cfg.shots_sound < 0) g_cfg.shots_sound = config.sound_sync ? 0 : 1;
     g_enemy_want = config.enemy_sync && config.enemy_shots;
     g_attack_want = config.enemy_attack_registry;
-    g_beacon_want = (config.role == Role::host || config.role == Role::guest) && (config.odradek_scan_sync || config.bt_sync != 0);
+    g_beacon_want = (config.role == Role::host || config.role == Role::guest) && (config.odradek_scan_sync || config.bt_sync != 0 || config.cutscene_sync);
     // enemy sync needs the hooks even without its shots: the frozen mirrors' own fire dropped in the Enqueue and their bullet hits
     // dropped at the bullet (the guard); it runs only with enemy_freeze=occupied and host_save=1 (enemy_sync.cpp Install)
     const bool esync_wanted = config.enemy_sync && config.enemy_freeze == 1 && config.host_save;
     if (!config.shots_sync && !esync_wanted) {
         std::snprintf(g_off, sizeof(g_off), "shots_sync=0");
-        Log("[shots] off (shots_sync=0)%s", g_beacon_want ? "; the SEH1 beacon still goes (parts 0: the Odradek scan / BT sync wait for it)" : "");
+        Log("[shots] off (shots_sync=0)%s", g_beacon_want ? "; the SEH1 beacon still goes (parts 0: the Odradek scan / BT sync / cutscene presence wait for it)" : "");
         return;
     }
     // no partner can ever be in this session (no role, or the solo debug role): no hooks (hidden runs keep them: the echo)

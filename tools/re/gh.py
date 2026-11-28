@@ -1,4 +1,4 @@
-"""Tiny client for the GhidraMCP plugin HTTP server (http://127.0.0.1:8080).
+"""Tiny client for the GhidraMCP plugin HTTP server (http://127.0.0.1:8089, v7; GH_PORT=8080 for the old plugin).
 
   python gh.py dec 0x142374400            # decompile function at address
   python gh.py dis 0x142374400            # disassemble function
@@ -11,7 +11,13 @@ import sys
 import urllib.parse
 import urllib.request
 
-BASE = "http://127.0.0.1:8080/"
+import json
+import os
+
+# The old GhidraMCP plugin served :8080; the v7 plugin (project strand-new) serves :8089 with other endpoints
+# (force_decompile, disassemble_function, get_xrefs_to ...) and JSON answers. GH_PORT picks; default: 8089, then 8080.
+BASE = "http://127.0.0.1:%s/" % os.environ.get("GH_PORT", "8089")
+V7 = not BASE.endswith(":8080/")
 
 
 def get(ep, **params):
@@ -28,7 +34,10 @@ def post(ep, **data):
 
 def main(argv):
     cmd, args = argv[1], argv[2:]
-    if cmd == "dec":
+    if cmd == "dec" and V7:
+        r = json.loads(get("force_decompile", address=args[0]))
+        print(r.get("decompiled") or r)
+    elif cmd == "dec":
         print(get("decompile_function", address=args[0]))
     elif cmd == "dis":
         print(get("disassemble_function", address=args[0]))

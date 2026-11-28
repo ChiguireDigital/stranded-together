@@ -16,6 +16,13 @@ enum PoseFlags : std::uint32_t {
     kPoseValid = 1u << 0,     // sender has a live local player
     kPoseInVehicle = 1u << 1, // the sender rides something (a parent entity: vehicle, mount); player collision
     kPosePassenger = 1u << 2, // the sender's Sam is carried as the passenger of the receiver's vehicle (riding together, M3)
+    // Round 32 (docs/real-partner-body.md section 43): the sender's player is in a cutscene (or its Sam has slept for 1 s:
+    // a load, knot space): take its body away. Sent WITHOUT kPoseValid, the last good transform in the frame and no joint
+    // frame with it: every build before it drops a pose without kPoseValid (player_sync's receive loop), so an older
+    // receiver sees the silence it saw before (its body goes after 10 s), never a frozen live pose. DecodePose does not
+    // mask the flags (it never did).
+    kPoseHidden = 1u << 3,
+    kPoseAsleep = 1u << 4,    // with kPoseHidden: why is the sender's Sam asleep, not a cutscene (the receiver's log only)
 };
 
 struct Quat {

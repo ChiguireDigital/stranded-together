@@ -1010,6 +1010,54 @@ const char* CarriedSamTaken(std::uint64_t state_bits, bool sequence, bool* ours)
     return nullptr;
 }
 
+// self_cutscene=2 polls this every 20 ms on the game thread, and Entity::IsBoundToSequence falls back to EnterCriticalSection
+// when the entity's lock (+0x288, in its byte check: 48 8D 99 88 02 00 00) is busy. So the lock is taken here with
+// TryEnterCriticalSection first (a CRITICAL_SECTION is recursive: the game's own TryEnter then succeeds at once) and the poll
+// is skipped (cannot tell) while another thread holds it: the game thread never waits on it.
+static constexpr std::uintptr_t kEntitySequenceLock = 0x288;
+static bool TryLockEntity(std::uintptr_t e) {
+    __try {
+        return TryEnterCriticalSection(reinterpret_cast<CRITICAL_SECTION*>(e + kEntitySequenceLock)) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+static void UnlockEntity(std::uintptr_t e) {
+    __try {
+        LeaveCriticalSection(reinterpret_cast<CRITICAL_SECTION*>(e + kEntitySequenceLock));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+bool LocalBoundToSequence(bool* bound) noexcept {
+    *bound = false;
+    EnsureResolved();
+    if (!(g_features & kFeatTeleport)) return false;  // the export's byte checks are kNeedsGuards
+    Sam s;
+    if (!ReadSam(&s)) return false;
+    if (!TryLockEntity(s.e)) return false;  // busy on another thread: no answer this poll
+    const bool ok = CallIsBoundToSequence(s.e, bound);
+    UnlockEntity(s.e);
+    return ok;
+}
+
+bool ReadGameState(std::uint64_t* cur, std::uint64_t* req) noexcept {
+    *cur = *req = 0;
+    EnsureResolved();
+    if (!(g_features & kFeatState)) return false;
+    const World w = ReadWorld();
+    return w.gs && Rd(w.gs + kGsFlags, *cur) && Rd(w.gs + kGsRequested, *req);
+}
+
+bool ReadArea(std::uint16_t* area) noexcept {
+    *area = 0;
+    EnsureResolved();
+    if (!(g_features & kFeatArea)) return false;
+    const std::uintptr_t a = Q(Base() + kAreaChangeGlobal);
+    std::uint8_t active = 0;
+    return a && Rd(a + kAreaActive, active) && active && Rd(a + kAreaCurrent, *area);
+}
+
 const char* LoadOrSetup(std::uint64_t* state, std::uint32_t* mask) noexcept {
     if (state) *state = 0;
     if (mask) *mask = 0;

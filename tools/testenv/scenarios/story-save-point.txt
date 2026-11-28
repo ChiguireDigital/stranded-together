@@ -1,0 +1,22 @@
+# Round 32 story jump tools probe (docs/dev-tools.md "Story jump tools"), solo, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario story-save-point -SeedSaves story-pack
+# P-Save: story point 13, story_save (a manual save once Sam stands 3 s): "save here: type 1 requested", "save here:
+# written to manualsave<n> after T s"; story 2 lists the slots after it (the new point is in the list).
+# covers: story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start story 13
+action story 2
+action story_save 1
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] save here: type 1 requested
+waitlog 60 \[story\] save here: written to (manualsave|autosave)[0-9]+ after
+wait 3000
+action story 2
+screenshot s01-saved
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+quit

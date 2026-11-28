@@ -201,6 +201,12 @@ void ConfigureRoomOutfit(bool black) noexcept;
 // self view's own choice when it is on, else the same rule from the game state and Sam's variant), else base->id.
 std::uint8_t LookBodyId(const bodies::Body* base, game::Entity* local) noexcept;
 bool SelfShown() noexcept;           // the body is shown and Sam hidden right now
+// Round 32 (docs/real-partner-body.md section 43): the local game plays a cutscene now (the state rule: Cutscene outside the
+// playable private room, InGameCutscene, Movie; with self_cutscene=2 also Sam bound to a sequence), the rising edge at
+// once, the falling one 300 ms after. Computed in Tick whether the self view is on or not. Game thread.
+bool LocalCutscene() noexcept;
+// session.ini self_cutscene: 0 off, 1 the state rule (default), 2 the state rule or Sam bound to a sequence.
+void ConfigureCutscene(int mode) noexcept;
 game::Entity* SelfEntity() noexcept;  // the self body (loading or live), nullptr when none
 // The cargo menu's Sam figure (DSPlayerAKukanEntity) while the self body stands in for it (Manage Cargo open, the
 // self view on; from the opening frames, before the body is shown), else 0. Game thread (self_voice.cpp mutes its voice).

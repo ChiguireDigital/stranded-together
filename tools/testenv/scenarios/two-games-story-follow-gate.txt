@@ -1,0 +1,79 @@
+# Round 32 D (docs/coop-session.md "Story follow"): the guest's gate, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario two-games-story-follow-gate -SeedSaves story-pack -GuestSeed profile-only
+# two-games-story-follow's session (host_save=1, dev_tools=1), the guest with story_follow_wait_s=60. The guest opens its
+# cuff menu (START: HandcuffDevice) before the host's fake story change and save: the story-follow save arrives while the guest's game
+# is not clear, so the gate waits ("story follow waits (HandcuffDevice)"), its banner says so, and nothing is
+# loaded for 10 s. The guest closes the menu (B): "clear again", then the load after 3 s clear (not the wait cap), the
+# guest in the host's world #1 again and verified. The rule "never in a cutscene, also not at the cap" is the unit tests'
+# (st_save_xfer_tests, StoryFollowGate).
+# covers: story-follow host-save
+role host
+graphics low
+timeout 360
+ini host_save=1
+ini dev_tools=1
+@guest ini story_follow_wait_s=60
+waitready 90
+@guest waitready 120
+waitlog 120 \[overlay\] input attached
+@guest waitlog 120 \[overlay\] input attached
+waitlog 10 \[coop\] host-held save session ON \(host
+@guest waitlog 10 \[coop\] host-held save session ON \(guest
+waitlog 10 \[config\] story_follow=1 story_follow_wait_s=120 story_guest_lock=0 story_warn=1
+@guest waitlog 10 \[config\] story_follow=1 story_follow_wait_s=60 story_guest_lock=0 story_warn=1
+wait 22000
+waitlog 30 \[link\] CONNECTED
+pad A 150
+waitlog 30 \[coop\] host: title Continue
+@guest waitlog 120 \[coop\] guest: wrote the host's save #1 as manualsave5
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 30 \[coop\] host: story follow on: after a story change the game's own next save is offered to the partner \(none is forced\)
+wait 6000
+@both action story 0
+screenshot 01-host-start
+@guest screenshot 01-guest-start
+# ---- the guest's cuff menu, then the host's fake story change and save
+log GUEST: THE CUFF MENU (the pad's START)
+@guest pad START 150
+wait 1500
+@guest until 10 500 status: game state: \S+ \[[^\]]*(HandcuffDevice|PauseMenu|SystemPause) => action log_status
+@guest screenshot 02-guest-paused
+log HOST: A FAKE STORY CHANGE, THEN A SAVE
+action story_follow 9
+waitlog 5 \[coop\] test: a fake story change \(#1\)
+waitlog 10 \[coop\] host: story changed \(episode -?[0-9]+, [0-9]+ completed, done crc 0x[0-9A-F]{8}, TEST: faked\)
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #2, world #1, episode
+@guest waitlog 60 \[coop\] guest: offer #2 \(xfer [0-9]+\) from the host: manualsave[0-9]+ for story follow
+@guest waitlog 120 \[coop\] guest: the host's story moved on: its save #2 is loaded once your game is clear for 3 s \(never in a cutscene; at the latest after 60 s\)
+@guest waitlog 5 \[coop\] guest: story follow waits \((HandcuffDevice|PauseMenu|SystemPause)\)
+wait 10000
+@guest screenshot 03-guest-waits
+@guest nolog \[coop\] guest: story follow: loading the host's save
+log GUEST: THE MENU CLOSED (A presses OK on the notice over the map, a new ranked event: runs 20261128-152324, B did not in 152702; START again closes the map)
+@guest pad A 150
+wait 800
+@guest pad START 150
+wait 1500
+@guest waitlog 20 \[coop\] guest: story follow: clear again after (HandcuffDevice|PauseMenu|SystemPause)
+@guest waitlog 20 \[coop\] guest: story follow: loading the host's save #2 after [0-9.]+ s \(clear for 3 s\)
+@guest waitlog 120 \[coop\] guest: wrote the host's save #2 as manualsave
+@guest waitlog 180 \[coop\] guest: story follow: in the host's world #1 again \(save #2\)
+@guest waitplayer 60
+@guest waitlog 25 \[coop\] guest: story follow verified \(episode
+wait 3000
+screenshot 04-host-after
+@guest screenshot 04-guest-after
+nolog \[coop\] host: story follow: a new world
+@guest nolog \[coop\] guest: story follow: loading the host's save #2 after [0-9.]+ s \(the wait cap
+@guest nolog \[coop\] guest: story follow MISMATCH
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+@guest quit
+wait 3000
+quit

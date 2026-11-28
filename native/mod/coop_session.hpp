@@ -52,9 +52,16 @@ int SessionRole() noexcept;
 // guest: the loaded save's). False at the title, while loading, or without a session. vehicle_share.cpp asks the host for
 // its vehicles each time the guest's counter changes.
 bool WorldReady(std::uint32_t* load_counter) noexcept;
+// Any thread. This game's own world serial: the host's world counter; the guest's own count of host saves it loaded into
+// the world (a story-follow load too, which keeps WorldReady's counter: the host's world did not change). State that
+// belongs to this game's rebuilt world (suit_colour.cpp) is keyed on it.
+std::uint32_t LocalWorldSerial() noexcept;
 // The shared vehicles' notice in the co-op banner (any thread): shown until `until_ms` (the tick clock) while no session
 // notice is. "" clears it.
 void SetVehicleNotice(const char* text, bool warn, double until_ms) noexcept;
+// Game thread. Round 32 B (scene_sync.cpp): the co-op view (BuildView, or NoticeTick with host_save=0) is rebuilt on the next
+// tick instead of at its 100 / 500 ms cadence (a cutscene hold's release at once).
+void RefreshView() noexcept;
 // Game thread, every tick (sync::Tick): the game's phase, the guest's load calls, the session events, the screens.
 void Tick(double now_ms) noexcept;
 // Everything Tick maintains, undone when Tick will never run again (the per-frame tick faulted, or Bootstrap stopped
@@ -66,5 +73,9 @@ void EmergencyStop(const char* reason) noexcept;
 // offer, 4 host: log the save slots; hidden tests: 5..9 (8 <0..3>: the waiting panel / input block / the game's own
 // title menu back for a gate test).
 bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// Debug action "Story follow" (round 32 D; docs/coop-session.md "Story follow"; game thread): 0 the state to the log; 9 hidden
+// runs, host: a fake story change (the host's trigger sees its story's key change: it arms, and the game's next save is
+// offered; the STORY message keeps the real story, so the guest's verify still compares the real one).
+bool StoryFollowCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
 }  // namespace st::coop

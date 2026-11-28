@@ -1,0 +1,2256 @@
+// Story jump tools, game side. See story_jump.hpp and docs/dev-tools.md "Story jump tools" for the evidence behind every
+// address (round 32 static research: the decompiles of the order producers 0x1433B80A0 / 0x1433B82D0 / 0x1433B75E0,
+// RequestAreaChange 0x1426368A0 and the area manager's arrival transform, the Scene start / stop 0x14241DEC0..DF40,
+// CanStartCutscene 0x1433CB250, PlayMovie 0x143634F70, the StreamingRef copy / release 0x141DDB460 / 0x141DE4320).
+#include "story_jump.hpp"
+
+#include <windows.h>
+
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+
+#include "automation.hpp"
+#include "debug_actions.hpp"
+#include "dev_tools.hpp"
+#include "game_actions.hpp"
+#include "game_api.hpp"
+#include "log.hpp"
+#include "partner_source.hpp"
+#include "room_outfit_rules.hpp"
+#include "save_guard.hpp"
+#include "scene_rules.hpp"
+#include "scene_sync.hpp"
+#include "story_catalogue.hpp"
+#include "story_state.hpp"
+
+namespace st::storyjump {
+namespace {
+namespace mem = partner::mem;
+namespace sr = storyrules;
+namespace cat = storycat;
+
+constexpr std::uintptr_t kImage = 0x140000000ull;  // ds.exe VAs at its preferred base
+std::uintptr_t A(std::uintptr_t va) noexcept { return mem::Base() + (va - kImage); }
+
+// ---------------------------------------------------------------- game addresses (ds.exe DC, PE timestamp 1706443442)
+constexpr std::uintptr_t kSessionGlobal = 0x147BE6318;  // the game session (RequestAreaChange's first argument; GameMovie at +0x880)
+constexpr std::uintptr_t kAreaMgrGlobal = 0x147AE90E8;  // the area manager
+constexpr std::uintptr_t kMgrState = 0x28, kMgrArea = 0x48, kMgrPending = 0x4C, kMgrA = 0xA0, kMgrB = 0xA4, kMgrValid = 0xA8, kMgrArrival = 0xA9;
+constexpr std::uintptr_t kBusy = 0x1426303B0;           // u8 (session): a save / load queued or the area manager mid-change
+constexpr std::uintptr_t kRequestArea = 0x1426368A0;    // u8 (session, i16 area, i32 -1, i32 -1)
+constexpr std::uintptr_t kArrivalSet = 0x1432C86C0;     // (mgr, const 0x3C-byte WorldTransform*): +0xA9 = 1, the transform to +0x58
+constexpr std::uintptr_t kArrivalClear = 0x1432C7060;   // (mgr): +0xA9 = 0
+// orders: DSMissionSystem, its mission database +0xA8, the main / sub list +0x618B0
+constexpr std::uintptr_t kMissionSystem = 0x147C0AFF8;
+constexpr std::uintptr_t kInfoById = 0x14333B210;       // (MS+0xA8, u64 id, u8 0xFF) -> DSMissionInfo*
+constexpr std::uintptr_t kOrderStart = 0x1433B80A0;     // u8 (MS, u64 id, u8 0, u8 0): CanStart, then the start queued (type 1)
+constexpr std::uintptr_t kCanStart = 0x1433B0BC0;       // (MS, id, 0): the start's own check (byte-checked, not called)
+constexpr std::uintptr_t kOrderSuccess = 0x1433B82D0;   // u8 (MS, u64 id, u8 0, u8 0): attempt 4 / 0x800 only, no pending op; queued (0x10)
+constexpr std::uintptr_t kOrderFail = 0x1433B75E0;      // (MS, DSMissionInfo*)
+constexpr std::uintptr_t kMsDb = 0xA8, kMsList = 0x618B0;
+constexpr std::uintptr_t kResId = 0x38, kResOrder = 0x40, kResCat = 0x44, kResKind = 0x46, kResArea = 0x88, kResOrderPoint = 0xC0, kMainEpisode = 0x1A0;
+constexpr std::uintptr_t kPointArea = 0x68, kPointTransform = 0x80;  // DSDeliveryPointInfoResource
+constexpr std::uintptr_t kInfoOpen0 = 0x28, kInfoOpen1 = 0x29, kInfoOrderState = 0x2A, kInfoState = 0x2C, kInfoFlags = 0x30;
+// the episode: [[[DSMissionSystemResource global] +0x28] +0x1F0] DSMissionGoalsResource, Episodes +0x40 / +0x48
+constexpr std::uintptr_t kGoalsHolder = 0x147C0B000;
+constexpr std::uintptr_t kSetEpisode = 0x14335F3A0;     // (GGUUID* = &episode resource +8)
+constexpr std::uintptr_t kResData = 0x28, kDataGoals = 0x1F0, kEpCount = 0x40, kEpData = 0x48;
+// cutscenes: the scene array {.. +0x20 i32 count, +0x28 Scene**}. A Scene (Decima's prefab scene) is only a container: +0x98
+// ObjectUUID, +0x29A started, +0x29B content instantiated, +0x29C activated (computed: started, the ActivateCondition, the
+// parent), +0x2EA start requested, +0x2EB stop requested, +0x330 forced activation (0 / 1 active / 2 inactive; streaming
+// only), +0x300 / +0x308 its entity list (24-byte entries, entity = *entry - 0x20; read only). The cutscene itself is played by
+// a SequenceNetworkInstance inside it. Run 20261128-121454: Scene Start on a started scene is a no-op (correctly), and Scene
+// Stop would tear a scene the game started down; neither is called any more.
+constexpr std::uintptr_t kSceneArrayGlobal = 0x147BC9218;
+constexpr std::uintptr_t kCanStartCut = 0x1433CB250;    // u8 (): the gs mask 0x40008062240 clear and the phase
+constexpr std::uintptr_t kGsGlobal = 0x147BF6E88;
+constexpr std::uintptr_t kSceneGuid = 0x98, kSceneStarted = 0x29A, kSceneLoaded = 0x29B, kSceneActivated = 0x29C, kSceneStartReq = 0x2EA,
+                         kSceneStopReq = 0x2EB, kSceneForcedFlag = 0x330, kSceneEntN = 0x300, kSceneEnts = 0x308;
+// The streaming side (the per-scene update 0x142405610): +0x208 AutoStart, +0x220 stream state (0 unloaded, 1 streaming, 2
+// placed), +0x22C ActivationRadius, +0x298 enabled, +0x2E8 content (3 idle, 0 spawning, 1 spawned, 2 destroying), +0x331
+// resource (0 none, 1 loading, 2 loaded, 3 releasing). +0x29C "activated" ignores the radius: a demo scene far from Sam is
+// activated with no content (run 20261128-133343: cs02_s00850's network was not in the registry). SetForcedActivation(scene, 1)
+// skips the radius and the enabled flag in the streaming gate, so the content (the network's entity) spawns; the value saved
+// before is put back at the end (0: the scene unloads again out of range, its started flag kept). Scene Stop is never called
+// (it would un-start an AutoStart demo scene for good).
+constexpr std::uintptr_t kSceneForced = 0x14241DEC0;  // (scene, u8): +0x330 = v, then UpdateActivation 0x14241C790
+constexpr std::uintptr_t kSceneAutoStart = 0x208, kSceneStream = 0x220, kSceneRadius = 0x22C, kSceneEnabled = 0x298, kSceneContent = 0x2E8,
+                         kSceneRes = 0x331;
+// Only scenes the streaming manager ticks get that gate: the ones its spatial tree returns near the streaming focus (a box of
+// the ActivationRadius + 160 m around the scene's origin, +0x20 / +0x28 / +0x30 doubles: RegisterScene 0x1424161B0) and its
+// carry-over set (scenes already streaming). A far scene is never ticked, so forcing it does nothing (run 20261128-142701).
+// story_cut 5 takes Sam to the origin instead (the game then streams the scene itself); nothing is written to the manager.
+constexpr std::uintptr_t kScenePos = 0x20;
+constexpr double kStreamMargin = 160;
+// The SequenceNetworkInstance registry [0x147BD3050] {i32 n, Instance** +8, SRW lock +0x10} (its add 0x1424E8930). Instance
+// +0x50 the SequenceNetworkResource (GUID +8, AutoStart +0x60, gated +0x65), +0xC8 its entity, +0x68 (i32) / +0xD8 / +0xE0 all
+// zero while idle, +0x1A7 start request, +0x1F1 has started. The network update 0x1424E7CE0 starts the root sequence on the
+// request (a gated one only when the gate 0x142E1FC20 says so).
+constexpr std::uintptr_t kNetRegGlobal = 0x147BD3050;
+constexpr std::uintptr_t kNetStart = 0x1424E8520;        // (inst): idle only: +0x1A7 = 1, +0x1F1 = 0, wakes the entity
+constexpr std::uintptr_t kNetStop = 0x1424E8570;         // (inst)
+constexpr std::uintptr_t kNetGate = 0x142E1FC20;         // u8 (): a gated network may start now
+constexpr std::uintptr_t kNotifyStartSeq = 0x1433CA200;  // DSNotifyStartSequence(obj, flags): the gs 0x40 request (obj null: id 0xDEADBEEF)
+constexpr std::uintptr_t kNotifyEndSeq = 0x1433CA170;    // DSNotifyEndSequence(obj): drops it
+constexpr std::uintptr_t kNetRes = 0x50, kNetEnt = 0xC8, kNetBusyA = 0x68, kNetBusyB = 0xD8, kNetBusyC = 0xE0, kNetStartReq = 0x1A7, kNetStarted = 0x1F1;
+constexpr std::uintptr_t kNetResGuid = 0x8, kNetResAuto = 0x60, kNetResGated = 0x65;
+// The play fact. Most demo networks AutoStart into a looping Wait_Sequence whose InterruptHandler (or InterruptNode) leads to
+// a SequenceNetworkBooleanFactNode: false loops back to the wait, true runs on into the cutscene. The node polls the fact on
+// each network update (0x1424EDE40), so one set is enough. The fact is found in the resource's Nodes array (+0x28 u32 count,
+// +0x30 Node**): a node with the BooleanFact node vtable, its Fact (+0x20) a BooleanFact (vtable 0x143BBAF58) whose ObjectUUID
+// (+8) is the catalogue's play fact. Every play fact is a Global one: the FactDatabase [0x145794720] bool setter 0x141AFD260
+// (db, ctx GUID*, fact, u8) with the Global context GUID 0x1448887B0 (the game's own call at 0x1426168DB does exactly this),
+// the getter 0x141AFCC10 (db, ctx, fact) for the value before. Not the goals context 0x144DD9600 (another store).
+constexpr std::uintptr_t kFactDbGlobal = 0x145794720, kBoolSet = 0x141AFD260, kBoolGet = 0x141AFCC10, kGlobalCtx = 0x1448887B0,
+                         kGlobalCtxGetter = 0x141B0A700, kBoolNodeVt = 0x143D3FAC0, kBoolFactVt = 0x143BBAF58;
+constexpr std::uintptr_t kNetResNodesN = 0x28, kNetResNodes = 0x30, kBoolNodeFact = 0x20, kFactPersistent = 0x28, kFactDefault = 0x30, kNetCur = 0x70;
+// movies: PlayMovie(GameMovie = session +0x880, MovieResource*), the resource through a StreamingRef
+constexpr std::uintptr_t kPlayMovie = 0x143634F70;
+constexpr std::uintptr_t kGameMovie = 0x880;
+constexpr std::uintptr_t kRefCopy = 0x141DDB460;        // (dst field*, src field*): register (manager vt+0x10) and request the load
+constexpr std::uintptr_t kRefRelease = 0x141DE4320;     // (field*): unload request, unregister
+constexpr std::uintptr_t kRefRegister = 0x141DE3F30;    // the manager's vt+0x10
+constexpr std::uintptr_t kMgrVtable = 0x143C1DEC8;      // the streaming manager's vtable
+constexpr std::uintptr_t kStrCtor = 0x14190AA00, kStrDtor = 0x14190AD20;
+constexpr std::uintptr_t kEntResRef = 0x58, kEntPos = 0xC8;  // the local player's resource StreamingRef; WorldTransform (pos doubles, rot floats)
+constexpr std::size_t kTransformBytes = 0x3C;
+// DSGameState bits
+constexpr std::uint64_t kGsCutscene = 0x40, kGsMovie = 0x40000, kGsAreaChange = 0x20000000;
+// The loading screen after an in-session area change waits for the player's Accept (run 20261128-120559: the switch finished,
+// gs held Setup | SystemPause | WaitCloseLoadingScreen bit 41, i.e. EDSGameStateForScript2 0x400). The menu's OnPressAccept
+// 0x143258EB0 clears bit 41 and unpauses (SetWaitCloseLoadingScreen 0x142DCF960(gs, 0)) when LoadBusy(ls) == 0.
+constexpr std::uintptr_t kOnPressAccept = 0x143258EB0, kLoadBusy = 0x14324EE40, kUiRootGetter = 0x1430125A0, kUiRootGlobal = 0x147C00128;
+constexpr std::uintptr_t kUiLoadingScreen = 0x2C8;       // ls = [UI root] + 0x2C8; ls +0x18 shown
+constexpr std::uintptr_t kSessionLoadPending = 0x44C;    // session +0x44C (the wait node's check)
+constexpr std::uint64_t kGsLoading = 0x400000, kGsWaitCloseLs = 1ull << 41;
+
+enum Feature : unsigned {
+    kFGate = 1u << 0,      // the world gate: busy predicate, the area manager global
+    kFSave = 1u << 1,
+    kFArea = 1u << 2,
+    kFOrder = 1u << 3,     // log, go to, start
+    kFOrderLab = 1u << 4,  // complete
+    kFOrderFail = 1u << 5,
+    kFEpisode = 1u << 6,
+    kFCensus = 1u << 7,
+    kFCut = 1u << 8,       // play / stop / restore
+    kFMovie = 1u << 9,
+    kFAccept = 1u << 10,   // the area jump presses the loading screen's Accept
+    kFCutFact = 1u << 11,  // story_cut sets an AutoStart network's play fact (the FactDatabase bool setter)
+};
+constexpr unsigned kFWrites = kFSave | kFArea | kFOrder | kFOrderLab | kFOrderFail | kFEpisode | kFCut | kFMovie | kFAccept | kFCutFact;
+struct Site {
+    std::uintptr_t va;
+    const char* sig;
+    const char* name;
+    unsigned features;
+};
+// clang-format off
+constexpr Site kSites[] = {
+    {kBusy, "48 83 EC 28 48 81 C1 A0 02 00 00 E8 ?? ?? ?? ?? 84 C0 75 1C", "busy predicate 0x1426303B0", kFWrites},
+    {kRequestArea, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B 05 ?? ?? ?? ??", "RequestAreaChange 0x1426368A0", kFArea},
+    {kArrivalSet, "C6 81 A9 00 00 00 01 C5 F8 10 02 C5 F8 11 41 58 C5 FB 10 4A 10 C5 FB 11 49 68", "arrival transform set 0x1432C86C0", kFArea},
+    {kArrivalClear, "48 83 EC 68 C6 81 A9 00 00 00 00 48 8D 54 24 30", "arrival transform clear 0x1432C7060", kFArea},
+    {kInfoById, "48 89 5C 24 18 57 48 83 EC 40 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 38 48 89 54 24 30 41 0F",
+     "mission info by id 0x14333B210", kFOrder | kFOrderLab | kFOrderFail},
+    {kOrderStart, "40 53 56 41 56 41 57 48 83 EC 48 45 0F B6 F8 45 0F B6 F1 45 33 C0 48 8B DA 48 8B F1 E8 ?? ?? ?? ??", "order start 0x1433B80A0", kFOrder},
+    {kCanStart, "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 81 EC B0 01 00 00", "order CanStart 0x1433B0BC0", kFOrder},
+    {kOrderSuccess, "40 53 55 41 54 41 56 41 57 48 83 EC 40 45 0F B6 F8 48 8B E9 48 81 C1 A8 00 00 00 41 B0 FF 45 0F B6 E1 48 8B DA E8 ?? ?? ?? ??",
+     "order success 0x1433B82D0", kFOrderLab},
+    {kOrderFail, "48 89 5C 24 18 56 48 83 EC 30 48 8B F1 48 85 D2 0F 84 ?? ?? ?? ?? 48 8B 5A 38 48 8B D3 E8 ?? ?? ?? ?? 84 C0", "order fail 0x1433B75E0",
+     kFOrderFail},
+    {kSetEpisode, "48 89 74 24 10 57 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 33 F6 4C 8B D1 44 8B C6 48 8B 50 28 48 8B BA F0 01 00 00 48 63 47 40",
+     "SetEpisode 0x14335F3A0", kFEpisode},
+    {0x14345B3D0, "48 83 EC 28 48 8B 05 ?? ?? ?? ?? 4C 8B D9 4C 8B 40 28 48 63 40 20", "scene lookup 0x14345B3D0 (array +0x20 / +0x28)", kFCensus | kFCut},
+    {kSceneForced, "48 85 C9 74 0B 88 91 30 03 00 00 E9 ?? ?? ?? ?? C3", "Scene SetForcedActivation 0x14241DEC0", kFCut},
+    {kNetStart, "48 85 C9 74 3B 83 79 68 00 75 35 48 83 B9 D8 00 00 00 00 75 2B 48 83 B9 E0 00 00 00 00 75 21 C6 81 A7 01 00 00 01 C6 81 F1 01 00 00 00",
+     "SequenceNetwork Start 0x1424E8520", kFCut},
+    {kNetStop, "48 85 C9 74 24 83 79 68 00 75 14 48 83 B9 D8 00 00 00 00 75 0A 48 83 B9 E0 00 00 00 00 74 0A BA 01 00 00 00 E9",
+     "SequenceNetwork Stop 0x1424E8570", kFCut},
+    {kNetGate, "48 83 EC 28 48 8B 05 ?? ?? ?? ?? 83 B8 E0 05 00 00 02 74 3B 48 8B 05 ?? ?? ?? ?? 83 B8 4C 04 00 00 00 75 2B",
+     "SequenceNetwork gate 0x142E1FC20", kFCut},
+    {kNotifyStartSeq, "48 8B 05 ?? ?? ?? ?? 48 85 C9 74 06 44 8B 49 20 EB 08 33 D2 41 B9 EF BE AD DE 48 8B 48 08 44 8B C2 48 83 C1 70",
+     "DSNotifyStartSequence 0x1433CA200", kFCut},
+    {kNotifyEndSeq, "48 8B 05 ?? ?? ?? ?? 48 85 C9 74 10 8B 51 20 48 8B 48 08 48 83 C1 70 E9 ?? ?? ?? ?? 48 8B 48 08 BA EF BE AD DE 48 83 C1 70",
+     "DSNotifyEndSequence 0x1433CA170", kFCut},
+    {kCanStartCut, "48 83 EC 28 48 8B 05 ?? ?? ?? ?? 48 B9 40 22 06 08 00 04 00 00 48 85 48 08 75 43", "CanStartCutscene 0x1433CB250", kFCut},
+    {kBoolSet, "40 53 55 56 41 56 48 83 EC 58 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 40 48 8D 59 18 44 88 4C 24 38", "FactDatabase bool set 0x141AFD260",
+     kFCutFact},
+    {kBoolSet + 0x5F, "48 8D 88 90 00 00 00 0F B6 46 30", "the bool set's table (+0x90) and DefaultValue (+0x30)", kFCutFact},
+    {kBoolGet, "48 89 5C 24 20 55 56 57 48 83 EC 20 48 8D 59 18 48 8B F9 48 8B CB 49 8B F0 48 8B EA FF 15 ?? ?? ?? ??", "FactDatabase bool get 0x141AFCC10",
+     kFCutFact},
+    {kBoolGet + 0x69, "48 81 C7 B0 00 00 00", "the bool get's table (+0xB0)", kFCutFact},
+    {kGlobalCtxGetter, "48 8D 05 ?? ?? ?? ?? C3", "GetGlobalFactContext 0x141B0A700", kFCutFact},
+    {0x1424EDE40, "48 89 5C 24 18 48 89 6C 24 20 56 57 41 56 48 83 EC 40 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 30",
+     "the BooleanFact node's successors 0x1424EDE40", kFCutFact},
+    {kPlayMovie, "48 83 EC 28 48 85 C9 74 2B 48 83 3D ?? ?? ?? ?? 00 74 21 48 85 D2 74 1C 48 89 51 10 C7 41 18 01 00 00 00", "PlayMovie 0x143634F70", kFMovie},
+    {0x1432DE20B, "48 81 C1 80 08 00 00", "the movie event's GameMovie (session +0x880)", kFMovie},
+    {kRefCopy, "48 89 5C 24 10 48 89 7C 24 18 41 56 48 83 EC 20", "StreamingRef copy 0x141DDB460", kFMovie},
+    {kRefRelease, "40 57 48 83 EC 20 48 8B 01 48 8B F9 48 83 38 00 74 ?? 48 8B 40 08 48 B9 FF FF FF FF FF FF 0F 00", "StreamingRef release 0x141DE4320", kFMovie},
+    {kRefRegister, "48 89 5C 24 20 55 56 57 41 54 41 55 41 56 41 57", "streaming register 0x141DE3F30", kFMovie},
+    {kStrCtor, "40 53 48 83 EC 20 48 8B D9 48 C7 01 00 00 00 00", "String ctor 0x14190AA00", kFMovie},
+    {kStrDtor, "40 53 48 83 EC 20 48 8B 19 48 8D 05 70 7F C5 02", "String dtor 0x14190AD20", kFMovie},
+    {kOnPressAccept, "48 89 5C 24 08 57 48 83 EC 20 48 8B F9 E8 ?? ?? ?? ?? 48 8B 98 C8 02 00 00 48 8B CB E8 ?? ?? ?? ?? 84 C0 75 28 48 8B 0D ?? ?? ?? ?? "
+     "48 85 C9 74 07 33 D2 E8 ?? ?? ?? ?? 80 7B 18 00 74 17 C6 43 28 01", "loading screen OnPressAccept 0x143258EB0", kFAccept},
+    {kLoadBusy, "40 53 48 83 EC 20 48 8B D9 48 8B 0D ?? ?? ?? ?? 48 85 C9 74 44 83 B9 4C 04 00 00 00 75 33 E8 ?? ?? ?? ?? 84 C0 75 2A 48 8B 05 ?? ?? ?? ??",
+     "loading screen LoadBusy 0x14324EE40", kFAccept},
+    {kUiRootGetter, "48 81 EC E8 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 D0 00 00 00 48 8B 05 ?? ?? ?? ?? 48 85 C0 75 1B", "UI root getter 0x1430125A0",
+     kFAccept},
+};
+struct Rip {
+    std::uintptr_t insn;
+    unsigned rel_off, len;
+    std::uintptr_t want;
+    const char* name;
+    unsigned features;
+};
+constexpr Rip kRips[] = {
+    {0x1426368B4, 3, 7, kAreaMgrGlobal, "RequestAreaChange names the area manager global", kFWrites},
+    {0x1433CD998, 3, 7, kMissionSystem, "GetMainMissionIdArray names the DSMissionSystem global", kFOrder | kFOrderLab | kFOrderFail},
+    {0x14335F3AA, 3, 7, kGoalsHolder, "SetEpisode names the DSMissionSystemResource global", kFEpisode},
+    {0x14345B3D4, 3, 7, kSceneArrayGlobal, "the scene lookup names the scene array global", kFCensus | kFCut},
+    {0x1433CB254, 3, 7, kGsGlobal, "CanStartCutscene names the DSGameState global", kFCut},
+    {0x1424E5B47, 3, 7, kNetRegGlobal, "the network start path names the network registry", kFCut},
+    {0x141B0A700, 3, 7, kGlobalCtx, "GetGlobalFactContext names the Global context GUID", kFCutFact},
+    {0x1426168DB, 1, 5, kGlobalCtxGetter, "the game's Global bool set calls GetGlobalFactContext", kFCutFact},
+    {0x1426168E0, 3, 7, kFactDbGlobal, "the game's Global bool set names the FactDatabase global", kFCutFact},
+    {0x1426168F1, 1, 5, kBoolSet, "the game's Global bool set calls 0x141AFD260", kFCutFact},
+    {0x1424EDE7A, 3, 7, kFactDbGlobal, "the BooleanFact node names the FactDatabase global", kFCutFact},
+    {0x143634F79, 3, 8, kSessionGlobal, "PlayMovie names the session global", kFMovie},
+    {0x1432DE1FC, 3, 7, kSessionGlobal, "the movie event names the session global", kFMovie},
+    {0x1430125B9, 3, 7, kUiRootGlobal, "the UI root getter names its global", kFAccept},
+    {0x143258ED5, 3, 7, kGsGlobal, "OnPressAccept names the DSGameState global", kFAccept},
+    {0x143258EBD, 1, 5, kUiRootGetter, "OnPressAccept calls the UI root getter", kFAccept},
+    {0x143258ECC, 1, 5, kLoadBusy, "OnPressAccept calls LoadBusy", kFAccept},
+    {0x143258EE3, 1, 5, 0x142DCF960, "OnPressAccept calls SetWaitCloseLoadingScreen", kFAccept},
+};
+// clang-format on
+
+// ---------------------------------------------------------------- state (game thread unless noted)
+bool g_lab_cfg = false;
+bool g_checked = false;
+std::once_flag g_check_once;  // Check: once, on the bootstrap thread (story_guest_lock) or at the first use (game thread)
+unsigned g_features = 0;
+char g_off[160] = {};
+devrules::Session g_session;
+double g_now = 0, g_next_view = 0;
+bool g_host_note = false;
+double g_stand_since = 0;  // the world gate free (and a local player) since; 0 = not now
+std::uintptr_t g_stand_player = 0;
+
+char g_save_line[200] = {}, g_area_line[200] = {}, g_order_line[240] = {}, g_episode_line[160] = {}, g_cut_line[240] = {}, g_movie_line[200] = {};
+
+struct SaveRun {
+    bool on = false;
+    bool posted = false;
+    int type = 1;
+    double t0 = 0, posted_at = 0;
+    unsigned seen = 0;
+} g_save;
+
+struct Origin {
+    bool held = false;
+    int area = -1;
+    std::uint8_t tf[kTransformBytes] = {};
+} g_origin;
+struct AreaRun {
+    bool on = false;
+    bool back = false;  // the return
+    int from = -1, to = -1;
+    double t0 = 0, arrived_since = 0;
+    std::uintptr_t player0 = 0;
+    double ls_wait_since = 0;  // bit 41 (WaitCloseLoadingScreen) seen since; 0 = not now
+    bool accepted = false;     // OnPressAccept called (once per jump)
+    bool placed = false;       // a forward jump set the arrival to sr::ArrivalPoint
+    double target[3] = {};
+} g_area;
+// The landing check 5 s after a placed jump arrived (slow sinking through missing collision).
+struct LandCheck {
+    bool on = false;
+    int area = -1;
+    double at = 0, target[3] = {};
+} g_land;
+
+struct OrderRun {
+    enum Kind : std::uint8_t { none, start, success, fail } kind = none;
+    int order = 0;
+    std::uint64_t id = 0;
+    double t0 = 0, next_poll = 0;
+    std::uint16_t attempt = 0;
+    std::uint8_t ostate = 0;
+    std::uint32_t crc0 = 0;
+} g_order;
+
+struct CutRun {
+    bool on = false;
+    int row = -1;
+    std::uintptr_t scene = 0;
+    std::uintptr_t net = 0;     // the SequenceNetworkInstance we started
+    bool notified = false;      // our DSNotifyStartSequence is held (DSNotifyEndSequence drops it)
+    bool net_started = false, net_ran = false, slow_logged = false;
+    enum Phase : std::uint8_t { spawning, waiting, playing } phase = playing;
+    bool forced_set = false;     // we called SetForcedActivation(scene, 1); forced_was goes back at the end
+    std::uint8_t forced_was = 0;
+    bool wait_logged = false;
+    double phase_t0 = 0;
+    // the play fact path (an AutoStart network in its wait loop): the BooleanFact we set, its value before, put back once
+    // the network has left its wait node (or at the end)
+    std::uintptr_t fact = 0;
+    bool fact_set = false, fact_moved = false;
+    std::uint8_t fact_was = 0;
+    std::uint64_t cur0 = 0;  // the network's current-node words at the set (kNetCur)
+    double fact_at = 0, moved_at = -1;
+    double t0 = 0, gs_at = -1, ended_at = -1;
+    bool bound = false, gs_seen = false;
+    std::uint32_t frame_min = 0xFFFFFFFFu, frame_max = 0;
+    double next_poll = 0;  // the scene array read: 4 Hz
+} g_cut;
+struct SamPose {
+    bool held = false;
+    int area = -1;  // the area it was taken in (story_cut 3 refuses another one)
+    std::uint8_t tf[kTransformBytes] = {};
+} g_cut_pose;
+bool g_cut_restore = false;
+bool g_cut_went = false;
+bool g_follow_cmd = false;  // FollowArea: the area jump without the tier gate (the caller's)
+double g_tick_ms = -1;      // Tick ran at this time (FollowTick then does nothing this frame)  // story_cut 5 moved Sam: g_cut_pose is from before that
+int g_census_scenes = -1;
+std::uint64_t g_demo_loaded = 0;
+
+struct MovieRun {
+    enum Phase : std::uint8_t { idle, wait_menu, loading, playing } phase = idle;
+    int row = -1;
+    double t0 = 0, loaded_at = 0, played_at = 0, gs_at = -1;
+    bool gs_seen = false;
+} g_movie;
+// Our movie StreamingRef, outside g_movie (a new request resets that): held, and the MovieResource PlayMovie was given (0
+// before the play). A release the game's GameMovie still points at is put off (g_movie_ref_kept), retried at 2 Hz.
+bool g_movie_ref_held = false, g_movie_ref_kept = false;
+std::uintptr_t g_movie_res = 0;
+// One page, never freed: our StreamingRef field and box, the temporary source field / box / proxy.
+struct RefPage {
+    std::uint64_t field;     // -> box
+    std::uint64_t pad;
+    std::uint64_t box[2];    // {proxy, mgr | prio << 52}
+    std::uint64_t src_field; // -> src_box
+    std::uint64_t pad2;
+    std::uint64_t src_box[2];
+    struct {
+        void* str;
+        std::int32_t hash;
+        std::uint32_t pad;
+        std::uint8_t guid[16];
+        std::uint64_t obj;
+        std::int32_t regs;
+        std::int32_t pad2;
+    } proxy;
+};
+static_assert(sizeof(RefPage::proxy) == 0x30, "proxy layout");
+RefPage* g_ref = nullptr;
+
+SRWLOCK g_view_lock = SRWLOCK_INIT;
+View g_view;
+
+void Put(char* out, std::size_t cap, const char* fmt, ...) {
+    if (!out || !cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(out, cap, fmt, ap);
+    va_end(ap);
+}
+// The log line and the page's line in one.
+void Say(char* line, std::size_t cap, const char* fmt, ...) {
+    char b[400];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    Log("[story] %s", b);
+    Put(line, cap, "%s", b);
+}
+double Secs(double t0) { return (g_now - t0) / 1000.0; }
+
+void CheckOnce() {
+    g_checked = true;
+    unsigned features = kFGate | kFWrites | kFCensus;
+    int ok = 0, total = 0;
+    auto fail = [&](unsigned f, const char* what) {
+        Log("[story] jump byte check FAILED: %s", what);
+        if (!g_off[0]) Put(g_off, sizeof(g_off), "story jump: %s", what);
+        features &= ~f;
+    };
+    for (const Site& s : kSites) {
+        ++total;
+        if (mem::CodeMatches(A(s.va), s.sig)) ++ok;
+        else fail(s.features, s.name);
+    }
+    for (const Rip& r : kRips) {
+        ++total;
+        if (mem::RipTarget(A(r.insn), r.rel_off, r.len) == A(r.want)) ++ok;
+        else fail(r.features, r.name);
+    }
+    {  // data, not code (CodeMatches is .text only; run 20261128-151750): the Global fact context's 16 GUID bytes
+        static constexpr std::uint8_t kGlobalGuid[16] = {0x62, 0xC1, 0x81, 0x14, 0xD2, 0xDD, 0x4C, 0x5F, 0xB3, 0x67, 0xC2, 0x0D, 0x1F, 0x63, 0xD2, 0x3F};
+        std::uint8_t got[16] = {};
+        ++total;
+        if (mem::Read(A(kGlobalCtx), got, sizeof(got)) && std::memcmp(got, kGlobalGuid, sizeof(got)) == 0) ++ok;
+        else fail(kFCutFact, "the Global fact context GUID 0x1448887B0");
+    }
+    ++total;
+    if (mem::Q(A(kMgrVtable) + 0x10) == A(kRefRegister)) ++ok;
+    else fail(kFMovie, "the streaming manager's vtable +0x10 is not its register 0x141DE3F30");
+    if (!(features & kFWrites & ~kFSave)) features &= ~kFGate;
+    g_features = features;
+    Log("[story] story jump tools: %d/%d byte checks ok; save %s, area %s, order %s (lab %s, fail %s), episode %s, census %s, cut %s (play fact %s), movie %s%s%s", ok, total,
+        (features & kFSave) ? "on" : "OFF", (features & kFArea) ? "on" : "OFF", (features & kFOrder) ? "on" : "OFF", (features & kFOrderLab) ? "on" : "OFF",
+        (features & kFOrderFail) ? "on" : "OFF", (features & kFEpisode) ? "on" : "OFF", (features & kFCensus) ? "on" : "OFF", (features & kFCut) ? "on" : "OFF",
+        (features & kFCutFact) ? "on" : "OFF", (features & kFMovie) ? "on" : "OFF", g_off[0] ? "; " : "", g_off);
+}
+void Check() { std::call_once(g_check_once, CheckOnce); }
+bool Has(unsigned f, char* msg, std::size_t cap) {
+    Check();
+    if ((g_features & f) == f) return true;
+    Put(msg, cap, "off (game build differs): %s", g_off[0] ? g_off : "story jump: a byte check");
+    return false;
+}
+
+// ---------------------------------------------------------------- guarded game calls (no C++ objects inside)
+int CallBusy(std::uintptr_t session) noexcept {  // 1 busy, 0 free, -1 fault
+    __try {
+        return reinterpret_cast<std::uint8_t (*)(std::uintptr_t)>(A(kBusy))(session) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+int CallRequestArea(std::uintptr_t session, int area) noexcept {  // 1 requested, 0 refused, -1 fault
+    __try {
+        return reinterpret_cast<std::uint8_t (*)(std::uintptr_t, std::int16_t, std::int32_t, std::int32_t)>(A(kRequestArea))(session, static_cast<std::int16_t>(area), -1,
+                                                                                                                             -1)
+                   ? 1
+                   : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+bool CallArrivalSet(std::uintptr_t mgr, const void* tf) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, const void*)>(A(kArrivalSet))(mgr, tf);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+int CallLoadBusy(std::uintptr_t ls) noexcept {  // 1 busy, 0 loaded, -1 fault
+    __try {
+        return reinterpret_cast<bool (*)(std::uintptr_t)>(A(kLoadBusy))(ls) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+bool CallAccept() noexcept {
+    __try {
+        reinterpret_cast<void (*)(void*)>(A(kOnPressAccept))(nullptr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallArrivalClear(std::uintptr_t mgr) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t)>(A(kArrivalClear))(mgr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallInfo(std::uintptr_t msdb, std::uint64_t id, std::uintptr_t* out) noexcept {
+    __try {
+        *out = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t, std::uint64_t, std::uint8_t)>(A(kInfoById))(msdb, id, 0xFF);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+int CallOrder(std::uintptr_t fn, std::uintptr_t ms, std::uint64_t id) noexcept {  // start / success: 1 queued, 0 refused, -1 fault
+    __try {
+        return reinterpret_cast<std::uint8_t (*)(std::uintptr_t, std::uint64_t, std::uint8_t, std::uint8_t)>(fn)(ms, id, 0, 0) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+bool CallOrderFail(std::uintptr_t ms, std::uintptr_t info) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t)>(A(kOrderFail))(ms, info);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallSetEpisode(std::uintptr_t guid) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t)>(A(kSetEpisode))(guid);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallPtr1(std::uintptr_t fn, std::uintptr_t arg) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t)>(fn)(arg);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+int CallBoolGet(std::uintptr_t db, std::uintptr_t fact) noexcept {  // 0 / 1, -1 fault
+    __try {
+        return reinterpret_cast<std::uint8_t (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t)>(A(kBoolGet))(db, A(kGlobalCtx), fact) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+bool CallBoolSet(std::uintptr_t db, std::uintptr_t fact, std::uint8_t v) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uint8_t)>(A(kBoolSet))(db, A(kGlobalCtx), fact, v);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallForced(std::uintptr_t scene, std::uint8_t v) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, std::uint8_t)>(A(kSceneForced))(scene, v);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallNotifyStart() noexcept {
+    __try {
+        reinterpret_cast<void (*)(void*, std::uint32_t)>(A(kNotifyStartSeq))(nullptr, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+int CallNetGate() noexcept {
+    __try {
+        return reinterpret_cast<std::uint8_t (*)()>(A(kNetGate))() ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+int CallCanStartCut() noexcept {
+    __try {
+        return reinterpret_cast<std::uint8_t (*)()>(A(kCanStartCut))() ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+bool CallPlayMovie(std::uintptr_t gm, std::uintptr_t res) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t)>(A(kPlayMovie))(gm, res);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallStr(std::uintptr_t fn, void* str, const char* s) noexcept {  // ctor (s) or dtor (s null)
+    __try {
+        if (s) reinterpret_cast<void (*)(void*, const char*)>(fn)(str, s);
+        else reinterpret_cast<void (*)(void*)>(fn)(str);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallRef(std::uintptr_t fn, void* a, void* b) noexcept {  // copy (a dst, b src) or release (a, b null)
+    __try {
+        if (b) reinterpret_cast<void (*)(void*, void*)>(fn)(a, b);
+        else reinterpret_cast<void (*)(void*)>(fn)(a);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// ---------------------------------------------------------------- reads
+std::uintptr_t Session() { return mem::Q(A(kSessionGlobal)); }
+std::uintptr_t AreaMgr() { return (g_features & kFGate) ? mem::Q(A(kAreaMgrGlobal)) : 0; }
+std::uintptr_t Player() {
+    game::Entity* e = nullptr;
+    return game::TryGetLocalPlayer(&e) ? reinterpret_cast<std::uintptr_t>(e) : 0;
+}
+struct MgrState {
+    bool ok = false;
+    std::uint8_t valid = 0, arrival = 0;
+    std::int32_t state = -1;
+    std::uint16_t area = 0xFFFF, pending = 0xFFFF;
+    std::int32_t a = 0, b = 0;
+};
+MgrState ReadMgr() {
+    MgrState m;
+    const std::uintptr_t mgr = AreaMgr();
+    if (!mgr) return m;
+    m.ok = mem::Rd(mgr + kMgrArea, m.area) && mem::Rd(mgr + kMgrPending, m.pending);
+    mem::Rd(mgr + kMgrValid, m.valid);
+    mem::Rd(mgr + kMgrArrival, m.arrival);
+    mem::Rd(mgr + kMgrState, m.state);
+    mem::Rd(mgr + kMgrA, m.a);
+    mem::Rd(mgr + kMgrB, m.b);
+    return m;
+}
+int CurrentArea() {
+    const MgrState m = ReadMgr();
+    return m.ok && m.valid ? static_cast<int>(m.area) : -1;
+}
+std::uint64_t Gs() {
+    std::uint64_t cur = 0, req = 0;
+    game::ReadGameState(&cur, &req);
+    return cur | req;
+}
+bool ReadPos(std::uintptr_t player, double out[3]) { return player && mem::Read(player + kEntPos, out, 3 * sizeof(double)); }
+double Dist(const double a[3], const double b[3]) {
+    const double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// The world gate of every write tool: in a world, nothing loading or saving, the area manager idle, no cutscene (unless
+// `cut_ok`; roomoutfit::CutsceneState: the playable private room keeps gs 0x40 with PrivateRoom 0x8 and StayPrivateRoom
+// 1 << 39, and is not a cutscene; Movie / InGameCutscene are), Sam free (no ride, no menu: dev_goto's PlacementGate; `sam_ok` skips this one for the order calls, which do not
+// move Sam: the private room of a story point holds that gate shut). nullptr when free.
+const char* WorldGate(bool cut_ok, char* buf, std::size_t cap, bool sam_ok = false) {
+    const std::uintptr_t session = Session();
+    if (!session) return "at the title";
+    if (!Player()) return "no local player (loading)";
+    std::uint64_t state = 0;
+    std::uint32_t load = 0;
+    if (!game::ReadStopGates(&state, &load)) return "the game state is unreadable";
+    if (load) return "the game is loading";
+    if (!(g_features & kFGate)) return "the world gate's byte checks failed";
+    const int busy = CallBusy(session);
+    if (busy < 0) {
+        g_features &= ~(kFGate | kFWrites);
+        Put(g_off, sizeof(g_off), "story jump: the busy predicate faulted");
+        return "the busy predicate faulted; the story jump tools are off for this run";
+    }
+    if (busy) return "busy (save/load)";
+    const MgrState m = ReadMgr();
+    if (!m.ok) return "the area manager is not there";
+    const std::uint64_t gs = Gs();
+    if (m.pending != sr::kNoArea || (gs & kGsAreaChange)) return "area manager mid-change";
+    if (!cut_ok) {
+        bool bound = false;
+        game::LocalBoundToSequence(&bound);
+        if (roomoutfit::CutsceneState(gs) || bound) return "a cutscene is playing";
+        char why[160] = {};
+        if (!sam_ok && game::PlacementGate(why, sizeof(why)) != 0) {
+            Put(buf, cap, "Sam is not free: %s", why);
+            return buf;
+        }
+    }
+    return nullptr;
+}
+// The page's / the action's tier gate, then the world gate.
+const char* Gate(sr::JumpTier tier, bool cut_ok, char* buf, std::size_t cap, bool sam_ok = false) {
+    const devrules::Verdict v = sr::DecideJump(g_session, tier, automation::Enabled() || g_lab_cfg);
+    if (!v.ok()) return v.why;
+    return WorldGate(cut_ok, buf, cap, sam_ok);
+}
+void HostNote() {
+    if (g_host_note || !sr::JumpIsHostOnly(g_session)) return;
+    g_host_note = true;
+    Log("[story] jump on the host: the guest does not follow until the next offered save");
+}
+
+// ---------------------------------------------------------------- story_save
+bool SaveCmd(int type, char* msg, std::size_t cap) {
+    if (type == 0) type = 1;
+    if (!Has(kFSave | kFGate, msg, cap)) return false;
+    char b[200];
+    if (const char* why = Gate(sr::JumpTier::sandbox, false, b, sizeof(b))) return Say(g_save_line, sizeof(g_save_line), "save here: refused: %s", why), Put(msg, cap, "%s", why), false;
+    if (type != 1 && type != 4) return Put(msg, cap, "type 1 (manual) or 4 (autosave)"), false;
+    if (g_save.on) return Put(msg, cap, "a save here is still running"), false;
+    HostNote();
+    sr::Summary s;
+    story::ReadNow(&s);
+    g_save = SaveRun{};
+    g_save.on = true;
+    g_save.type = type;
+    g_save.t0 = g_now;
+    Say(g_save_line, sizeof(g_save_line), "save here: type %d requested (episode %d, area %d, crc 0x%08X)", type, s.valid ? s.episode : -1, CurrentArea(), s.crc);
+    return Put(msg, cap, "%s", g_save_line), true;
+}
+unsigned long long g_save_post_ft = 0;  // story_save: the post time (FILETIME), for NewestSlotSince
+
+void SaveTick() {
+    if (!g_save.on) return;
+    if (!g_save.posted) {
+        char b[200];
+        const char* why = Gate(sr::JumpTier::sandbox, false, b, sizeof(b));
+        if (!why && g_stand_since > 0 && g_now - g_stand_since >= 3000) {
+            char m[400] = {};
+            if (!saveguard::StorySave(g_save.type, m, sizeof(m))) {
+                Say(g_save_line, sizeof(g_save_line), "save here: %s", m);
+                g_save.on = false;
+                return;
+            }
+            g_save.seen = saveguard::FinishedCount();  // at the post: a game save finishing during the settle is not ours
+            g_save.posted = true;
+            g_save.posted_at = g_now;
+            FILETIME ft{};
+            GetSystemTimeAsFileTime(&ft);
+            g_save_post_ft = ((static_cast<unsigned long long>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime) - 20000000ull;  // 2 s slack
+            Log("[story] save here: posted after %.1f s (%s)", Secs(g_save.t0), m);
+        } else if (Secs(g_save.t0) > 30) {
+            Say(g_save_line, sizeof(g_save_line), "save here: refused: the world did not settle within 30 s (%s)", why ? why : "Sam not standing 3 s");
+            g_save.on = false;
+        }
+        return;
+    }
+    int type = -1, index = -1;
+    bool ok = false;
+    if (saveguard::TakeFinished(&g_save.seen, &type, &index, &ok)) {
+        char slot[40] = "slot unknown";  // the save system's slot fields unchecked (kResult off)
+        if (type >= 0 && index >= 0) Put(slot, sizeof(slot), "%s%d", type == 4 ? "autosave" : type == 2 ? "quicksave" : "manualsave", index);
+        else if (story::NewestSlotSince(g_save_post_ft, slot, sizeof(slot))) {}  // named by the newest checkpoint.dat (run 20261128-121153)
+        if (ok) Say(g_save_line, sizeof(g_save_line), "save here: written to %s after %.1f s", slot, Secs(g_save.t0));
+        else Say(g_save_line, sizeof(g_save_line), "save here: the save system's result is NOT ok (slot type %d index %d) after %.1f s", type, index, Secs(g_save.t0));
+        story::RescanSlots();
+        g_save.on = false;
+    } else if (Secs(g_save.posted_at) > 60) {
+        Say(g_save_line, sizeof(g_save_line), "save here: no finished save within 60 s of the post");
+        g_save.on = false;
+    }
+}
+
+// ---------------------------------------------------------------- story_area
+void LogMgr(const char* head) {
+    const MgrState m = ReadMgr();
+    Log("[story] %s: area manager valid %u, area %u, pending %u, state (+0x28) %d, a/b %d %d, arrival flag %u; gs 0x%llX; origin %s", head, m.valid, m.area,
+        m.pending, m.state, m.a, m.b, m.arrival, static_cast<unsigned long long>(Gs()), g_origin.held ? "held" : "none");
+    if (g_origin.held) {
+        double p[3];
+        std::memcpy(p, g_origin.tf, sizeof(p));
+        Log("[story] %s: origin area %d at %.1f %.1f %.1f", head, g_origin.area, p[0], p[1], p[2]);
+    }
+}
+bool AreaCmd(int target, char* msg, std::size_t cap) {
+    if (target == -2) {
+        if (!Has(kFGate, msg, cap)) return false;
+        LogMgr("area");
+        return Put(msg, cap, "area %d (pending %d)", CurrentArea(), ReadMgr().pending), true;
+    }
+    if (!Has(kFArea | kFGate, msg, cap)) return false;
+    char b[200];
+    if (const char* why = g_follow_cmd ? WorldGate(false, b, sizeof(b)) : Gate(sr::JumpTier::sandbox, false, b, sizeof(b))) {
+        if (g_follow_cmd) return Put(msg, cap, "%s", why), false;  // the caller retries: its own line, once per reason
+        return Say(g_area_line, sizeof(g_area_line), "area jump refused: %s", why), Put(msg, cap, "%s", why), false;
+    }
+    if (g_area.on) return Put(msg, cap, "an area jump is still running"), false;
+    const std::uintptr_t mgr = AreaMgr();
+    const std::uintptr_t player = Player();
+    const int cur = CurrentArea();
+    const bool back = target == -1;
+    if (back) {
+        if (!g_origin.held) return Put(msg, cap, "no origin held (no jump made in this world)"), false;
+        target = g_origin.area;
+    }
+    if (const char* why = sr::AreaJumpRefusal(target, cur)) {
+        if (std::strcmp(why, "same area") == 0) Say(g_area_line, sizeof(g_area_line), "area jump refused: same area (already in area %d)", cur);
+        else Say(g_area_line, sizeof(g_area_line), "area jump refused: %s (%d)", why, target);
+        return Put(msg, cap, "%s", g_area_line), false;
+    }
+    double pos[3] = {};
+    ReadPos(player, pos);
+    Origin o;  // kept only once the game took the request
+    sr::ArrivalPose ap{};
+    const bool placed = !back && sr::ArrivalPoint(target, &ap);
+    if (back) {
+        if (!CallArrivalSet(mgr, g_origin.tf)) {
+            g_features &= ~kFArea;
+            return Say(g_area_line, sizeof(g_area_line), "area jump: the arrival transform call FAULTED; area jumps off for this run"), Put(msg, cap, "%s", g_area_line), false;
+        }
+    } else {
+        o.held = mem::Read(player + kEntPos, o.tf, sizeof(o.tf));
+        o.area = cur;
+        if (!o.held) return Put(msg, cap, "the local player's pose is unreadable"), false;
+        static_assert(sizeof(ap.pos) + sizeof(ap.rot) == kTransformBytes, "arrival transform layout");
+        std::uint8_t tf[kTransformBytes];
+        std::memcpy(tf, ap.pos, sizeof(ap.pos));
+        std::memcpy(tf + sizeof(ap.pos), ap.rot, sizeof(ap.rot));
+        if (placed ? !CallArrivalSet(mgr, tf) : !CallArrivalClear(mgr)) {
+            g_features &= ~kFArea;
+            return Say(g_area_line, sizeof(g_area_line), "area jump: the arrival %s FAULTED; area jumps off for this run", placed ? "transform call" : "clear"),
+                   Put(msg, cap, "%s", g_area_line), false;
+        }
+        if (placed) {
+            std::uint8_t flag = 0;
+            double rb[3] = {};
+            const bool rd = mem::Rd(mgr + kMgrArrival, flag) && mem::Read(mgr + 0x58, rb, sizeof(rb));
+            Log("[story] area jump: arrival set to %s (%.1f %.1f %.1f); read back flag %u at %.1f %.1f %.1f%s", ap.locator, ap.pos[0], ap.pos[1], ap.pos[2], flag,
+                rb[0], rb[1], rb[2], rd ? "" : " (unreadable)");
+        }
+    }
+    HostNote();
+    const int r = CallRequestArea(Session(), target);
+    if ((back || placed) && r <= 0) CallArrivalClear(mgr);  // our pose must not land the game's next area change
+    if (r < 0) {
+        g_features &= ~kFArea;
+        return Say(g_area_line, sizeof(g_area_line), "area jump: RequestAreaChange FAULTED; area jumps off for this run"), Put(msg, cap, "%s", g_area_line), false;
+    }
+    if (r == 0) {
+        const int busy = CallBusy(Session());
+        const MgrState m = ReadMgr();
+        Say(g_area_line, sizeof(g_area_line), "area jump refused: %s", busy > 0 ? "busy (save/load)" : (m.state != 0 && m.state != 5) ? "area manager mid-change"
+                                                                        : target == m.area                         ? "same area"
+                                                                                                                   : "not a known area (the game refused it)");
+        return Put(msg, cap, "%s", g_area_line), false;
+    }
+    if (!back && !g_origin.held) g_origin = o;  // a chain of jumps returns to where the first one started
+    g_area = AreaRun{};
+    g_area.on = true;
+    g_area.back = back;
+    g_area.from = cur;
+    g_area.to = target;
+    g_area.t0 = g_now;
+    g_area.player0 = player;
+    g_area.placed = placed;
+    if (placed) std::memcpy(g_area.target, ap.pos, sizeof(ap.pos));
+    Say(g_area_line, sizeof(g_area_line), "area jump %d -> %d requested%s (origin pose %.1f %.1f %.1f)", cur, target, back ? " (return)" : "", pos[0], pos[1], pos[2]);
+    return Put(msg, cap, "%s", g_area_line), true;
+}
+void LandTick() {
+    if (!g_land.on || g_now < g_land.at) return;
+    g_land.on = false;
+    if (CurrentArea() != g_land.area) return Log("[story] area jump: 5 s later the world is area %d, not %d: no landing check", CurrentArea(), g_land.area);
+    double p[3] = {};
+    if (!ReadPos(Player(), p)) return Log("[story] area jump: 5 s later the player is unreadable");
+    const bool fell = sr::ArrivalFell(g_land.target[2], p[2]);
+    Log("[story] area jump: 5 s later in area %d at %.1f %.1f %.1f (%.1f m from the arrival pose, z %+.1f)%s", g_land.area, p[0], p[1], p[2],
+        std::sqrt((p[0] - g_land.target[0]) * (p[0] - g_land.target[0]) + (p[1] - g_land.target[1]) * (p[1] - g_land.target[1])), p[2] - g_land.target[2],
+        fell ? " - FELL (no ground there)" : " - standing");
+}
+void AreaTick() {
+    LandTick();
+    if (!g_area.on) return;
+    const MgrState m = ReadMgr();
+    const std::uint64_t gs = Gs();
+    const int busy = Session() ? CallBusy(Session()) : 1;
+    const std::uintptr_t player = Player();
+    const bool there = m.ok && m.area == g_area.to && m.pending == sr::kNoArea && !(gs & kGsAreaChange) && busy == 0 && player && g_stand_since > 0;
+    // The switch is done and the loading screen waits for Accept: press it once, after 2.5 s (a person's pace; the game itself
+    // arms ls +0x49 2 s into the wait). Only with LoadBusy(ls) == 0: OnPressAccept's other branch is not ours.
+    if (m.ok && m.area == g_area.to && m.pending == sr::kNoArea && !(gs & (kGsAreaChange | kGsLoading)) && (gs & kGsWaitCloseLs) && !g_area.accepted) {
+        if (g_area.ls_wait_since <= 0) g_area.ls_wait_since = g_now;
+        const std::uintptr_t ui = mem::Q(A(kUiRootGlobal));
+        const std::uintptr_t ls = ui ? mem::Q(ui + kUiLoadingScreen) : 0;
+        std::uint8_t shown = 0;
+        std::uint32_t load_pending = 1;
+        const bool readable = ls && mem::Rd(ls + 0x18, shown) && Session() && mem::Rd(Session() + kSessionLoadPending, load_pending);
+        if ((g_features & kFAccept) && readable && shown && load_pending == 0 && g_now - g_area.ls_wait_since >= 2500) {
+            const int lb = CallLoadBusy(ls);
+            if (lb == 0) {
+                const bool ok = CallAccept();
+                g_area.accepted = true;
+                std::uint64_t cur = 0, req = 0;
+                game::ReadGameState(&cur, &req);
+                Log("[story] area jump: the loading screen waited for Accept %.1f s; OnPressAccept %s (gs cur 0x%llX req 0x%llX)", Secs(g_area.ls_wait_since),
+                    ok ? "called" : "FAULTED", static_cast<unsigned long long>(cur), static_cast<unsigned long long>(req));
+                if (!ok) g_features &= ~kFAccept;
+            } else if (lb < 0) {
+                Log("[story] area jump: LoadBusy FAULTED; the Accept is off for this run");
+                g_features &= ~kFAccept;
+            }
+        }
+    }
+    if (there && g_now - g_stand_since >= 3000) {
+        double p[3] = {};
+        ReadPos(player, p);
+        Say(g_area_line, sizeof(g_area_line), "area jump: in area %d after %.1f s at %.1f %.1f %.1f (gs 0x%llX; player entity changed %s)%s", g_area.to, Secs(g_area.t0), p[0],
+            p[1], p[2], static_cast<unsigned long long>(gs), player != g_area.player0 ? "yes" : "no",
+            g_area.back ? "; back at the origin" : " - a linear world entered this way has no mission: use story_area -1 to return");
+        if (g_area.back) g_origin = Origin{};
+        if (g_area.placed) {
+            const bool fell = sr::ArrivalFell(g_area.target[2], p[2]);
+            Log("[story] area jump: arrival %s; %.1f m from the pose, z %+.1f%s", m.arrival ? "NOT consumed (the spawn used another pose)" : "consumed by the spawn",
+                std::sqrt((p[0] - g_area.target[0]) * (p[0] - g_area.target[0]) + (p[1] - g_area.target[1]) * (p[1] - g_area.target[1])), p[2] - g_area.target[2],
+                fell ? " - FELL (no ground there)" : "");
+            if (m.arrival) CallArrivalClear(AreaMgr());
+            g_land = LandCheck{true, g_area.to, g_now + 5000, {g_area.target[0], g_area.target[1], g_area.target[2]}};
+        }
+        g_area.on = false;
+    } else if (Secs(g_area.t0) > 110) {
+        Say(g_area_line, sizeof(g_area_line), "area jump %d -> %d timed out (state: +0x28 %d +0x48 %u +0x4C %u; gs 0x%llX; Accept %s)", g_area.from, g_area.to,
+            m.state, m.area, m.pending, static_cast<unsigned long long>(gs),
+            g_area.accepted ? "pressed" : g_area.ls_wait_since > 0 ? "not pressed (the screen was not ready)" : "never asked");
+        if (g_area.placed && m.arrival) CallArrivalClear(AreaMgr());  // an unused arrival must not place the next spawn
+        g_area.on = false;
+    }
+}
+
+// ---------------------------------------------------------------- story_order
+struct OrderRes {
+    std::uintptr_t res = 0, info = 0, point = 0;
+    std::uint64_t id = 0;
+    int order = 0;
+    bool main = false;
+    int episode = -1, area = -1, point_area = -1;
+    double point_pos[3] = {};
+    std::uint8_t open0 = 0, open1 = 0, ostate = 0;
+    std::uint16_t attempt = 0;
+    std::uint32_t flags = 0;
+};
+std::uintptr_t Ms() { return mem::Q(A(kMissionSystem)); }
+// The main / sub list ({i32 n, i32 cap, Resource** data}), at most 1024 entries.
+int ReadList(std::uintptr_t* out, int cap) {
+    const std::uintptr_t ms = Ms();
+    const std::uintptr_t list = ms ? mem::Q(ms + kMsList) : 0;
+    std::int32_t n = 0;
+    const std::uintptr_t items = list ? mem::Q(list + 8) : 0;
+    if (!list || !mem::Rd(list, n) || n < 0 || n > cap || (n && !items)) return -1;
+    if (n && !mem::Read(items, out, 8ull * static_cast<std::size_t>(n))) return -1;
+    return n;
+}
+// false: `why` says why (the list is not there, no Order N, the info lookup faulted).
+bool FillOrder(std::uintptr_t res, OrderRes* o, char* why, std::size_t cap) {
+    *o = OrderRes{};
+    o->res = res;
+    std::uint16_t cat = 0xFFFF;
+    std::int32_t order = 0;
+    if (!mem::Rd(res + kResId, o->id) || !mem::Rd(res + kResOrder, order) || !mem::Rd(res + kResCat, cat)) return Put(why, cap, "the order resource is unreadable"), false;
+    o->order = order;
+    o->main = cat == 0;
+    std::uint16_t area = 0xFFFF;
+    if (mem::Rd(res + kResArea, area)) o->area = area;
+    const char* rn = mem::RttiName(mem::RttiOf(res));
+    std::int32_t ep = -1;
+    if (o->main && rn && std::strcmp(rn, "DSMainMissionResource") == 0 && mem::Rd(res + kMainEpisode, ep)) o->episode = ep;
+    const std::uintptr_t pt = mem::Q(res + kResOrderPoint);
+    if (pt && mem::DerivesFrom(mem::RttiOf(pt), "DSDeliveryPointInfoResource")) {
+        std::uint16_t pa = 0xFFFF;
+        if (mem::Rd(pt + kPointArea, pa)) o->point_area = pa;
+        if (mem::Read(pt + kPointTransform, o->point_pos, sizeof(o->point_pos))) o->point = pt;
+    }
+    if (!CallInfo(Ms() + kMsDb, o->id, &o->info)) {
+        g_features &= ~(kFOrder | kFOrderLab | kFOrderFail);
+        Put(g_off, sizeof(g_off), "story jump: the mission info lookup faulted");
+        return Put(why, cap, "the mission info lookup faulted; the order tools are off for this run"), false;
+    }
+    if (o->info) {
+        mem::Rd(o->info + kInfoOpen0, o->open0);
+        mem::Rd(o->info + kInfoOpen1, o->open1);
+        mem::Rd(o->info + kInfoOrderState, o->ostate);
+        mem::Rd(o->info + kInfoState, o->attempt);
+        mem::Rd(o->info + kInfoFlags, o->flags);
+    }
+    return true;
+}
+bool FindOrder(int n, OrderRes* o, char* why, std::size_t cap) {
+    static std::uintptr_t list[1024];
+    const int count = ReadList(list, 1024);
+    if (count < 0) return Put(why, cap, "the mission list is not there (not in a world)"), false;
+    for (int i = 0; i < count; ++i) {
+        std::uint8_t kind = 0xFF;
+        std::int32_t order = 0;
+        if (!list[i] || !mem::Rd(list[i] + kResKind, kind) || kind > 1 || !mem::Rd(list[i] + kResOrder, order) || order != n) continue;
+        return FillOrder(list[i], o, why, cap);
+    }
+    return Put(why, cap, "no Order %d", n), false;
+}
+// The running main orders (attempt 4 / 0x800): their count, the first one's Order No. other than `except`.
+int RunningMain(int except, OrderRes* first) {
+    static std::uintptr_t list[1024];
+    const int count = ReadList(list, 1024);
+    int n = 0;
+    for (int i = 0; i < count; ++i) {
+        std::uint8_t kind = 0xFF;
+        std::uint16_t cat = 0xFFFF;
+        if (!list[i] || !mem::Rd(list[i] + kResKind, kind) || kind > 1 || !mem::Rd(list[i] + kResCat, cat) || cat != 0) continue;
+        OrderRes o;
+        char why[120];
+        if (!FillOrder(list[i], &o, why, sizeof(why)) || !o.info || !sr::AttemptRunning(o.attempt) || o.order == except) continue;
+        if (n++ == 0 && first) *first = o;
+    }
+    return n;
+}
+void OrderText(const OrderRes& o, char* out, std::size_t cap) {
+    char pt[96] = "no order point";
+    if (o.point) Put(pt, sizeof(pt), "order point area %d at %.1f %.1f %.1f", o.point_area, o.point_pos[0], o.point_pos[1], o.point_pos[2]);
+    Put(out, cap, "order %d: id %llu %s ep %d area %d; open 0x28=%u 0x29=%u order 0x2A=%u attempt 0x2C=%u flags 0x30=0x%X; %s%s", o.order,
+        static_cast<unsigned long long>(o.id), o.main ? "main" : "sub", o.episode, o.area, o.open0, o.open1, o.ostate, o.attempt, o.flags, pt, o.info ? "" : " [no info]");
+}
+int CurrentEpisode() {
+    sr::Summary s;
+    return story::ReadNow(&s) ? s.episode : -1;
+}
+std::uintptr_t Goals() {
+    const std::uintptr_t rs = mem::Q(A(kGoalsHolder));
+    const std::uintptr_t data = rs ? mem::Q(rs + kResData) : 0;
+    const std::uintptr_t goals = data ? mem::Q(data + kDataGoals) : 0;
+    const char* n = goals ? mem::RttiName(mem::RttiOf(goals)) : nullptr;
+    return n && std::strcmp(n, "DSMissionGoalsResource") == 0 ? goals : 0;
+}
+// &Episodes[i]->+8 (the episode resource's GUID), 0 when i is out of the array.
+std::uintptr_t EpisodeGuid(int i) {
+    const std::uintptr_t goals = Goals();
+    std::int32_t n = 0;
+    if (!goals || !mem::Rd(goals + kEpCount, n) || i < 0 || i >= n || n > 64) return 0;
+    const std::uintptr_t ep = mem::Q(mem::Q(goals + kEpData) + 8ull * static_cast<unsigned>(i));
+    return ep ? ep + 8 : 0;
+}
+
+bool OrderCmd(int op, int n, char* msg, std::size_t cap) {
+    char why[200] = {};
+    OrderRes o;
+    if (op == 0) {
+        if (!Has(kFOrder, msg, cap)) return false;
+        if (!FindOrder(n, &o, why, sizeof(why))) return Say(g_order_line, sizeof(g_order_line), "order %d: %s", n, why), Put(msg, cap, "%s", why), false;
+        char t[300], b[200];
+        OrderText(o, t, sizeof(t));
+        // the start's gate now (scenarios wait for "start gate free" with this read-only op)
+        const char* w = (g_features & kFGate) ? Gate(sr::JumpTier::sandbox, false, b, sizeof(b), true) : "off (game build differs)";
+        Say(g_order_line, sizeof(g_order_line), "%s; start gate %s%s", t, w ? ": " : "free", w ? w : "");
+        return Put(msg, cap, "%s", t), true;
+    }
+    const sr::JumpTier tier = op == 2 || op == 4 ? sr::JumpTier::lab : sr::JumpTier::sandbox;
+    const unsigned need = op == 2 ? kFOrderLab : op == 4 ? kFOrderFail : kFOrder;
+    if (op != 1 && op != 2 && op != 4 && op != 5) return Put(msg, cap, "story_order: 0 N log, 5 N go to its start, 1 N start; lab: 2 [N] complete, 4 N fail"), false;
+    if (!Has(need | kFGate, msg, cap)) return false;
+    char b[200];
+    if (const char* w = Gate(tier, false, b, sizeof(b), op != 5)) return Say(g_order_line, sizeof(g_order_line), "order %d: refused: %s", n, w), Put(msg, cap, "%s", w), false;
+    if (g_order.kind != OrderRun::none) return Put(msg, cap, "order %d is still being watched", g_order.order), false;
+    if (op == 2 && n <= 0) {
+        OrderRes first;
+        const int running = RunningMain(-1, &first);
+        if (running == 0) return Say(g_order_line, sizeof(g_order_line), "order complete refused: no order running"), Put(msg, cap, "no order running"), false;
+        if (running > 1) return Say(g_order_line, sizeof(g_order_line), "order complete refused: two orders run, give N"), Put(msg, cap, "two orders run, give N"), false;
+        n = first.order;
+    }
+    if (!FindOrder(n, &o, why, sizeof(why))) return Say(g_order_line, sizeof(g_order_line), "order %d: %s", n, why), Put(msg, cap, "%s", why), false;
+    if (!o.info) return Put(msg, cap, "Order %d has no mission info in this world", n), false;
+    const int cur_area = CurrentArea();
+    if (op == 5) {
+        if (!o.point) return Put(msg, cap, "Order %d has no readable order point", n), false;
+        if (o.point_area != cur_area) {
+            Say(g_order_line, sizeof(g_order_line), "Order %d starts in area %d (you are in %d): story_area %d first, or a story point there", n, o.point_area, cur_area,
+                o.point_area);
+            return Put(msg, cap, "%s", g_order_line), false;
+        }
+        HostNote();
+        const double v[3] = {o.point_pos[0], o.point_pos[1], o.point_pos[2]};
+        char m[200] = {};
+        const bool ok = dev::Command(dev::Op::go_to, v, m, sizeof(m));
+        Say(g_order_line, sizeof(g_order_line), "order %d: go to its order point %.1f %.1f %.1f: %s", n, v[0], v[1], v[2], m);
+        return Put(msg, cap, "%s", m), ok;
+    }
+    const std::uintptr_t ms = Ms();
+    if (op == 1) {
+        sr::OrderStartIn in;
+        in.order_no = n;
+        in.id = o.id;
+        in.order_state = o.ostate;
+        in.attempt = o.attempt;
+        OrderRes other;
+        if (o.main && RunningMain(n, &other) > 0) in.other_running_order = other.order;
+        in.start_area = o.point ? o.point_area : -1;  // no order point: +0x88 is not the start area (Order 4 read 510, run 20261128-121322)
+        in.current_area = cur_area;
+        if (!sr::OrderStartCheck(in, why, sizeof(why))) return Say(g_order_line, sizeof(g_order_line), "order %d start refused: %s", n, why), Put(msg, cap, "%s", why), false;
+        HostNote();
+        const int ep_now = CurrentEpisode();
+        bool ep_set = false;
+        if (o.episode >= 0 && ep_now >= 0 && ep_now < o.episode) {
+            if (!(g_features & kFEpisode))
+                return Say(g_order_line, sizeof(g_order_line), "order %d start refused: it needs episode %d (now %d) and SetEpisode is off", n, o.episode, ep_now),
+                       Put(msg, cap, "%s", g_order_line), false;
+            const std::uintptr_t g = EpisodeGuid(o.episode);
+            if (!g) return Put(msg, cap, "Order %d's episode %d is not in the Episodes array", n, o.episode), false;
+            if (!CallSetEpisode(g)) {
+                g_features &= ~kFEpisode;
+                return Say(g_order_line, sizeof(g_order_line), "order %d: SetEpisode FAULTED; the episode set is off for this run", n), Put(msg, cap, "%s", g_order_line), false;
+            }
+            ep_set = true;
+            Log("[story] order %d: episode set %d -> %d first (SetEpisode)", n, ep_now, o.episode);
+        }
+        const int r = CallOrder(A(kOrderStart), ms, o.id);
+        if (r <= 0 && ep_set) {  // the start did not happen: the episode back as it was
+            const std::uintptr_t g0 = EpisodeGuid(ep_now);
+            const bool back = g0 && CallSetEpisode(g0);
+            Log("[story] order %d: the start did not happen; episode %d -> %d %s", n, o.episode, ep_now, back ? "restored" : "NOT restored");
+        }
+        if (r < 0) {
+            g_features &= ~kFOrder;
+            return Say(g_order_line, sizeof(g_order_line), "order %d: the start FAULTED; the order tools are off for this run", n), Put(msg, cap, "%s", g_order_line), false;
+        }
+        if (r == 0) return Say(g_order_line, sizeof(g_order_line), "order %d: the game refused the start (CanStart: pending op or capacity)", n), Put(msg, cap, "%s", g_order_line), false;
+        g_order = OrderRun{};
+        g_order.kind = OrderRun::start;
+        Say(g_order_line, sizeof(g_order_line), "order %d start requested (id %llu, episode %d)", n, static_cast<unsigned long long>(o.id), o.episode);
+    } else if (op == 2) {
+        if (!sr::AttemptRunning(o.attempt))
+            return Say(g_order_line, sizeof(g_order_line), "order %d complete refused: attempt state %u is not running (4 / 0x800)", n, o.attempt), Put(msg, cap, "%s", g_order_line), false;
+        sr::Summary s;
+        story::ReadNow(&s);
+        HostNote();
+        const int r = CallOrder(A(kOrderSuccess), ms, o.id);
+        if (r < 0) {
+            g_features &= ~kFOrderLab;
+            return Say(g_order_line, sizeof(g_order_line), "order %d: the success call FAULTED; complete is off for this run", n), Put(msg, cap, "%s", g_order_line), false;
+        }
+        if (r == 0) return Say(g_order_line, sizeof(g_order_line), "order %d: the game refused (pending op)", n), Put(msg, cap, "%s", g_order_line), false;
+        g_order = OrderRun{};
+        g_order.kind = OrderRun::success;
+        g_order.crc0 = s.crc;
+        Say(g_order_line, sizeof(g_order_line), "order %d complete requested (id %llu, attempt %u)", n, static_cast<unsigned long long>(o.id), o.attempt);
+    } else {  // 4
+        if (!sr::AttemptRunning(o.attempt))
+            return Say(g_order_line, sizeof(g_order_line), "order %d fail refused: attempt state %u is not running (4 / 0x800)", n, o.attempt), Put(msg, cap, "%s", g_order_line), false;
+        HostNote();
+        if (!CallOrderFail(ms, o.info)) {
+            g_features &= ~kFOrderFail;
+            return Say(g_order_line, sizeof(g_order_line), "order %d: the fail call FAULTED; fail is off for this run", n), Put(msg, cap, "%s", g_order_line), false;
+        }
+        g_order = OrderRun{};
+        g_order.kind = OrderRun::fail;
+        Say(g_order_line, sizeof(g_order_line), "order %d fail requested (id %llu, attempt %u)", n, static_cast<unsigned long long>(o.id), o.attempt);
+    }
+    g_order.order = n;
+    g_order.id = o.id;
+    g_order.t0 = g_now;
+    g_order.attempt = o.attempt;
+    g_order.ostate = o.ostate;
+    return Put(msg, cap, "%s", g_order_line), true;
+}
+void OrderTick() {
+    if (g_order.kind == OrderRun::none || g_now < g_order.next_poll) return;
+    g_order.next_poll = g_now + 500;  // 2 Hz
+    OrderRes o;
+    char why[200] = {};
+    if (!FindOrder(g_order.order, &o, why, sizeof(why)) || !o.info) {
+        Say(g_order_line, sizeof(g_order_line), "order %d: no longer readable after %.1f s (%s)", g_order.order, Secs(g_order.t0), why[0] ? why : "no info");
+        g_order.kind = OrderRun::none;
+        return;
+    }
+    const double t = Secs(g_order.t0);
+    if (o.attempt != g_order.attempt || o.ostate != g_order.ostate) {
+        Log("[story] order %d attempt %u -> %u, order state %u -> %u (%.1f s)%s", g_order.order, g_order.attempt, o.attempt, g_order.ostate, o.ostate, t,
+            o.attempt == sr::kStateProgress ? ": running" : "");
+        g_order.attempt = o.attempt;
+        g_order.ostate = o.ostate;
+    }
+    if (g_order.kind == OrderRun::start) {
+        if (o.attempt == sr::kStateProgress) {
+            Say(g_order_line, sizeof(g_order_line), "order %d started: attempt 4 after %.1f s: running", g_order.order, t);
+            g_order.kind = OrderRun::none;
+        } else if (t > 30) {
+            Say(g_order_line, sizeof(g_order_line), "order %d stalled at %u after 30 s", g_order.order, o.attempt);
+            g_order.kind = OrderRun::none;
+        }
+    } else if (g_order.kind == OrderRun::success) {
+        if (o.ostate == sr::kOrderCompleted) {  // the attempt goes 4 -> 1, not to success (run 20261128-122903)
+            sr::Summary s;
+            story::ReadNow(&s);
+            char gate[160] = {};
+            const int pg = game::PlacementGate(gate, sizeof(gate));
+            Say(g_order_line, sizeof(g_order_line),
+                "order %d completed by request after %.1f s (done_crc 0x%08X -> 0x%08X; menu open %s; gs 0x%llX). graph tail skipped: no end cutscene, no next order "
+                "opened, no episode change",
+                g_order.order, t, g_order.crc0, s.crc, pg == 1 || pg == 2 ? "yes" : "no", static_cast<unsigned long long>(Gs()));
+            if (pg) Log("[story] order %d: after the complete Sam is not free: %s", g_order.order, gate);
+            g_order.kind = OrderRun::none;
+        } else if (t > 15) {
+            Say(g_order_line, sizeof(g_order_line), "order %d complete not seen within 15 s (order state %u, attempt %u)", g_order.order, o.ostate, o.attempt);
+            g_order.kind = OrderRun::none;
+        }
+    } else if (g_order.kind == OrderRun::fail) {
+        if (!sr::AttemptRunning(o.attempt)) {
+            Say(g_order_line, sizeof(g_order_line), "order %d failed by request after %.1f s (attempt %u, order state %u)", g_order.order, t, o.attempt, o.ostate);
+            g_order.kind = OrderRun::none;
+        } else if (t > 15) {
+            Say(g_order_line, sizeof(g_order_line), "order %d fail not seen within 15 s (attempt %u)", g_order.order, o.attempt);
+            g_order.kind = OrderRun::none;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- story_episode
+bool EpisodeCmd(int e, char* msg, std::size_t cap) {
+    if (!Has(kFEpisode | kFGate, msg, cap)) return false;
+    char b[200];
+    if (const char* w = Gate(sr::JumpTier::sandbox, false, b, sizeof(b)))
+        return Say(g_episode_line, sizeof(g_episode_line), "episode set refused: %s", w), Put(msg, cap, "%s", w), false;
+    if (!Goals()) return Put(msg, cap, "no mission goals (not in a world)"), false;
+    const std::uintptr_t g = EpisodeGuid(e);
+    if (!g) return Put(msg, cap, "episode %d is not in the Episodes array (0..15)", e), false;
+    HostNote();
+    const int e0 = CurrentEpisode();
+    if (!CallSetEpisode(g)) {
+        g_features &= ~kFEpisode;
+        return Say(g_episode_line, sizeof(g_episode_line), "episode set: SetEpisode FAULTED; off for this run"), Put(msg, cap, "%s", g_episode_line), false;
+    }
+    sr::Summary s;
+    story::ReadNow(&s);
+    Say(g_episode_line, sizeof(g_episode_line), "episode set %d -> %d (index fact %d, hash 0x%08X; matched %d)", e0, e, s.index_fact, s.hash_fact, s.episode);
+    return Put(msg, cap, "%s", g_episode_line), s.episode == e;
+}
+
+// ---------------------------------------------------------------- story_cut
+struct SceneInfo {
+    std::uintptr_t scene = 0;
+    std::uint8_t guid[16] = {};
+    std::uint8_t started = 0, loaded = 0, activated = 0, start_req = 0, stop_req = 0, forced = 0;
+    std::uint8_t autostart = 0, stream = 0, enabled = 0, content = 0, res = 0;
+    float radius = 0;
+    double pos[3] = {};  // the scene's origin (world)
+};
+// The scene array: every readable Scene (RTTI checked), at most `cap`; -1 when the array is not there.
+int ReadScenes(SceneInfo* out, int cap) {
+    const std::uintptr_t holder = mem::Q(A(kSceneArrayGlobal));
+    std::int32_t n = 0;
+    const std::uintptr_t data = holder ? mem::Q(holder + 0x28) : 0;
+    if (!holder || !mem::Rd(holder + 0x20, n) || n < 0 || n > 4096 || (n && !data)) return -1;
+    static std::uintptr_t ptrs[4096];
+    if (n && !mem::Read(data, ptrs, 8ull * static_cast<std::size_t>(n))) return -1;
+    int k = 0;
+    for (int i = 0; i < n && k < cap; ++i) {
+        const std::uintptr_t sc = ptrs[i];
+        if (!sc || !mem::DerivesFrom(mem::RttiOf(sc), "Scene")) continue;
+        SceneInfo& s = out[k];
+        s = SceneInfo{};
+        s.scene = sc;
+        if (!mem::Read(sc + kSceneGuid, s.guid, 16)) continue;
+        mem::Rd(sc + kSceneStarted, s.started);
+        mem::Rd(sc + kSceneLoaded, s.loaded);
+        mem::Rd(sc + kSceneActivated, s.activated);
+        mem::Rd(sc + kSceneStartReq, s.start_req);
+        mem::Rd(sc + kSceneStopReq, s.stop_req);
+        mem::Rd(sc + kSceneForcedFlag, s.forced);
+        mem::Rd(sc + kSceneAutoStart, s.autostart);
+        mem::Rd(sc + kSceneStream, s.stream);
+        mem::Rd(sc + kSceneEnabled, s.enabled);
+        mem::Rd(sc + kSceneContent, s.content);
+        mem::Rd(sc + kSceneRes, s.res);
+        mem::Rd(sc + kSceneRadius, s.radius);
+        mem::Read(sc + kScenePos, s.pos, sizeof(s.pos));
+        ++k;
+    }
+    return k;
+}
+SceneInfo g_scenes[4096];
+// The loaded Scene of demo row `row`, 0 when not in the array.
+std::uintptr_t SceneOfRow(int row, SceneInfo* info) {
+    const cat::DemoRow* d = cat::Demo(row);
+    if (!d || cat::GuidZero(d->guid)) return 0;
+    const int n = ReadScenes(g_scenes, 4096);
+    for (int i = 0; i < n; ++i)
+        if (std::memcmp(g_scenes[i].guid, d->guid, 16) == 0) {
+            if (info) *info = g_scenes[i];
+            return g_scenes[i].scene;
+        }
+    return 0;
+}
+const char* SceneWord(const SceneInfo& s) {
+    return s.activated ? "activated" : s.started ? (s.loaded ? "started, not activated" : "started, content not loaded") : "not started";
+}
+// "stream 2 res 2 content 1 (spawned) enabled 1 autostart 1 forced 0 radius 400 m"
+void SceneText(const SceneInfo& s, char* out, std::size_t cap) {
+    const char* cw = s.content == 1 ? "spawned" : s.content == 0 ? "spawning" : s.content == 2 ? "destroying" : s.content == 3 ? "none" : "?";
+    double sam[3] = {};
+    const bool have = ReadPos(Player(), sam);
+    std::snprintf(out, cap, "stream %u res %u content %u (%s) enabled %u autostart %u forced %u radius %.0f m; origin %.1f %.1f %.1f, %s%.0f m from Sam",
+                  s.stream, s.res, s.content, cw, s.enabled, s.autostart, s.forced, s.radius, s.pos[0], s.pos[1], s.pos[2], have ? "" : "? ",
+                  have ? Dist(sam, s.pos) : 0.0);
+}
+SceneInfo SceneNow(std::uintptr_t sc, bool* present) {
+    const int n = ReadScenes(g_scenes, 4096);
+    for (int i = 0; i < n; ++i)
+        if (g_scenes[i].scene == sc) return *present = true, g_scenes[i];
+    *present = false;
+    return SceneInfo{};
+}
+
+// The sequence networks (read only, without the registry's lock: we are on the game thread, every read is guarded).
+struct NetInfo {
+    std::uintptr_t inst = 0, res = 0, ent = 0;
+    std::uint8_t guid[16] = {};
+    std::int32_t busy_a = 0;
+    std::uint64_t busy_b = 0, busy_c = 0;
+    std::uint8_t req = 0, started = 0, autos = 0, gated = 0;
+    bool Idle() const { return busy_a == 0 && busy_b == 0 && busy_c == 0; }
+};
+bool ReadNet(std::uintptr_t inst, NetInfo* x) {
+    *x = NetInfo{};
+    x->inst = inst;
+    if (!inst || !mem::Rd(inst + kNetRes, x->res) || !mem::Rd(inst + kNetEnt, x->ent)) return false;
+    if (!mem::Rd(inst + kNetBusyA, x->busy_a) || !mem::Rd(inst + kNetBusyB, x->busy_b) || !mem::Rd(inst + kNetBusyC, x->busy_c)) return false;
+    mem::Rd(inst + kNetStartReq, x->req);
+    mem::Rd(inst + kNetStarted, x->started);
+    if (x->res) {
+        mem::Read(x->res + kNetResGuid, x->guid, 16);
+        mem::Rd(x->res + kNetResAuto, x->autos);
+        mem::Rd(x->res + kNetResGated, x->gated);
+    }
+    return true;
+}
+int ReadNets(NetInfo* out, int cap) {
+    const std::uintptr_t reg = mem::Q(A(kNetRegGlobal));
+    std::int32_t n = 0;
+    const std::uintptr_t data = reg ? mem::Q(reg + 8) : 0;
+    if (!reg || !mem::Rd(reg, n) || n < 0 || n > 4096 || (n && !data)) return -1;
+    static std::uintptr_t ptrs[4096];
+    if (n && !mem::Read(data, ptrs, 8ull * static_cast<std::size_t>(n))) return -1;
+    int k = 0;
+    for (int i = 0; i < n && k < cap; ++i)
+        if (ReadNet(ptrs[i], &out[k])) ++k;
+    return k;
+}
+NetInfo g_nets[1024];
+// The scene's entities (entity = *entry - 0x20, 24-byte entries; the layout of its teardown 0x14241AFD0), at most `cap`; -1
+// when unreadable.
+int SceneEntities(std::uintptr_t sc, std::uintptr_t* out, int cap) {
+    std::int32_t n = 0;
+    std::uintptr_t data = 0;
+    if (!mem::Rd(sc + kSceneEntN, n) || !mem::Rd(sc + kSceneEnts, data) || n < 0 || n > 65536 || (n && !data)) return -1;
+    int k = 0;
+    for (int i = 0; i < n && k < cap; ++i) {
+        std::uintptr_t e = 0;
+        if (mem::Rd(data + 24ull * static_cast<std::uintptr_t>(i), e) && e) out[k++] = e - 0x20;
+    }
+    return k;
+}
+std::uintptr_t g_scene_ents[8192];
+// The networks of demo row `d`: indices into g_nets (filled by the caller) whose resource GUID is the row's root network
+// (demo-scenes.txt column 6), at most `cap`. The scene's +0x300 list is no help here: it holds only entities spawned at
+// runtime for the scene (its add 0x142417050 is called by spawners), not its prefab content, so it was empty for
+// cs02_s00850 (run 20261128-131309). The registry also holds neighbouring scenes' networks, hence the exact GUID.
+int NetsOfRow(const cat::DemoRow* d, int nets, int* idx, int cap) {
+    if (!d || cat::GuidZero(d->net)) return 0;
+    int k = 0;
+    for (int i = 0; i < nets && k < cap; ++i)
+        if (g_nets[i].res && std::memcmp(g_nets[i].guid, d->net, 16) == 0) idx[k++] = i;
+    return k;
+}
+// The row's play fact in network instance inst's resource (0: not found). Read only.
+std::uintptr_t PlayFactOf(std::uintptr_t inst, const std::uint8_t want[16]) {
+    std::uintptr_t res = 0, data = 0;
+    std::uint32_t n = 0;
+    if (!inst || !mem::Rd(inst + kNetRes, res) || !res || !mem::Rd(res + kNetResNodesN, n) || !mem::Rd(res + kNetResNodes, data) || !data) return 0;
+    if (n > 4096) return 0;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        std::uintptr_t node = 0, vt = 0, fact = 0, fvt = 0;
+        if (!mem::Rd(data + 8ull * i, node) || !node || !mem::Rd(node, vt) || vt != A(kBoolNodeVt)) continue;
+        if (!mem::Rd(node + kBoolNodeFact, fact) || !fact || !mem::Rd(fact, fvt) || fvt != A(kBoolFactVt)) continue;
+        std::uint8_t g[16] = {};
+        if (mem::Read(fact + 8, g, 16) && std::memcmp(g, want, 16) == 0) return fact;
+    }
+    return 0;
+}
+// The network's current-node words (+0x70 / +0x78 and what they point at): a change means it left its wait node.
+std::uint64_t NetCur(std::uintptr_t inst) {
+    std::uint64_t a = 0, b = 0, da = 0, db = 0;
+    mem::Rd(inst + kNetCur, a);
+    mem::Rd(inst + kNetCur + 8, b);
+    if (a > 0x10000) mem::Rd(a, da);
+    if (b > 0x10000) mem::Rd(b, db);
+    return a ^ (b * 3) ^ (da * 5) ^ (db * 7);
+}
+// Puts our play fact back to its value before (once). true: nothing of ours is set any more.
+bool FactRestore(const char* when) {
+    if (!g_cut.fact_set) return true;
+    g_cut.fact_set = false;
+    const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
+    const bool ok = db && CallBoolSet(db, g_cut.fact, g_cut.fact_was);
+    const cat::DemoRow* d = cat::Demo(g_cut.row);
+    Log("[story] cut play row %d: the play fact %s back to %u (%s): %s", g_cut.row, d ? d->play_name : "?", g_cut.fact_was, when, ok ? "ok" : db ? "FAULTED" : "no FactDatabase");
+    return ok;
+}
+// The fact path: sets the row's play fact true (the network's wait loop reads it on its next update). false: refused / faulted
+// (the reason logged and in why).
+bool FactStart(const cat::DemoRow* d, std::uintptr_t inst, char* why, std::size_t cap) {
+    if (!(g_features & kFCutFact)) return Put(why, cap, "the play fact step is off (a byte check)"), false;
+    if (cat::GuidZero(d->play)) return Put(why, cap, "the network waits for a play fact, and the data has none for this row"), false;
+    const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
+    if (!db) return Put(why, cap, "no FactDatabase"), false;
+    const std::uintptr_t fact = PlayFactOf(inst, d->play);
+    if (!fact) return Put(why, cap, "its play fact %s is not among the network's BooleanFact nodes", d->play_name), false;
+    const int was = CallBoolGet(db, fact);
+    if (was < 0) {
+        g_features &= ~kFCutFact;
+        return Put(why, cap, "the bool get FAULTED (the play fact step off for this run)"), false;
+    }
+    std::uint8_t pers = 0, def = 0;
+    mem::Rd(fact + kFactPersistent, pers);
+    mem::Rd(fact + kFactDefault, def);
+    g_cut.cur0 = NetCur(inst);
+    if (!CallBoolSet(db, fact, 1)) {
+        g_features &= ~kFCutFact;
+        return Put(why, cap, "the bool set FAULTED (the play fact step off for this run)"), false;
+    }
+    g_cut.fact = fact;
+    g_cut.fact_set = true;
+    g_cut.fact_moved = false;
+    g_cut.fact_was = static_cast<std::uint8_t>(was);
+    g_cut.fact_at = g_now;
+    g_cut.moved_at = -1;
+    const int now_v = CallBoolGet(db, fact);
+    Log("[story] cut play %s (row %d): the play fact %s (Global, persistent %u, default %u) set: %d -> %d; waiting for the network to leave its wait loop",
+        d->name, g_cut.row, d->play_name, pers, def, was, now_v);
+    return true;
+}
+// Is `inst` still in the registry? A torn-down network must not be read or stopped.
+bool NetRegistered(std::uintptr_t inst) {
+    const std::uintptr_t reg = inst ? mem::Q(A(kNetRegGlobal)) : 0;
+    std::int32_t n = 0;
+    const std::uintptr_t data = reg ? mem::Q(reg + 8) : 0;
+    if (!reg || !mem::Rd(reg, n) || n <= 0 || n > 4096 || !data) return false;
+    static std::uintptr_t ptrs[4096];
+    if (!mem::Read(data, ptrs, 8ull * static_cast<std::size_t>(n))) return false;
+    for (int i = 0; i < n; ++i)
+        if (ptrs[i] == inst) return true;
+    return false;
+}
+bool PutU8(std::uintptr_t va, std::uint8_t v) noexcept {
+    __try {
+        *reinterpret_cast<volatile std::uint8_t*>(va) = v;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// A start that never happened leaves +0x1A7 set: the network update would start it later on its own, unwatched and
+// without our gs 0x40 request. Only the inner stop 0x1424E76B0 clears it, and that also tears the entity down, so the
+// byte is written instead (an idle, unstarted instance only).
+void WithdrawStart(std::uintptr_t inst) {
+    NetInfo x;
+    if (!NetRegistered(inst) || !ReadNet(inst, &x) || !x.Idle() || x.started || !x.req) return;
+    Log("[story] cut play: our start request withdrawn (+0x1A7 = 0) %s", PutU8(inst + kNetStartReq, 0) ? "ok" : "FAULTED");
+}
+// "0x.. guid idle|busy started N req N auto N gated N at x y z"
+void NetText(const NetInfo& x, char* out, std::size_t cap) {
+    char gt[40];
+    scenerules::GuidText(x.guid, gt, sizeof(gt));
+    double p[3] = {};
+    const bool pos = x.ent && mem::Read(x.ent + kEntPos, p, sizeof(p));
+    const int l = std::snprintf(out, cap, "0x%llX %s %s started %u req %u auto %u gated %u", static_cast<unsigned long long>(x.inst), gt, x.Idle() ? "idle" : "busy",
+                                x.started, x.req, x.autos, x.gated);
+    if (pos && l > 0 && static_cast<std::size_t>(l) < cap) std::snprintf(out + l, cap - static_cast<std::size_t>(l), " at %.0f %.0f %.0f", p[0], p[1], p[2]);
+}
+
+bool Census(char* msg, std::size_t cap) {
+    const int n = ReadScenes(g_scenes, 4096);
+    if (n < 0) return Put(msg, cap, "the scene array is not there (not in a world)"), false;
+    g_census_scenes = n;
+    g_demo_loaded = 0;
+    char known[1900] = {};  // Log's buffer is 2048
+    std::size_t p = 0;
+    int m = 0, unknown = 0;
+    char unk[400] = {};
+    std::size_t up = 0;
+    for (int i = 0; i < n; ++i) {
+        const SceneInfo& s = g_scenes[i];
+        const int row = cat::FindDemo(s.guid);
+        if (row >= 0) {
+            ++m;
+            if (row < 64) g_demo_loaded |= 1ull << row;
+            const int k = std::snprintf(known + p, sizeof(known) - p, "%s%s (row %d, started %u activated %u forced %u)", m > 1 ? " " : "", cat::kDemos[row].name, row,
+                                        s.started, s.activated, s.forced);
+            if (k > 0) p = static_cast<std::size_t>(k) < sizeof(known) - p ? p + static_cast<std::size_t>(k) : sizeof(known) - 1;
+        } else {
+            if (unknown++ < 8) {
+                char gt[40];
+                scenerules::GuidText(s.guid, gt, sizeof(gt));
+                const int k = std::snprintf(unk + up, sizeof(unk) - up, "%s%s%s", unknown > 1 ? " " : "", gt, s.activated ? "(activated)" : "");
+                if (k > 0) up = static_cast<std::size_t>(k) < sizeof(unk) - up ? up + static_cast<std::size_t>(k) : sizeof(unk) - 1;
+            }
+        }
+    }
+    Log("[story] cut census: %d scenes, %d demo scenes known: %s", n, m, m ? known : "none");
+    Put(g_cut_line, sizeof(g_cut_line), "cut census: %d scenes, %d demo scenes known (the list is in the log)", n, m);
+    if (unknown) Log("[story] cut census: %d scenes not in demo-scenes.txt; first: %s", unknown, unk);
+    const int nn = ReadNets(g_nets, 1024);
+    int idle = 0, started = 0;
+    for (int i = 0; i < nn; ++i) {
+        idle += g_nets[i].Idle() ? 1 : 0;
+        started += g_nets[i].started ? 1 : 0;
+    }
+    Log("[story] cut census: %d sequence networks (%d idle, %d have started)%s", nn, idle, started, nn < 0 ? " - the registry is unreadable" : "");
+    return Put(msg, cap, "%d scenes, %d demo scenes known", n, m), true;
+}
+// story_cut 4: the row, its scene and the scene's networks (all in the log; the page line is the summary).
+void RowLog(int row) {
+    const cat::DemoRow* d = cat::Demo(row);
+    if (!d) return;
+    char gt[40];
+    scenerules::GuidText(d->guid, gt, sizeof(gt));
+    SceneInfo si;
+    const std::uintptr_t sc = SceneOfRow(row, &si);
+    if (!sc) {
+        Say(g_cut_line, sizeof(g_cut_line), "cut row %d: %s, Order %d, episode %s, area %d, scene guid %s; not loaded", row, d->name, d->order, d->episode[0] ? d->episode : "?",
+            d->area, gt);
+        return;
+    }
+    const int nn = ReadNets(g_nets, 1024);
+    int idx[32];
+    const int k = nn > 0 ? NetsOfRow(d, nn, idx, 32) : 0;
+    const int ents = SceneEntities(sc, g_scene_ents, 8192);
+    char nt[40], st[200];
+    scenerules::GuidText(d->net, nt, sizeof(nt));
+    SceneText(si, st, sizeof(st));
+    Log("[story] cut row %d scene: %s", row, st);
+    Say(g_cut_line, sizeof(g_cut_line), "cut row %d: %s, Order %d, episode %s, area %d, scene guid %s; loaded, %s (start req %u, stop req %u, forced %u, %d spawned "
+        "entities); network %s: %d of the %d in the registry", row, d->name, d->order, d->episode[0] ? d->episode : "?", d->area, gt, SceneWord(si), si.start_req,
+        si.stop_req, si.forced, ents, cat::GuidZero(d->net) ? "none in the data" : nt, k, nn);
+    for (int i = 0; i < k; ++i) {
+        char t[200];
+        NetText(g_nets[idx[i]], t, sizeof(t));
+        Log("[story] cut row %d network %d: %s", row, i, t);
+    }
+    if (k == 0)  // none match: every registry network, with the resource's words at +0x10 too (which one holds the ObjectUUID)
+        for (int i = 0; i < nn; ++i) {
+            char t[200], g2[40] = "?";
+            NetText(g_nets[i], t, sizeof(t));
+            std::uint8_t alt[16] = {};
+            if (g_nets[i].res && mem::Read(g_nets[i].res + 0x10, alt, 16)) scenerules::GuidText(alt, g2, sizeof(g2));
+            Log("[story] cut registry %d: %s; res 0x%llX +0x10 %s", i, t, static_cast<unsigned long long>(g_nets[i].res), g2);
+        }
+}
+bool ReadSam(std::uint8_t tf[kTransformBytes]) { return mem::Read(Player() + kEntPos, tf, kTransformBytes); }
+void CutEnd(const char* how) {
+    FactRestore("the end");
+    if (g_cut.forced_set && g_cut.scene) {
+        bool present = false;
+        SceneNow(g_cut.scene, &present);
+        const bool ok = present && CallForced(g_cut.scene, g_cut.forced_was);
+        Log("[story] cut play row %d: the scene's forced state back to %u: %s", g_cut.row, g_cut.forced_was, ok ? "ok" : present ? "FAULTED" : "the scene is gone");
+        g_cut.forced_set = false;
+    }
+    const bool dropped = g_cut.notified;
+    if (g_cut.notified) CallPtr1(A(kNotifyEndSeq), 0);
+    g_cut.notified = false;
+    double now_pos[3] = {}, was[3] = {};
+    ReadPos(Player(), now_pos);
+    std::memcpy(was, g_cut_pose.tf, sizeof(was));
+    const double moved = g_cut_pose.held ? Dist(now_pos, was) : 0;
+    g_cut_restore = g_cut_pose.held && moved > 30;
+    const cat::DemoRow* d = cat::Demo(g_cut.row);
+    Say(g_cut_line, sizeof(g_cut_line), "cut play %s (row %d): network started %s, ran %s%s; gs 0x40 %s; bound %s; frames %u..%u; %s after %.1f s%s; Sam moved %.1f m%s",
+        d ? d->name : "?", g_cut.row, g_cut.net_started ? "yes" : "no", g_cut.net_ran ? "yes" : "no",
+        g_cut.fact ? (g_cut.fact_moved ? ", the play fact set, its wait loop left" : ", the play fact set, its wait loop never left") : "",
+        g_cut.gs_seen ? "seen" : "never", g_cut.bound ? "yes" : "no",
+        g_cut.frame_min == 0xFFFFFFFFu ? 0 : g_cut.frame_min, g_cut.frame_max, how, Secs(g_cut.t0), dropped ? " (our sequence notice dropped)" : "", moved,
+        g_cut_restore ? " (story_cut 3 restores him)" : "");
+    g_cut.on = false;
+}
+bool CutCmd(int op, int row, char* msg, std::size_t cap) {
+    if (op == 0) return Has(kFCensus, msg, cap) && Census(msg, cap);
+    if (op == 4) {
+        if (!Has(kFCensus, msg, cap)) return false;
+        if (!cat::Demo(row)) return Put(msg, cap, "demo-scene row 0..%d", cat::kDemoCount - 1), false;
+        RowLog(row);
+        return Put(msg, cap, "%s", g_cut_line), true;
+    }
+    if (op != 1 && op != 2 && op != 3 && op != 5) return Put(msg, cap, "story_cut: 0 census, 1 row play, 2 stop, 3 restore Sam, 4 row log, 5 row go"), false;
+    if (!Has(kFCut | kFGate, msg, cap)) return false;
+    char b[200];
+    if (const char* w = Gate(sr::JumpTier::sandbox, op == 2, b, sizeof(b))) return Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s", w), Put(msg, cap, "%s", w), false;
+    if (op == 1) {
+        const cat::DemoRow* d = cat::Demo(row);
+        if (!d) return Put(msg, cap, "demo-scene row 0..%d", cat::kDemoCount - 1), false;
+        if (g_cut.on) return Put(msg, cap, "a play (row %d) is still being watched: story_cut 2 stops it", g_cut.row), false;
+        SceneInfo si;
+        const std::uintptr_t sc = SceneOfRow(row, &si);
+        if (!sc) {
+            Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s is not loaded in this world (its mission's area is %d; load a story point near Order %d)", d->name, d->area,
+                d->order);
+            return Put(msg, cap, "%s", g_cut_line), false;
+        }
+        // A scene that is not activated (its ActivateCondition false here, or its content not loaded) has no actors: refused.
+        if (!si.activated) {
+            Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s is loaded but %s (start req %u, stop req %u, forced %u): its condition is false here", d->name,
+                SceneWord(si), si.start_req, si.stop_req, si.forced);
+            return Put(msg, cap, "%s", g_cut_line), false;
+        }
+        const int nn = ReadNets(g_nets, 1024);
+        if (nn < 0) return Say(g_cut_line, sizeof(g_cut_line), "cut refused: the sequence network registry is unreadable"), Put(msg, cap, "%s", g_cut_line), false;
+        if (cat::GuidZero(d->net)) {
+            Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s has no sequence network in the data (demo-scenes.txt column 6)", d->name);
+            return Put(msg, cap, "%s", g_cut_line), false;
+        }
+        int idx[32];
+        const int k = NetsOfRow(d, nn, idx, 32);
+        int pick = -1, waiting = -1;
+        for (int i = 0; i < k && pick < 0; ++i)
+            if (g_nets[idx[i]].Idle() && !g_nets[idx[i]].started) pick = idx[i];
+        // spawned and running: an AutoStart network in its wait loop (the mission's play fact is not set); the fact way
+        for (int i = 0; i < k && pick < 0 && waiting < 0; ++i)
+            if (!g_nets[idx[i]].Idle() && g_nets[idx[i]].started && g_nets[idx[i]].autos) waiting = idx[i];
+        if (k > 0 && pick < 0 && (waiting < 0 || cat::GuidZero(d->play) || !(g_features & kFCutFact))) {
+            char t[200];
+            NetText(g_nets[idx[0]], t, sizeof(t));
+            Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s's network already runs (%s): %s", d->name,
+                waiting < 0 ? "not in a wait loop: busy or has already played"
+                : cat::GuidZero(d->play) ? "its wait loop; no play fact in the data"
+                                         : "its wait loop; the play fact step is off",
+                t);
+            return Put(msg, cap, "%s", g_cut_line), false;
+        }
+        if (!si.started) {
+            Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s is not started (its mission has not started it)", d->name);
+            return Put(msg, cap, "%s", g_cut_line), false;
+        }
+        const int can = CallCanStartCut();
+        if (can < 0) {
+            g_features &= ~kFCut;
+            return Put(msg, cap, "CanStartCutscene FAULTED; cutscene play off for this run"), false;
+        }
+        if (!can) {
+            Say(g_cut_line, sizeof(g_cut_line), "cut refused: the game refuses a cutscene now (gs 0x%llX, phase)", static_cast<unsigned long long>(Gs()));
+            return Put(msg, cap, "%s", g_cut_line), false;
+        }
+        const NetInfo net = pick >= 0 ? g_nets[pick] : NetInfo{};
+        if (pick >= 0 && net.gated) {
+            const int g = CallNetGate();
+            if (g < 0) {
+                g_features &= ~kFCut;
+                return Put(msg, cap, "the sequence gate FAULTED; cutscene play off for this run"), false;
+            }
+            if (!g)
+                return Say(g_cut_line, sizeof(g_cut_line), "cut refused: the game's sequence gate is shut (a movie, a load or a menu)"), Put(msg, cap, "%s", g_cut_line),
+                       false;
+        }
+        if (k == 0 && si.stream == 0 && si.radius > 0) {
+            double sam[3] = {};
+            const double dist = ReadPos(Player(), sam) ? Dist(sam, si.pos) : 1e9;
+            if (dist > si.radius + kStreamMargin) {
+                Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s is out of streaming range: %.0f m from Sam (it streams within %.0f m: the radius + %.0f m): story_cut 5 %d takes Sam there",
+                    d->name, dist, si.radius + kStreamMargin, kStreamMargin, row);
+                return Put(msg, cap, "%s", g_cut_line), false;
+            }
+        }
+        HostNote();
+        // story_cut 5's pose (before its go) stays the one story_cut 3 goes back to
+        if (!g_cut_went || g_cut_pose.area != CurrentArea()) {
+            g_cut_pose.held = ReadSam(g_cut_pose.tf);
+            g_cut_pose.area = CurrentArea();
+            g_cut_went = false;
+        }
+        g_cut_restore = false;
+        if (waiting >= 0) {
+            // the network waits for its play fact: set it (the network leaves its wait loop on its next update)
+            g_cut = CutRun{};
+            g_cut.on = true;
+            g_cut.row = row;
+            g_cut.scene = sc;
+            g_cut.net = g_nets[waiting].inst;
+            g_cut.t0 = g_cut.phase_t0 = g_now;
+            char t[200], why[160] = {};
+            NetText(g_nets[waiting], t, sizeof(t));
+            Log("[story] cut play %s (row %d): network %s (1 of %d matching) runs its wait loop; its play fact next", d->name, row, t, k);
+            if (!FactStart(d, g_cut.net, why, sizeof(why))) {
+                g_cut.on = false;
+                Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s: %s", d->name, why);
+                return Put(msg, cap, "%s", g_cut_line), false;
+            }
+            g_cut.phase = CutRun::playing;
+            g_cut.net_started = true;
+            Say(g_cut_line, sizeof(g_cut_line), "cut play %s (row %d): its play fact set; watching", d->name, row);
+            return Put(msg, cap, "%s", g_cut_line), true;
+        }
+        if (k == 0) {
+            // not spawned: the scene's content is out of range. Forced active, it spawns and the network registers itself.
+            char st[200];
+            SceneText(si, st, sizeof(st));
+            if (!CallForced(sc, 1)) {
+                g_features &= ~kFCut;
+                return Say(g_cut_line, sizeof(g_cut_line), "cut play: SetForcedActivation FAULTED; cutscene play off for this run"), Put(msg, cap, "%s", g_cut_line), false;
+            }
+            g_cut = CutRun{};
+            g_cut.on = true;
+            g_cut.row = row;
+            g_cut.scene = sc;
+            g_cut.t0 = g_cut.phase_t0 = g_now;
+            g_cut.phase = CutRun::spawning;
+            g_cut.forced_set = true;
+            g_cut.forced_was = si.forced;
+            Log("[story] cut play %s (row %d): its network is not spawned (%s); the scene forced active, waiting for its content", d->name, row, st);
+            Say(g_cut_line, sizeof(g_cut_line), "cut play %s (row %d): forced active; waiting for its network", d->name, row);
+            return Put(msg, cap, "%s", g_cut_line), true;
+        }
+        // The mission's own order: the gs 0x40 request first (the network does not raise it), then the network's start.
+        if (!CallNotifyStart()) {
+            g_features &= ~kFCut;
+            return Say(g_cut_line, sizeof(g_cut_line), "cut play: DSNotifyStartSequence FAULTED; cutscene play off for this run"), Put(msg, cap, "%s", g_cut_line), false;
+        }
+        if (!CallPtr1(A(kNetStart), net.inst)) {
+            CallPtr1(A(kNotifyEndSeq), 0);
+            g_features &= ~kFCut;
+            return Say(g_cut_line, sizeof(g_cut_line), "cut play: the network Start FAULTED; cutscene play off for this run"), Put(msg, cap, "%s", g_cut_line), false;
+        }
+        g_cut = CutRun{};
+        g_cut.on = true;
+        g_cut.row = row;
+        g_cut.scene = sc;
+        g_cut.net = net.inst;
+        g_cut.notified = true;
+        g_cut.t0 = g_now;
+        char t[200];
+        NetText(net, t, sizeof(t));
+        Log("[story] cut play %s (row %d): network %s (1 of %d matching) asked to start", d->name, row, t, k);
+        Say(g_cut_line, sizeof(g_cut_line), "cut play %s (row %d): network asked to start; watching", d->name, row);
+        return Put(msg, cap, "%s", g_cut_line), true;
+    }
+    if (op == 2) {
+        if (!g_cut.on || !g_cut.net) return Put(msg, cap, "no play of ours is running"), false;
+        if (!NetRegistered(g_cut.net)) {
+            g_cut.net = 0;
+            CutEnd("stopped by request (the network had left the registry)");
+            return Put(msg, cap, "%s", g_cut_line), true;
+        }
+        NetInfo x;
+        const bool idle = ReadNet(g_cut.net, &x) && x.Idle();
+        if (idle) WithdrawStart(g_cut.net);
+        if (!idle && !CallPtr1(A(kNetStop), g_cut.net)) {
+            g_features &= ~kFCut;
+            CutEnd("the network Stop FAULTED (cutscene play off for this run)");
+            return Put(msg, cap, "%s", g_cut_line), false;
+        }
+        CutEnd(idle ? "stopped by request (the network was idle)" : "stopped by request (network Stop)");
+        return Put(msg, cap, "%s", g_cut_line), true;
+    }
+    if (op == 5) {
+        // Sam to the row's scene origin (the ground under it): within its radius the game streams and activates it itself
+        const cat::DemoRow* d = cat::Demo(row);
+        if (!d) return Put(msg, cap, "demo-scene row 0..%d", cat::kDemoCount - 1), false;
+        if (g_cut.on) return Put(msg, cap, "a play (row %d) is still being watched: story_cut 2 stops it", g_cut.row), false;
+        SceneInfo si;
+        if (!SceneOfRow(row, &si)) {
+            Say(g_cut_line, sizeof(g_cut_line), "cut go refused: %s is not loaded in this world (its mission's area is %d; load a story point near Order %d)", d->name, d->area,
+                d->order);
+            return Put(msg, cap, "%s", g_cut_line), false;
+        }
+        double sam[3] = {};
+        ReadPos(Player(), sam);
+        const double was = Dist(sam, si.pos);
+        if (!g_cut_went || g_cut_pose.area != CurrentArea()) {
+            g_cut_pose.held = ReadSam(g_cut_pose.tf);
+            g_cut_pose.area = CurrentArea();
+        }
+        const double v[3] = {si.pos[0], si.pos[1], 0};  // z 0: the ground under x, y
+        char m[200] = {};
+        const bool ok = dev::Command(dev::Op::go_to, v, m, sizeof(m));
+        g_cut_went = ok || g_cut_went;
+        g_cut_restore = g_cut_went && g_cut_pose.held;
+        char st[240];
+        SceneText(si, st, sizeof(st));
+        Say(g_cut_line, sizeof(g_cut_line), "cut go %s (row %d): Sam to the scene's origin %.1f %.1f (the ground; %.0f m away, radius %.0f m; scene %s): %s", d->name, row,
+            si.pos[0], si.pos[1], was, si.radius, st, m);
+        return Put(msg, cap, "%s", g_cut_line), ok;
+    }
+    // 3: Sam back to the pose before our play (through dev_goto's tracker)
+    if (!g_cut_pose.held) return Put(msg, cap, "no pose held (no play of ours in this world)"), false;
+    if (g_cut_pose.area != CurrentArea())
+        return Put(msg, cap, "the pose held is from area %d (you are in %d): not restored", g_cut_pose.area, CurrentArea()), false;
+    double p[3];
+    std::memcpy(p, g_cut_pose.tf, sizeof(p));
+    const double v[3] = {p[0], p[1], p[2]};
+    char m[200] = {};
+    const bool ok = dev::Command(dev::Op::go_to, v, m, sizeof(m));
+    Say(g_cut_line, sizeof(g_cut_line), "cut restore: Sam back to %.1f %.1f %.1f: %s", p[0], p[1], p[2], m);
+    if (ok) g_cut_restore = g_cut_went = false;
+    return Put(msg, cap, "%s", m), ok;
+}
+void CutTick() {
+    if (!g_cut.on || g_now < g_cut.next_poll) return;
+    g_cut.next_poll = g_now + 250;
+    // the scene must still be in the array (a load drops it, and the network with it)
+    bool present = false;
+    const int n = ReadScenes(g_scenes, 4096);
+    for (int i = 0; i < n && !present; ++i) present = g_scenes[i].scene == g_cut.scene;
+    if (!present) {
+        g_cut.scene = g_cut.net = 0;
+        CutEnd("the scene left the array");
+        return;
+    }
+    if (g_cut.phase == CutRun::spawning) {
+        const int nn = ReadNets(g_nets, 1024);
+        int idx[4];
+        const int k = nn > 0 ? NetsOfRow(cat::Demo(g_cut.row), nn, idx, 4) : 0;
+        bool p2 = false;
+        const SceneInfo si = SceneNow(g_cut.scene, &p2);
+        char st[200];
+        SceneText(si, st, sizeof(st));
+        if (k > 0) {
+            char t[200];
+            NetText(g_nets[idx[0]], t, sizeof(t));
+            g_cut.net = g_nets[idx[0]].inst;
+            g_cut.phase = CutRun::waiting;
+            g_cut.phase_t0 = g_now;
+            Log("[story] cut play row %d: the network spawned after %.1f s: %s; scene %s", g_cut.row, Secs(g_cut.t0), t, st);
+        } else if (Secs(g_cut.phase_t0) > 30) {
+            Log("[story] cut play row %d: no network after 30 s; scene %s", g_cut.row, st);
+            CutEnd("the network did not spawn within 30 s");
+        } else if (!g_cut.slow_logged && Secs(g_cut.phase_t0) > 5) {
+            g_cut.slow_logged = true;
+            Log("[story] cut play row %d: 5 s forced active, no network yet; scene %s", g_cut.row, st);
+        }
+        return;
+    }
+    if (g_cut.phase == CutRun::waiting) {
+        if (!NetRegistered(g_cut.net)) {
+            g_cut.net = 0;
+            CutEnd("the network left the registry while waiting");
+            return;
+        }
+        NetInfo w;
+        if (!ReadNet(g_cut.net, &w)) {
+            CutEnd("the network is unreadable");
+            return;
+        }
+        if (w.Idle() && !w.started) {
+            // not AutoStart: start it the mission's way (the gs 0x40 request first)
+            if (!CallNotifyStart() || !CallPtr1(A(kNetStart), g_cut.net)) {
+                g_features &= ~kFCut;
+                CutEnd("the start FAULTED (cutscene play off for this run)");
+                return;
+            }
+            g_cut.notified = true;
+            g_cut.phase = CutRun::playing;
+            g_cut.t0 = g_now;
+            Log("[story] cut play row %d: network asked to start", g_cut.row);
+            return;
+        }
+        if (!g_cut.wait_logged) {
+            g_cut.wait_logged = true;
+            char t[200];
+            NetText(w, t, sizeof(t));
+            Log("[story] cut play row %d: the network runs its wait loop (AutoStart): %s", g_cut.row, t);
+        }
+        if (w.started && !w.Idle()) {
+            char why[160] = {};
+            if (!FactStart(cat::Demo(g_cut.row), g_cut.net, why, sizeof(why))) {
+                Log("[story] cut play row %d: no play: %s", g_cut.row, why);
+                CutEnd("the network waits for its play fact (not set: no play)");
+                return;
+            }
+            g_cut.phase = CutRun::playing;
+            g_cut.net_started = true;
+            g_cut.t0 = g_now;
+            return;
+        }
+        if (Secs(g_cut.phase_t0) > 15) CutEnd("the network neither started nor waits (no play)");
+        return;
+    }
+    const std::uint64_t gs = Gs();
+    bool bound = false;
+    game::LocalBoundToSequence(&bound);
+    if (bound) g_cut.bound = true;
+    const scene::LocalCutView lc = scene::GetLocalCut();
+    if (lc.kind) {
+        if (lc.frame < g_cut.frame_min) g_cut.frame_min = lc.frame;
+        if (lc.frame > g_cut.frame_max) g_cut.frame_max = lc.frame;
+    }
+    if ((gs & kGsCutscene) && !g_cut.gs_seen) {
+        g_cut.gs_seen = true;
+        g_cut.gs_at = g_now;
+        Log("[story] cut play row %d: gs 0x40 after %.1f s; bound %s", g_cut.row, Secs(g_cut.t0), bound ? "yes" : "no");
+    }
+    if (!NetRegistered(g_cut.net)) {
+        g_cut.net = 0;
+        CutEnd(g_cut.fact ? (g_cut.fact_moved || g_cut.gs_seen ? "ended (the network finished and left the registry: AutoDestroy)"
+                                                                 : "the network left the registry before its wait loop was seen to end")
+                          : "the network left the registry");
+        return;
+    }
+    NetInfo x;
+    if (!ReadNet(g_cut.net, &x)) {
+        CutEnd("the network is unreadable");
+        return;
+    }
+    if (g_cut.fact) {
+        // the play fact way: the network was started and busy all along (its wait loop); watch it leave the wait node
+        if (!x.Idle()) g_cut.net_ran = true;
+        const std::uint64_t cur = NetCur(g_cut.net);
+        if (!g_cut.fact_moved && cur != g_cut.cur0) {
+            g_cut.fact_moved = true;
+            g_cut.moved_at = g_now;
+            Log("[story] cut play row %d: the network left its wait node %.2f s after the play fact; gs 0x40 %s; bound %s", g_cut.row, Secs(g_cut.fact_at),
+                g_cut.gs_seen ? "seen" : "not yet", bound ? "yes" : "no");
+        }
+        // the fact back once the network is past it (a reset network must not replay at once), 1 s after the move or gs 0x40
+        if (g_cut.fact_set && ((g_cut.moved_at >= 0 && Secs(g_cut.moved_at) > 1) || (g_cut.gs_seen && Secs(g_cut.gs_at) > 1))) FactRestore("past the wait loop");
+        if (!g_cut.fact_moved && !g_cut.gs_seen && Secs(g_cut.fact_at) > 20) {
+            CutEnd("the wait loop did not end within 20 s of the play fact");
+            return;
+        }
+        if (x.Idle()) {
+            CutEnd("ended (the network is idle again)");
+        } else if (Secs(g_cut.t0) > 240) {
+            CutEnd("no end within 240 s (the watch ends; the network is the mission's own: not stopped)");
+        }
+        return;
+    }
+    if (x.started && !g_cut.net_started) {
+        g_cut.net_started = true;
+        Log("[story] cut play row %d: the network started after %.1f s (busy %d / 0x%llX / 0x%llX)", g_cut.row, Secs(g_cut.t0), x.busy_a,
+            static_cast<unsigned long long>(x.busy_b), static_cast<unsigned long long>(x.busy_c));
+    }
+    if (!x.Idle() && !g_cut.net_ran) {
+        g_cut.net_ran = true;
+        Log("[story] cut play row %d: the network runs after %.1f s; bound %s", g_cut.row, Secs(g_cut.t0), bound ? "yes" : "no");
+    }
+    if (!g_cut.net_started && !g_cut.slow_logged && Secs(g_cut.t0) > 5) {
+        g_cut.slow_logged = true;
+        Log("[story] cut play row %d: the network has not started after 5 s (request %u, idle %s, gated %u)", g_cut.row, x.req, x.Idle() ? "yes" : "no", x.gated);
+    }
+    if (g_cut.net_ran && x.Idle()) {
+        CutEnd("ended (the network is idle again)");
+    } else if (!g_cut.net_ran && Secs(g_cut.t0) > 20) {
+        WithdrawStart(g_cut.net);
+        CutEnd("the network never ran within 20 s");
+    } else if (Secs(g_cut.t0) > 240) {
+        if (!x.Idle()) CallPtr1(A(kNetStop), g_cut.net);
+        CutEnd("no end within 240 s (network Stop)");
+    }
+}
+
+// ---------------------------------------------------------------- story_movie
+// Releases our ref, unless the game's GameMovie (session +0x880) still points at the resource we gave PlayMovie (+0x10 ==
+// res, +0x18 != 0; PlayMovie 0x143634F70 writes both and nothing seen clears them): the resource would unload under the
+// movie view. Then the ref is kept (a leak is safer), logged once, and retried at 2 Hz. true: nothing held now.
+bool MovieRelease() {
+    if (!g_movie_ref_held || !g_ref) return true;
+    const std::uintptr_t session = Session();
+    if (g_movie_res && session) {
+        std::uint64_t cur = 0;
+        std::uint32_t mode = 0;
+        const bool read = mem::Rd(session + kGameMovie + 0x10, cur) && mem::Rd(session + kGameMovie + 0x18, mode);
+        if (!read || (cur == g_movie_res && mode != 0)) {
+            if (!g_movie_ref_kept)
+                Log("[story] movie: GameMovie +0x10 still points at the resource (+0x18 %u%s); the reference is kept until it moves on", mode,
+                    read ? "" : ", unreadable");
+            g_movie_ref_kept = true;
+            return false;
+        }
+    }
+    CallRef(A(kRefRelease), &g_ref->field, nullptr);
+    g_ref->box[0] = g_ref->box[1] = 0;
+    if (g_movie_ref_kept) Log("[story] movie: the kept reference is released (GameMovie +0x10 moved on)");
+    g_movie_ref_held = g_movie_ref_kept = false;
+    g_movie_res = 0;
+    return true;
+}
+// Registers our StreamingRef {ds/movies/movie_list, GUID} at priority 7 (a temporary proxy, as real_body's StartByPath).
+bool MovieRef(const cat::MovieRow& m, char* why, std::size_t cap) {
+    if (!g_ref) {
+        g_ref = static_cast<RefPage*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (!g_ref) return Put(why, cap, "out of memory"), false;
+        std::memset(g_ref, 0, sizeof(*g_ref));
+    }
+    const std::uintptr_t sam = Player();
+    const std::uintptr_t sbox = sam ? mem::Q(sam + kEntResRef) : 0;
+    std::uint64_t sblk[2] = {};
+    if (!sbox || !mem::Read(sbox, sblk, sizeof(sblk))) return Put(why, cap, "the player's resource reference is unreadable"), false;
+    const std::uintptr_t mgr = sblk[1] & 0xFFFFFFFFFFFFFull;
+    if (!mgr || mem::Q(mgr) != A(kMgrVtable)) return Put(why, cap, "the streaming manager is not there"), false;
+    std::uint8_t stop = 0;
+    if (mem::Rd(mgr + 0x99, stop) && stop) return Put(why, cap, "the streaming manager refuses loads now (+0x99 set)"), false;
+    std::memset(&g_ref->proxy, 0, sizeof(g_ref->proxy));
+    g_ref->proxy.hash = -1;
+    std::memcpy(g_ref->proxy.guid, m.guid, 16);
+    if (!CallStr(A(kStrCtor), &g_ref->proxy.str, "ds/movies/movie_list") || !g_ref->proxy.str) {
+        g_features &= ~kFMovie;
+        return Put(why, cap, "the String ctor faulted; movies off for this run"), false;
+    }
+    const int prio = 7;
+    g_ref->src_box[0] = reinterpret_cast<std::uint64_t>(&g_ref->proxy);
+    g_ref->src_box[1] = (static_cast<std::uint64_t>(prio) << 52) | mgr;
+    g_ref->src_field = reinterpret_cast<std::uint64_t>(g_ref->src_box);
+    g_ref->box[0] = g_ref->box[1] = 0;
+    g_ref->field = reinterpret_cast<std::uint64_t>(g_ref->box);
+    const bool ok = CallRef(A(kRefCopy), &g_ref->field, &g_ref->src_field);
+    CallStr(A(kStrDtor), &g_ref->proxy.str, nullptr);  // the manager copied the String (refcounted)
+    std::memset(&g_ref->proxy, 0, sizeof(g_ref->proxy));
+    g_ref->src_box[0] = g_ref->src_box[1] = 0;
+    if (!ok) {
+        g_features &= ~kFMovie;
+        return Put(why, cap, "the StreamingRef copy faulted; movies off for this run"), false;
+    }
+    if (!g_ref->box[0]) return Put(why, cap, "the manager did not register the reference"), false;
+    g_movie_ref_held = true;
+    g_movie_res = 0;
+    return true;
+}
+bool g_movie_cfg = false;  // story_movie=1 (default 0)
+bool MovieCmd(int row, char* msg, std::size_t cap) {
+    if (!g_movie_cfg)
+        return Put(msg, cap, "story_movie is off (ini story_movie=1): its play request hung the game (run 20261128-121454)"), false;
+    if (!Has(kFMovie | kFGate, msg, cap)) return false;
+    const cat::MovieRow* m = cat::Movie(row);
+    if (!m) return Put(msg, cap, "movie row 0..%d", cat::kMovieCount - 1), false;
+    char b[200];
+    if (const char* w = Gate(sr::JumpTier::sandbox, false, b, sizeof(b))) return Say(g_movie_line, sizeof(g_movie_line), "movie refused: %s", w), Put(msg, cap, "%s", w), false;
+    if (g_movie.phase != MovieRun::idle) return Put(msg, cap, "a movie (row %d) is still running", g_movie.row), false;
+    if (!MovieRelease())  // our one ref box is still the game's: a new ref would overwrite it
+        return Say(g_movie_line, sizeof(g_movie_line), "movie refused: the last movie's resource is still the game's (GameMovie +0x10); its reference is kept"),
+               Put(msg, cap, "%s", g_movie_line), false;
+    HostNote();
+    g_movie = MovieRun{};
+    g_movie.row = row;
+    g_movie.t0 = g_now;
+    g_movie.phase = MovieRun::wait_menu;
+    Say(g_movie_line, sizeof(g_movie_line), "movie %s (row %d) requested%s", m->name, row, debug::MenuOpen() ? ": waits for the debug menu to close" : "");
+    return Put(msg, cap, "%s", g_movie_line), true;
+}
+void MovieTick() {
+    if (g_movie.phase == MovieRun::idle) return;
+    const cat::MovieRow* m = cat::Movie(g_movie.row);
+    if (!m) {
+        g_movie.phase = MovieRun::idle;
+        return;
+    }
+    if (g_movie.phase == MovieRun::wait_menu) {
+        if (debug::MenuOpen()) {
+            if (Secs(g_movie.t0) > 30) {
+                Say(g_movie_line, sizeof(g_movie_line), "movie %s (row %d): the debug menu stayed open 30 s; not played", m->name, g_movie.row);
+                g_movie.phase = MovieRun::idle;
+            }
+            return;
+        }
+        char b[200], why[200] = {};
+        if (const char* w = WorldGate(false, b, sizeof(b))) {
+            Say(g_movie_line, sizeof(g_movie_line), "movie refused: %s", w);
+            g_movie.phase = MovieRun::idle;
+            return;
+        }
+        if (!MovieRef(*m, why, sizeof(why))) {
+            Say(g_movie_line, sizeof(g_movie_line), "movie %s (row %d): %s", m->name, g_movie.row, why);
+            g_movie.phase = MovieRun::idle;
+            return;
+        }
+        g_movie.phase = MovieRun::loading;
+        g_movie.loaded_at = g_now;
+        return;
+    }
+    if (g_movie.phase == MovieRun::loading) {
+        std::uint64_t blk[2] = {};
+        mem::Read(reinterpret_cast<std::uintptr_t>(g_ref->box), blk, sizeof(blk));
+        const bool loaded = blk[0] && static_cast<std::int8_t>(static_cast<std::uint8_t>(blk[1] >> 52)) < 0;
+        const std::uintptr_t res = loaded ? mem::Q(blk[0] + 0x20) : 0;
+        if (!res) {
+            if (Secs(g_movie.loaded_at) > 10) {
+                Say(g_movie_line, sizeof(g_movie_line), "movie %s (row %d): resource not loaded after 10 s (box flags 0x%016llX)", m->name, g_movie.row,
+                    static_cast<unsigned long long>(blk[1]));
+                MovieRelease();
+                g_movie.phase = MovieRun::idle;
+            }
+            return;
+        }
+        const char* rn = mem::RttiName(mem::RttiOf(res));
+        if (!rn || std::strcmp(rn, "MovieResource") != 0) {
+            Say(g_movie_line, sizeof(g_movie_line), "movie %s (row %d): the loaded object is a %s, not a MovieResource", m->name, g_movie.row, rn ? rn : "?");
+            MovieRelease();
+            g_movie.phase = MovieRun::idle;
+            return;
+        }
+        const std::uintptr_t session = Session();
+        if (session) g_movie_res = res;  // from here a release checks GameMovie +0x10 first
+        if (!session || !CallPlayMovie(session + kGameMovie, res)) {
+            if (session) g_features &= ~kFMovie;
+            Say(g_movie_line, sizeof(g_movie_line), "movie %s (row %d): PlayMovie %s", m->name, g_movie.row, session ? "FAULTED; movies off for this run" : "refused: no session");
+            MovieRelease();
+            g_movie.phase = MovieRun::idle;
+            return;
+        }
+        Say(g_movie_line, sizeof(g_movie_line), "movie %s (row %d): resource after %.1f s; play requested", m->name, g_movie.row, Secs(g_movie.loaded_at));
+        g_movie.phase = MovieRun::playing;
+        g_movie.played_at = g_now;
+        return;
+    }
+    // playing: the movie view raises gs 0x40000; the ref is held until it falls (or 15 s without it, 600 s at most)
+    const bool on = (Gs() & kGsMovie) != 0;
+    if (on && !g_movie.gs_seen) {
+        g_movie.gs_seen = true;
+        g_movie.gs_at = g_now;
+        Log("[story] movie %s (row %d): view open yes; gs 0x40000 yes after %.1f s", m->name, g_movie.row, Secs(g_movie.played_at));
+    }
+    const double t = Secs(g_movie.played_at);
+    if ((g_movie.gs_seen && !on) || (!g_movie.gs_seen && t > 15) || t > 600) {
+        const bool released = MovieRelease();
+        Say(g_movie_line, sizeof(g_movie_line), "movie %s (row %d): view open %s; gs 0x40000 %s; closed after %.1f s; reference %s", m->name, g_movie.row,
+            g_movie.gs_seen ? "yes" : "no", g_movie.gs_seen ? "yes" : "no", t, released ? "released" : "kept (the game still points at it)");
+        g_movie.phase = MovieRun::idle;
+    }
+}
+
+// The world gate went off at run time (the busy predicate faulted): every run stops here, once, and leaves nothing behind:
+// our forced activation cleared, the movie reference released (or kept while the game points at it). An area change the
+// game took runs on (its arrival transform with it).
+void AbandonRuns() {
+    const bool movie = g_movie.phase != MovieRun::idle;
+    if (!g_save.on && !g_area.on && g_order.kind == OrderRun::none && !g_cut.on && !movie) return;
+    if (g_cut.on && g_cut.notified) CallPtr1(A(kNotifyEndSeq), 0);  // our gs 0x40 request must not outlive the run
+    if (g_cut.on) FactRestore("the world gate is off");
+    if (g_cut.on && g_cut.net && !g_cut.fact && NetRegistered(g_cut.net)) {  // a play fact run's network is the mission's own
+        NetInfo x;
+        if (ReadNet(g_cut.net, &x) && !x.Idle()) CallPtr1(A(kNetStop), g_cut.net);
+        else WithdrawStart(g_cut.net);
+    }
+    if (g_area.on && g_area.placed && ReadMgr().arrival) CallArrivalClear(AreaMgr());
+    if (g_cut.on && g_cut.forced_set && g_cut.scene) {
+        bool present = false;
+        SceneNow(g_cut.scene, &present);
+        if (present) CallForced(g_cut.scene, g_cut.forced_was);
+    }
+    const bool released = MovieRelease();
+    Log("[story] the world gate is off: running jobs dropped (save %s, area %s, order %s, cut %s, movie %s; movie reference %s)", g_save.on ? "yes" : "no",
+        g_area.on ? "yes" : "no", g_order.kind != OrderRun::none ? "yes" : "no", g_cut.on ? "yes" : "no", movie ? "yes" : "no",
+        released ? "none held" : "kept");
+    g_save = SaveRun{};
+    g_area = AreaRun{};
+    g_order = OrderRun{};
+    g_cut = CutRun{};
+    g_movie = MovieRun{};
+}
+
+// ---------------------------------------------------------------- the view
+void StandTick() {
+    char b[200];
+    const std::uintptr_t player = Player();
+    const bool free = (g_features & kFGate) && !WorldGate(false, b, sizeof(b));
+    if (!free || player != g_stand_player) g_stand_since = 0;
+    if (free && g_stand_since == 0) g_stand_since = g_now;
+    g_stand_player = player;
+}
+void FillView() {
+    View v;
+    v.checked = g_checked;
+    v.features = g_features;
+    const bool gate = (g_features & kFGate) != 0;
+    v.save_ok = gate && (g_features & kFSave);
+    v.area_ok = gate && (g_features & kFArea);
+    v.order_ok = (g_features & kFOrder) != 0;
+    v.order_lab_ok = gate && (g_features & kFOrderLab);
+    v.episode_ok = gate && (g_features & kFEpisode);
+    v.census_ok = (g_features & kFCensus) != 0;
+    v.cut_ok = gate && (g_features & kFCut);
+    v.movie_ok = gate && (g_features & kFMovie);
+    Put(v.off, sizeof(v.off), "%s", g_off);
+    const bool lab_ok = automation::Enabled() || g_lab_cfg;
+    const devrules::Verdict s = sr::DecideJump(g_session, sr::JumpTier::sandbox, lab_ok);
+    const devrules::Verdict l = sr::DecideJump(g_session, sr::JumpTier::lab, lab_ok);
+    v.sandbox = s.ok();
+    Put(v.sandbox_why, sizeof(v.sandbox_why), "%s", s.ok() ? "" : s.why);
+    v.lab = l.ok();
+    Put(v.lab_why, sizeof(v.lab_why), "%s", l.ok() ? "" : l.why);
+    char b[200];
+    const char* w = gate ? WorldGate(false, b, sizeof(b)) : "off (game build differs)";
+    Put(v.gate, sizeof(v.gate), "%s", w ? w : "");
+    v.area = CurrentArea();
+    v.origin_held = g_origin.held;
+    v.origin_area = g_origin.area;
+    Put(v.save_line, sizeof(v.save_line), "%s", g_save_line);
+    Put(v.area_line, sizeof(v.area_line), "%s", g_area_line);
+    Put(v.order_line, sizeof(v.order_line), "%s", g_order_line);
+    Put(v.episode_line, sizeof(v.episode_line), "%s", g_episode_line);
+    Put(v.cut_line, sizeof(v.cut_line), "%s", g_cut_line);
+    Put(v.movie_line, sizeof(v.movie_line), "%s", g_movie_line);
+    v.census_scenes = g_census_scenes;
+    v.demo_loaded = g_demo_loaded;
+    v.cut_running = g_cut.on;
+    v.cut_restore = g_cut_restore;
+    AcquireSRWLockExclusive(&g_view_lock);
+    v.serial = g_view.serial + 1;
+    g_view = v;
+    ReleaseSRWLockExclusive(&g_view_lock);
+}
+
+}  // namespace
+
+void Install(const Config& cfg) noexcept {
+    g_lab_cfg = cfg.story_lab;
+    g_movie_cfg = cfg.story_movie;
+    // Review fix: story_lock.cpp hooks the order start 0x1433B80A0 and success 0x1433B82D0 next (story_guest_lock=1 on a
+    // host_save=1 guest; dllmain installs it right after this). Their prologues are checked here first, before its JMPs are
+    // in them: the first-use check would see the hooks and turn story_order / the lab tier off.
+    if (cfg.story_guest_lock && cfg.role == Role::guest && cfg.host_save) Check();
+}
+
+void Tick(double now_ms, const devrules::Session& session) noexcept {
+    g_now = now_ms;
+    g_tick_ms = now_ms;
+    g_session = session;
+    const bool busy = g_save.on || g_area.on || g_order.kind != OrderRun::none || g_cut.on || g_movie.phase != MovieRun::idle;
+    if (!busy && !debug::MenuOpen() && now_ms < g_next_view) return;  // idle and the page closed: nothing to do (no reads)
+    Check();
+    // a load that is not ours (story_load, a death, a retry): the Return's origin and the cut pose belong to the old world
+    if (!g_area.on && (g_origin.held || g_cut_pose.held) && !Player()) {
+        g_origin = Origin{};
+        g_cut_pose = SamPose{};
+        g_cut_restore = g_cut_went = false;
+    }
+    if (g_movie_ref_held && g_movie.phase == MovieRun::idle && now_ms >= g_next_view) MovieRelease();  // a kept ref, at 2 Hz
+    if (!(g_features & kFGate)) {
+        AbandonRuns();
+        if (now_ms >= g_next_view) g_next_view = now_ms + 500, FillView();
+        return;
+    }
+    StandTick();
+    SaveTick();
+    AreaTick();
+    OrderTick();
+    CutTick();
+    MovieTick();
+    if (now_ms >= g_next_view) {
+        g_next_view = now_ms + 500;
+        FillView();
+    }
+    // a census after every world change keeps the page's [loaded] tags true (read only, cheap): on a load the tags clear
+    if (!Player()) g_census_scenes = -1, g_demo_loaded = 0;
+}
+
+bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
+    if (!g_session.enabled) return Put(msg, cap, "%s", devrules::kOffReason), false;
+    Check();
+    const int a = static_cast<int>(v[0]), b = static_cast<int>(v[1]);
+    bool ok = false;
+    switch (op) {
+        case Op::save: ok = SaveCmd(a, msg, cap); break;
+        case Op::area: ok = AreaCmd(a, msg, cap); break;
+        case Op::order: ok = OrderCmd(a, b, msg, cap); break;
+        case Op::episode: ok = EpisodeCmd(a, msg, cap); break;
+        case Op::cut: ok = CutCmd(a, b, msg, cap); break;
+        case Op::movie: ok = MovieCmd(a, msg, cap); break;
+    }
+    FillView();
+    return ok;
+}
+
+bool FollowArea(int area, char* msg, std::size_t cap) noexcept {
+    Check();
+    if (g_area.on) return Put(msg, cap, "an area change is still running"), false;
+    if (area >= 0) g_origin = Origin{};  // each follow records its own pose before (the way back, -1)
+    g_follow_cmd = true;
+    const bool ok = AreaCmd(area, msg, cap);
+    g_follow_cmd = false;
+    return ok;
+}
+void FollowTick(double now_ms) noexcept {
+    if (g_tick_ms == now_ms || (!g_area.on && !g_land.on)) return;  // the dev tools' Tick ran it, or nothing runs
+    g_now = now_ms;
+    if (!(g_features & kFGate)) return;
+    StandTick();
+    AreaTick();
+}
+bool FollowBusy() noexcept { return g_area.on; }
+
+View GetView() noexcept {
+    AcquireSRWLockShared(&g_view_lock);
+    View v = g_view;
+    ReleaseSRWLockShared(&g_view_lock);
+    return v;
+}
+
+}  // namespace st::storyjump

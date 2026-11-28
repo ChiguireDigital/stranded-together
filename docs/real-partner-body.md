@@ -8089,3 +8089,299 @@ section is the body side.
 - The band shows only on the raised hood. From some angles the strap's curve hides part of the F.
 - At 1280 x 720 and a few metres the small "express" is soft; "FRAGILE" stays legible.
 - Silver and gold caps keep BRIDGES (no copy is made for their sets).
+
+## 43. Sam in the cutscenes, and the partner body taken away (round 32 stage A; `session.ini self_cutscene`, default 1, and `partner_cutscene_hide`, default 1)
+
+Up to v0.45 the self view kept Fragile in every cutscene: the game's cutscenes are acted by Sam's own entity, so on her
+screen Fragile acted them out in his place (the user's report: "it shows fragile in place for sam"). The partner body did
+the same on the other screen, and stood frozen up to 10 s while the other Sam slept (a load, knot space).
+
+### 43.1 The rule
+
+- **The game state.** `CutsceneTick` reads `DSGameState` (current | requested, `game::LoadOrSetup`) every tick, with the
+  self view on or off. A cutscene is `InGameCutscene` (1 << 19) or `Movie` (1 << 18), or `Cutscene` (0x40) unless it is
+  the playable private room (`PrivateRoom` | `StayPrivateRoom`, 0x8 | 1 << 39: the room keeps the `Cutscene` bit while it
+  is playable). The room's bed close-ups (0x48, no bit 39) are cutscenes. `roomoutfit::CutsceneState`, unit-tested.
+- **The hold.** A cutscene starts at once and ends 0.3 s after the last tick that read one (`roomoutfit::CutStep`,
+  `kCutHoldMs`): the game drops the bits for a frame between shots.
+- **Mode 2** (`self_cutscene=2`, `self_view 24 2`): also while Sam is bound to a sequence
+  (`ControlledEntity_ExportedIsBoundToSequence`, already byte-checked for the teleport; asked at most every 20 ms while
+  Sam is awake, his entity lock (+0x288) taken with `TryEnterCriticalSection` first: the poll is skipped while another
+  thread holds it, so the game thread never waits in the game's `EnterCriticalSection` fallback). Off by default: ladders,
+  the vehicles and some animations bind him too.
+- **What it does.** While the rule holds, the self view's reason is `kSelfCutsceneWhy` (in the not_ready chain after
+  the clothes rule): `SelfUnshow` shows Sam (reason 63 off his mask after the fit off wait), without the Teardown, so
+  Fragile is back the moment it ends (no new body, no new paint). `realbody::LocalCutscene()` is the rule's edge for the
+  partner side, computed with the self view off too.
+
+### 43.2 The partner body
+
+- **A cutscene here.** With `partner_cutscene_hide=1` the partner body is removed 0.3 s into a cutscene on this screen
+  and `TrySpawn` waits; it may come back 1 s after the cutscene ends.
+- **A cutscene there.** The other screen sends **hidden poses** once its cutscene has lasted 0.3 s (a one-tick state spike
+  never removes the body), or once its Sam has slept 1 s in a load, the post-load Setup, knot space, a fast travel or an
+  area change (not in the pause menu, where Sam also sleeps: the body stands frozen there as in v0.45):
+  the last good pose with `kPoseHidden` (and `kPoseAsleep` while asleep) and **without** `kPoseValid`. Old builds drop
+  poses without `kPoseValid`, so a v0.45 partner sees silence, as with a sleeping Sam: no beacon gate is needed. Hidden
+  poses do not feed the pose ring or the last-heard time. After 0.2 s of hidden poses the partner body is removed; the
+  first valid pose with a newer sequence ends it and the body may respawn 1 s later. Joints and the sound frame are not
+  sent while hidden; the other frames are.
+- With `partner_cutscene_hide=0` hidden poses from the partner are ignored and none are sent (v0.45).
+
+### 43.3 Log lines
+
+- `[config] self_cutscene=N (off|state|state+bound) partner_cutscene_hide=N`, `[self] cutscene rule: self_cutscene=N (...)`
+- `[self] cutscene: Sam shown (state 0x..., bound N) [flags] #N`; with the rule off or the self view off:
+  `[self] cutscene (state 0x..., bound N) [flags] #N: self_cutscene=0, the self view keeps her` / `...: the self view is off`
+- `[self] cutscene over after N.N s (state now 0x... [flags]) #N`
+- `[sync] a cutscene here: the partner body removed (N.N s in)`,
+  `[sync] the cutscene here is over after N.N s: the partner body may come back in 1 s`
+- `[sync] sending hidden poses (a cutscene here|Sam asleep): the partner takes our body away (#N)`
+- `[sync] partner in a cutscene: body removed (hidden poses for N.N s)` (or `partner asleep (a load, knot space)`,
+  `body not shown`), `[sync] partner out of its cutscene after N.N s: its body may come back in 1 s` (or `awake again`)
+
+Scenarios: `self-view-cutscene-load` (the load straight into the room's close-up), `self-view-cutscene-field` (the bed
+scene from South Knot's pad).
+
+## 44. The cutscene presence: the banner and the guest's hold (round 32 stage B; `session.ini cutscene_sync`, default 1, and `cutscene_hold`, default 1)
+
+Each game tells the other when it is in a cutscene, and in a host-held save session (`host_save=1`) the guest waits while
+the host's cutscene plays, so the host's story never runs ahead of a guest who is still walking around.
+
+### 44.1 Detection
+
+- **Kind.** `DSGameState` current | requested (`game::ReadGameState`): `Movie` (1 << 18) is kind 3, `InGameCutscene`
+  (1 << 19) kind 2, the section 43 `roomoutfit::CutsceneState` kind 1 (the playable private room is not a cutscene).
+- **The sequence.** Sam's `SequenceComponent` looked up as `IsBoundToSequence 0x142381700` does, with reads only: his
+  entity lock (+0x288) taken with `TryEnterCriticalSection` (never waited on), the component table at +0x90 (+8 the
+  components, +0x10 the count, +0x18 the sorted keys), the type's `{key, range}` at `0x144B67BC0` read at each lookup (it is
+  0xFFFFFFFF on disk: filled at run time; refused while 0xFFFF). Component +0x50 is the Sequence: frame +0x378, stop frame
+  +0x33C; the root found by up to 8 steps of the parent link (+0x450, parent = link - 0x20); the root's resource through the
+  StreamingRef at +0x58 (P = [ref], L = [P], loaded when bit 59 of [P + 8], resource = [L + 0x20]); the **GUID** at
+  resource +8 [R: the probe logs the RTTI names to confirm it]. Every read is SEH-guarded, on the game thread.
+- A byte-check mismatch on the sequence sites turns off the GUID, bound and frame only (`[scene] sequence reads off (kind
+  only, ...)`); the kind keeps working.
+
+### 44.2 SCN1 (link channel 6)
+
+- Its own queue (16 x 64 bytes) split out of the channel-6 drain: one over 64 bytes is dropped and counted.
+- Header `SCN1`, version 1, type, u16 sequence. Types: 0 HELLO (12 B: caps, role), 1 CUT (46 B: kind, flags (bit0 bound,
+  bit1 in the room, bit2 our pause is open, bit3 held behind the partner's cutscene: round 32 C), GUID, frame, stop, cut
+  number, ms in this kind, ms with this GUID), 2 PAUSE (16), 3 RESUME (16; 12 while reserved), 4 SKIP (28): round 32 C,
+  section 45.4. 5 AREA (30 B, the host's) is sent since round 32 E (section 46.2); 6 STORYTAG (20) is sent since round 32 D (host_save=0,
+  story_warn=1: docs/coop-session.md "When the features are off"). Caps: cut 1, pause 2 (the
+  pause mirror on), skip 4 (the skip control on), area 8, story tag 0x10.
+- **Handshake.** After the partner's SEH1 beacon (proof that channel 6 reaches it) the HELLO is sent, again up to 3 times
+  10 s apart; the first partner HELLO of a link session is answered once with our own (ours may have been lost), and it
+  proves channel 6 as the beacon would. A message of a newer link generation starts that session at once (not dropped as
+  stale before the 100 ms generation check). The SEH1 beacon goes with `cutscene_sync=1` alone too. CUTs only after the
+  partner's HELLO: at each change and at 2 Hz while in a cutscene; a kind of 0 goes out only after 300 ms of none (the one
+  tick between back-to-back sequences keeps the last CUT). No HELLO after 30 s: the presence is off for this link. Older builds never link with this one (scene_rules.hpp is a wire file: the build id).
+
+### 44.3 The banner and the hold
+
+- **Banner** (both roles, over every non-warning banner, the teleport offer cleared): `<partner> is in a cutscene (N s)`,
+  held: `<partner> is in a cutscene: you wait until it ends (N s)`; round 32 C: `... is in a cutscene (paused) ...` while
+  the partner's pause is open, `Paused by <partner>` while ours is open by its PAUSE (section 45).
+- **The hold** (`scenerules::HoldGuest`): the guest only, `host_save=1`, `cutscene_hold=1`, the co-op save session on, the
+  host in a cutscene, not linked, the guest in the session's world (`coop::WorldReady`: never at the title screen or in a
+  load; held again when it is back), under 10 min. The guest's input is blocked through the co-op view (`block_input`). The
+  host is never held.
+- **Linked**: both games in the same scene (the same non-zero GUID within 5 s): nobody is held.
+- **Release**: the host's cutscene ends, the link is lost, no CUT for 3 s, a new link session, the 10 min cap, or a
+  setting off.
+
+### 44.4 Log lines
+
+- `[config] cutscene_sync=N cutscene_hold=N cutscene_pause_sync=N cutscene_guest_skip=S`; `[scene] cutscene presence on|off (cutscene_sync=0) (role R, cutscene_hold=N, host_save=N)`
+- `[scene] sequence reads verified (...)` / `[scene] sequence reads off (kind only, no GUID / bound / frame): <why>`;
+  `[scene] the scene-hide counter is off (IsRootVisible byte check)`; `[scene] pause sites: ...` / `[scene] pause calls off: <why>`;
+  `[scene] probe|pause hooks: OnOpen ok, OnClose ok, OnSkip ok, seek-all ok|not used` / `[scene] hook <name> off: ...`
+- `[scene] waiting for the partner's SEH1 beacon (it proves channel 6) before the hello`, `[scene] hello sent (role R, caps 0xN)`,
+  `[scene] partner hello (role R, caps 0xN): cutscene presence on` (with our `cutscene_sync=0`: `...: our cutscene_sync is 0,
+  the presence stays off`),
+  `[scene] no partner SCN1 hello after 30 s (its cutscene_sync is 0): the presence is off`
+- `[scene] host cutscene kind N (guid G): guest held` / `...: banner only (<why>)`,
+  `[scene] guest cutscene kind N (guid G): banner only (the host is never held)`, `[scene] <who> cutscene kind N (guid G): <why>, not held`,
+  `[scene] <who> cutscene now kind N (guid G)`, `[scene] linked (guid G)`
+- `[scene] guest released during the host's cutscene (<why>, held N.N s)`, `[scene] host cutscene over (N.N s): guest released`,
+  `[scene] host cutscene ended by <link lost|no CUT for 3 s|a new link session> (N.N s): guest released`, `[scene] <who> cutscene over (N.N s)`
+- The probe and the pause ops: docs/debug-actions.md "Scene".
+
+Scenarios: `two-games-cutscene-presence` (gate: the host's story_load 12 close-up, the guest held or linked, then released);
+the probes `cutscene-signals-probe` / `cutscene-signals-probe-b` (story points 12, 10 / 11, 13: the run's 360 s cap split
+them) and `cutscene-pause-probe` (`scene 2` / `scene 3` during the close-up).
+
+## 45. The cutscene pause mirror and the host-only skip (round 32 stage C; `session.ini cutscene_pause_sync`, default 1, and `cutscene_guest_skip`, default solo)
+
+Either player pauses a shared cutscene, and both games stop; only the host skips one. Both need a host-held save session
+(`host_save=1`), `cutscene_sync=1` and a partner whose SCN1 HELLO advertises the feature (caps pause 2, skip 4); with
+`host_save=0` nothing here acts (the banner text only). Nothing forces a save, and no online, Steam or game-server call is made.
+
+### 45.1 The game's pause (the sites, byte-checked with `mem::CodeMatches`, re-verified with `tools/re/dsre.py`)
+
+- **Open**: the DemoPause request `0x143112570(DemoPause, 3)` (DemoPause = `0x143102670()`, its vtable `0x143E6B060`
+  checked) opens the cutscene pause as `scene 2` does. **Close**: SkipMenu OnContinue `0x1432778D0`. **Skip**: SkipMenu
+  OnSkip `0x14327B090`.
+- **Detours** (MinHook; in every `host_save=1` session with `cutscene_sync=1`, and in hidden runs / `dev_tools=1` for the
+  probes): DemoPause OnOpen `0x1431105E0` (vtable slot 3) and OnClose `0x14310FFB0` (slot 5), SkipMenu OnSkip. They only note
+  the event (an SRWLOCK queue of 16) and two atomics (the pause is open; the guest's skip is refused); the game-thread tick
+  sends and decides. OnClose reads DemoPause +0x29 and `0x147BE630A` before the original: either set = the close is a skip,
+  not a resume. The seek-all detour is the probes' alone.
+- A failed check turns off that part only, with one line: the mirror needs OnOpen, OnClose, the open request and OnContinue;
+  the skip control needs OnSkip.
+
+### 45.2 The pause mirror (`cutscene_pause_sync=1`)
+
+- **Our pause opens** (OnOpen, not our own echo of the partner's PAUSE): PAUSE {our cut number, page kind} when the partner
+  plays the same cutscene (linked) or waits behind ours (its CUT flag bit3, held). **It closes** (OnClose, not a skip, not our
+  echo): RESUME.
+- **The partner's PAUSE** that names our cutscene (linked: the partner's cut number; from a held guest: our own cut number,
+  flags bit0), with no pause and no menu open here: our pause opened as `scene 2` does, an echo window of 2 s set (that
+  OnOpen sends nothing), the banner `Paused by <partner>`. **The partner's RESUME** while our pause is open: OnContinue, with
+  the same echo window for OnClose. Loops cannot form: each side's echo window, the cut numbers (a stale one is ignored),
+  and a skip's close never sends RESUME.
+- **The held guest** has no cutscene (nor pause) of its own, and the hold blocks its pad. `overlay::input::RidePadButtons`
+  reads the pad buttons before the mask, so its START edge (pad 0x0010, 600 ms apart) sends PAUSE (flags held, page kind 0,
+  the host's cut number) or, while the host's CUT says paused (bit2), RESUME. The keyboard has no such path: `scene 5` /
+  `scene 6` do it in a test. The guest's banner reads `<host> is in a cutscene (paused)...` while the host's pause is open.
+
+### 45.3 The host-only skip (`cutscene_guest_skip`: `solo` default, or `never`)
+
+- **The guest's OnSkip** is refused (the detour returns without the original) while it is linked to the host's cutscene,
+  or always with `never`; with `solo` the guest skips its own solo cutscene. `scenerules::MaySkip` decides: the host
+  always, `host_save=0` always (cosmetic only), a linked guest never.
+- **Skip hidden** (unverified): after a guest's OnOpen while refused, the skip state (UI globals +0x2B0) +0x21 (kind 3) and
+  +0x22 (kind 4) are cleared, to take the Skip item off the page; the log says whether the write went in, not whether
+  the item went away (screenshot it).
+- **The host's OnSkip**: the original first, then SKIP {cut number, root GUID}, and 3 s later whether the cutscene ended here.
+- **The guest on SKIP** with the same root GUID: its pause opened (or already open), OnSkip called (the original, past the
+  refusal), and 3 s later whether its cutscene ended (another cut number, another GUID or none). A different GUID, no
+  cutscene (a held guest: its hold ends with the host's cutscene) or `host_save=0`: ignored, with the reason.
+
+### 45.4 Wire (SCN1, scene_rules.hpp: a wire file, so a new build id)
+
+- CUT flags bit2 our pause is open, bit3 held behind the partner's cutscene (the decoder takes bits 0..3).
+- 2 PAUSE {u32 cut_no, u8 page kind 0..4, u8 flags (bit0 held), u8[2] pad} 16 B; 3 RESUME {u32 cut_no, u8 flags (bit0 held),
+  u8[3] pad} 16 B (was 12 B reserved); 4 SKIP {u32 cut_no, u8[16] guid} 28 B. Strict decoders (exact sizes, pads zero).
+- HELLO caps: cut 1, pause 2 (the mirror on), skip 4 (the skip control on).
+
+### 45.5 Log lines
+
+- `[config] cutscene_sync=N cutscene_hold=N cutscene_pause_sync=N cutscene_guest_skip=never|solo`;
+  `[config] cutscene_guest_skip=X is not never / solo: <the line>`
+- `[scene] pause hooks: OnOpen ok, OnClose ok, OnSkip ok, seek-all not used` (hidden runs: `probe hooks: ...`)
+- `[scene] pause mirror on (cutscene_pause_sync=1; a held guest's START pauses / resumes the host's cutscene)` /
+  `[scene] pause mirror off (<why>)`; `[scene] skip: the host's alone (cutscene_guest_skip=solo|never)` / `[scene] skip control off (<why>)`
+- `[scene] local pause (kind N, cut #N): PAUSE sent (linked|the partner waits behind our cutscene)` / `...: not sent (<why>)`,
+  `[scene] local resume (cut #N): RESUME sent (...)` / `...: not sent (<why>)`, `[scene] pause closed by a skip (+0x29 N, 630A N): no RESUME`
+- `[scene] partner PAUSE (cut #N[, held]; <why>): opening the pause (kind 3)`, `[scene] partner paused: pause page opened (kind N)`,
+  `[scene] partner PAUSE (cut #N, kind N[, held]): ignored (<why>)`, `[scene] partner paused its cutscene (cut #N, kind N): no cutscene here, the banner says so`,
+  `[scene] partner RESUME (cut #N[, held]; <why>): closing the pause (OnContinue)`, `[scene] partner resumed: pause page closed`,
+  `[scene] partner RESUME (cut #N[, held]): ignored (<why>)`, `[scene] partner resumed its cutscene (cut #N)`,
+  `[scene] partner PAUSE: no OnOpen within 2 s (the game did not open the pause)`, `[scene] partner RESUME: no OnClose within 2 s (the pause stays open)`
+- `[scene] held: START|scene 5|scene 6: PAUSE|RESUME sent to the host (its cut #N)`, `[scene] held: START: nothing sent (<why>)`
+- `[scene] guest skip refused (linked to the host's cutscene|cutscene_guest_skip=never)`, `[scene] guest skip allowed (<why>)`,
+  `[scene] guest pause: Skip item hidden|NOT hidden (write failed) (skip state +0x21 N -> 0, +0x22 N -> 0; <why>; unverified)`
+- `[scene] host skip (cut #N, guid G[; cut NAME]): SKIP sent` / `...: not sent (<why>)`,
+  `[scene] host skip|guest skip: the cutscene ended here within 3 s (...)` / `...: the cutscene still plays here after 3 s (...)`
+- `[scene] host skipped (cut #N, guid G): skipping here too (the pause is open|opening the pause first)` / `...: ignored here (<why>; ours kind N guid G)`,
+  `[scene] host skipped: pause page opened here for the skip (kind N)`, `[scene] host skipped: OnSkip called here (guid G)`,
+  `[scene] host skipped: skipped here too (guid G; now kind N, cut #N)` / `[scene] host skipped: NOT skipped here after 3 s (...)` /
+  `[scene] host skipped: NOT skipped here (the pause did not open within 2 s; guid G)`
+- Debug ops `scene 4` (refused on a linked guest), `scene 5` / `scene 6`: docs/debug-actions.md "Scene".
+
+Scenarios (gate, `-SeedSaves complete-100 -GuestSeed profile-only`): `two-games-cutscene-pause` (the host's bed scene; the
+guest pauses with START and resumes with `scene 6`, the host's frame stalls while paused; then the host's `scene 5` / `scene 6`
+reach the guest) and `two-games-cutscene-skip` (`@guest ini cutscene_guest_skip=never`: the guest's `scene 4` is refused; the
+host's `scene 2` + `scene 4` skip, SKIP sent, and the guest skips too or says why not).
+
+## 46. The linear sections: followed by save (round 32 stage E; `session.ini section_follow`, default 1, and `section_hold`, default 1)
+
+The WW1 / WW2 / Vietnam flashbacks (areas 500 / 510 / 520), the Beach (600), Frange (700) and the nightmares (1100 / 1200 /
+1400) are linear. The guest follows by save, as with story follow (docs/coop-session.md "Story follow"), except into the
+three flashbacks: the game never saves there (its save refusal `0x40`, `0x142630260`: area 500, 510 or 520), so the guest
+takes the same area change itself and back out of it (`AreaFollowTick`, docs/coop-session.md "Section follow"; added after
+run 20261128-145639). Needs `cutscene_sync=1` (SCN1). Code: `scene_sync.cpp` (the tracker, AREA, the hold),
+`scene_rules.hpp` (pure: `StepSection`, `SectionHold`, `SectionText`; ctest `st_scene_rules_tests`), `coop_rules.hpp`
+(`StorySectionArm`; ctest `st_save_xfer_tests`), `coop_session.cpp` (`HostStoryTick`).
+
+### 46.1 The host's area tracker
+
+- Every tick the host reads its area (the area manager `*0x147AE90E8`: +0x48 the current area while +0xA8 is set), the
+  DSGameState bits (current | requested) and, while `AreaChanging` (bit 29) is set, the manager's pending area +0x4C
+  (RequestSwitchArea `0x1432C6B80` stores the target there: `0x1432C6C13 66 89 6E 4C`, after its compare with +0x48 at
+  `0x1432C6BCC`; RequestAreaChange `0x1426368A0` loads the global at `0x1426368B4`). Both sites and the RIP target are
+  byte-checked at Install (`mem::CodeMatches`, the call and jump displacements wildcarded) and re-verified on the on-disk ds.exe
+  with `tools/re/dsre.py`. A mismatch turns off only the pending read (`[scene] area pending read off: ...`): a section start is
+  then seen at its arrival only (AreaChanging alone still counts the arrival as announced).
+- `StepSection`: open -> a start when the area enters the linear set, or when AreaChanging carries a linear pending area
+  (entering); entering -> in at the arrival; entering with the change no longer under way for 3 s -> an end (cancelled);
+  in -> leaving when AreaChanging carries an open pending area; leaving that does not come within 3 s -> in again; an open
+  area -> an end; another linear area -> moved. Nothing is read during a load or setup (`LoadOrSetup`, DSGameState Loading /
+  Setup).
+- An edge counts for story follow (`story`) when it was announced (AreaChanging with that pending area, seen before the
+  load) or when no load ran between the two readings. The first reading of a session, and an area reached by a save load
+  (the host's own load of a save in WW1), do not: the load's own M1 offer carries the guest there.
+- Each counted edge arms the host's story follow whatever the story (`StorySectionArm`): the game's next save there is offered
+  at once (`section=true`: no 20 s spacing), and a story that goes back to the guest's does not disarm it. None is forced.
+  On a section end the first save in the open world is offered at once; the guest's story-follow load ends with the teleport
+  to the host. A real host load (a new world) takes the edge count again.
+
+### 46.2 SCN1 AREA (type 5, the host's; 30 B)
+
+`{u16 area (0xFFFF unknown), u16 prev, u16 pending (0xFFFF none), u8 phase (0 open, 1 entering, 2 in, 3 leaving), u8 pad,
+u16 section (0 none, else a linear area), u32 section_no, u64 gs (the named bits only: Subspace, KnotSpace, GameOver,
+BossBattle, AreaChanging, Night, WW1, M650Beach, HiggsFistfight, StaySubspace, MemoriesOfCliff, EndingStaffRoll,
+FiringRange)}`. Strict: the exact size, the pad zero, phase 0..3, phase open exactly when section is 0, section linear, no
+other gs bits. Sent by the host only, to a guest whose HELLO has cap 8 (area): on a change and every 2 s. A guest with no
+AREA for 10 s lets its section hold go. scene_rules.hpp is a wire file (a new build id).
+
+### 46.3 The guest's hold and banner (`SectionHold`)
+
+| The host | This game | host_save=1, section_hold=1 | host_save=0 |
+|---|---|---|---|
+| in a section (entering, in, leaving) | not in that area | held: "<host> is in a flashback (WW1): you join at their next save there" | banner "<host> is in a flashback (WW1)" |
+| in a section | in the same area (by the host's save) | free | free |
+| back in the open world | still in a linear area | held: "<host> is back in the open world: you follow at their next save" | free |
+| the section ended, this game was held through it (no save inside) | open world | held 10 s: "<host> is back in the open world: you go on in N s", then free (the host's exit save follows) | free |
+| Game Over / Knot Space / the staff roll | any | held: "<host>'s game is over: you wait for the retry", "<host> is in Knot Space: you wait until they are back", "<host> watches the staff roll: you wait until it ends" | banner |
+| Subspace (StaySubspace) / a boss battle | any | banner "<host> is in Subspace" / "<host> is in a boss battle", only when no row above holds or shows (a boss inside WW1 keeps the section's hold and text) | banner (the same) |
+
+Names: WW1, WW2, Vietnam ("a flashback (...)"), the Beach, Frange ("Frange (the firing range)"), nightmare 1 / 2 / 4 ("a
+nightmare"). Held = input blocked (the co-op view's `block_input`, as the cutscene hold); never at the title, in a load or
+for more than 10 min; the host is never held. host_save=0: cosmetic only (the banner; no hold, no input block, no loads).
+The section's end is taken before the tick's SectionHold, so a hold through the section goes straight on into the 10 s
+countdown. An entry that did not come (the host's AREA entering, then open: its change did not settle within 3 s) holds
+nothing afterwards (no countdown), and on the host it drops the section-start story-follow arm (`rules::StorySectionCancel`).
+The section banner goes under a cutscene's and under story follow's own "Syncing story with ..." banners.
+
+### 46.4 Log lines
+
+- `[config] section_follow=N section_hold=N`
+- `[scene] section follow on (role host|guest, section_hold=N, host_save=N[: a banner only]; pending area ok|off)` /
+  `[scene] section follow off (solo|cutscene_sync=0|section_follow=0)`; `[scene] area pending read off: <site> (0x...) byte check failed (...)`
+- Host: `[scene] host area A -> B: section start (WW1, section #N[, changing])[ (the first reading: the session's own load carries it)| (reached by a load: no story follow)]`,
+  `[scene] host area A -> B: section moved to WW2 (section #N)...`, `[scene] host area A -> B: section end (WW1, T s)...`,
+  `[scene] host area A -> B: section end (WW1, T s): the change to N did not come within 3 s`, then
+  `[coop] host: story follow: section entry cancelled (WW1, area N): its start arm dropped: nothing to follow|its start arm dropped (the story itself still differs: armed as a story change)|nothing was armed`,
+  `[scene] host state bits: <names>|none (gs 0x...)`, `[scene] AREA sent to the guest (area N, <phase>[, <section>]; on a change and every 2 s)`
+- Host, story follow: `[coop] host: story follow: section start|section end|section moved (WW1|the open world, area N): the game's next save there|out of it is offered at once (none is forced)`,
+  `[coop] host: story follow: section ... not followed: reached by a load (its own offer carries it)`,
+  `[coop] host: story follow offer (manualsaveN, section start|section end|section moved): load #N, world #N, ...`
+- Guest: `[scene] host area A -> B: guest held (WW1, section #N)` / `...: banner only (WW1, section #N: <why>)` / `...: not held (...)`,
+  `[scene] section: this game is in area N with the host (WW1)[: released after T s]`,
+  `[scene] host area A -> B: section over (WW1): this game follows at the host's next save|the host's entry did not come: nothing held|the guest goes on in 10 s (...)|nothing held`,
+  `[scene] section countdown over: guest released after T s (the host's exit save follows)`,
+  `[scene] section: this game is back in the open world (area N): released after T s`,
+  `[scene] host Game Over|Knot Space|the staff roll|Subspace|a boss battle: guest held` / `...: banner only (<why>)` /
+  `[scene] host Subspace|a boss battle: the section's hold|banner stays (<why>)` / `[scene] host ... over`,
+  `[scene] section: no AREA from the host for 10 s[: guest released]`, `[scene] section hold on|off (<why>)`
+- `scene 7`: `[scene] section state: ...` (docs/debug-actions.md "Scene").
+
+Scenario (gate, `-SeedSaves story-pack -GuestSeed profile-only`): `two-games-section-follow` (the launcher's Local test files;
+story point 14; `story_area 500`: the guest is held; `story_save 1` in WW1: offered at once as load #2 (section start), the
+guest loads it and is in area 500 with the host, verified; `story_area -1`: section end, the guest held in WW1; `story_save 1`:
+load #3 (section end), the guest back in the open world and teleported). An area jump enters the area WITHOUT its mission
+(WW1 at its own start, no Cliff, no order). Not proven: that the story's own entry into a flashback goes through
+RequestAreaChange too (AreaChanging with the pending area); a save load into a section is not counted, by design.

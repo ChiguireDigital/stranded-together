@@ -6,7 +6,7 @@
 // mod writes it into its private, redirected session folder and loads it.
 //
 // Three parts:
-//   - the wire (pure): the 8 message kinds with strict decoders (EncodeX / Decode);
+//   - the wire (pure): the 9 message kinds with strict decoders (EncodeX / Decode);
 //   - the two state machines (pure, no game calls, no file I/O): Sender (host) and Receiver (guest), driven by the
 //     game side with decoded messages and polled for what to send (Build / Advance);
 //   - helpers: a self-contained SHA-256 (FIPS 180-4, known-answer tested), checkpoint.dat validation, slot names.
@@ -25,6 +25,10 @@
 //   6 END     host->guest  u32 size, u8[32] sha256                                                        (8 + 36)
 //   7 RESULT  guest->host  u8 ok, u16 code                                                                 (8 + 3)
 //   8 ABORT   either       u16 code                                                                        (8 + 2)
+//   9 STORY   host->guest  u32 load_counter, u32 world_counter, u8 episode (0..15, 0xFF unknown), u16 main_done,
+//                          u16 sub_done, u32 done_crc                                                      (8 + 17)
+//             (round 32 D, story follow: sent right before the OFFER of a reason 6 story_follow offer, with that
+//             offer's xfer_id; the guest's verify after the load, and the host's world counter the guest keeps)
 // (The design's table gave STATE 8+80 and GSTATE 8+44; the fields as listed there add up to 74 and 43, which is what
 // is sent.) STATE and GSTATE carry xfer_id 0; every other kind a non-zero xfer_id. The strings are printable ASCII,
 // NUL padded (every byte after the first NUL is 0).
@@ -52,13 +56,17 @@ inline constexpr unsigned kMaxShaRetries = 2;   // after a SHA mismatch at END: 
 inline constexpr std::uint32_t kCheckpointMagic = 0xC0391E1Du;
 
 inline constexpr std::size_t kStateBody = 74, kGStateBody = 43, kOfferBody = 100, kWantBody = 36, kChunkHead = 6, kEndBody = 36,
-                             kResultBody = 3, kAbortBody = 2;
+                             kResultBody = 3, kAbortBody = 2, kStoryBody = 17;
 
-enum class Kind : std::uint8_t { state = 1, gstate = 2, offer = 3, want = 4, chunk = 5, end = 6, result = 7, abort = 8 };
+enum class Kind : std::uint8_t { state = 1, gstate = 2, offer = 3, want = 4, chunk = 5, end = 6, result = 7, abort = 8, story = 9 };
 enum class HostPhase : std::uint8_t { title = 0, loading = 1, world = 2, quitting = 3 };
 enum class GuestPhase : std::uint8_t { waiting = 0, receiving = 1, loading = 2, world = 3, refused = 4 };
-enum class Reason : std::uint8_t { title_continue = 0, title_load = 1, new_game_first_save = 2, in_world_load = 3, retry = 4, late_join = 5 };
-enum class ResultCode : std::uint16_t { ok = 0, sha_mismatch = 1, parse = 2, version = 3, disk = 4, load_refused = 5, load_failed = 6 };
+enum class Reason : std::uint8_t { title_continue = 0, title_load = 1, new_game_first_save = 2, in_world_load = 3, retry = 4, late_join = 5,
+                                   story_follow = 6 };
+// story_mismatch (7): GSTATE refuse_reason only (the guest's story differs from the host's STORY after a story-follow
+// load); RESULT codes stay 0..6.
+enum class ResultCode : std::uint16_t { ok = 0, sha_mismatch = 1, parse = 2, version = 3, disk = 4, load_refused = 5, load_failed = 6,
+                                        story_mismatch = 7 };
 enum class AbortCode : std::uint16_t { superseded = 1, cancelled = 2, read_failed = 3, protocol = 4, session_end = 5 };
 const char* KindName(Kind k) noexcept;
 const char* ResultCodeName(ResultCode c) noexcept;
@@ -147,6 +155,14 @@ struct Result {
 struct Abort {
     AbortCode code = AbortCode::cancelled;
 };
+// Round 32 D (story follow): the host's story as it was when the offered save was written.
+struct Story {
+    std::uint32_t load_counter = 0;    // the OFFER's
+    std::uint32_t world_counter = 0;   // the host's world counter (unchanged by a story offer): the guest keeps it
+    std::uint8_t episode = 0xFF;       // 0..15, 0xFF unknown
+    std::uint16_t main_done = 0, sub_done = 0;
+    std::uint32_t done_crc = 0;        // story::Summary::done_crc
+};
 // One decoded message: `h.kind` says which member is filled.
 struct Message {
     Header h;
@@ -158,6 +174,7 @@ struct Message {
     End end;
     Result result;
     Abort abort;
+    Story story;
 };
 
 // autosaveN / manualsaveN / quicksaveN, N = 0..999 without leading zeros (lower case, as the game names them).
@@ -175,6 +192,7 @@ std::size_t EncodeChunk(std::uint32_t xfer_id, std::uint32_t offset, const std::
 std::size_t EncodeEnd(std::uint32_t xfer_id, const End& e, std::uint8_t* out, std::size_t cap) noexcept;
 std::size_t EncodeResult(std::uint32_t xfer_id, const Result& r, std::uint8_t* out, std::size_t cap) noexcept;
 std::size_t EncodeAbort(std::uint32_t xfer_id, AbortCode code, std::uint8_t* out, std::size_t cap) noexcept;
+std::size_t EncodeStory(std::uint32_t xfer_id, const Story& s, std::uint8_t* out, std::size_t cap) noexcept;
 // Strict: magic, version, a known kind, flags 0, the exact length of the kind, xfer_id 0 for STATE / GSTATE and
 // non-zero otherwise, every enum in range, every boolean 0 or 1, strings printable and NUL padded, slot names and
 // sizes valid, CHUNK within kMaxSaveBytes, RESULT ok == (code == 0). Anything else: false.

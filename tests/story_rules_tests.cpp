@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include <string>
 
+#include "story_catalogue.hpp"
 #include "story_rules.hpp"
 
 using namespace st::storyrules;
@@ -144,6 +145,136 @@ void TestLoadRule() {
     static_assert(kPackFirstSlot > 6, "never M1's guest slots 5 / 6");
 }
 
+void TestJumpRule() {
+    // off, real save, guest of a host-held session: the load's refusals, in the jump's words
+    CHECK(std::strcmp(DecideJump(S(false, true, 0, false), JumpTier::sandbox, true).why, st::devrules::kOffReason) == 0);
+    for (const Session& s : {S(true, false, 0, false), S(true, false, 1, true), S(true, false, 1, false), S(true, false, 2, false)}) {
+        for (JumpTier t : {JumpTier::sandbox, JumpTier::lab}) {
+            const auto v = DecideJump(s, t, true);
+            CHECK(!v.ok() && std::strcmp(v.why, kJumpRealReason) == 0);
+        }
+    }
+    CHECK(std::strcmp(DecideJump(S(true, true, 2, true), JumpTier::sandbox, true).why, kJumpGuestReason) == 0);
+    CHECK(std::strcmp(DecideJump(S(true, false, 2, true), JumpTier::lab, true).why, kJumpGuestReason) == 0);
+    // sandboxed: the sandbox tier always, the lab tier only with lab_ok
+    CHECK(DecideJump(S(true, true, 0, false), JumpTier::sandbox, false).route == Route::local_only);
+    CHECK(DecideJump(S(true, true, 1, true), JumpTier::sandbox, false).route == Route::local);
+    {
+        const auto v = DecideJump(S(true, true, 0, false), JumpTier::lab, false);
+        CHECK(!v.ok() && std::strcmp(v.why, kJumpLabReason) == 0);
+    }
+    CHECK(DecideJump(S(true, true, 0, false), JumpTier::lab, true).route == Route::local_only);
+    CHECK(DecideJump(S(true, true, 1, true), JumpTier::lab, true).route == Route::local);
+    // the real save beats the lab reason (the stronger refusal shows)
+    CHECK(std::strcmp(DecideJump(S(true, false, 0, false), JumpTier::lab, false).why, kJumpRealReason) == 0);
+    CHECK(JumpIsHostOnly(S(true, true, 1, true)) && !JumpIsHostOnly(S(true, true, 1, false)) && !JumpIsHostOnly(S(true, true, 0, true)));
+}
+
+void TestAreas() {
+    int known = 0;
+    for (int a = -5; a <= 2000; ++a) known += KnownArea(a) ? 1 : 0;
+    CHECK(known == kAreaCount);
+    CHECK(ValidJumpArea(500) && ValidJumpArea(0) && ValidJumpArea(1400) && !ValidJumpArea(300) && !ValidJumpArea(800) && !ValidJumpArea(-1));
+    CHECK(std::strcmp(AreaName(500), "WW1") == 0 && std::strcmp(AreaName(520), "Vietnam") == 0 && std::strcmp(AreaName(700), "Frange") == 0);
+    CHECK(std::strcmp(AreaWorld(510), "_l510_warrior02") == 0 && std::strcmp(AreaName(9), "?") == 0);
+    for (std::uint16_t a : kAreas) CHECK(std::strcmp(AreaName(a), "?") != 0 && std::strcmp(AreaWorld(a), "?") != 0);
+    CHECK(AreaJumpRefusal(500, 200) == nullptr);
+    CHECK(std::strcmp(AreaJumpRefusal(500, 500), "same area") == 0);
+    CHECK(std::strcmp(AreaJumpRefusal(123, 200), "not a known area") == 0);
+    {
+        ArrivalPose ap{};
+        for (int a : {500, 510, 520, 600}) {
+            CHECK(ArrivalPoint(a, &ap));
+            CHECK(ap.pos[2] > 80.0 && ap.locator != nullptr);
+            const float det = ap.rot[0] * (ap.rot[4] * ap.rot[8] - ap.rot[5] * ap.rot[7]) - ap.rot[3] * (ap.rot[1] * ap.rot[8] - ap.rot[2] * ap.rot[7]) +
+                              ap.rot[6] * (ap.rot[1] * ap.rot[5] - ap.rot[2] * ap.rot[4]);
+            CHECK(det > 0.99f && det < 1.01f);  // a rotation, not a scale
+        }
+        CHECK(!ArrivalPoint(200, &ap) && !ArrivalPoint(100, &ap) && !ArrivalPoint(-1, &ap));
+        CHECK(ArrivalFell(87.4, 80.0) && !ArrivalFell(87.4, 87.6) && !ArrivalFell(87.4, 85.0));
+    }
+    CHECK(std::strstr(AreaJumpRefusal(300, 200), "stub") != nullptr);
+}
+
+void TestOrderStart() {
+    char why[200];
+    OrderStartIn in;
+    in.order_no = 4;
+    in.id = 50;
+    in.order_state = kOrderNotStarted;
+    in.attempt = 1;
+    in.start_area = 100;
+    in.current_area = 100;
+    CHECK(OrderStartCheck(in, why, sizeof(why)) && why[0] == 0);
+    // completed: never restarted
+    OrderStartIn c = in;
+    c.order_state = kOrderCompleted;
+    CHECK(!OrderStartCheck(c, why, sizeof(why)) && std::strcmp(why, "Order 4 is completed in this save; load an earlier story point") == 0);
+    // running already
+    c = in;
+    c.attempt = kStateProgress;
+    CHECK(!OrderStartCheck(c, why, sizeof(why)) && std::strcmp(why, "Order 4 is already running (attempt state 4)") == 0);
+    // another main order in progress: refused, unless the order is one of the linear ones
+    c = in;
+    c.other_running_order = 5;
+    CHECK(!OrderStartCheck(c, why, sizeof(why)) && std::strcmp(why, "Order 5 is in progress; complete it or load a point") == 0);
+    c.id = 320;
+    c.start_area = 500;
+    CHECK(OrderStartCheck(c, why, sizeof(why)));  // m320 (Order 39) skips the capacity and the area checks
+    // area mismatch
+    c = in;
+    c.start_area = 200;
+    CHECK(!OrderStartCheck(c, why, sizeof(why)) && std::strcmp(why, "Order 4 starts in area 200; story_area 200 first") == 0);
+    c.id = 650;
+    CHECK(OrderStartCheck(c, why, sizeof(why)));  // m650 skips the area check only
+    c.other_running_order = 7;
+    CHECK(!OrderStartCheck(c, why, sizeof(why)));
+    // an unknown start area is not a refusal
+    c = in;
+    c.start_area = -1;
+    CHECK(OrderStartCheck(c, nullptr, 0));
+    CHECK(OrderSkipsCapacity(500) && OrderSkipsCapacity(615) && OrderSkipsCapacity(630) && !OrderSkipsCapacity(650) && OrderSkipsArea(650));
+    CHECK(AttemptRunning(4) && AttemptRunning(0x800) && !AttemptRunning(16) && !AttemptRunning(1));
+}
+
+void TestCatalogue() {
+    using namespace st::storycat;
+    static_assert(kCutCount == 611 && kDemoCount == 51 && kMovieCount == 54, "catalogue sizes");
+    // cs00_s00200: "9dc1f9f5-26c7-b543-987e-978839d9041d" (Windows text), the raw bytes are its bytes_le
+    const std::uint8_t g[16] = {0xf5, 0xf9, 0xc1, 0x9d, 0xc7, 0x26, 0x43, 0xb5, 0x98, 0x7e, 0x97, 0x88, 0x39, 0xd9, 0x04, 0x1d};
+    CHECK(CutName(g) && std::strcmp(CutName(g), "cs00_s00200") == 0);
+    const int r = FindCut(g);
+    CHECK(r >= 0 && std::strcmp(Cut(r)->orders, "1") == 0 && std::strcmp(Cut(r)->episode, "0") == 0);
+    std::uint8_t z[16] = {};
+    CHECK(FindCut(z) == -1 && FindDemo(z) == -1 && CutName(nullptr) == nullptr);  // the two demo rows with no GUID never match
+    CHECK(!Cut(-1) && !Cut(kCutCount) && Demo(0) && !Movie(kMovieCount));
+    const int m = FindName(kMovies, "sq_cs02_s00400");
+    CHECK(m >= 0 && FindMovie(Movie(m)->guid) == m);
+    const int d = FindName(kDemos, "cs00_s00100");
+    CHECK(d == 0 && Demo(d)->order == 1 && Demo(d)->area == 0 && FindDemo(Demo(d)->guid) == 0);
+    for (int i = 0; i < kDemoCount; ++i) CHECK(st::storyrules::KnownArea(kDemos[i].area));
+    // the root sequence network (round 32): cs02_s00850's is 2a5c9947-c960-9948-bbfa-4797e798a102 (bytes_le); 49 of 51 rows have one
+    const int r16 = FindName(kDemos, "cs02_s00850");
+    const std::uint8_t n16[16] = {0x47, 0x99, 0x5c, 0x2a, 0x60, 0xc9, 0x48, 0x99, 0xbb, 0xfa, 0x47, 0x97, 0xe7, 0x98, 0xa1, 0x02};
+    CHECK(r16 == 16 && std::memcmp(Demo(r16)->net, n16, 16) == 0);
+    int with_net = 0;
+    for (int i = 0; i < kDemoCount; ++i) with_net += GuidZero(kDemos[i].net) ? 0 : 1;
+    CHECK(with_net == 49);
+    // the play fact (round 32): ldfn_00060_Cs02S00850_play, 25cf7359-105c-5344-ac80-1b6b480f7929, Global, not persistent
+    const std::uint8_t p16[16] = {0x59, 0x73, 0xcf, 0x25, 0x5c, 0x10, 0x44, 0x53, 0xac, 0x80, 0x1b, 0x6b, 0x48, 0x0f, 0x79, 0x29};
+    CHECK(std::memcmp(Demo(r16)->play, p16, 16) == 0 && std::strcmp(Demo(r16)->play_name, "ldfn_00060_Cs02S00850_play") == 0 && Demo(r16)->play_persistent == 0);
+    int with_play = 0, persistent = 0;
+    for (int i = 0; i < kDemoCount; ++i) {
+        with_play += GuidZero(kDemos[i].play) ? 0 : 1;
+        persistent += kDemos[i].play_persistent;
+        CHECK(GuidZero(kDemos[i].play) == (kDemos[i].play_name[0] == 0));  // a GUID has its name
+    }
+    CHECK(with_play == 49);
+    CHECK(persistent == 8);  // ldf_00010_Cs00S00300_play and seven ldfp_: story_cut puts their value back
+    // every row's GUID is unique in its list
+    for (int i = 0; i < kMovieCount; ++i) CHECK(FindMovie(kMovies[i].guid) == i);
+}
+
 std::string Checkpoint(const std::string& ini, bool pad_garbage) {
     char sizes[24] = {};
     std::snprintf(sizes, 8, "%zu", ini.size());
@@ -196,6 +327,10 @@ int main() {
     TestStates();
     TestSummary();
     TestLoadRule();
+    TestJumpRule();
+    TestAreas();
+    TestOrderStart();
+    TestCatalogue();
     TestSlotText();
     std::printf("story_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

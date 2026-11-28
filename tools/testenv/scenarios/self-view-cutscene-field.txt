@@ -1,0 +1,71 @@
+# docs/real-partner-body.md section 43 (round 32 stage A): Sam in the cutscenes, the user's way into the private room from
+# the field (private-room-field's route: South Knot City's BRIDGES pad, walk off and back on, hold B). -SeedSaves
+# complete-100 (the default seed). Self view ON (Fragile), room_outfit=black, the default self_cutscene=1. Holding B plays
+# the game's way into the room (the bed scene, a cutscene in the game state): the self view must show Sam for it
+# (`[self] cutscene: Sam shown`, `[self] Sam shown again (a cutscene shows Sam ...`), the screenshots b01..b10 show Sam.
+# Then the playable room (PrivateRoom|bit39 is not a cutscene): `[self] cutscene over after N s` and Fragile back in her
+# black suit (`[self] shown=1 'fragile'`); no stall guard, no close-up hold, no OTGC write. Sibling: self-view-cutscene-load.
+# covers: self-view private-room gate
+role solo
+timeout 330
+ini partner_body=real
+ini my_character=fragile_suit
+ini self_character=1
+ini room_outfit=black
+start
+?waitlog 60 \[self\] showing 'fragile_suit'
+waitlog 5 \[self\] cutscene rule: self_cutscene=1
+goto south-knot
+action teleport 1387.0 -1286.5 138.6
+wait 1500
+pad none 1200 ly=32767
+wait 1200
+pad none 1300 ly=-32767
+wait 2500
+screenshot 00-on-pad
+log PRIVATE ROOM REQUEST
+pad B 2500
+waitnew 20 \[self\] cutscene: Sam shown \(state 0x[0-9A-F]+, bound 0\) \[[^\]]*Cutscene
+waitlog 3 \[self\] Sam shown again \(a cutscene shows Sam
+log THE BED SCENE (SAM)
+screenshot b01-bed
+action log_status
+wait 500
+screenshot b02-bed
+action log_status
+wait 500
+screenshot b03-bed
+action log_status
+wait 500
+screenshot b04-bed
+action log_status
+wait 500
+screenshot b05-bed
+action log_status
+wait 500
+screenshot b06-bed
+action log_status
+wait 500
+screenshot b07-bed
+action log_status
+wait 500
+screenshot b08-bed
+action log_status
+wait 500
+screenshot b09-bed
+action log_status
+wait 500
+screenshot b10-bed
+action log_status
+wait 500
+until 30 500 status: game state: \S+ \[PrivateRoom(\|Cutscene)?\|bit39\] requested \S+ \[PrivateRoom(\|Cutscene)?\|bit39\] phase 0 => action log_status
+log PRIVATE ROOM PLAYABLE
+waitlog 1 \[self\] cutscene over after [0-9]+\.[0-9] s
+waitnew 15 \[self\] shown=1 'fragile'
+waitlog 1 \[self\] showing 'fragile' in place of Sam
+wait 1500
+screenshot r01-black-suit-room
+nolog \[self\] stall guard
+nolog \[self\] the private room's close-up
+nolog \[gate\] OTGC WRITE
+quit

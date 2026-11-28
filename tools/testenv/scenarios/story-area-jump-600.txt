@@ -1,0 +1,27 @@
+# Round 32 story jump tools probe (docs/dev-tools.md "Story jump tools"), solo, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario story-area-jump-600 -SeedSaves story-pack
+# P-Area 600: story point 14, story_area 600 (the Beach), 15 s there, story_area -1 back.
+# covers: story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start story 14
+action story_area -2
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+action story_area 600
+waitlog 10 \[story\] area jump [0-9]+ -> 600 requested
+waitlog 120 \[story\] area jump: in area 600 after
+action story_area -2
+screenshot a01-600
+wait 15000
+screenshot a02-600-later
+action story_area -1
+waitlog 120 \[story\] area jump: in area [0-9]+ after .*back at the origin
+screenshot a03-back
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+nolog \[story\] area jump: .*FELL
+nolog \[story\] area jump: arrival NOT consumed
+quit

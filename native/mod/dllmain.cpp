@@ -30,6 +30,8 @@
 #include "world_share.hpp"
 #include "debug_actions.hpp"
 #include "dev_tools.hpp"
+#include "story_jump.hpp"
+#include "story_lock.hpp"
 #include "odradek_sync.hpp"
 #include "self_voice.hpp"
 #include "partner_sound.hpp"
@@ -46,6 +48,7 @@
 #include "overlay/overlay_input.hpp"
 #include "player_sync.hpp"
 #include "sandbox.hpp"
+#include "scene_sync.hpp"
 #include "seh_guard.hpp"
 #include "steam_owner.hpp"
 #include "vehicle_sync.hpp"
@@ -324,8 +327,11 @@ DWORD WINAPI Bootstrap(LPVOID) {
     // byte checks for the seated mirrors (vehicle_mule_v3 and vehicle_mule_seat)
     st::truckv3::Install(cfg.vehicle_truck_probe, cfg.vehicle_mule_v3 && cfg.vehicle_mule_seat);
     st::dev::Install(cfg);     // dev tools (dev_tools=1 / hidden runs): no hooks; byte checks on the first tick
+    st::storyjump::Install(cfg);  // story jump tools: no hooks; byte checks on the first use (story_lab for the lab tier)
+    st::storylock::Install(cfg);  // round 32 D (story_guest_lock=1, guest, host_save=1): the main order start / success refused
     st::bt::Install(cfg);      // the BT census (bt_probe) and the BT sync (round 28 B1, bt_sync=1|2: the voidout detour goes in now, byte-checked)
     st::odra::Install(cfg);    // round 28 P4 / O3 (odradek_probe=1 or odradek_scan_sync=1): byte checks, the scan state machine detour (FUN_14282B530)
+    st::scene::Install(cfg);   // round 32 B (cutscene_sync): byte checks; the pause / skip / seek logging detours in hidden runs or with dev_tools
     // Real partner body (docs/real-partner-body.md): the pose hook goes in at start-up, never
     // mid-game (enabling a hook suspends every thread while job threads may be inside it).
     if (cfg.partner_body == st::PartnerBody::real || cfg.pose_hook) st::realbody::InstallHook();

@@ -27,6 +27,15 @@ bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
 // For future story sync: the newest summary read in this world (valid = false outside a world).
 storyrules::Summary GetSummary() noexcept;
+// Game thread (story_jump.cpp): a summary read now (false outside a world or with the probe off), and a slot rescan on
+// the next tick (logged: a new story point was saved).
+bool ReadNow(storyrules::Summary* out) noexcept;
+void RescanSlots() noexcept;
+// The save slot (manualsave<n>, autosave<n>, quicksave<n>) of the sandbox whose checkpoint.dat was written last, if after
+// `since` (a GetSystemTimeAsFileTime value): its name into `out`. false when none (or no sandboxed save folder).
+bool NewestSlotSince(unsigned long long since, char* out, std::size_t cap) noexcept;
+// Round 32 D (story follow, coop_session.cpp): the probe's byte checks run now (once) and passed. Game thread.
+bool ProbeOk() noexcept;
 
 // What the Dev tools page shows (a copy; published by Tick).
 struct Slot {

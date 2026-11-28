@@ -1,0 +1,40 @@
+# Round 32 story jump tools probe (docs/dev-tools.md "Story jump tools"), solo, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario story-order-start -SeedSaves story-pack
+# P-Order (lab tier: a hidden run): story point 12, story_order 0 4 (the log), story_order 1 4 (the start: "order 4
+# start requested", "order 4 started: attempt 4 after T s: running"), then story_order 2 4 (the complete: "order 4
+# completed by request after T s (... graph tail skipped ...)"). Story point 12 opens with the bed close-up: story_order 0 4
+# is repeated until its line says "start gate free" (no cutscene, nothing loading or saving, the area manager idle; the order
+# calls skip the placement gate, which the private room holds shut). Never add the complete to a non-probe scenario.
+# covers: story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start
+log STORY POINT 12
+action story_load 12
+waitlog 120 \[story\] load of manualsave12: in the world after
+wait 8000
+action story_order 0 4
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 4: id [0-9]+
+screenshot o00-before
+until 90 5000 \[story\] order 4: id .*; start gate free => action story_order 0 4
+action story_order 1 4
+waitlog 10 \[story\] order 4 start requested
+waitlog 40 \[story\] order 4 started: attempt 4 after
+action story 0
+screenshot o01-started
+until 60 5000 \[story\] order 4: id .* attempt 0x2C=4 .*; start gate free => action story_order 0 4
+action story_order 2 4
+waitlog 10 \[story\] order 4 complete requested
+waitlog 20 \[story\] order 4 completed by request after
+wait 5000
+action story 0
+screenshot o02-completed
+wait 10000
+screenshot o03-later
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+quit

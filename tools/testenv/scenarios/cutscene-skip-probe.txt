@@ -1,0 +1,55 @@
+# Round 32 P3 (design section 9): the cutscene skip driven through the game's own calls,
+# solo, -SeedSaves complete-100. The field route into the private room (self-view-cutscene-field's) plays the bed scene
+# (PrivateRoom|Cutscene, kind 1; story_load 12 has no cutscene: run 20261128-105356); during it
+# `scene 2` opens the cutscene pause (DemoPause open request 0x143112570, mode 3), then `scene 4` calls the SkipMenu's OnSkip
+# (0x14327B090, skip flags |= 2). OnSkip only arms the skip: scene_sync then does the fade end's step (630A = 1,
+# PageFinished; run 20261128-124410 stalled without it), the page closes, and the SkipSequence event's next tick consumes 630A
+# and seeks the sequence (the seek-all detour's caller 0x143574EA5 is that path). The logging detours (OnOpen / OnClose /
+# OnSkip / seek-all, hidden runs) log their callers, 0x147BE630A and DemoPause +0x29.
+# covers: cutscene story
+# select: probe
+role solo
+timeout 300
+ini dev_tools=1
+start
+waitlog 10 \[scene\] probe hooks:
+?waitlog 1 \[scene\] pause sites: UI globals ok, open ok
+wait 1000
+action scene 1 1
+waitlog 5 \[scene\] probe on
+log THE FIELD ROUTE INTO THE ROOM (THE BED SCENE)
+goto south-knot
+action teleport 1387.0 -1286.5 138.6
+wait 1500
+pad none 1200 ly=32767
+wait 1200
+pad none 1300 ly=-32767
+wait 2500
+screenshot 00-on-pad
+log PRIVATE ROOM REQUEST
+pad B 2500
+waitnew 20 \[scene\] probe \+[0-9.]+ s: gs cur 0x[0-9A-F]+ req 0x[0-9A-F]+ \(kind 1 cutscene\)
+action scene 0
+log PAUSE OPEN
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 1000
+screenshot s01-paused
+log SKIP
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+waitlog 5 \[scene\] skip( finished \(630A = 1, PageFinished: the fade end's step\) called|: the pause page closed by itself)
+waitlog 5 \[scene\] hook OnClose
+wait 500
+screenshot s02-after-skip
+waitlog 10 \[scene\] hook seek-all #[0-9]+ \(seq 0x[0-9A-F]+ frame [0-9]+\) from 0x[0-9A-F]*574EA5
+wait 3000
+screenshot s03-later
+action scene 0
+wait 8000
+action scene 0
+screenshot s04-later
+action scene 1 0
+nolog \[scene\].*FAULTED
+nolog \[scene\] skip: the pause did not process OnSkip
+quit

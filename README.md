@@ -218,6 +218,15 @@ With **Debug → Host holds the save** (on by default) there is one world, the h
 - **Debug → Test saves → Local two-player test** (two games on one PC) plays this same session since v0.19: the guest window waits for the host and loads the host's save, the vehicles are shared, you can ride together. Both games run on copies of the test save, never on your own saves.
 - **Local test controls:** the mouse stays inside the game window you play in (Debug option **Lock the mouse to the focused game window (Local test)**, on by default): **F10** jumps to the other game's window (F11 when your menu key is F10), **Alt+Tab** or the Win key leave, **F9** opens the debug menu in the game in front. The hint at the top left says so when you are in the world.
 
+### Story and cutscenes together (new in v0.46)
+
+With **Host holds the save** on, both players stay on the host's story. See [docs/coop-session.md](docs/coop-session.md).
+
+- **Story follow:** when the host's story moves on (an order done, a new episode), the game's own next save is sent to the guest, who loads it once their game is free for 3 s (never during a cutscene, a menu or the cuff device; at the latest after 2 minutes) and is then put next to the host. No save is ever forced.
+- **Flashbacks and other linear sections:** when the host enters one, the guest is held with a banner ("<host> is in a flashback (WW1): you follow them in"). The game never saves inside the WW1, WW2 and Vietnam flashbacks, so the guest's game makes the same area change and joins the host there. When the host is back in the open world, the guest goes back too, and the host's next save brings the guest's story up to date. Other linear sections (the Beach, the nightmares) follow by the host's next save there.
+- **Cutscenes:** while the host watches a cutscene, the guest waits with a banner. Either player can pause, and the pause opens on both screens; only the host can skip, and a skip ends the cutscene on both screens.
+- **The guest sees Sam in cutscenes:** cutscenes in the guest's game show Sam, not Fragile. The guest is Fragile again in the playable private room and in the world.
+
 ### Fragile's textures: paint her suit and boots (new)
 
 The launcher copies Fragile's porter suit and boots pictures, and every Sam suit style (palette, silver, gold) and boot type for reference, out of your own game into `Documents\Stranded Together\Textures` as PNG files you can paint: one folder per Sam suit colour (`00 Default` ... `16 Gold`) and per boot type. It does this by itself in the background the first time it starts (and after an update that changes the pictures; about 8 seconds, you can play meanwhile), or with **Tools → Fragile's textures → Extract textures**. Extracting again never overwrites what you painted; **Check my edits** lists what you changed. In a co-op session the guest's Fragile wears the suit pictures you edited for your Sam's suit colour, on your screen and on your partner's (sent over the link, then cached); a saved picture shows a few seconds later. A colour you did not paint shows a **ready-made Fragile colour** made on your PC from her own pictures: her navy fabric in your Sam's colour, a polished gold or silver for `16 Gold` / `15 Silver`, `00 Default` her own suit (the card's **READY-MADE COLOURS: Off** gives her own navy suit instead; the v0.23 colour tint is an option, `fragile_suit_colour=1`). Her boots wear the pictures you painted for the boot type the guest's Sam has equipped (her own boots' shape, on both screens; worn-out boots use `Worn\`); the card's "Her boots" choice switches to Sam's real boots on her feet instead. See [docs/textures.md](docs/textures.md).
@@ -252,6 +261,11 @@ test save's manual saves as **story points**: pick one and **Load story point** 
 (test saves only; in a co-op session the host loads and the guest follows). `tools\testenv\Story-Library.ps1` collects saves
 at known story points into one test-save folder (`testenv-saves\story-pack`) to pick for the Local test. There is no mission
 skip: the game's orders are scripted and a forced start can soft-lock the story (docs/dev-tools.md).
+
+**Story jump tools** (test saves only, for testing story sync): **Save here** makes a new story point, **Area** jumps to
+another area (WW1, WW2, Vietnam, the Beach) and back, **Orders** go to or start an order, **Cutscenes** lists the demo
+scenes loaded nearby, **Go to scene** takes Sam to one and **Play** starts it the way its mission does, and **Movies** plays
+one of the game's movies (docs/dev-tools.md, "Story jump tools").
 
 ## Uninstall
 

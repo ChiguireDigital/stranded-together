@@ -151,6 +151,63 @@ inline ClothesEvent ClothesStep(ClothesWatch& w, bool read_ok, int state, std::u
 // The body stays off: a switch runs, or one ended less than kClothesIdleMs ago.
 inline bool ClothesHold(const ClothesWatch& w, double now_ms) { return w.busy || now_ms - w.idle_from_ms < kClothesIdleMs; }
 
+// ---------------------------------------------------------------- the cutscene rule (round 32, section 43)
+// While the game plays a cutscene the self view shows Sam, as the vanilla game does: before round 32 nothing read the
+// cutscene flags, so a cutscene that binds Sam's own awake, visible player entity (the private room's bed scene, run
+// 20261122-191916; section 33.3) showed Fragile acting it out in his place. The DSGameState flags (current | requested,
+// EDSGameStateForScript values; the second enum's names start at bit 31): Cutscene 0x40, Movie 1 << 18, InGameCutscene
+// 1 << 19, PrivateRoom 0x8, StayPrivateRoom 1 << 39. The playable private room runs in PrivateRoom|Cutscene|bit39 (section
+// 33.3), so that state is NOT a cutscene here (Fragile stays there, in her room outfit); the bed close-ups before and
+// after the room load (PrivateRoom|Cutscene without bit 39) are.
+inline constexpr std::uint64_t kGsPrivateRoom = 0x8ull, kGsCutscene = 0x40ull, kGsMovie = 1ull << 18, kGsInGameCut = 1ull << 19,
+                               kGsStayRoom = 1ull << 39;
+inline bool CutsceneState(std::uint64_t gs) {
+    if (gs & (kGsInGameCut | kGsMovie)) return true;
+    return (gs & kGsCutscene) != 0 && !((gs & kGsPrivateRoom) && (gs & kGsStayRoom));
+}
+
+// session.ini self_cutscene (`self_view 24 <mode>`): 0 off (v0.45: Fragile through every cutscene), 1 the state rule
+// (default), 2 the state rule or Sam bound to a sequence (ControlledEntity_ExportedIsBoundToSequence, polled at most every
+// 20 ms). The partner body's removal (player_sync, partner_cutscene_hide) uses the same detection, the state rule even
+// with 0.
+inline constexpr int kSelfCutOff = 0, kSelfCutState = 1, kSelfCutBound = 2;
+inline constexpr int kSelfCutDefault = kSelfCutState;
+// "0" / "off", "1" / "state" / "on", "2" / "bound". `keep` for anything else.
+inline int ParseSelfCutscene(const char* s, int keep) {
+    if (!s) return keep;
+    if (!std::strcmp(s, "0") || !std::strcmp(s, "off") || !std::strcmp(s, "false") || !std::strcmp(s, "no")) return kSelfCutOff;
+    if (!std::strcmp(s, "1") || !std::strcmp(s, "state") || !std::strcmp(s, "on") || !std::strcmp(s, "true") || !std::strcmp(s, "yes"))
+        return kSelfCutState;
+    if (!std::strcmp(s, "2") || !std::strcmp(s, "bound")) return kSelfCutBound;
+    return keep;
+}
+inline const char* SelfCutsceneName(int m) { return m == kSelfCutOff ? "off" : m == kSelfCutState ? "state" : m == kSelfCutBound ? "state+bound" : "?"; }
+
+// The edges: the rising one at once (no Fragile frame in the cutscene's first shot), the falling one only after
+// kCutHoldMs with neither signal (back-to-back sequences and the camera blend after one do not flip her in and out).
+inline constexpr double kCutHoldMs = 300;
+inline constexpr double kCutBoundPollMs = 20;  // self_cutscene=2: the bound check at most this often (it takes a lock)
+struct CutWatch {
+    bool on = false;
+    double from_ms = 0;        // the rising edge
+    double last_ms = -1e18;    // the last tick either signal was set
+    double last_len_ms = 0;    // the last cutscene's length (rising edge to the end of the hold)
+};
+enum class CutEvent : std::uint8_t { none = 0, start = 1, end = 2 };
+inline CutEvent CutStep(CutWatch& w, bool raw, double now_ms) {
+    if (raw) {
+        w.last_ms = now_ms;
+        if (w.on) return CutEvent::none;
+        w.on = true;
+        w.from_ms = now_ms;
+        return CutEvent::start;
+    }
+    if (!w.on || now_ms - w.last_ms < kCutHoldMs) return CutEvent::none;
+    w.on = false;
+    w.last_len_ms = now_ms - w.from_ms;
+    return CutEvent::end;
+}
+
 // ---------------------------------------------------------------- `self_view 17 <mask>` (before / after runs)
 // bit 1 the load rule and the fresh show (section 33), bit 2 the private room's close-up hold and the stall guard
 // (section 33, retired in round 11: off by default), bit 4 the clothes rule (section 34).

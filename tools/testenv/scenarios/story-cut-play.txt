@@ -1,0 +1,64 @@
+# Round 32 story jump tools probe (docs/dev-tools.md "Story jump tools"), solo, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario story-cut-play -SeedSaves story-pack
+# P-Cut: story point 13 (Episode 2, area 100), demo scene cs02_s00850 (row 16). Its network (2a5c9947) AutoStarts into a
+# looping Wait_Sequence and waits for the Global BooleanFact ldfn_00060_Cs02S00850_play; the scene only streams within its
+# radius + 160 m (run 20261128-142701: forced active from the waystation, it never streamed). So: story_cut 1 16 is refused
+# as out of range; story_cut 5 16 takes Sam to the scene's origin; the game streams the scene and its network spawns in its
+# wait loop; story_cut 1 16 sets the play fact; the network leaves its wait node into sqCs02S00850; the fact goes back to 0.
+# The cutscene is then skipped with the cutscene pause (scene 2, scene 4) and the play's end line comes. `scene 1 1` logs
+# the cutscene signals. Decides whether a demo cutscene plays on demand.
+# covers: story cutscene
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start story 13
+waitworld 120
+wait 3000
+action scene 1 1
+waitlog 5 \[scene\] probe on
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+action story_cut 4 16
+waitlog 5 \[story\] cut row 16: cs02_s00850, .*network 2a5c9947-c960-9948-bbfa-4797e798a102: [0-9]+ of the
+# out of range: the row's scene line gives the distance (a refused action fails its step, so story_cut 1 is not tried here;
+# run 20261128-152519 refused it with "cs02_s00850 is out of streaming range: 859 m from Sam ... story_cut 5 16 takes Sam there")
+log CUT OUT OF RANGE
+waitlog 5 \[story\] cut row 16 scene: stream 0 .*origin -?[0-9.]+ -?[0-9.]+ -?[0-9.]+, [0-9]+ m from Sam
+log CUT GO
+action story_cut 5 16
+waitlog 5 \[story\] cut go cs02_s00850 \(row 16\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 10000
+action story_cut 4 16
+waitlog 5 \[story\] cut row 16 scene: stream 2 .*content 1 \(spawned\)
+waitlog 5 \[story\] cut row 16: cs02_s00850, .*network 2a5c9947-c960-9948-bbfa-4797e798a102: [1-9][0-9]* of the
+screenshot c00-near
+log CUT PLAY
+action story_cut 1 16
+waitlog 5 \[story\] cut play cs02_s00850 \(row 16\): network .* runs its wait loop; its play fact next
+waitlog 5 \[story\] cut play cs02_s00850 \(row 16\): the play fact ldfn_00060_Cs02S00850_play \(Global, persistent 0, default 0\) set: 0 -> 1
+waitlog 25 \[story\] cut play row 16: the network left its wait node
+?waitlog 15 \[story\] cut play row 16: gs 0x40 after
+waitlog 5 \[story\] cut play row 16: the play fact ldfn_00060_Cs02S00850_play back to 0 \(past the wait loop\): ok
+wait 8000
+screenshot c01-playing
+log CUT SKIP
+action scene 2
+?waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+?waitlog 5 \[scene\] pause skip \(OnSkip\) called
+?waitlog 5 \[scene\] skip (finished|: the pause page closed by itself)
+waitlog 60 \[story\] cut play cs02_s00850 \(row 16\): network started yes, ran yes, the play fact set, its wait loop left; 
+wait 3000
+screenshot c02-after
+action story_cut 3
+wait 5000
+screenshot c03-restored
+action scene 0
+action scene 1 0
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+nolog \[scene\].*FAULTED
+quit

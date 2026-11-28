@@ -101,7 +101,14 @@ hits) need `host_save=1`. A game that has them off says so instead of quietly pl
 * a session that is on but has a feature off (a byte check, `vehicle_sync`, `ride_together=0`,
   `partner_vehicle_damage=0`) keeps its own one-minute notices (`SetVehicleNotice`);
 * every case: `link-status.json` `"features_off"` (`player_sync.cpp FeaturesOff`), which the launcher shows on the
-  Play page, the In game page and the local test card.
+  Play page, the In game page and the local test card;
+* round 32 D, `story_warn=1` (default) with `host_save=0` and `cutscene_sync=1`: each game sends its story on SCN1
+  (STORYTAG, kind 6, cap 0x10; on a change and every 5 s) and compares the partner's (fresh within 15 s) with its own.
+  When they differ: an amber banner `Your story differs from <name>'s (episode E vs E', N vs N' missions done)` for a
+  minute after each change, the menu header's status `OFF: ...; your stories differ` while they do, and the log
+  `[story] differs from <name> (theirs: episode E, main M, sub S done, done crc 0x..; ours: ...)` once per pair,
+  `[story] same as <name>'s again (episode E, M + S done)`, `[story] story tag sent to the partner (...)` once per link.
+  Cosmetic only: no hold, no input block, no pause or skip mirror, no load.
 
 ## 3. The mod's DllMain rule (native/mod/sandbox.hpp, automation.cpp) - stage 1
 
@@ -120,13 +127,14 @@ Reliable ordered link channel 4. Every message: `u8 0x53 | u8 1 | u8 kind | u8 f
 | Kind | Direction | Body | Bytes |
 |---|---|---|---|
 | 1 STATE | host->guest (and guest->host, see below) | u8 phase (0 title, 1 loading, 2 world, 3 quitting), u32 load_counter, u8[32] current_save_sha, u32 offer_xfer_id, char[24] game_build, u32 savegame_version, u32 save_flags, u8 new_game_pending | 8+74 |
-| 2 GSTATE | guest->host | u8 phase (0 waiting, 1 receiving, 2 loading, 3 world, 4 refused), u32 loaded_load_counter, u8[32] loaded_sha, u32 have_bytes, u16 refuse_reason | 8+43 |
-| 3 OFFER | host->guest | u32 load_counter, u8 slot_type, i8 slot_index, char[24] slot_name, u32 size, u8[32] sha256, u8 approx, u8 reason (0 title-continue, 1 title-load, 2 new-game-first-save, 3 in-world-load, 4 retry, 5 late-join), game_build, savegame_version, save_flags | 8+100 |
+| 2 GSTATE | guest->host | u8 phase (0 waiting, 1 receiving, 2 loading, 3 world, 4 refused), u32 loaded_load_counter, u8[32] loaded_sha, u32 have_bytes, u16 refuse_reason (the RESULT codes, and 7 story_mismatch: GSTATE only, round 32 D) | 8+43 |
+| 3 OFFER | host->guest | u32 load_counter, u8 slot_type, i8 slot_index, char[24] slot_name, u32 size, u8[32] sha256, u8 approx, u8 reason (0 title-continue, 1 title-load, 2 new-game-first-save, 3 in-world-load, 4 retry, 5 late-join, 6 story-follow), game_build, savegame_version, save_flags | 8+100 |
 | 4 WANT | guest->host | u32 next_offset, u8[32] sha256 | 8+36 |
 | 5 CHUNK | host->guest | u32 offset, u16 len (1..1000), data | 8+6+len |
 | 6 END | host->guest | u32 size, u8[32] sha256 | 8+36 |
 | 7 RESULT | guest->host | u8 ok, u16 code (0 ok, 1 sha mismatch, 2 parse, 3 version, 4 disk, 5 load refused, 6 load failed) | 8+3 |
 | 8 ABORT | either | u16 code (1 superseded, 2 cancelled, 3 read failed, 4 protocol, 5 session end) | 8+2 |
+| 9 STORY | host->guest | u32 load_counter (the offer's), u32 world_counter (the host's world), u8 episode (0..15, 0xFF unknown), u16 main_done, u16 sub_done, u32 done_crc (round 32 D: sent right before a reason 6 OFFER, the same xfer id) | 8+17 |
 
 The design said 8+80 / 8+44 for STATE / GSTATE; its fields add up to 74 / 43, which is what is sent. **Stage 2
 addition:** the guest also sends a STATE (phase 0, everything else zero) carrying only its own game version, at once
@@ -325,6 +333,108 @@ session off at start-up (`save load call byte check failed`, the banner), never 
 `dsq 179/4027081`), the SaveGame version `0x143635620` (67) and the save flags `0x1436355A0(0)`. `coop_test_build=<text>`
 (hidden runs only) fakes the build for the version scenario.
 
+### Story follow (round 32 D)
+
+Both players stay on the host's story. `story_follow=1` (default), host_save=1 only. No save is ever forced in play.
+
+* **The host's trigger** (`HostStoryTick`, game thread): the story probe (`story::ReadNow`, works without the dev tools:
+  the episode, the main and sub orders done, `done_crc` = the CRC-32C over every completed mission id; `completed_count`)
+  at 1 Hz and at each save's start. A change from the baseline arms the trigger (`[coop] host: story changed (episode E,
+  N completed, done crc 0x..): the game's next save is offered to the partner (none is forced)`); further changes
+  coalesce (`story changed again (K changes coalesced; ...)`), a return to the baseline disarms (`story back to the
+  partner's`). The game's own next manual or auto save that started with the target story and finished ok
+  (`saveguard::TakeFinished`) is queued (`story follow: your save manualsave<n>|autosave<n> has the new story`); it is
+  offered once the partner is linked, in the world, no transfer runs and 20 s passed since the last story offer
+  (`[coop] host: story follow offer (<slot>): load #L, world #W, episode E, N completed`). 180 s armed with no save: `story
+  follow: the story changed T s ago and no save of it was written since: your partner follows at your next save (none is
+  forced)` and the host banner `<partner> follows your story at your next save` for 15 s. When the partner already has
+  that save (same sha256): `load #L: the partner has <slot> already (same sha256): no story follow offer`.
+* **The counter split**: a real host load (`CommitHostLoad`, New Game's first save, late join, `coop_session 2`) moves both
+  `g_load_counter` and `g_world_counter`; a story-follow offer only `g_load_counter` (the offer counter, STX1's
+  load_counter). The host's `WorldReady` (vehicle_share / world_share) reports `g_world_counter`, and the guest's
+  loaded counter after a story-follow load is STORY's `world_counter`: the shared vehicles and world items stay. What
+  belongs to this game's own rebuilt world (suit_colour.cpp: her pick's base, the alignment's original byte and its
+  1.5 s settle) is keyed on `coop::LocalWorldSerial()` instead: the guest's own count of host saves it loaded into the
+  world (a story follow too). Its status line says `local world #N`.
+* **STORY** (kind 9) goes out right after the sender's Offer() and before its OFFER on the same ordered channel, and again
+  before a re-announce: `[coop] host: STORY for offer #L (xfer X): episode E, main M, sub S done, done crc 0x.., world #W`,
+  the guest `[coop] guest: the host's story for offer #L (xfer X): ...`.
+* **The guest's gate** (`StoryGateOpen`): the received story-follow save waits until the game has been clear for 3 s and
+  the banner was up 5 s (`rules::StoryFollowBlock`: no game state, a movie, in-game cutscene or cutscene, GameOver, Faint,
+  Annihilation, boss battles, StrideAreaEvent, Result, FastTravel, AreaChanging, Loading, Setup, SystemPause, InGameActing,
+  Subspace, KnotSpace, the terminals, PauseMenu, HandcuffDevice (bit 5, the cuff menu), PrivateRoom (bit 3), StayPrivateRoom (bit 39), a load or setup, riding).
+  At the latest after `story_follow_wait_s` (default 120, 10..900), but never into `rules::StoryCapBlock`: no game state
+  (nothing is known then: never loaded), a movie, in-game cutscene or cutscene, KnotSpace, FastTravel, GameOver, Faint,
+  Annihilation (they end in the game's own load or retry), AreaChanging, Loading, Setup, a load or setup. The gate is
+  checked again just before the load call (200 ms after it opened, the slot cache refreshed between: StoryFollowBlock, or
+  StoryCapBlock after a cap); a block then puts the save back at the gate (`[coop] guest: story follow: the load of the
+  host's save #L waits again (<reason> came before the load call)`), its banner time and cap kept. The game thread takes
+  the waiting save only when it is still the one it checked (the worker may replace it meanwhile). Logs: `[coop]
+  guest: the host's story moved on: its save #L is loaded once your game is clear for 3 s (never in a cutscene; at the
+  latest after N s)`, `story follow waits (<reason>)`, `story follow: clear again after <reason>`, `story follow: loading
+  the host's save #L after T s (clear for 3 s|the wait cap; still <reason>)`. A newer host save replaces a waiting one
+  (`the story-follow save #L was still waiting: the host's newer save #L' replaces it`). Banners: `Syncing story with
+  <host>: once you are clear (<reason>)`, `Syncing story with <host>...`, `Syncing story with <host>: loading their save`.
+* **After the load**: `[coop] guest: story follow: in the host's world #W again (save #L)`; 2 s later, once the host's
+  position is known, `story follow: teleport to the host (debug action #N: Teleport to partner)` (15 s at most: `no
+  position of the host within 15 s: no teleport`); the verify against STORY at 1 Hz for 20 s: `story follow verified
+  (episode E, main M, sub S done, done crc 0x..)`, `story follow MISMATCH (host ..., ours ...): the host offers its next
+  save` (GSTATE refused, reason 7, for 3 s: the host arms again, twice at most: `the partner's story differs after the
+  story-follow load: armed again (K of 2)`), `story follow not verified (the story probe did not read for 20 s)`.
+* **story_guest_lock=1** (default 0; guest, host_save=1): `native/mod/story_lock.cpp` detours the game's order start
+  `0x1433B80A0` and success `0x1433B82D0` (u8 (DSMissionSystem*, u64 id, u8, u8); their callers include the story graph's
+  StartMission / CompleteMission wrappers `0x1433C9C30` / `0x1433C9C80`) and refuses a main order (resource +0x44 category
+  0, +0x46 kind 0..1) by returning 0 while the session runs: `[story] guest lock on: ...`, `[story] guest lock: the game's
+  start|completion of main Order N (id I) refused: the host leads the story (story_guest_lock=1)` (once per id per 10 s),
+  the guest banner `<host> leads the story: main orders start and complete in their game` for 8 s. Byte-checked (the two
+  functions and GetMainMissionIdArray `0x1433CD980` for the list +0x618B0); a mismatch or hook failure: `[story] guest lock
+  OFF: <why>`. story_jump.cpp's byte checks run at start-up first in this configuration (before the JMPs are in those
+  prologues), so story_order / story_save stay on; a story_order start of a main order is then refused by the lock like
+  any other. Not proven in a run (no scenario).
+* **Off**: `[coop] host: story follow OFF: the story probe's byte check failed|the save watch's byte check failed`; the
+  status `action story_follow 0` (`[coop] story follow: host: story follow on; world #W; ...` / `guest: story follow gate
+  idle|WAITING for save #L (<reason>); loaded world #W; last verify: ...`). `story_follow 9` (hidden runs, host) fakes a
+  story change: a salt in the trigger's key only (STORY carries the real story): `[coop] test: a fake story change (#K):
+  ...`, then `story changed (..., TEST: faked)`.
+
+### Section follow (round 32 E)
+
+The linear sections (the Beach, Frange, the nightmares) are followed by save. The WW1 / WW2 / Vietnam flashbacks have no save
+at all (the game's save refusal `0x40` is "the area is 500, 510 or 520": `0x142630260`, called by the reasons `0x1433FEA20`;
+run 20261128-145639 had the sandbox save refused there), so the guest follows the host into them by the same area change.
+`scenerules::NoSaveArea`. `section_follow=1` (default; needs `cutscene_sync=1`), `section_hold=1` (default). Details, the wire
+and every log line: docs/real-partner-body.md section 46.
+
+* **The host**: its area tracker (scene_sync.cpp, the area manager's area and pending area with DSGameState AreaChanging)
+  finds a section's start and end and tells the guest (SCN1 AREA). A start, end or move arms story follow at once whatever
+  the story (`StorySectionArm`): the game's next save there (or, after the end, the first in the open world) is offered
+  without the 20 s spacing: `[coop] host: story follow: section start (WW1, area 500): the game's next save there is
+  offered at once (none is forced)`, `[coop] host: story follow offer (manualsave3, section start): load #2, ...`. None is
+  forced. A section reached by a save load is that load's (its M1 offer), not followed again. A flashback's start says
+  `the game never saves there: the guest follows by the same area change; the game's next save out of it is offered at
+  once`.
+* **The guest** (host_save=1): held while the host is in a section it is not in ("<host> is in the Beach: you join at their
+  next save there"; a flashback: "...: you follow them in"), until that save's load (a flashback: its area change) puts it
+  there; held while it is still in a section the
+  host has left, until the host's next save (the load ends with the teleport to the host); held through a whole section
+  with no save inside: a 10 s countdown after its end, then free (the host's exit save follows). The host's Game Over,
+  Knot Space and staff roll hold the guest too; Subspace and a boss battle are a banner. Never at the title, in a load or
+  for more than 10 min; the host is never held.
+* **The guest into a flashback** (host_save=1; `AreaFollowTick` in scene_sync.cpp, `storyjump::FollowArea` /
+  `FollowTick`): once the host is in area 500 / 510 / 520 and this game is in the open world, story_area's jump runs
+  without the dev tools' tier gate (the guest of a host-held save session is always sandboxed), behind the same world gate
+  and byte checks: RequestAreaChange at the area's arrival point, the loading screen's Accept. `[scene] section follow:
+  WW1 has no save (the game refuses saves there): this game follows the host in by the same area change (area 200 ->
+  500): ...`; refused by the world gate (a cutscene, a load, a menu) it is retried every 3 s (`... waits: <why>`, once per
+  reason). When the host is back in the open world: the same jump back (to the pose before when the host is in the area
+  the guest left, else the host's area): `[scene] section follow: the host is back in the open world (area 200): this game
+  goes back by the area change (area 500 -> 200, the pose before): ...; the host's next save there carries the story`.
+  A flashback entered this way runs the host's mission on the host only (the guest's game has the area, not the mission's
+  scripted events).
+* **host_save=0**: the banner only (cosmetic: no hold, no input block, no loads).
+* Test: `two-games-section-follow` (an area jump stands in for the section: it enters WW1 without its mission): the guest
+  follows in and back out by the area change, a host save in WW1 is refused, the exit save's story follow.
+
 ## 6. Byte checks (coop_session.cpp `kSites`)
 
 | Address | What | Bytes checked | Needed by |
@@ -437,6 +547,8 @@ is profile-only already), foreground, one at a time:
 | `two-games-hostsave-linkloss` | a 20 s outage (banner, no reload), then a 75 s outage (back to the waiting screen after 60 s, the newest save on return) |
 | `two-games-hostsave-late` | the host in the world before the link exists; the stale Continue offer cancelled; late join with the newest save; the teleport offer accepted |
 | `two-games-hostsave-version` | `@guest ini coop_test_build=...`: both sides report the difference (the guest's title label, the host's banner with both builds; the guest's builds in its log), RESULT version, nothing written |
+| `two-games-story-follow` (`-SeedSaves story-pack`) | round 32 D: the fake story change and the sandbox `story_save 1`: the reason 6 offer `load #2, world #1`, STORY before it, the guest's gate (clear for 3 s), the load, `in the host's world #1 again (save #2)`, verified, the teleport; no `a new world` on the host |
+| `two-games-story-follow-gate` (`-SeedSaves story-pack`) | round 32 D: the guest's cuff menu (the pad's START) open when the save arrives: `story follow waits (HandcuffDevice\|PauseMenu\|SystemPause)`, nothing loaded for 10 s, the menu closed (A for the OK of a notice over the map, then START), `clear again`, the load after 3 s clear (not the wait cap), verified |
 | `guest-refuse-unredirected` | the supervisor's `guest unredirected` directive: the guest's session.ini has `host_save=1` and no redirect; exit `0x53540006` and `sandbox-refused.txt` within 15 s (summary `guest_refused_as_expected`) |
 
 Checks on every run (supervisor): real tree unchanged, 0 cloud uploads, restore complete; the guest's scratch diff

@@ -1,0 +1,55 @@
+# Round 32 P2 (docs/real-partner-body.md section 44; design section 9): the cutscene pause driven through the game's own calls,
+# solo, -SeedSaves complete-100. The field route into the private room (self-view-cutscene-field's) plays the bed scene
+# (PrivateRoom|Cutscene, kind 1; story_load 12 has no cutscene: run 20261128-105356); during it
+# `scene 2` opens the cutscene pause (DemoPause open request 0x143112570, mode 3), 3 s paused (screenshots: which menu items are
+# there; the probe's frame-stall line shows whether the sequence stops), then `scene 3` closes it (OnContinue). The logging
+# detours (OnOpen / OnClose / OnSkip / seek-all, hidden runs) log their callers, 0x147BE630A and DemoPause +0x29.
+# covers: cutscene story
+# select: probe
+role solo
+timeout 300
+ini dev_tools=1
+start
+waitlog 10 \[scene\] probe hooks:
+?waitlog 1 \[scene\] pause sites: UI globals ok, open ok
+wait 1000
+action scene 1 1
+waitlog 5 \[scene\] probe on
+log THE FIELD ROUTE INTO THE ROOM (THE BED SCENE)
+goto south-knot
+action teleport 1387.0 -1286.5 138.6
+wait 1500
+pad none 1200 ly=32767
+wait 1200
+pad none 1300 ly=-32767
+wait 2500
+screenshot 00-on-pad
+log PRIVATE ROOM REQUEST
+pad B 2500
+waitnew 20 \[scene\] probe \+[0-9.]+ s: gs cur 0x[0-9A-F]+ req 0x[0-9A-F]+ \(kind 1 cutscene\)
+action scene 0
+log PAUSE OPEN
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+screenshot q01-paused
+?waitlog 3 \[scene\] 0\.5 s after the pause open
+wait 1500
+screenshot q02-paused
+wait 1500
+action scene 0
+screenshot q03-paused
+log PAUSE CLOSE
+action scene 3
+waitlog 5 \[scene\] pause close \((OnContinue|PageFinished)\) called
+?waitlog 3 \[scene\] 0\.5 s after the pause close
+wait 1500
+screenshot q04-resumed
+action scene 0
+?waitlog 10 \[scene\] hook OnOpen
+?waitlog 10 \[scene\] hook OnClose
+wait 15000
+action scene 0
+screenshot q05-later
+action scene 1 0
+nolog \[scene\].*FAULTED
+quit

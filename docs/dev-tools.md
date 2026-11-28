@@ -222,10 +222,158 @@ for the run.
 
 ### Gaps
 
-* No mission start / skip / episode set (above). No free story jump at the title (use the game's Load Game there).
+* No free story jump at the title (use the game's Load Game there). Round 32 adds an order start, a lab-tier complete and the
+  episode set inside a loaded world: "Story jump tools" below.
 * The library holds five points (the prologue to Order 5, and post-game); Episodes 3..14 need saves made in sandboxed play
   (`-FromSandbox` / `-FromRun`). Building them needs real play (bosses, cutscenes): not automated.
 * A save's `[Slot]` title is in the language it was made in (complete-100's is Portuguese); non-ASCII shows as `?`.
 * Reading the facts of a save file offline (without loading it) would need the save's compression format: not done; the
   library's states come from loading each entry (`-Probe`).
 * Not run visibly with the launcher's Local test (the hidden two-game run uses the same mod paths with `host_save=1`).
+
+## Story jump tools
+
+Round 32. Jumps inside one loaded world, for story-sync testing: save here as a new story point, jump to another area and
+back, log / go to / start an order (and, lab tier, complete or fail it), set the episode, the census of the loaded demo
+scenes and play one, play a movie. Code `native/mod/story_jump.{hpp,cpp}` (`st::storyjump`, ticked from `story::Tick`), rules
+in `story_rules.hpp`, catalogue in `story_catalogue.{hpp,inc}`. Actions and their exact log lines: docs/debug-actions.md
+"Story jump tools". Proven in hidden runs (round 32): the census, save here, an order start (and the lab complete, 0
+game-server writes), the linear order probe, and the area jump to 500 / 600 and back. Still open: see "Gaps".
+
+### Tiers (`storyrules::DecideJump`)
+
+* **Sandbox**: the dev tools on, the saves redirected (a sandboxed save), not the guest of a host-held save. Refusals:
+  `refused: this game plays on its real save; a story jump changes what the next autosave keeps ...`, `refused on the guest:
+  the host's game holds the world (jump on the host; story follow brings its next save to you)`.
+* **Lab** (`story_order 2` complete, `4` fail): sandbox, and a hidden run or `story_lab=1` in session.ini (default 0): `refused:
+  lab tool, it fakes an order result the game may report online (hidden runs, or story_lab=1 in session.ini)`.
+* Read-only ops (`story_order 0`, `story_area -2`, `story_cut 0` / `4`) need only the dev tools on.
+* The host of a host-held save may jump; once per run: `[story] jump on the host: the guest does not follow until the next
+  offered save`.
+
+### The world gate
+
+Every write waits for: a session and a local player, nothing loading, the busy predicate `0x1426303B0(session)` false (a save or
+load queued), the area manager idle (`[0x147AE90E8] +0x4C == 0xFFFF`, gs `0x20000000` clear), no cutscene (`roomoutfit::CutsceneState`: gs `0x40`
+except the playable private room PrivateRoom|Cutscene|StayPrivateRoom, gs Movie / InGameCutscene, Sam bound to a sequence), and Sam free (`game::PlacementGate`; the order calls skip it: the private room of a story point holds it shut;
+`story_cut 2` skips the cutscene part). `story_save` and the arrival of a jump also need the gate free for 3 s. The page shows
+the gate's reason ("Not now: ..."). A fault of the busy predicate turns the gate off for the run and drops every running job once (our
+cutscene's sequence notice dropped and its network stopped, or its start request withdrawn; an unused arrival pose cleared; the movie
+reference released unless the game still points at it). A byte check turns off only its own tool:
+`RequestAreaChange` only the area jump, `SetEpisode` only the episode set (an order start that needs an episode change is then
+refused).
+
+### What each tool calls
+
+| Tool | Game calls (ds.exe DC) | Watch |
+|---|---|---|
+| `story_save` | save_guard's `CallCreateSave` (`DSCreateSaveGame`), type 1 / 4 | save_guard's watch: `saveguard::TakeFinished` (60 s) |
+| `story_area` | arrival set `0x1432C86C0` (a ground pose for 500 / 510 / 520 / 600, the kept pose for -1; other areas: clear `0x1432C7060`), `RequestAreaChange 0x1426368A0`; the loading screen's `OnPressAccept 0x143258EB0` (see below) | manager `+0x48` / `+0x4C`, gs, 3 s standing (110 s) |
+| `story_order` | info by id `0x14333B210`, start `0x1433B80A0`, success `0x1433B82D0`, fail `0x1433B75E0`, `SetEpisode 0x14335F3A0` | the info's `+0x2A` / `+0x2C` at 2 Hz (30 s / 15 s) |
+| `story_episode` | `SetEpisode 0x14335F3A0(&Episodes[E] +8)` | the story summary right after |
+| `story_cut` | scene array `0x147BC9218`, the SequenceNetworkInstance registry `[0x147BD3050]`, `SetForcedActivation 0x14241DEC0`, the FactDatabase `[0x145794720]` bool set `0x141AFD260` / get `0x141AFCC10` with the Global context `0x1448887B0`, `DSNotifyStartSequence 0x1433CA200` / `DSNotifyEndSequence 0x1433CA170`, network `Start 0x1424E8520` / `Stop 0x1424E8570`, the gate `0x142E1FC20`, `CanStartCutscene 0x1433CB250`; op 5: `dev_goto` | the scene's stream / content bytes, the network's started / busy bytes and current node (`+0x70`), gs `0x40`, bound, scene_sync's frames (`scene::GetLocalCut`), 4 Hz (30 s spawn, 20 s wait loop, 240 s) |
+| `story_movie` (off: `story_movie=1`) | StreamingRef copy `0x141DDB460` / release `0x141DE4320` (a temporary proxy `{ds/movies/movie_list, GUID}`, priority 7; String ctor / dtor `0x14190AA00` / `0x14190AD20`), `PlayMovie 0x143634F70(session +0x880, res)` | the ref's loaded bit (10 s), gs `0x40000` (15 s to open, 600 s at most) |
+
+All calls are SEH-wrapped and made on the game thread. A fault turns only that tool off for the run, with its reason on the
+page.
+
+**The loading screen's Accept.** After an in-session area change the switch finishes and the loading screen waits for the
+player's Accept: gs holds Setup | SystemPause | WaitCloseLoadingScreen (bit 41). Once the area is the target, nothing is
+pending, no AreaChanging / Loading bit is set and bit 41 has held for 2.5 s, the jump presses Accept once: `OnPressAccept
+0x143258EB0(nullptr)`, only when the screen (`[[0x147C00128] +0x2C8]`) is shown, session `+0x44C` (load pending) is 0 and
+`LoadBusy 0x14324EE40(ls)` is 0. Log: `[story] area jump: the loading screen waited for Accept 2.5 s; OnPressAccept called
+(gs cur .. req ..)`. A LoadBusy fault turns the Accept off for the run; the timeout line says whether Accept was pressed.
+
+**The arrival pose.** The linear worlds have no designed spawn: their only AIMarker is `P_1`, a placeholder at (0, 0, 1990),
+and with the arrival cleared the spawn `0x142632DE0` put Sam ~100 m under the WW1 terrain (run 20261128-123913, the grey
+void). A forward jump into 500 / 510 / 520 / 600 sets the arrival to one of the game's own mission locators on the ground
+(`storyrules::ArrivalPoint`: `00320_marker_cliff_area_05`, `locator_00500_marker_gate`, `locator_00630_marker_cliff_01`,
+`locator_00650_knot_space_sam_position`, +1 m), the way a ChangeArea node does. Logs: `[story] area jump: arrival set to
+<locator> (x y z); read back flag 1 ...`, then on arrival `arrival consumed by the spawn; D m from the pose, z +N` and 5 s later
+`5 s later in area A at x y z (...) - standing` (or `- FELL (no ground there)`: more than 3 m under the pose). A rejected
+request clears the arrival again. RequestAreaChange's args 3 / 4 (construction point / program ids) never place the player:
+the battlefields have no construction points, so the jump passes -1 / -1.
+
+**Order complete.** The order counts as complete when its state (`+0x2A`) reaches 4 (Completed); the attempt counter goes
+back to 1 at the same moment, so it is not checked. An order with a start point goes to that point's area first
+(`point_area`).
+
+**Save slot.** `story_save` names its slot from save_guard's watch; when the watch has no type / index, it takes the
+newest `manualsave*` / `autosave*` / `quicksave*` `checkpoint.dat` in the account folder written since the save was asked for
+(`story::NewestSlotSince`, 2 s slack).
+
+**The movie (`story_movie`).** Off by default: its play request hung the game in run 20261128-121454. `story_movie=1` in
+session.ini turns it on for research; the refusal says so.
+
+### Byte checks (`story_jump.cpp kSites`, `kRips`)
+
+35 sites (prologues, with call and RIP displacements wildcarded, and the Global fact context's 16 bytes), 18 RIP targets (among
+them the session, area manager, DSMissionSystem, DSMissionSystemResource, scene array, sequence network registry, FactDatabase
+and DSGameState globals, and the game's own Global bool set at `0x1426168DB`) and the streaming manager's vtable `+0x10` (54
+checks), checked on the first
+use (verified against the on-disk ds.exe with `tools/re/dsre.py`). One summary line: `[story] story jump tools: N/M byte checks
+ok; save on|OFF, area on|OFF, order on|OFF (lab on|OFF, fail on|OFF), episode on|OFF, census on|OFF, cut on|OFF (play fact
+on|OFF), movie on|OFF`.
+A failed site: `[story] jump byte check FAILED: <site>`; only the tools that use it go off (`story jump: <site>` on the page;
+the busy predicate or RequestAreaChange off: every write tool off). `story_save` also needs save_guard's own checks: when
+save_guard is not installed (no riding together, no hidden run) they run on the first `story_save`, without hooks:
+`[save] byte check FAILED: <site> at 0x.. (story save)`.
+
+### The catalogue
+
+`tools/testenv/cutscenes.txt` (611 cutscenes: name, root SequenceResource GUID, Order No., episode), `demo-scenes.txt` (51 demo
+scenes: sequence, Scene GUID, Order No., episode, area, root SequenceNetwork GUID, play fact GUID, play fact name, play fact
+persistent; two have no Scene GUID in the data, two no network and no play fact) and `movies.txt` (54 movies of
+`ds/movies/movie_list`). Names and ids only. `python -I tools/re/gen_story_catalogue.py` writes `native/mod/story_catalogue.inc`
+from them (`--tsv <dir>` first rewrites the three lists from the research TSVs; the network and play fact columns come from
+the archive walk and are kept by name).
+
+**How a demo cutscene plays.** A demo Scene is a container; its root SequenceNetwork is the cutscene. 49 of the 51 networks
+AutoStart into a looping `Wait_Sequence` whose InterruptHandler (or InterruptNode) leads to a BooleanFact node: false loops back,
+true runs on into the cutscene sequence. The fact (`ldfn_00060_Cs02S00850_play` for row 16) is the mission's trigger, always in
+the Global context, and the node polls it on each network update. So `story_cut 1` sets that fact (after `CanStartCutscene`),
+watches the network leave its wait node, and puts the fact back to its value before 1 s later (a reset network must not replay
+at once; eight play facts are persistent, `ldfp_`). A network that is idle and not started (no wait loop) is started the old
+way (`DSNotifyStartSequence`, then its `Start`). The scene's content (and so its network) only exists near Sam: the streaming
+manager ticks only scenes within their ActivationRadius + 160 m of the focus (its spatial tree), so a far scene is refused with
+its distance, and `story_cut 5 row` takes Sam to the scene's origin (the ground under it; read from scene `+0x20`, nothing in
+the catalogue) first. A near scene not yet streamed is forced active (`SetForcedActivation`, put back at the end). GUID text is the Windows form; the raw bytes
+are its `bytes_le` (as `scenerules::GuidText` prints them). scene_sync's probe and episode lines name the cutscene (`; cut
+cs02_s00400`, or `not in the catalogue`). Rows are 0-based: `story_cut 1 <row>`, `story_movie <row>`.
+
+### The page (Dev tools tab, Story section)
+
+World: **Save here** (with "A saved point keeps whatever the tools changed: jump, then save."), the area list, **Jump to
+area**, **Return**, **Log area**. Orders: Order No., **Log order**, **Go to start**, **Start order**; lab: **Complete
+running**, **Fail order**; Episode and **Set episode**. Cutscenes: **Census**, the demo-scene list (`[loaded]` from the newest
+census, "Loaded only"), **Play cutscene**, **Stop**, **Restore Sam**, **Log row**, and **Pause** / **Close pause** / **Skip**
+(`scene 2/3/4`). Movies: the list and **Play movie** (it plays once the menu is closed). Death and retry: **Fall death**
+(`dev_status 3 40`), **Voidout** (`bt_probe 35`), **Retry** (`coop_session 7`), each with its own gate.
+
+### Probe scenarios (solo, `-SeedSaves story-pack`, `# select: probe`)
+
+| Scenario | What it settles |
+|---|---|
+| `story-cut-census` | story points 10..13, `story_cut 0` at each with `scene 1 1` on: which demo scenes a world holds (read only) |
+| `story-area-jump` | story point 14, `story_area 500` and `-1` back |
+| `story-area-jump-600`, `story-area-jump-510-520` | the Beach; WW2 then Vietnam then back (a chain returns to its first origin) |
+| `story-save-point` | story point 13, `story_save 1`: the slot it lands in, the slot list after |
+| `story-order-start` | story point 12, Order 4: log, start, then (lab) complete |
+| `story-order-linear` | story point 13, `story_order 1 39`: does the order's graph change the area? |
+| `story-cut-play` | story point 13, `story_cut 4 16`: the scene not streamed and its distance from Sam (out of range: `story_cut 1` would be refused), `story_cut 5 16`, the network spawned in its wait loop, `story_cut 1 16` (its play fact), the wait loop left and the fact back, the skip (scene 2 / 4), the end line, `story_cut 3` |
+
+The order complete is in `story-order-start` only: never in a non-probe scenario.
+
+### Gaps
+
+* A forced complete skips the order's graph tail (no end cutscene, no next order, no episode change); the next autosave keeps
+  the half-set story. Sandboxed saves only, and the lab tier; the way back is `story_load`.
+* An order left at attempt 2 (start queued, the graph never set 4) cannot be completed: `story_load`.
+* An area jump into a linear world (WW1, WW2, Vietnam, the Beach) has no mission there: `story_area -1` or `story_load`.
+  In a host-held save session it is a section start all the same (real-partner-body.md section 46; `two-games-section-follow`).
+* `story_cut` plays only scenes loaded and activated in this world; a scene's prerequisites (its mission state) are not set, and
+  a network that has already played is refused. Only the play fact is set: rows 2, 3, 32 and 38 also need a fact to be false
+  first, row 17 needs `ldfp_00060_bb_addiction` (else it plays another cutscene), and the inner wait loops of rows 9, 24 and
+  28 wait on facts the mission sets. The play may write mission facts of its own (the network's graph nodes): sandboxed saves only.
+* The movie: its play request hung the game (run 20261128-121454), so `story_movie` is off unless `story_movie=1`.
+* The area log has no ground distance (no ground probe API here); the complete's "menu open" is `PlacementGate` 1 or 2.

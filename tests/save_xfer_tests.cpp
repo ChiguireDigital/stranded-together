@@ -194,6 +194,66 @@ void TestRoundTrips() {
     n = EncodeAbort(42, AbortCode::superseded, buf, sizeof(buf));
     CHECK(n == 10 && Decode(buf, n, m) && m.h.kind == Kind::abort && m.abort.code == AbortCode::superseded);
 
+    // Round 32 D: STORY (kind 9), the story-follow offer's reason 6, GSTATE refuse_reason 7 (story_mismatch).
+    Story story;
+    story.load_counter = 12;
+    story.world_counter = 9;
+    story.episode = 3;
+    story.main_done = 21;
+    story.sub_done = 4;
+    story.done_crc = 0xDEADBEEFu;
+    n = EncodeStory(42, story, buf, sizeof(buf));
+    CHECK(n == kHeaderSize + kStoryBody && n == 25 && Decode(buf, n, m) && m.h.kind == Kind::story && m.h.xfer_id == 42 &&
+          m.story.load_counter == 12 && m.story.world_counter == 9 && m.story.episode == 3 && m.story.main_done == 21 && m.story.sub_done == 4 &&
+          m.story.done_crc == 0xDEADBEEFu);
+    CHECK(std::strcmp(KindName(Kind::story), "STORY") == 0 && std::strcmp(ReasonName(Reason::story_follow), "story_follow") == 0 &&
+          std::strcmp(ResultCodeName(ResultCode::story_mismatch), "story_mismatch") == 0);
+    story.episode = 0xFF;
+    CHECK(EncodeStory(42, story, buf, sizeof(buf)) == n && Decode(buf, n, m) && m.story.episode == 0xFF);
+    CHECK(EncodeStory(0, story, buf, sizeof(buf)) == 0);   // xfer_id 0
+    {
+        Story bad_story = story;
+        bad_story.episode = 16;
+        CHECK(EncodeStory(42, bad_story, buf, sizeof(buf)) == 0);
+        bad_story = story;
+        bad_story.load_counter = 0;
+        CHECK(EncodeStory(42, bad_story, buf, sizeof(buf)) == 0);
+    }
+    {
+        n = EncodeStory(42, story, buf, sizeof(buf));
+        Bytes b(buf, buf + n);
+        b[16] = 16;   // episode 16
+        CHECK(!Decode(b.data(), b.size(), m));
+        b[16] = 15;
+        CHECK(Decode(b.data(), b.size(), m) && m.story.episode == 15);
+        std::memset(b.data() + 4, 0, 4);   // xfer_id 0
+        CHECK(!Decode(b.data(), b.size(), m));
+        CHECK(!Decode(buf, n - 1, m));   // short by one
+        Bytes longer(buf, buf + n);
+        longer.push_back(0);
+        CHECK(!Decode(longer.data(), longer.size(), m));
+        Bytes zero(buf, buf + n);
+        std::memset(zero.data() + 8, 0, 4);   // load_counter 0
+        CHECK(!Decode(zero.data(), zero.size(), m));
+    }
+    {
+        Offer so = MakeOffer(13, "autosave4", Reason::story_follow);
+        so.size = 4096;
+        n = EncodeOffer(43, so, buf, sizeof(buf));
+        CHECK(n && Decode(buf, n, m) && m.h.kind == Kind::offer && m.offer.reason == Reason::story_follow);
+        GState sg;
+        sg.phase = GuestPhase::refused;
+        sg.refuse_reason = static_cast<std::uint16_t>(ResultCode::story_mismatch);
+        n = EncodeGState(sg, buf, sizeof(buf));
+        CHECK(n && Decode(buf, n, m) && m.gstate.refuse_reason == 7);
+        sg.refuse_reason = 8;
+        CHECK(EncodeGState(sg, buf, sizeof(buf)) == 0);
+        Result sr;
+        sr.ok = false;
+        sr.code = ResultCode::story_mismatch;   // GSTATE only: RESULT codes stay 0..6
+        CHECK(EncodeResult(42, sr, buf, sizeof(buf)) == 0);
+    }
+
     // Encoders refuse what the decoder would refuse.
     CHECK(EncodeOffer(0, o, buf, sizeof(buf)) == 0);   // xfer_id 0
     Offer bad = o;
@@ -242,7 +302,8 @@ void TestDecoderRejections() {
     CHECK(!mutated(0, 0x54));    // magic
     CHECK(!mutated(1, 2));       // version
     CHECK(!mutated(2, 0));       // kind 0
-    CHECK(!mutated(2, 9));       // kind 9
+    CHECK(!mutated(2, 10));      // kind 10 (9 is STORY: the OFFER's length then refuses it)
+    CHECK(!mutated(2, 9));       // kind 9 with an OFFER's body
     CHECK(!mutated(3, 1));       // flags
     {
         Bytes b(buf, buf + n);
@@ -270,7 +331,8 @@ void TestDecoderRejections() {
         CHECK(!Decode(b.data(), b.size(), m));
     }
     CHECK(!mutated(body + 66, 2));                  // approx 2
-    CHECK(!mutated(body + 67, 6));                  // reason 6
+    CHECK(!mutated(body + 67, 7));                  // reason 7
+    CHECK(mutated(body + 67, 6));                   // reason 6: story_follow (round 32 D)
     CHECK(!mutated(body + 68, 0));                  // empty build
     CHECK(!mutated(body + 68, 0x80));               // non-ASCII build
     // STATE / GSTATE: xfer_id must be 0; phases and booleans in range.
@@ -301,8 +363,10 @@ void TestDecoderRejections() {
         b[8] = 5;
         CHECK(!Decode(b.data(), b.size(), m));
         b[8] = 0;
-        b[gn - 2] = 7;   // refuse_reason 7
+        b[gn - 2] = 8;   // refuse_reason 8
         CHECK(!Decode(b.data(), b.size(), m));
+        b[gn - 2] = 7;   // refuse_reason 7: story_mismatch (round 32 D)
+        CHECK(Decode(b.data(), b.size(), m) && m.gstate.refuse_reason == 7);
         b[gn - 2] = 0;
         const std::uint32_t big = kMaxSaveBytes + 1;
         std::memcpy(b.data() + 8 + 37, &big, 4);   // have_bytes
@@ -1231,6 +1295,152 @@ void TestCoopRules() {
 
 }  // namespace
 
+// Round 32 D: story follow's pure rules (coop_rules.hpp).
+void TestStoryFollowRules() {
+    namespace r = st::coop::rules;
+    r::StoryTrigger t;
+    const std::uint32_t a = r::StoryKey(0x1111u, 1), b = r::StoryKey(0x2222u, 1), c = r::StoryKey(0x3333u, 1);
+    CHECK(r::StoryKey(0x1111u, 1) != r::StoryKey(0x1111u, 2));   // the episode counts
+    CHECK(r::StoryObserve(t, 0, a) == r::StoryEvent::none && t.have_base && !t.armed);   // the baseline
+    CHECK(r::StoryObserve(t, 1000, a) == r::StoryEvent::none && !t.armed);
+    // A save before any change is not offered.
+    CHECK(r::StorySaveStarted(t, 1500, a) == r::StoryEvent::none && !t.snap);
+    CHECK(!r::StorySaveFinished(t, true, 4, 3) && !t.queued);
+    CHECK(r::StoryObserve(t, 2000, b) == r::StoryEvent::armed && t.armed && t.target == b && t.changes == 1);
+    CHECK(r::StoryObserve(t, 3000, c) == r::StoryEvent::coalesced && t.target == c && t.changes == 2);
+    // A save whose story at its start is not the target (the story moved again while it was written) is not offered.
+    r::StorySaveStarted(t, 4000, c);
+    CHECK(t.snap && t.snap_story == c);
+    CHECK(r::StoryObserve(t, 4500, b) == r::StoryEvent::coalesced && t.target == b);
+    CHECK(!r::StorySaveFinished(t, true, 4, 3) && t.armed && !t.queued);
+    // A failed save, a quicksave, an unknown slot: not offered.
+    r::StorySaveStarted(t, 5000, c);
+    CHECK(!r::StorySaveFinished(t, false, 4, 3));
+    r::StorySaveStarted(t, 5000, c);
+    CHECK(!r::StorySaveFinished(t, true, 2, 0));
+    r::StorySaveStarted(t, 5000, c);
+    CHECK(!r::StorySaveFinished(t, true, 4, -1));
+    // The target's save: queued, the partner's story is the target.
+    r::StorySaveStarted(t, 6000, c);
+    CHECK(r::StorySaveFinished(t, true, 1, 7) && t.queued && t.q_type == 1 && t.q_index == 7 && !t.armed && t.base == c);
+    CHECK(!r::StoryDue(t, 6000, false) && t.queued);   // the partner cannot take it yet
+    CHECK(r::StoryDue(t, 6000, true) && !t.queued && t.last_offer_ms == 6000);
+    // The gap: a second matched save within 20 s waits, then goes.
+    CHECK(r::StoryObserve(t, 7000, a) == r::StoryEvent::armed);
+    // A change and its save in the same second: the save's start arms.
+    r::StoryTrigger u;
+    r::StoryObserve(u, 0, a);
+    CHECK(r::StorySaveStarted(u, 500, b) == r::StoryEvent::armed && u.snap && r::StorySaveFinished(u, true, 4, 0) && u.queued);
+    r::StorySaveStarted(t, 8000, a);
+    CHECK(r::StorySaveFinished(t, true, 4, 9) && t.queued);
+    CHECK(!r::StoryDue(t, 6000 + r::kStoryMinGapMs - 1, true) && r::StoryDue(t, 6000 + r::kStoryMinGapMs, true));
+    // Back to the partner's story while armed: nothing to follow.
+    CHECK(r::StoryObserve(t, 30000, b) == r::StoryEvent::armed && r::StoryObserve(t, 31000, a) == r::StoryEvent::back && !t.armed);
+    // No save for kStoryNoSaveMs: told once.
+    CHECK(r::StoryObserve(t, 40000, c) == r::StoryEvent::armed);
+    CHECK(!r::StoryNoSave(t, 40000 + r::kStoryNoSaveMs - 1) && r::StoryNoSave(t, 40000 + r::kStoryNoSaveMs) && !r::StoryNoSave(t, 1e9));
+    // The partner's story differs after a load: armed again on the current story.
+    r::StoryTrigger m;
+    r::StoryObserve(m, 0, a);
+    r::StoryRearm(m, 100, a);
+    CHECK(m.armed && m.target == a);
+    r::StorySaveStarted(m, 200, a);
+    CHECK(r::StorySaveFinished(m, true, 4, 1) && m.queued);
+    // Round 32 E: a section edge arms whatever the story; its save goes at once (no 20 s gap); the story back at the base does
+    // not disarm it.
+    {
+        r::StoryTrigger s;
+        r::StorySectionArm(s, 100, a, r::SectionArm::start);   // no base yet: the current story is it
+        CHECK(s.have_base && s.base == a && s.armed && s.target == a && s.section == r::SectionArm::start && s.changes == 1);
+        CHECK(r::StoryObserve(s, 200, a) == r::StoryEvent::none && s.armed);
+        CHECK(r::StoryObserve(s, 300, b) == r::StoryEvent::coalesced && s.target == b);
+        CHECK(r::StoryObserve(s, 400, a) == r::StoryEvent::coalesced && s.armed && s.target == a);   // not back: the section
+        r::StorySaveStarted(s, 500, a);
+        CHECK(r::StorySaveFinished(s, true, 1, 2) && s.queued && s.q_section == r::SectionArm::start && s.section == r::SectionArm::none);
+        CHECK(r::StoryDue(s, 600, true) && s.last_offer_ms == 600);
+        // the end, 1 s later: at once again
+        r::StorySectionArm(s, 1000, a, r::SectionArm::end);
+        CHECK(s.armed && s.section == r::SectionArm::end && !s.snap);
+        r::StorySaveStarted(s, 1100, a);
+        CHECK(r::StorySaveFinished(s, true, 1, 3) && s.q_section == r::SectionArm::end);
+        CHECK(!r::StoryDue(s, 1200, false) && r::StoryDue(s, 1200, true));
+        // a plain story change after it: the gap again
+        CHECK(r::StoryObserve(s, 1300, c) == r::StoryEvent::armed && s.section == r::SectionArm::none);
+        r::StorySaveStarted(s, 1400, c);
+        CHECK(r::StorySaveFinished(s, true, 4, 0) && s.q_section == r::SectionArm::none);
+        CHECK(!r::StoryDue(s, 1200 + r::kStoryMinGapMs - 1, true) && r::StoryDue(s, 1200 + r::kStoryMinGapMs, true));
+        // a save that started before the edge is not the section's
+        r::StoryTrigger e;
+        r::StoryObserve(e, 0, a);
+        r::StoryObserve(e, 10, b);
+        r::StorySaveStarted(e, 20, b);
+        r::StorySectionArm(e, 30, b, r::SectionArm::moved);
+        CHECK(!r::StorySaveFinished(e, true, 1, 0) && e.armed && e.section == r::SectionArm::moved);
+        CHECK(std::strcmp(r::SectionArmName(r::SectionArm::end), "section end") == 0 && r::SectionArmName(r::SectionArm::none)[0] == 0);
+        // review fix: a cancelled entry drops its start arm (no section save later in the open world)
+        r::StoryTrigger x;
+        r::StoryObserve(x, 0, a);
+        r::StorySectionArm(x, 100, a, r::SectionArm::start);
+        CHECK(r::StorySectionCancel(x, a) && !x.armed && x.section == r::SectionArm::none);
+        r::StorySaveStarted(x, 200, a);
+        CHECK(!r::StorySaveFinished(x, true, 1, 0) && !x.queued);
+        CHECK(!r::StorySectionCancel(x, a));   // nothing armed
+        // the story itself moved meanwhile: still armed, as a plain story change (the gap again)
+        r::StorySectionArm(x, 300, b, r::SectionArm::start);
+        CHECK(r::StorySectionCancel(x, b) && x.armed && x.section == r::SectionArm::none && x.target == b);
+        CHECK(r::StoryObserve(x, 400, a) == r::StoryEvent::back && !x.armed);   // and a "back" disarms it again
+        // a section-start save already queued (written during the change): dropped
+        r::StoryTrigger q;
+        r::StoryObserve(q, 0, a);
+        r::StorySectionArm(q, 100, a, r::SectionArm::start);
+        r::StorySaveStarted(q, 200, a);
+        CHECK(r::StorySaveFinished(q, true, 1, 0) && q.queued && q.q_section == r::SectionArm::start);
+        CHECK(r::StorySectionCancel(q, a) && !q.queued && !r::StoryDue(q, 300, true));
+        // an end or a moved arm is not an entry's
+        r::StorySectionArm(q, 400, a, r::SectionArm::end);
+        CHECK(!r::StorySectionCancel(q, a) && q.armed && q.section == r::SectionArm::end);
+    }
+
+    // The guest's gate.
+    CHECK(r::StoryFollowBlock(0, true, false, false) == nullptr);
+    CHECK(std::strcmp(r::StoryFollowBlock(0x48, true, false, false), "Cutscene") == 0);          // the bed scene
+    CHECK(std::strcmp(r::StoryFollowBlock(0x8000000048ull, true, false, false), "PrivateRoom") == 0);   // the playable room
+    CHECK(std::strcmp(r::StoryFollowBlock(1ull << 18, true, false, false), "Movie") == 0);
+    CHECK(std::strcmp(r::StoryFollowBlock(1ull << 19, true, false, false), "InGameCutscene") == 0);
+    CHECK(std::strcmp(r::StoryFollowBlock((1ull << 13) | 0x40, true, false, false), "Cutscene") == 0);   // a cutscene first
+    CHECK(std::strcmp(r::StoryFollowBlock(1ull << 13, true, false, false), "GameOver") == 0);
+    CHECK(std::strcmp(r::StoryFollowBlock(1ull << 2, true, false, false), "PauseMenu") == 0);
+    CHECK(std::strcmp(r::StoryFollowBlock(1ull << 5, true, false, false), "HandcuffDevice") == 0);   // the cuff menu
+    CHECK(std::strcmp(r::StoryFollowBlock(1ull << 22, true, false, false), "Loading") == 0);
+    CHECK(std::strcmp(r::StoryFollowBlock(0, true, true, false), "Loading") == 0);
+    CHECK(std::strcmp(r::StoryFollowBlock(0, true, false, true), "riding") == 0);
+    CHECK(std::strcmp(r::StoryFollowBlock(0, false, false, false), "no game state") == 0);
+    // review fix: the cap's never-cut-into set (also the re-check just before the load call after a cap)
+    CHECK(std::strcmp(r::StoryCapBlock(0, false, false), "no game state") == 0);   // nothing known: never loaded
+    CHECK(r::StoryCapBlock(0, true, false) == nullptr);
+    CHECK(r::StoryCapBlock(1ull << 2, true, false) == nullptr);                    // a menu: the cap loads
+    CHECK(r::StoryCapBlock(0x8000000048ull, true, false) == nullptr);              // the playable private room is no cutscene
+    CHECK(std::strcmp(r::StoryCapBlock(0x48, true, false), "Cutscene") == 0);
+    CHECK(std::strcmp(r::StoryCapBlock(1ull << 9, true, false), "KnotSpace") == 0);
+    CHECK(std::strcmp(r::StoryCapBlock(1ull << 12, true, false), "FastTravel") == 0);
+    CHECK(std::strcmp(r::StoryCapBlock(1ull << 13, true, false), "GameOver") == 0);
+    CHECK(std::strcmp(r::StoryCapBlock(1ull << 14, true, false), "Faint") == 0);
+    CHECK(std::strcmp(r::StoryCapBlock(1ull << 17, true, false), "Annihilation") == 0);
+    CHECK(std::strcmp(r::StoryCapBlock(1ull << 29, true, false), "AreaChanging") == 0);
+    CHECK(std::strcmp(r::StoryCapBlock(1ull << 26, true, false), "Setup") == 0);
+    CHECK(std::strcmp(r::StoryCapBlock(0, true, true), "Loading") == 0);
+    using G = r::StoryGate;
+    CHECK(r::StoryFollowGate(1000, 1000, 1000, 120000, false, false) == G::wait);    // just arrived
+    CHECK(r::StoryFollowGate(5999, 1000, 1000, 120000, false, false) == G::wait);    // the banner 5 s
+    CHECK(r::StoryFollowGate(6000, 1000, 1000, 120000, false, false) == G::load);
+    CHECK(r::StoryFollowGate(6000, 1000, 3500, 120000, false, false) == G::wait);    // clean 2.5 s only
+    CHECK(r::StoryFollowGate(6500, 1000, 3500, 120000, false, false) == G::load);
+    CHECK(r::StoryFollowGate(60000, 1000, 0, 120000, false, false) == G::wait);      // never clean, under the cap
+    CHECK(r::StoryFollowGate(121000, 1000, 0, 120000, false, false) == G::load_cap);
+    CHECK(r::StoryFollowGate(500000, 1000, 0, 120000, true, false) == G::wait);      // never into a cutscene
+    CHECK(r::StoryFollowGate(500000, 1000, 0, 120000, false, true) == G::wait);      // never into a load
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);   // a crash still shows the FAIL lines before it
     TestSha256();
@@ -1249,6 +1459,7 @@ int main() {
     TestSandboxWriter();
     TestCoopRules();
     TestTitleLabel();
+    TestStoryFollowRules();
     if (g_fail) {
         std::printf("st_save_xfer_tests: %d of %d checks FAILED\n", g_fail, g_checks);
         return 1;

@@ -164,6 +164,16 @@ const char* CarriedSamTaken(std::uint64_t state_bits, bool sequence, bool* ours)
 // (0x400000) or Setup (0x4000000), current or requested, or its post-load phase (+0x5E0 == 2). nullptr when none (and
 // when it cannot tell: a byte check failed). `state` / `mask` (may be null): flags | requested and the load mask as read.
 const char* LoadOrSetup(std::uint64_t* state, std::uint32_t* mask) noexcept;
+// Game thread. The self view's cutscene rule at self_cutscene=2 (real_body.cpp CutsceneTick, docs/real-partner-body.md section
+// 43): whether the local Sam (the game's local player, its vtable checked) is bound to a sequence right now, through
+// ControlledEntity_ExportedIsBoundToSequence (byte-checked with Entity::IsBoundToSequence, SEH-wrapped; it takes the
+// entity's lock at +0x288). False (and *bound false) when it cannot tell: no player, a byte check failed, the call faulted.
+bool LocalBoundToSequence(bool* bound) noexcept;
+// Game thread. Reads only. Round 32 B (scene_sync.cpp): the DSGameState flags, current (+8) and requested (+0x10); false (both 0)
+// when its byte check failed or the global is not set. And the current area (the area-change state's fast path, as
+// GetCurrentArea): false (0) during an area change, before the first, or when its byte check failed.
+bool ReadGameState(std::uint64_t* cur, std::uint64_t* req) noexcept;
+bool ReadArea(std::uint16_t* area) noexcept;
 // Player collision debug command (partner_collision.cpp): see docs/debug-actions.md "Player collision".
 bool CollisionCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
 // Gear debug command (partner_gear.cpp): see docs/debug-actions.md "Gear".

@@ -11,6 +11,7 @@
 #include "give_rules.hpp"
 #include "log.hpp"
 #include "room_outfit_rules.hpp"
+#include "scene_rules.hpp"
 
 namespace st {
 namespace {
@@ -79,8 +80,71 @@ Config LoadConfig(const std::wstring& dir) {
         const std::string k = Trim(line.substr(0, eq));
         const std::string v = Trim(line.substr(eq + 1));
         // Round 20 keys, outside the else-if chain below (MSVC's limit on nested blocks: C1061).
+        if (k == "story_lab") {  // early keys: the else-if chain below is at the compiler's nesting limit
+            c.story_lab = ParseBool(v);
+            continue;
+        }
+        if (k == "story_movie") {
+            c.story_movie = ParseBool(v);
+            continue;
+        }
         if (k == "fragile_logo") {
             c.fragile_logo = ParseBool(v);
+            continue;
+        }
+        // Round 32 keys (section 43; roomoutfit::ParseSelfCutscene: unit-tested).
+        if (k == "self_cutscene") {
+            const int m = roomoutfit::ParseSelfCutscene(v.c_str(), -1);
+            if (m < 0) Log("[config] self_cutscene=%s is not 0 / 1 / 2: %d", v.c_str(), c.self_cutscene);
+            else c.self_cutscene = m;
+            continue;
+        }
+        if (k == "partner_cutscene_hide") {
+            c.partner_cutscene_hide = ParseBool(v);
+            continue;
+        }
+        if (k == "cutscene_sync") {  // round 32 B (section 44)
+            c.cutscene_sync = ParseBool(v);
+            continue;
+        }
+        if (k == "cutscene_hold") {
+            c.cutscene_hold = ParseBool(v);
+            continue;
+        }
+        if (k == "story_follow") {  // round 32 D (docs/coop-session.md "Story follow")
+            c.story_follow = ParseBool(v);
+            continue;
+        }
+        if (k == "story_follow_wait_s") {
+            const int s = std::atoi(v.c_str());
+            if (s < 10 || s > 900) Log("[config] story_follow_wait_s=%s is not 10..900: %d", v.c_str(), c.story_follow_wait_s);
+            else c.story_follow_wait_s = s;
+            continue;
+        }
+        if (k == "story_guest_lock") {
+            c.story_guest_lock = ParseBool(v);
+            continue;
+        }
+        if (k == "story_warn") {
+            c.story_warn = ParseBool(v);
+            continue;
+        }
+        if (k == "section_follow") {  // round 32 E (section 46)
+            c.section_follow = ParseBool(v);
+            continue;
+        }
+        if (k == "section_hold") {
+            c.section_hold = ParseBool(v);
+            continue;
+        }
+        if (k == "cutscene_pause_sync") {  // round 32 C (section 45)
+            c.cutscene_pause_sync = ParseBool(v);
+            continue;
+        }
+        if (k == "cutscene_guest_skip") {
+            const int m = scenerules::ParseGuestSkip(v.c_str());
+            if (m < 0) Log("[config] cutscene_guest_skip=%s is not never / solo: %s", v.c_str(), scenerules::GuestSkipName(c.cutscene_guest_skip));
+            else c.cutscene_guest_skip = m;
             continue;
         }
         if (k == "vehicle_truck_probe") {
@@ -576,6 +640,13 @@ Config LoadConfig(const std::wstring& dir) {
         c.boots_own_porter ? 1 : 0, c.fragile_suit_colour ? 1 : 0, c.exo_carrier ? 1 : 0, c.room_outfit_black ? "black" : "suit",
         c.fragile_hood, c.hood_hair ? 1 : 0);
     Log("[config] hood_colour=%d hood_fold_hide=%d fragile_logo=%d", c.hood_colour ? 1 : 0, c.hood_fold_hide ? 1 : 0, c.fragile_logo ? 1 : 0);
+    Log("[config] self_cutscene=%d (%s) partner_cutscene_hide=%d", c.self_cutscene, roomoutfit::SelfCutsceneName(c.self_cutscene),
+        c.partner_cutscene_hide ? 1 : 0);
+    Log("[config] cutscene_sync=%d cutscene_hold=%d cutscene_pause_sync=%d cutscene_guest_skip=%s", c.cutscene_sync ? 1 : 0, c.cutscene_hold ? 1 : 0,
+        c.cutscene_pause_sync ? 1 : 0, scenerules::GuestSkipName(c.cutscene_guest_skip));
+    Log("[config] story_follow=%d story_follow_wait_s=%d story_guest_lock=%d story_warn=%d", c.story_follow ? 1 : 0, c.story_follow_wait_s,
+        c.story_guest_lock ? 1 : 0, c.story_warn ? 1 : 0);
+    Log("[config] section_follow=%d section_hold=%d", c.section_follow ? 1 : 0, c.section_hold ? 1 : 0);
     Log("[config] held_items=%d (%s)", c.held_items,
         c.held_items == 2 ? "every item in a hand drawn on the other screen" : c.held_items == 1 ? "ladder, PCC, climbing anchor" : "off: cutscene-prop weapons only");
     Log("[config] waist_cargo=%d cargo_cases_any_slot=%d", c.waist_cargo ? 1 : 0, c.cargo_cases_any_slot ? 1 : 0);

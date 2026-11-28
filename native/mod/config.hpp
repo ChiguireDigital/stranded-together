@@ -130,6 +130,46 @@ struct Config {
     // express wordmark, through copies each game makes from its own extracted pictures (Logo (reference)); the guest's
     // choice rides its LOOK (flags bit 2) so the host draws the same. 0: BRIDGES (v0.32). Sam's own hood and cap never change.
     bool fragile_logo = true;
+    // Round 32 (docs/real-partner-body.md section 43): self_cutscene, what this screen shows of its own player in a cutscene
+    // while the self view is on: 1 (default) Sam in every cutscene, in-game cutscene and movie (the game state; the playable
+    // private room keeps her), 2 the same or while Sam is bound to a sequence (ControlledEntity_ExportedIsBoundToSequence),
+    // 0 off (v0.45: Fragile acting out the cutscene in his place). partner_cutscene_hide=1 (default): the partner's body is
+    // taken away while either player is in a cutscene (or the partner's Sam sleeps 1 s: a load, knot space) and comes back
+    // 1 s after; 0: as v0.45 (the partner body acts out the other player's cutscene, and stands frozen up to 10 s while
+    // that Sam sleeps).
+    int self_cutscene = 1;
+    bool partner_cutscene_hide = true;
+    // Round 32 B (docs/real-partner-body.md section 44): cutscene_sync=1 (default): each game tells the other when it plays a
+    // cutscene (SCN1 on channel 6), the other shows "<name> is in a cutscene"; in a host_save=1 session the guest also waits
+    // (its input held) until the host's cutscene is over, at most 10 min, unless cutscene_hold=0 (the banner only). The host
+    // is never held. Both games playing the same cutscene (the same root GUID within 5 s) are "linked": nobody waits.
+    bool cutscene_sync = true;
+    bool cutscene_hold = true;
+    // Round 32 C (docs/real-partner-body.md section 45), host_save=1 only: cutscene_pause_sync=1 (default): either player's
+    // cutscene pause opens the other's too, either one's resume closes both; a guest held behind the host's cutscene pauses
+    // and resumes it with START. The skip is the host's: a guest's Skip is refused while its cutscene is linked to the host's
+    // (cutscene_guest_skip=solo, the default: its own solo cutscenes may be skipped; never: not even those), and the host's
+    // skip skips the guest's copy of the same cutscene too. With host_save=0 nothing here acts.
+    bool cutscene_pause_sync = true;
+    int cutscene_guest_skip = 1;  // 0 never, 1 solo (scenerules::GuestSkip)
+    // Round 32 D (docs/coop-session.md "Story follow"), host_save=1: story_follow=1 (default): the host's story is watched
+    // (done missions, episode); after a change the game's own next save is offered to the guest (STX1 reason 6, STORY kind 9),
+    // which loads it once its game is clean for 3 s (never in a cutscene; at the latest after story_follow_wait_s, default
+    // 120, 10..900), checks the story and teleports to the host. No save is ever forced. story_guest_lock=1 (default 0): the
+    // guest's game refuses to queue main orders itself (the host's story leads). story_warn=1 (default), host_save=0: the
+    // two games compare their story (SCN1 STORYTAG) and a banner says when they differ (cosmetic only).
+    bool story_follow = true;
+    int story_follow_wait_s = 120;
+    bool story_guest_lock = false;
+    bool story_warn = true;
+    // Round 32 E (docs/real-partner-body.md section 46; needs cutscene_sync=1): section_follow=1 (default): the host's linear
+    // sections (the WW1 / WW2 / Vietnam flashbacks, the Beach, Frange, the nightmares) are followed by save: the host's area
+    // tracker tells the guest (SCN1 AREA) and a section's start or end arms story follow at once (the game's next save there
+    // is offered without the 20 s spacing; none is forced). section_hold=1 (default), host_save=1: the guest is held while the
+    // host is in a section it is not in, until that save; its Game Over, Knot Space and staff roll also hold the guest.
+    // host_save=0: a banner only.
+    bool section_follow = true;
+    bool section_hold = true;
     // Round 6 (docs/real-partner-body.md section 31): what is in a player's hand on the other screen. held_items (0 off: only
     // the cutscene-prop weapons of v0.9; 1 the ladder, PCC and climbing anchor; 2, the default, every weapon / tool without a
     // cutscene prop) is drawn as a plain entity made from the item's own resource ("held clone").
@@ -385,6 +425,12 @@ struct Config {
     // dev_tools=1: the debug menu's Dev tools page and the dev_* debug actions (dev_tools.hpp; the launcher's Debug page
     // "Dev tools"). Tools that change what a save keeps run only on a sandboxed save (dev_rules.hpp). Hidden runs have them on.
     bool dev_tools = false;
+    // story_lab=1 (round 32; default 0): the story jump tools' lab tier outside hidden runs (story_order 2 complete, 4 fail;
+    // story_rules.hpp DecideJump). Still a sandboxed save only.
+    bool story_lab = false;
+    // story_movie=1 (round 32; default 0): the story_movie tool. Off: its play request hung the game's main thread, and the
+    // game crashed at exit (run 20261128-121454-story-movie); refused with that reason until it is fixed.
+    bool story_movie = false;
     // odradek_probe=1 (round 28 P4; default 0): the Odradek probe (odradek_sync.hpp): the FUN_14282B530 detour, the "[odra]" lines,
     // the debug actions odra / odra_replay (scan and replay in hidden runs or with dev_tools only)
     bool odradek_probe = false;

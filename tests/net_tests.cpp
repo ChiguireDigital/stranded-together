@@ -63,6 +63,19 @@ void TestPoseRoundTrip() {
     zeroq.rot = wire::Quat{0, 0, 0, 0};
     wire::EncodePose(zeroq, bad);
     CHECK(!wire::DecodePose(bad, sizeof(bad), q));
+    // Round 32 (section 43): a hidden pose (no kPoseValid, kPoseHidden | kPoseAsleep) decodes with its flags as sent, so
+    // an older receiver's "!(flags & kPoseValid): skip" drops it and a new one sees the bits.
+    static_assert((wire::kPoseHidden & (wire::kPoseValid | wire::kPoseInVehicle | wire::kPosePassenger)) == 0, "a free bit");
+    static_assert((wire::kPoseAsleep & (wire::kPoseValid | wire::kPoseInVehicle | wire::kPosePassenger | wire::kPoseHidden)) == 0, "a free bit");
+    wire::Pose hid = p;
+    hid.flags = wire::kPoseHidden | wire::kPoseAsleep;
+    CHECK(wire::EncodePose(hid, buf) == wire::kPoseFrameSize);
+    CHECK(wire::DecodePose(buf, sizeof(buf), q));
+    CHECK(q.flags == (wire::kPoseHidden | wire::kPoseAsleep) && !(q.flags & wire::kPoseValid));
+    wire::Pose hid0 = wire::Pose{};  // no good transform yet: the origin and the identity rotation still decode
+    hid0.flags = wire::kPoseHidden;
+    CHECK(wire::EncodePose(hid0, buf) == wire::kPoseFrameSize);
+    CHECK(wire::DecodePose(buf, sizeof(buf), q) && q.flags == wire::kPoseHidden);
 }
 
 void TestRotation() {

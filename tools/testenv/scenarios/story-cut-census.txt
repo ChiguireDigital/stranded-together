@@ -1,0 +1,56 @@
+# Round 32 story jump tools probe (docs/dev-tools.md "Story jump tools"), solo, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario story-cut-census -SeedSaves story-pack
+# P-Census (read only): story points 10, 11, 12 and 13 loaded in turn, each followed by story_cut 0 (the loaded scenes of
+# that world and which demo scenes of tools/testenv/demo-scenes.txt they are). `scene 1 1` logs the cutscene signals
+# throughout. It decides whether playing a loaded demo scene (story_cut 1) is worth a probe. No write tool is called.
+# covers: story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start
+wait 1000
+action scene 1 1
+waitlog 5 \[scene\] probe on
+action story_cut 0
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] cut census: [0-9]+ scenes
+screenshot p00-start
+log STORY POINT 10
+action story_load 10
+waitlog 120 \[story\] load of manualsave10: in the world after
+wait 6000
+action story_cut 0
+waitnew 10 \[story\] cut census: [0-9]+ scenes
+action story_cut 4 0
+screenshot p10
+log STORY POINT 11
+action story_load 11
+waitlog 120 \[story\] load of manualsave11: in the world after
+wait 6000
+action story_cut 0
+waitnew 10 \[story\] cut census: [0-9]+ scenes
+action story_cut 4 0
+screenshot p11
+log STORY POINT 12
+action story_load 12
+waitlog 120 \[story\] load of manualsave12: in the world after
+wait 6000
+action story_cut 0
+waitnew 10 \[story\] cut census: [0-9]+ scenes
+action story_cut 4 0
+screenshot p12
+log STORY POINT 13
+action story_load 13
+waitlog 120 \[story\] load of manualsave13: in the world after
+wait 6000
+action story_cut 0
+waitnew 10 \[story\] cut census: [0-9]+ scenes
+action story_cut 4 0
+screenshot p13
+action scene 1 0
+nolog \[scene\].*FAULTED
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+quit

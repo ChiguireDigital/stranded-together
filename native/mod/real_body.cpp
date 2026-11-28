@@ -3769,6 +3769,17 @@ bool g_clothes_was_shown = false;    // the self body was shown when the switch 
 constexpr double kClothesLongMs = 10000;
 constexpr const char* kSelfClothesWhy = "the game is changing Sam's clothes (his paint effect waits for him drawn)";
 constexpr const char* kSelfRedressWhy = "putting her suit look on after the room outfit (at most 3 s)";
+
+// Round 32 (section 43): the cutscene rule (room_outfit_rules.hpp CutsceneState / CutStep). Before it nothing here read the
+// game's cutscene flags: a cutscene that binds Sam's awake, visible player entity kept Fragile drawn over him (the private
+// room's bed scene, section 33.3; the user's guest play). Computed every tick in Tick (CutsceneTick), the self view on or
+// off: player_sync takes the partner body away and sends hidden poses from the same answer (LocalCutscene).
+std::atomic<int> g_cut_mode{roomoutfit::kSelfCutDefault};  // session.ini self_cutscene / `self_view 24 <mode>`
+roomoutfit::CutWatch g_cut;
+bool g_cut_bound = false;       // self_cutscene=2: the newest bound check's answer ...
+double g_cut_bound_ms = -1e18;  // ... and when it was asked (at most every 20 ms: it takes the entity's lock)
+std::uint32_t g_cut_n = 0, g_cut_unshows = 0;
+constexpr const char* kSelfCutsceneWhy = "a cutscene shows Sam (the game's cutscene, in-game cutscene or movie; she is back 0.3 s after it)";
 roomoutfit::Choice g_room_choice = roomoutfit::Choice::black;  // session.ini room_outfit
 std::atomic<int> g_room_force{static_cast<int>(roomoutfit::Force::rule)};  // `self_view 18 <mode>`
 const bodies::Body* g_self_look = nullptr;  // the body the self view wants now (nullptr: g_self_body)
@@ -4230,6 +4241,46 @@ void MenuWatch(double now_ms) {
     pc = c, prj = rj, pco = co, pfail = f, paba = ab, papp = ap;
 }
 
+// Round 32 (section 43): one tick of the cutscene rule, before SelfTick, whether the self view is on or not. The state rule
+// reads DSGameState +8 | +0x10 (game::LoadOrSetup's read, byte-checked: 0 when a check failed, so the rule is then off);
+// self_cutscene=2 also asks the game whether Sam is bound to a sequence (ControlledEntity_ExportedIsBoundToSequence,
+// byte-checked and SEH-wrapped in game_actions), at most every 20 ms and only while he is awake.
+void CutsceneTick(game::Entity* local, bool local_active, double now_ms) {
+    const int mode = g_cut_mode.load(std::memory_order_relaxed);
+    std::uint64_t gs = 0;
+    game::LoadOrSetup(&gs, nullptr);
+    const bool state = roomoutfit::CutsceneState(gs);
+    if (mode >= roomoutfit::kSelfCutBound && local && local_active) {
+        if (now_ms - g_cut_bound_ms >= roomoutfit::kCutBoundPollMs) {
+            g_cut_bound_ms = now_ms;
+            bool b = false;
+            g_cut_bound = game::LocalBoundToSequence(&b) && b;
+        }
+    } else {
+        g_cut_bound = false;
+        g_cut_bound_ms = -1e18;
+    }
+    const roomoutfit::CutEvent ev = roomoutfit::CutStep(g_cut, state || g_cut_bound, now_ms);
+    if (ev == roomoutfit::CutEvent::none) return;
+    char d[96] = {};
+    game::DescribeGameStateFlags(gs, d, sizeof(d));
+    if (ev == roomoutfit::CutEvent::start) {
+        ++g_cut_n;
+        if (mode != roomoutfit::kSelfCutOff && g_self_on && g_self_body)
+            Log("[self] cutscene: Sam shown (state 0x%llX, bound %d) [%s] #%u", static_cast<unsigned long long>(gs), g_cut_bound ? 1 : 0, d, g_cut_n);
+        else
+            Log("[self] cutscene (state 0x%llX, bound %d) [%s] #%u: %s", static_cast<unsigned long long>(gs), g_cut_bound ? 1 : 0, d, g_cut_n,
+                mode == roomoutfit::kSelfCutOff ? "self_cutscene=0, the self view keeps her" : "the self view is off");
+    } else {
+        Log("[self] cutscene over after %.1f s (state now 0x%llX [%s]) #%u", g_cut.last_len_ms / 1000.0, static_cast<unsigned long long>(gs), d,
+            g_cut_n);
+    }
+}
+// The self view's reason while the rule holds (self_cutscene 1 or 2), else nullptr.
+const char* SelfCutWhy() {
+    return g_cut.on && g_cut_mode.load(std::memory_order_relaxed) != roomoutfit::kSelfCutOff ? kSelfCutsceneWhy : nullptr;
+}
+
 void SelfTick(game::Entity* local, bool local_active, double now_ms) {
     const auto sam = reinterpret_cast<std::uintptr_t>(local);
     g_sam_carried.store(ride::Carried(), std::memory_order_relaxed);  // follow mode 4: no step while the carry moves Sam
@@ -4317,6 +4368,13 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
         SelfUnshow(kSelfLoadWhy);
     }
     if (clothes && g_self_shown) SelfUnshow(kSelfClothesWhy);
+    // Round 32 (section 43): a cutscene shows Sam (CutsceneTick). No Teardown: the body stays spawned, so she is back 0.3 s
+    // after it without the 1-3 s respawn; SelfUnshow runs FitOffWait before reason 63 is cleared (his own bone lengths first).
+    const char* cut = SelfCutWhy();
+    if (cut && g_self_shown) {
+        ++g_cut_unshows;
+        SelfUnshow(cut);
+    }
     // Section 33 (review): the private room's close-up after a load (PrivateRoom|Cutscene in the 8 s after a load / Setup ends).
     // With Sam hidden there the game never draws the room after it (the user's black screen from the field), so the body is not
     // shown at all in it: Sam stays from the start until the game state changes (at most 20 s), instead of Fragile showing for a
@@ -4464,6 +4522,7 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
                             : !g_me.apply_on.load()                                ? "the pose write was switched off (a fault)"
                             : loading                                              ? kSelfLoadWhy
                             : clothes                                              ? kSelfClothesWhy
+                            : cut                                                  ? cut
                             : now_ms < g_self_stall_until_ms                       ? g_self_hold_why
                             : RedressWait(now_ms)                                  ? kSelfRedressWhy
                             : !last_apply || t - last_apply > 250                  ? "no fresh pose written onto the body"
@@ -6572,6 +6631,15 @@ void EmergencyStop() noexcept {
         was_shown ? (cleared ? (hid ? "cleared, body hidden" : "cleared, body NOT hidden") : "NOT cleared") : "");
 }
 bool SelfShown() noexcept { return g_self_shown; }
+bool LocalCutscene() noexcept { return g_cut.on; }
+void ConfigureCutscene(int mode) noexcept {
+    if (mode < roomoutfit::kSelfCutOff || mode > roomoutfit::kSelfCutBound) mode = roomoutfit::kSelfCutDefault;
+    g_cut_mode.store(mode, std::memory_order_relaxed);
+    Log("[self] cutscene rule: self_cutscene=%d (%s)", mode,
+        mode == roomoutfit::kSelfCutOff     ? "off: the self view keeps her through cutscenes (v0.45)"
+        : mode == roomoutfit::kSelfCutState ? "Sam in every cutscene, in-game cutscene and movie; the playable private room keeps her"
+                                            : "as 1, and also while Sam is bound to a sequence");
+}
 std::uintptr_t MenuSelfFigure() noexcept { return g_menu_active ? g_menu_e.load(std::memory_order_relaxed) : 0; }
 game::Entity* SelfEntity() noexcept {
     if (g_me.phase == Phase::idle) return nullptr;
@@ -6698,6 +6766,7 @@ void Tick(game::Entity* local, bool local_active, double now_ms) noexcept {
     if (local_active) asleep_since = 0;
     else if (asleep_since == 0) asleep_since = now_ms > 0 ? now_ms : 1;
     if (g_p.owner == Owner::debug && asleep_since > 0 && now_ms - asleep_since >= 1000) Teardown(g_p, "Sam asleep (debug body)");
+    CutsceneTick(local, local_active, now_ms);  // section 43: also with the self view off (player_sync's partner rule)
     if (g_hook) SelfTick(local, local_active, now_ms);
     if (g_hook) {
         // Section 36: Sam's facial clip on her self view's face (shown in his place) and the partner's received one on the
@@ -7133,6 +7202,14 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
                 g_far_hips_rule.store(v[1] != 0);
                 Set(msg, cap, "self view far hips rule %s", v[1] != 0 ? "on (beyond 1.45 m from the root: Sam's hips minus her rest offset)"
                                                                       : "off (v0.26: Sam's hips times the ratio everywhere)");
+                Log("[self] %s", msg);
+                return true;
+            }
+            if (v[0] == 24) {  // self_view 24 <0/1/2>: the cutscene rule (section 43): 0 off, 1 the state rule (default), 2 and bound
+                const int mode = v[1] < 0 ? 0 : v[1] > 2 ? 2 : static_cast<int>(v[1]);
+                g_cut_mode.store(mode, std::memory_order_relaxed);
+                Set(msg, cap, "self view cutscene rule %d (%s): %s now, %u cutscenes, %u unshows", mode, roomoutfit::SelfCutsceneName(mode),
+                    g_cut.on ? "in a cutscene" : "no cutscene", g_cut_n, g_cut_unshows);
                 Log("[self] %s", msg);
                 return true;
             }

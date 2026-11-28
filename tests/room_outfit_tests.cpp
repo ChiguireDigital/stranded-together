@@ -1,6 +1,6 @@
 // The self view in the private room, the pure part (native/mod/room_outfit_rules.hpp): the room_outfit setting, Sam's
 // body variant -> her look, the sticky room rule, when her body may change, the clothes-change window and the CRC-32C
-// of the game's named flags. No game.
+// of the game's named flags, and the cutscene rule (round 32, section 43). No game.
 #include <cstdint>
 #include <cstdio>
 
@@ -187,6 +187,44 @@ void TestCrc() {
     CHECK(Crc32c(nullptr) == 0);
     CHECK(Crc32c("\x01") == 0xF26B8303u);
 }
+void TestCutscene() {
+    // the state rule: Cutscene, Movie, InGameCutscene; the playable private room (PrivateRoom|Cutscene|bit39) is not one
+    CHECK(!CutsceneState(0));
+    CHECK(CutsceneState(kGsCutscene));
+    CHECK(CutsceneState(kGsMovie));
+    CHECK(CutsceneState(kGsInGameCut));
+    CHECK(CutsceneState(kGsPrivateRoom | kGsCutscene));                  // the bed close-ups (0x48)
+    CHECK(CutsceneState(0x48ull));
+    CHECK(!CutsceneState(kGsPrivateRoom | kGsCutscene | kGsStayRoom));   // the playable room
+    CHECK(!CutsceneState(0x8000000048ull));
+    CHECK(!CutsceneState(kGsPrivateRoom | kGsStayRoom));
+    CHECK(CutsceneState(kGsCutscene | kGsStayRoom));                     // bit 39 outside the room: still a cutscene
+    CHECK(CutsceneState(kGsPrivateRoom | kGsCutscene | kGsStayRoom | kGsMovie));  // a movie in the room
+    CHECK(CutsceneState(kGsPrivateRoom | kGsStayRoom | kGsInGameCut));
+    CHECK(!CutsceneState(0x4ull | 0x10000000ull | 0x400000ull | 0x4000000ull));  // pause, system pause, loading, setup
+    CHECK(!CutsceneState(1ull << 20));                                    // InGameActing: not in the rule (P1 decides)
+    // the setting
+    CHECK(ParseSelfCutscene("0", 1) == kSelfCutOff && ParseSelfCutscene("off", 1) == kSelfCutOff);
+    CHECK(ParseSelfCutscene("1", 0) == kSelfCutState && ParseSelfCutscene("state", 0) == kSelfCutState && ParseSelfCutscene("on", 0) == 1);
+    CHECK(ParseSelfCutscene("2", 1) == kSelfCutBound && ParseSelfCutscene("bound", 1) == kSelfCutBound);
+    CHECK(ParseSelfCutscene("3", 1) == 1 && ParseSelfCutscene("", 2) == 2 && ParseSelfCutscene(nullptr, 1) == 1);
+    static_assert(kSelfCutDefault == kSelfCutState, "the state rule by default");
+    // the edges: rising at once, falling after 300 ms with neither signal
+    CutWatch w;
+    CHECK(CutStep(w, false, 0) == CutEvent::none && !w.on);
+    CHECK(CutStep(w, true, 100) == CutEvent::start && w.on && w.from_ms == 100);
+    CHECK(CutStep(w, true, 116) == CutEvent::none && w.on);
+    CHECK(CutStep(w, false, 133) == CutEvent::none && w.on);
+    CHECK(CutStep(w, false, 415) == CutEvent::none && w.on);             // 299 ms after the last set tick
+    CHECK(CutStep(w, false, 416) == CutEvent::end && !w.on && w.last_len_ms == 316);
+    CHECK(CutStep(w, false, 2000) == CutEvent::none && !w.on);
+    // a gap shorter than the hold (back-to-back sequences, a camera blend) keeps it on
+    CHECK(CutStep(w, true, 3000) == CutEvent::start);
+    CHECK(CutStep(w, false, 3100) == CutEvent::none);
+    CHECK(CutStep(w, true, 3250) == CutEvent::none && w.on && w.from_ms == 3000);
+    CHECK(CutStep(w, false, 3549) == CutEvent::none && w.on);
+    CHECK(CutStep(w, false, 3550) == CutEvent::end && w.last_len_ms == 550);
+}
 }  // namespace
 
 int main() {
@@ -197,6 +235,7 @@ int main() {
     TestClothes();
     TestRules();
     TestCrc();
+    TestCutscene();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

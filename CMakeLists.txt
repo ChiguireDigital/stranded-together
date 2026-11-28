@@ -33,7 +33,7 @@ if(GIT_FOUND)
                          native/mod/tackle_rules.hpp native/mod/tackle_rules.cpp native/mod/world_wire.hpp native/mod/world_wire.cpp
                          native/mod/world_rules.hpp native/mod/texture_wire.hpp native/mod/texture_wire.cpp
                          native/mod/face_rules.hpp native/mod/shot_wire.hpp native/mod/shot_wire.cpp
-                         native/mod/enemy_wire.hpp native/mod/enemy_wire.cpp)
+                         native/mod/enemy_wire.hpp native/mod/enemy_wire.cpp native/mod/scene_rules.hpp)
       set(_st_wire_text "")
       foreach(_f IN LISTS _st_wire_files)
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${_f}" _t)
@@ -202,6 +202,9 @@ add_library(st_mod SHARED
   native/mod/dev_tools.cpp
   native/mod/quickstart.cpp
   native/mod/story_state.cpp
+  native/mod/story_jump.cpp
+  native/mod/story_lock.cpp
+  native/mod/scene_sync.cpp
   native/mod/automation.cpp
 
   native/mod/sandbox.cpp
@@ -378,6 +381,14 @@ target_include_directories(st_room_outfit_tests PRIVATE native/mod)
 target_compile_options(st_room_outfit_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_room_outfit_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_room_outfit_tests COMMAND st_room_outfit_tests)
+
+# ---- The cutscene presence, the pure part (native/mod/scene_rules.hpp, round 32 B): the kind from the game state, the SCN1
+# codecs, linked, the guest hold, the banner and GUID text.
+add_executable(st_scene_rules_tests tests/scene_rules_tests.cpp)
+target_include_directories(st_scene_rules_tests PRIVATE native/mod)
+target_compile_options(st_scene_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_scene_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_scene_rules_tests COMMAND st_scene_rules_tests)
 add_executable(st_enemy_census_tests tests/enemy_census_tests.cpp)
 target_include_directories(st_enemy_census_tests PRIVATE native/mod)
 target_compile_options(st_enemy_census_tests PRIVATE ${ST_WARNINGS})

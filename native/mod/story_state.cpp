@@ -18,6 +18,7 @@
 #include "log.hpp"
 #include "partner_source.hpp"
 #include "steam_owner.hpp"
+#include "story_jump.hpp"
 
 namespace st::story {
 namespace {
@@ -288,6 +289,7 @@ bool ReadSummary(sr::Summary* out, bool log_all, char* why, std::size_t cap) {
     static std::uintptr_t res_list[1024];
     if (n && !mem::Read(items, res_list, 8ull * static_cast<std::size_t>(n))) return Put(why, cap, "the mission list is unreadable"), false;
     std::uint32_t crc = 0;
+    std::uint32_t done_crc = 0;
     for (std::int32_t i = 0; i < n; ++i) {
         const std::uintptr_t res = res_list[i];
         std::uint8_t kind = 0xFF;
@@ -310,6 +312,7 @@ bool ReadSummary(sr::Summary* out, bool log_all, char* why, std::size_t cap) {
         }
         const bool main = cat == 0;
         crc = sr::FoldState(crc, id, ostate, state);
+        done_crc = sr::FoldDone(done_crc, id, ostate == sr::kOrderCompleted);
         if (main) ++out->main_total;
         else ++out->sub_total;
         if (ostate == sr::kOrderCompleted) {
@@ -334,6 +337,8 @@ bool ReadSummary(sr::Summary* out, bool log_all, char* why, std::size_t cap) {
         }
     }
     out->crc = crc;
+    out->done_crc = done_crc;
+    out->completed_count = out->main_done + out->sub_done;
     out->valid = true;
     return true;
 }
@@ -374,6 +379,34 @@ bool ReadSlotText(const std::wstring& acc, int slot, sr::SlotText* out) {
     const BOOL ok = ReadFile(h, buf, sizeof(buf), &got, nullptr);
     CloseHandle(h);
     return ok && sr::ParseSlotText(buf, got, out);
+}
+
+bool NewestSlotSinceImpl(unsigned long long since, char* out, std::size_t cap) noexcept {
+    if (out && cap) out[0] = 0;
+    const std::wstring acc = AccountDir();
+    if (acc.empty()) return false;
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((acc + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    unsigned long long best = 0;
+    std::wstring best_name;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        const std::wstring n = fd.cFileName;
+        if (n.rfind(L"manualsave", 0) != 0 && n.rfind(L"autosave", 0) != 0 && n.rfind(L"quicksave", 0) != 0) continue;
+        WIN32_FILE_ATTRIBUTE_DATA a{};
+        if (!GetFileAttributesExW((acc + L"\\" + n + L"\\checkpoint.dat").c_str(), GetFileExInfoStandard, &a)) continue;
+        const unsigned long long t = (static_cast<unsigned long long>(a.ftLastWriteTime.dwHighDateTime) << 32) | a.ftLastWriteTime.dwLowDateTime;
+        if (t > best) best = t, best_name = n;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (best_name.empty() || best < since) return false;
+    if (out && cap) {
+        std::size_t i = 0;
+        for (; i + 1 < cap && i < best_name.size(); ++i) out[i] = static_cast<char>(best_name[i] < 128 ? best_name[i] : '?');
+        out[i] = 0;
+    }
+    return true;
 }
 
 void ScanSlots(bool log) {
@@ -535,6 +568,7 @@ void Tick(double now_ms, bool enabled, const devrules::Session& session) noexcep
     g_enabled = enabled;
     g_session = session;
     if (!enabled) return;
+    storyjump::Tick(now_ms, session);  // the story jump tools (story_jump.hpp): their own byte checks and pending steps
     LoadTick();
     if (now_ms < g_next_probe) return;
     g_next_probe = now_ms + 1000;
@@ -575,6 +609,26 @@ bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
     Log("[story] summary: %s; facts: episode index %d, episode hash 0x%08X", line, s.index_fact, s.hash_fact);
     FillView();
     return Put(msg, cap, "%s", line), true;
+}
+
+bool ReadNow(storyrules::Summary* out) noexcept {
+    if (!out) return false;
+    *out = sr::Summary{};
+    Check();
+    if (!(g_features & kFProbe) || NotInWorld()) return false;
+    char why[160] = {};
+    return ReadSummary(out, false, why, sizeof(why));
+}
+
+bool NewestSlotSince(unsigned long long since, char* out, std::size_t cap) noexcept { return NewestSlotSinceImpl(since, out, cap); }
+bool ProbeOk() noexcept {
+    Check();
+    return (g_features & kFProbe) != 0;
+}
+
+void RescanSlots() noexcept {
+    g_slots_dirty = true;
+    g_next_probe = 0;
 }
 
 storyrules::Summary GetSummary() noexcept {

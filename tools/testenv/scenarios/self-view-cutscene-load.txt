@@ -1,0 +1,47 @@
+# docs/real-partner-body.md section 43 (round 32 stage A): Sam in the cutscenes, the load straight into the private room
+# (-SeedSaves story-pack: manualsave12, as private-room-load), self view ON (Fragile), room_outfit=black, the default
+# self_cutscene=1. The game ends that load in the room's close-up (PrivateRoom|Cutscene, 0x48, no bit 39): the self view
+# must show Sam there (`[self] cutscene: Sam shown`, no stall guard, no close-up hold: both stay retired), the screenshots
+# c01..c04 show Sam on the bed. Then the playable room (PrivateRoom|Cutscene|bit39 / PrivateRoom|bit39 is not a cutscene):
+# `[self] cutscene over after N s`, Fragile back within 9 s (`[self] showing 'fragile...'`, her black suit), the room drawn
+# (a screenshot mean of 20 or more: no section 33 black screen) and playable. Siblings: private-room-load (the room's
+# clothes changes), self-view-cutscene-field (the bed scene before the room load).
+# covers: self-view private-room story
+role solo
+timeout 240
+ini dev_tools=1
+ini partner_body=real
+ini my_character=fragile_suit
+ini self_character=1
+ini room_outfit=black
+start
+?waitlog 60 \[self\] showing 'fragile_suit'
+waitlog 5 \[self\] cutscene rule: self_cutscene=1
+wait 2000
+log PRIVATE ROOM REQUEST
+action story_load 12
+waitnew 60 \[self\] cutscene: Sam shown \(state 0x[0-9A-F]+, bound 0\)
+until 30 500 status: game state: \S+ \[PrivateRoom\|Cutscene\] requested => action log_status
+log THE CLOSE-UP (SAM)
+screenshot c01-closeup
+wait 400
+screenshot c02-closeup
+wait 400
+screenshot c03-closeup
+wait 400
+screenshot c04-closeup
+?waitlog 1 \[self\] (body not shown: |Sam shown again \()a cutscene shows Sam
+waitnew 30 \[self\] cutscene over after [0-9]+\.[0-9] s
+waitnew 9 \[self\] showing 'fragile
+log THE ROOM (FRAGILE)
+until 9 700 \[auto\] \d+:1 screenshot room -> ok: .* mean=([2-9][0-9]|[1-9][0-9][0-9])\. => screenshot room
+log PRIVATE ROOM VISIBLE
+until 9 500 status: game state: \S+ \[PrivateRoom(\|Cutscene)?(\|bit39)?\] requested \S+ \[PrivateRoom(\|Cutscene)?(\|bit39)?\] phase 0 => action log_status
+log PRIVATE ROOM PLAYABLE
+waitnew 10 \[self\] shown=1 'fragile'
+screenshot r01-black-suit
+nolog \[self\] stall guard
+nolog \[self\] the private room's close-up
+wait 1000
+action log_status
+quit

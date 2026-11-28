@@ -16,6 +16,7 @@
 #include "enemy_sync.hpp"
 #include "shot_sync.hpp"
 #include "player_sync.hpp"
+#include "story_jump.hpp"
 #include "story_state.hpp"
 
 namespace st::sync::stub {
@@ -409,6 +410,29 @@ View GetView() noexcept {
 }
 }  // namespace st::story
 
+// Story jump tools (story_jump.cpp): the debug rows' handlers and the Story section's World / Orders / Cutscenes / Movies.
+namespace st::storyjump {
+bool Command(Op op, const double (&)[3], char* msg, std::size_t cap) noexcept {
+    return std::snprintf(msg, cap, "story jump op %d (stub)", static_cast<int>(op)), true;
+}
+View GetView() noexcept {
+    View v;
+    v.serial = 1;
+    v.checked = true;
+    v.save_ok = v.area_ok = v.order_ok = v.order_lab_ok = v.episode_ok = v.census_ok = v.cut_ok = v.movie_ok = true;
+    v.sandbox = true;
+    std::snprintf(v.lab_why, sizeof(v.lab_why), "%s", storyrules::kJumpLabReason);
+    v.area = 200;
+    std::snprintf(v.area_line, sizeof(v.area_line), "area jump: in area 500 after 21.4 s at 10.0 20.0 30.0 (gs 0x0; player entity changed no)");
+    v.origin_held = true;
+    v.origin_area = 200;
+    v.census_scenes = 14;
+    v.demo_loaded = 0x5;
+    std::snprintf(v.cut_line, sizeof(v.cut_line), "cut census: 14 scenes, 2 demo scenes known");
+    return v;
+}
+}  // namespace st::storyjump
+
 // ------------------------------------------------------------------ enemy census (enemy_census.cpp)
 namespace st::esync {
 bool Probe(int, const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "enemy probe (stub)"), true; }
@@ -449,6 +473,12 @@ namespace st::odra {  // round 28 P4 (odradek_sync.cpp)
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "odra (stub)"), true; }
 bool Replay(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "odra replay (stub)"), true; }
 }  // namespace st::odra
+namespace st::scene {  // round 32 B (scene_sync.cpp)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "scene (stub)"), true; }
+}  // namespace st::scene
+namespace st::coop {  // round 32 D (coop_session.cpp: story follow)
+bool StoryFollowCommand(int, const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "story follow (stub)"), true; }
+}  // namespace st::coop
 namespace st::truckv3 {  // round 28 P2 (truck_v3.cpp)
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "truck v3 (stub)"), true; }
 }  // namespace st::truckv3

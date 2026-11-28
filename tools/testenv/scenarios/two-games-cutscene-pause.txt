@@ -1,0 +1,101 @@
+# Round 32 C (docs/real-partner-body.md section 45): the cutscene pause mirror in a host-held save session, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario two-games-cutscene-pause -SeedSaves complete-100 -GuestSeed profile-only
+# host_save=1, dev_tools=1, the defaults cutscene_pause_sync=1 cutscene_guest_skip=solo. The start and the host's field route into
+# the bed scene are two-games-cutscene-presence's; the guest is then held behind it or linked (its own copy plays). Then:
+#   the guest pauses with START: held, the mod sends PAUSE (`[scene] held: START: PAUSE sent`; the hold keeps START from the game);
+#     linked, the game opens the guest's pause and its OnOpen sends PAUSE (`[scene] local pause (kind N, cut #M): PAUSE sent`).
+#     The host opens its pause (`partner paused: pause page opened (kind 3)`) and its cutscene frame stops (the probe's stall line).
+#   the guest resumes with `scene 6` (held: RESUME to the host; linked: OnContinue, its OnClose sends RESUME): the host's pause
+#     closes (`partner resumed: pause page closed`).
+#   the host pauses (`scene 5`, its OnOpen sends PAUSE) and resumes (`scene 6`, its OnClose sends RESUME); the guest shows
+#     "Paused by <host>" (linked: its pause opened) or "<host> is in a cutscene (paused)" (held: the banner).
+# No PAUSE / RESUME loop: the echo windows (2 s) and the cut number; the nolog lines check that no echo was sent back.
+# covers: cutscene host-save
+role host
+graphics low
+timeout 360
+ini host_save=1
+ini dev_tools=1
+waitready 90
+@guest waitready 120
+waitlog 120 \[overlay\] input attached
+@guest waitlog 120 \[overlay\] input attached
+waitlog 10 \[coop\] host-held save session ON \(host
+@guest waitlog 10 \[coop\] host-held save session ON \(guest
+waitlog 10 \[scene\] cutscene presence on \(role host
+@guest waitlog 10 \[scene\] cutscene presence on \(role guest
+waitlog 10 \[scene\] pause mirror on \(cutscene_pause_sync=1
+@guest waitlog 10 \[scene\] pause mirror on \(cutscene_pause_sync=1
+@guest waitlog 10 \[scene\] skip: the host's alone \(cutscene_guest_skip=solo\)
+wait 22000
+waitlog 30 \[link\] CONNECTED
+pad A 150
+waitlog 30 \[coop\] host: title Continue
+@guest waitlog 120 \[coop\] guest: wrote the host's save #1 as manualsave5
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[scene\] partner hello \(role guest
+@guest waitlog 60 \[scene\] partner hello \(role host
+@both action scene 1 1
+wait 3000
+@both action scene 0
+screenshot 01-host-start
+@guest screenshot 01-guest-start
+log HOST: THE FIELD ROUTE INTO THE ROOM (THE BED SCENE)
+goto south-knot
+action teleport 1387.0 -1286.5 138.6
+wait 1500
+pad none 1200 ly=32767
+wait 1200
+pad none 1300 ly=-32767
+wait 2500
+log PRIVATE ROOM REQUEST
+pad B 2500
+waitnew 20 \[self\] cutscene: Sam shown|\[scene\] probe \+[0-9.]+ s: .*\(kind 1 cutscene\)
+@guest waitlog 240 \[scene\] (host cutscene kind [1-3] \(guid [0-9a-f-]+\): (guest held|linked, not held)|linked \(guid [0-9a-f-]+\))
+wait 1000
+# ---- the guest pauses (START) and resumes (scene 6)
+log GUEST: START (PAUSE)
+@guest pad START 150
+waitnew 10 \[scene\] probe \+[0-9.]+ s: frame stalled at
+@guest waitlog 5 \[scene\] (held: START: PAUSE sent to the host|local pause \(kind [0-4], cut #[0-9]+\): PAUSE sent)
+waitlog 5 \[scene\] partner PAUSE \(cut #[0-9]+(, held)?; [^)]+\): opening the pause \(kind 3\)
+waitlog 5 \[scene\] partner paused: pause page opened \(kind 3\)
+wait 3000
+screenshot 02-host-paused-by-guest
+@guest screenshot 02-guest-paused
+log GUEST: SCENE 6 (RESUME)
+@guest action scene 6
+@guest waitlog 5 \[scene\] (held: scene 6: RESUME sent to the host|local resume \(cut #[0-9]+\): RESUME sent)
+waitlog 5 \[scene\] partner resumed: pause page closed
+wait 1000
+nolog \[scene\] local (pause|resume) \(.*\): (PAUSE|RESUME) sent
+@guest nolog \[scene\] partner (paused|resumed): pause page
+# ---- the host pauses (scene 5) and resumes (scene 6)
+log HOST: SCENE 5 (PAUSE)
+action scene 5
+waitlog 5 \[scene\] local pause \(kind 3, cut #[0-9]+\): PAUSE sent \((linked|the partner waits behind our cutscene)\)
+@guest waitlog 5 \[scene\] (partner paused its cutscene \(cut #[0-9]+, kind 3\): no cutscene here|partner paused: pause page opened \(kind 3\))
+wait 3000
+screenshot 03-host-paused
+@guest screenshot 03-guest-host-paused
+log HOST: SCENE 6 (RESUME)
+action scene 6
+waitlog 5 \[scene\] local resume \(cut #[0-9]+\): RESUME sent
+@guest waitlog 5 \[scene\] (partner resumed its cutscene \(cut #[0-9]+\)|partner resumed: pause page closed)
+wait 3000
+action scene 0
+@guest action scene 0
+screenshot 04-host-after
+@guest screenshot 04-guest-after
+nolog \[scene\] partner (PAUSE|RESUME) \(.*\): ignored
+@guest nolog \[scene\] partner (PAUSE|RESUME) \(.*\): ignored
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@both action scene 1 0
+@guest quit
+wait 3000
+quit

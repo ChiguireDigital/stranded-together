@@ -1,0 +1,30 @@
+# Round 32 story jump tools probe (docs/dev-tools.md "Story jump tools"), solo, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario story-area-jump-510-520 -SeedSaves story-pack
+# P-Area 510 / 520: story point 14, story_area 510 (WW2), then 520 (Vietnam) straight from there, then story_area -1:
+# a chain of jumps returns to where the first one started.
+# covers: story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start story 14
+action story_area -2
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+action story_area 510
+waitlog 120 \[story\] area jump: in area 510 after
+screenshot a01-510
+wait 8000
+action story_area 520
+waitlog 120 \[story\] area jump: in area 520 after
+screenshot a02-520
+wait 8000
+action story_area -1
+waitlog 120 \[story\] area jump: in area [0-9]+ after .*back at the origin
+action story_area -2
+screenshot a03-back
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+nolog \[story\] area jump: .*FELL
+nolog \[story\] area jump: arrival NOT consumed
+quit

@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "room_outfit_rules.hpp"
 #include "save_xfer.hpp"
 
 namespace st::coop::rules {
@@ -194,6 +195,204 @@ inline std::vector<std::string> NewestCandidates(std::vector<SlotTime> slots, bo
         if (own_slot) *own_slot = true;
     }
     return out;
+}
+
+// ---------------------------------------------------------------- story follow (round 32 D; docs/coop-session.md "Story follow")
+// The host's story (story::Summary: done_crc, which an attempt in progress never moves, and the episode) is watched at 1 Hz
+// and at each save start. A change arms the trigger; more changes while it is armed are coalesced (the target moves). The
+// host never forces a save: the game's own next save (auto or manual) whose story at its start is the target is offered
+// (reason 6), at most one per kStoryMinGapMs (a newer matched save replaces one that waits).
+inline constexpr double kStoryMinGapMs = 20000;
+inline constexpr double kStoryNoSaveMs = 180000;   // armed this long without a matching save: the host is told (no save forced)
+inline std::uint32_t StoryKey(std::uint32_t done_crc, int episode) noexcept {
+    return done_crc ^ (static_cast<std::uint32_t>(episode & 0xFF) * 0x9E3779B1u);
+}
+// Round 32 E (design section 7): a linear section's start, end or move (scene_sync's host area tracker) arms the trigger
+// whatever the story (StorySectionArm): the game's next save after it is offered at once (no kStoryMinGapMs), so the guest
+// follows into the section, and back out of it, by save. A story that goes back to the partner's then does not disarm it.
+enum class SectionArm : std::uint8_t { none = 0, start = 1, end = 2, moved = 3 };
+inline const char* SectionArmName(SectionArm a) noexcept {
+    return a == SectionArm::start ? "section start" : a == SectionArm::end ? "section end" : a == SectionArm::moved ? "section moved" : "";
+}
+struct StoryTrigger {
+    bool have_base = false;
+    std::uint32_t base = 0;     // the story the partner has (the world's start, or the last story offered)
+    bool armed = false;
+    double armed_ms = 0;
+    std::uint32_t target = 0;   // the newest story seen since the arm
+    int changes = 0;            // changes coalesced into this arm
+    bool snap = false;          // a save started while armed: the story at its start
+    std::uint32_t snap_story = 0;
+    bool queued = false;        // a matched save waits (the gap, the sender, the partner)
+    int q_type = 0, q_index = 0;
+    double last_offer_ms = -1e18;
+    bool told_no_save = false;
+    SectionArm section = SectionArm::none;    // armed by a section edge (round 32 E)
+    SectionArm q_section = SectionArm::none;  // the queued save is a section's: no gap
+};
+enum class StoryEvent : std::uint8_t { none, armed, coalesced, back };
+inline StoryEvent StoryObserve(StoryTrigger& t, double now_ms, std::uint32_t story) noexcept {
+    if (!t.have_base) {
+        t.have_base = true;
+        t.base = story;
+        return StoryEvent::none;
+    }
+    if (!t.armed) {
+        if (story == t.base) return StoryEvent::none;
+        t.armed = true;
+        t.armed_ms = now_ms;
+        t.target = story;
+        t.changes = 1;
+        t.snap = false;
+        t.told_no_save = false;
+        t.section = SectionArm::none;
+        return StoryEvent::armed;
+    }
+    if (story == t.target) return StoryEvent::none;
+    if (story == t.base && t.section == SectionArm::none) {   // back where the partner is: nothing to follow
+        t.armed = false;
+        t.snap = false;
+        return StoryEvent::back;
+    }
+    t.target = story;
+    ++t.changes;
+    return StoryEvent::coalesced;
+}
+// The partner's story differs after a story-follow load (its GSTATE story_mismatch): armed again on the current story.
+inline void StoryRearm(StoryTrigger& t, double now_ms, std::uint32_t story) noexcept {
+    t.have_base = true;
+    t.base = ~story;
+    t.armed = false;
+    StoryObserve(t, now_ms, story);
+}
+// A section edge: armed on the current story (a save that started before it is not the section's: the snap goes).
+inline void StorySectionArm(StoryTrigger& t, double now_ms, std::uint32_t story, SectionArm kind) noexcept {
+    if (!t.have_base) {
+        t.have_base = true;
+        t.base = story;
+    }
+    if (!t.armed) {
+        t.armed = true;
+        t.armed_ms = now_ms;
+        t.changes = 0;
+        t.told_no_save = false;
+    }
+    t.target = story;
+    ++t.changes;
+    t.snap = false;
+    t.section = kind;
+}
+// A save started (the save system went busy): the story read at that moment (observed first, so a change and its save in
+// the same second still arm).
+inline StoryEvent StorySaveStarted(StoryTrigger& t, double now_ms, std::uint32_t story) noexcept {
+    const StoryEvent e = StoryObserve(t, now_ms, story);
+    if (t.armed) {
+        t.snap = true;
+        t.snap_story = story;
+    }
+    return e;
+}
+// A save finished: true when it is the target's (ok, a manual or auto slot, started while armed with the target's story):
+// queued, and the partner's story is the target from now on.
+inline bool StorySaveFinished(StoryTrigger& t, bool ok, int type, int index) noexcept {
+    const bool match = t.armed && t.snap && t.snap_story == t.target && ok && index >= 0 && (type == 1 || type == 4);
+    t.snap = false;
+    if (!match) return false;
+    t.queued = true;
+    t.q_type = type;
+    t.q_index = index;
+    t.q_section = t.section;
+    t.section = SectionArm::none;
+    t.base = t.target;
+    t.armed = false;
+    return true;
+}
+// The queued save is offered now: the partner can take it and the gap since the last story offer is over (a section's save:
+// at once).
+inline bool StoryDue(StoryTrigger& t, double now_ms, bool can_send) noexcept {
+    if (!t.queued || !can_send) return false;
+    if (t.q_section == SectionArm::none && now_ms - t.last_offer_ms < kStoryMinGapMs) return false;
+    t.queued = false;
+    t.last_offer_ms = now_ms;
+    return true;
+}
+// An announced section entry that did not come (scene_sync: the change did not settle within 3 s; SectionEvents.cancelled):
+// its start arm goes. The trigger stays armed, as a plain story arm, only when the story itself has moved off the partner's;
+// a section-start save queued meanwhile (written during the change, in the open world) is dropped. True: something dropped.
+inline bool StorySectionCancel(StoryTrigger& t, std::uint32_t story) noexcept {
+    bool dropped = false;
+    if (t.queued && t.q_section == SectionArm::start) {
+        t.queued = false;
+        t.q_section = SectionArm::none;
+        dropped = true;
+    }
+    if (t.armed && t.section == SectionArm::start) {
+        t.section = SectionArm::none;
+        dropped = true;
+        if (story == t.base) {
+            t.armed = false;
+            t.snap = false;
+        }
+    }
+    return dropped;
+}
+inline bool StoryNoSave(StoryTrigger& t, double now_ms) noexcept {
+    if (!t.armed || t.told_no_save || now_ms - t.armed_ms < kStoryNoSaveMs) return false;
+    t.told_no_save = true;
+    return true;
+}
+
+// The guest's gate for a story-follow load (in the world only): the first reason its game is not in a clean state, or
+// nullptr. A cutscene first (roomoutfit::CutsceneState: the playable private room is not one, it is "PrivateRoom"), then
+// the DSGameState flags (current | requested) that a load must not cut into, a load or setup, a ride.
+inline const char* StoryFollowBlock(std::uint64_t gs, bool gs_ok, bool loading, bool carried) noexcept {
+    if (!gs_ok) return "no game state";
+    if (roomoutfit::CutsceneState(gs)) return (gs & roomoutfit::kGsMovie) ? "Movie" : (gs & roomoutfit::kGsInGameCut) ? "InGameCutscene" : "Cutscene";
+    struct Bit {
+        int bit;
+        const char* name;
+    };
+    static constexpr Bit kBits[] = {
+        {13, "GameOver"},   {14, "Faint"},       {17, "Annihilation"},     {15, "BossBattle"},       {16, "AfterBeatBoss"},
+        {10, "StrideAreaEvent"}, {11, "Result"},  {12, "FastTravel"},       {29, "AreaChanging"},     {22, "Loading"},
+        {26, "Setup"},      {28, "SystemPause"}, {20, "InGameActing"},     {8, "Subspace"},          {9, "KnotSpace"},
+        {0, "TerminalOperation"}, {1, "TerminalOperationSimple"}, {2, "PauseMenu"}, {3, "PrivateRoom"}, {39, "StayPrivateRoom"},
+        {5, "HandcuffDevice"},   // the cuff menu (the pad's START; run 20261128-145520)
+    };
+    for (const Bit& b : kBits)
+        if (gs & (1ull << b.bit)) return b.name;
+    if (loading) return "Loading";
+    if (carried) return "riding";
+    return nullptr;
+}
+// The never-cut-into set, for the cap (story_follow_wait_s) and for the re-check just before the load call: the first
+// reason, or nullptr. Without the game state nothing is known (no cutscene check is possible): never loaded then. A
+// cutscene; the states that end in the game's own load or retry (KnotSpace 9, FastTravel 12, GameOver 13, Faint 14,
+// Annihilation 17); a load, a setup or an area change (22, 26, 29); LoadOrSetup.
+inline const char* StoryCapBlock(std::uint64_t gs, bool gs_ok, bool loading) noexcept {
+    if (!gs_ok) return "no game state";
+    if (roomoutfit::CutsceneState(gs)) return (gs & roomoutfit::kGsMovie) ? "Movie" : (gs & roomoutfit::kGsInGameCut) ? "InGameCutscene" : "Cutscene";
+    struct Bit {
+        int bit;
+        const char* name;
+    };
+    static constexpr Bit kBits[] = {
+        {13, "GameOver"}, {14, "Faint"}, {17, "Annihilation"}, {12, "FastTravel"}, {9, "KnotSpace"}, {29, "AreaChanging"}, {22, "Loading"}, {26, "Setup"},
+    };
+    for (const Bit& b : kBits)
+        if (gs & (1ull << b.bit)) return b.name;
+    if (loading) return "Loading";
+    return nullptr;
+}
+// Load now: clean for kStoryCleanMs and the banner up for kStoryBannerMs; or past the cap (story_follow_wait_s) unless a
+// cutscene or a load runs (those are never cut into: the caller passes StoryCapBlock != nullptr as `cutscene`).
+inline constexpr double kStoryCleanMs = 3000;
+inline constexpr double kStoryBannerMs = 5000;
+enum class StoryGate : std::uint8_t { wait, load, load_cap };
+inline StoryGate StoryFollowGate(double now_ms, double since_ms, double clean_since_ms, double cap_ms, bool cutscene, bool loading) noexcept {
+    if (clean_since_ms > 0 && now_ms - clean_since_ms >= kStoryCleanMs && now_ms - since_ms >= kStoryBannerMs) return StoryGate::load;
+    if (now_ms - since_ms >= cap_ms && !cutscene && !loading) return StoryGate::load_cap;
+    return StoryGate::wait;
 }
 
 }  // namespace st::coop::rules

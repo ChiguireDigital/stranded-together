@@ -16,6 +16,8 @@
 #include "log.hpp"
 #include "overlay_keys.hpp"
 #include "overlay_positions.hpp"
+#include "story_catalogue.hpp"
+#include "story_jump.hpp"
 #include "story_state.hpp"
 
 namespace st::overlay::menu {
@@ -599,6 +601,182 @@ bool DevGate(const dev::View& v, int tool, const char* what) {
     return false;
 }
 
+// Story jump tools (story_jump.hpp; docs/dev-tools.md "Story jump tools"): save here, area jumps, orders, cutscenes,
+// movies, and buttons that send existing actions (each keeps its own gate). Every button only queues a debug action.
+int g_sj_area = 5;      // index into storyrules::kAreas (500)
+int g_sj_order = 5;     // Order No.
+int g_sj_episode = 2;
+int g_sj_cut = 0;       // demo-scene row
+int g_sj_movie = 5;     // movie row (sq_cs02_s00400)
+bool g_sj_loaded_only = false;
+void WrapLine(const ImVec4* c, const char* s) {
+    if (!s || !s[0]) return;
+    ImGui::PushTextWrapPos(0.0f);
+    Text(c, "%s", s);
+    ImGui::PopTextWrapPos();
+}
+void StoryJumpSection() {
+    namespace sr = storyrules;
+    namespace cat = storycat;
+    const storyjump::View jv = storyjump::GetView();
+    if (jv.off[0]) WrapLine(&kRed, jv.off);
+    if (!jv.sandbox) WrapLine(&kAmber, jv.sandbox_why);
+    else if (jv.gate[0]) {
+        char b[200];
+        std::snprintf(b, sizeof(b), "Not now: %s", jv.gate);
+        WrapLine(&kDim, b);
+    }
+    const bool sb = jv.sandbox;
+
+    Text(&kDim, "World (area %d %s)", jv.area, jv.area >= 0 ? sr::AreaName(jv.area) : "");
+    ImGui::BeginDisabled(!sb || !jv.save_ok);
+    if (ImGui::Button("Save here")) DevSend(debug::Action::story_save, 1);
+    Tooltip("A manual save of this world as a new story point, once Sam stands 3 s. It lands in the next free manual slot.");
+    ImGui::EndDisabled();
+    Chip(debug::Action::story_save);
+    Text(&kDim, "A saved point keeps whatever the tools changed: jump, then save.");
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12);
+    if (ImGui::BeginCombo("##sjarea", g_sj_area >= 0 && g_sj_area < sr::kAreaCount ? sr::AreaName(sr::kAreas[g_sj_area]) : "?")) {
+        for (int i = 0; i < sr::kAreaCount; ++i) {
+            if (!sr::ValidJumpArea(sr::kAreas[i])) continue;
+            char label[64];
+            std::snprintf(label, sizeof(label), "%d %s", sr::kAreas[i], sr::AreaName(sr::kAreas[i]));
+            if (ImGui::Selectable(label, g_sj_area == i)) g_sj_area = i;
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!sb || !jv.area_ok);
+    if (ImGui::Button("Jump to area")) DevSend(debug::Action::story_area, sr::kAreas[g_sj_area]);
+    Tooltip("The game's own area change, to that area's start. A linear world entered this way has no mission: come back with Return.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!jv.origin_held);
+    if (ImGui::Button("Return")) DevSend(debug::Action::story_area, -1);
+    Tooltip("Back to the area and pose before the first jump.");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Log area")) DevSend(debug::Action::story_area, -2);
+    Chip(debug::Action::story_area);
+    WrapLine(&kDim, jv.save_line);
+    WrapLine(&kDim, jv.area_line);
+
+    Text(&kDim, "Orders");
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
+    ImGui::InputInt("Order No.##sjorder", &g_sj_order);
+    if (g_sj_order < 1) g_sj_order = 1;
+    if (g_sj_order > 999) g_sj_order = 999;
+    ImGui::BeginDisabled(!jv.order_ok);
+    if (ImGui::Button("Log order")) DevSend(debug::Action::story_order, 0, g_sj_order);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!sb);
+    if (ImGui::Button("Go to start")) DevSend(debug::Action::story_order, 5, g_sj_order);
+    Tooltip("Sam to the order's order point (dev goto) when it is in this area.");
+    ImGui::SameLine();
+    if (ImGui::Button("Start order")) DevSend(debug::Action::story_order, 1, g_sj_order);
+    Tooltip("The game's own order start (it skips the order's prerequisites). The episode is set first when it is behind.");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(!jv.lab || !jv.order_lab_ok);
+    if (ImGui::Button("Complete running")) DevSend(debug::Action::story_order, 2, 0);
+    Tooltip("Lab tier: the game's order success for the running order. The graph tail is skipped: no end cutscene, no next order.");
+    ImGui::SameLine();
+    if (ImGui::Button("Fail order")) DevSend(debug::Action::story_order, 4, g_sj_order);
+    ImGui::EndDisabled();
+    Chip(debug::Action::story_order);
+    if (!jv.lab) WrapLine(&kDim, jv.lab_why);
+    WrapLine(&kDim, jv.order_line);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
+    ImGui::InputInt("Episode##sjep", &g_sj_episode);
+    if (g_sj_episode < 0) g_sj_episode = 0;
+    if (g_sj_episode > 15) g_sj_episode = 15;
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!sb || !jv.episode_ok);
+    if (ImGui::Button("Set episode")) DevSend(debug::Action::story_episode, g_sj_episode);
+    Tooltip("SetEpisode: the story facts only. Nothing else in the world changes.");
+    ImGui::EndDisabled();
+    Chip(debug::Action::story_episode);
+    WrapLine(&kDim, jv.episode_line);
+
+    Text(&kDim, "Cutscenes (demo scenes: %d known; %s)", cat::kDemoCount, jv.census_scenes < 0 ? "no census yet" : "[loaded] = in the newest census");
+    ImGui::BeginDisabled(!jv.census_ok);
+    if (ImGui::Button("Census")) DevSend(debug::Action::story_cut, 0);
+    Tooltip("Read only: the loaded scenes of this world and which demo scenes they are, to the log.");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::Checkbox("Loaded only", &g_sj_loaded_only);
+    if (ImGui::BeginListBox("##sjcuts", ImVec2(-FLT_MIN, ImGui::GetTextLineHeightWithSpacing() * 5))) {
+        for (int i = 0; i < cat::kDemoCount; ++i) {
+            const bool loaded = i < 64 && ((jv.demo_loaded >> i) & 1) != 0;
+            if (g_sj_loaded_only && !loaded) continue;
+            char label[120];
+            std::snprintf(label, sizeof(label), "%2d %s  Order %d, area %d%s##c%d", i, cat::kDemos[i].name, cat::kDemos[i].order, cat::kDemos[i].area,
+                          loaded ? "  [loaded]" : "", i);
+            if (ImGui::Selectable(label, g_sj_cut == i)) g_sj_cut = i;
+        }
+        ImGui::EndListBox();
+    }
+    ImGui::BeginDisabled(!sb || !jv.cut_ok);
+    if (ImGui::Button("Go to scene")) DevSend(debug::Action::story_cut, 5, g_sj_cut);
+    Tooltip("Sam to that demo scene's origin (the ground under it), so the game streams the scene and spawns its network. Restore Sam goes back.");
+    ImGui::SameLine();
+    if (ImGui::Button("Play cutscene")) DevSend(debug::Action::story_cut, 1, g_sj_cut);
+    Tooltip("Plays that loaded demo scene: sets its network's play fact (the mission's trigger), or starts the network. Only scenes of this world, near Sam, play.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!jv.cut_running);
+    if (ImGui::Button("Stop")) DevSend(debug::Action::story_cut, 2);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!jv.cut_restore);
+    if (ImGui::Button("Restore Sam")) DevSend(debug::Action::story_cut, 3);
+    Tooltip("Sam back to where he stood before the play (offered when the cutscene moved him more than 30 m).");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!jv.census_ok);
+    if (ImGui::Button("Log row")) DevSend(debug::Action::story_cut, 4, g_sj_cut);
+    ImGui::EndDisabled();
+    Chip(debug::Action::story_cut);
+    WrapLine(&kDim, jv.cut_line);
+    if (ImGui::Button("Pause")) DevSend(debug::Action::scene, 2);
+    Tooltip("scene 2: the cutscene pause (while one plays).");
+    ImGui::SameLine();
+    if (ImGui::Button("Close pause")) DevSend(debug::Action::scene, 3);
+    ImGui::SameLine();
+    if (ImGui::Button("Skip")) DevSend(debug::Action::scene, 4);
+    Tooltip("scene 4: the pause's skip (while the pause is open).");
+    Chip(debug::Action::scene);
+
+    Text(&kDim, "Movies (%d)", cat::kMovieCount);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
+    const cat::MovieRow* mr = cat::Movie(g_sj_movie);
+    if (ImGui::BeginCombo("##sjmovie", mr ? mr->name : "?")) {
+        for (int i = 0; i < cat::kMovieCount; ++i) {
+            char label[96];
+            std::snprintf(label, sizeof(label), "%2d %s##m%d", i, cat::kMovies[i].name, i);
+            if (ImGui::Selectable(label, g_sj_movie == i)) g_sj_movie = i;
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!sb || !jv.movie_ok);
+    if (ImGui::Button("Play movie")) DevSend(debug::Action::story_movie, g_sj_movie);
+    Tooltip("Plays once this menu is closed (it waits up to 30 s).");
+    ImGui::EndDisabled();
+    Chip(debug::Action::story_movie);
+    WrapLine(&kDim, jv.movie_line);
+
+    Text(&kDim, "Death and retry (existing actions, their own gates)");
+    if (ImGui::Button("Fall death")) DevSend(debug::Action::dev_status, 3, 40);
+    Tooltip("dev_status 3 40 (hidden runs).");
+    ImGui::SameLine();
+    if (ImGui::Button("Voidout")) DevSend(debug::Action::bt_probe, 35);
+    Tooltip("bt_probe 35: a real voidout at Sam (sandboxed saves; it ends in the game's Game Over).");
+    ImGui::SameLine();
+    if (ImGui::Button("Retry")) DevSend(debug::Action::coop_session, 7);
+    Tooltip("coop_session 7: the checkpoint retry test (host, hidden runs).");
+}
+
 // Story tools (story_state.hpp; docs/dev-tools.md "Story tools"): the story state, the story points (this sandbox's manual
 // slots; the story library's are manualsave10..19) and their load.
 int g_story_slot = -1;  // a manual slot index
@@ -645,6 +823,7 @@ void StorySection() {
     ImGui::EndDisabled();
     Chip(debug::Action::story_load);
     if (sv.load_state[0]) Text(&kDim, "%s", sv.load_state);
+    StoryJumpSection();
 }
 
 void DevTab(const Context& c) {

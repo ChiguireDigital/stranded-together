@@ -77,6 +77,20 @@ void SetRideState(bool carried, bool placing, std::uintptr_t vehicle_entity, std
 // drives at 8 m/s or more: a save while it moves fast); 7 [s] hidden
 // runs: the same without boarding (a pending save that boarding must refuse).
 bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// story_jump's Save here (docs/dev-tools.md "Story jump tools"; the caller's gate decides who may): DSCreateSaveGame(type)
+// through the same call as Command 1 (1 manual, 4 autosave), not tagged as the guard's forced test save. Runs the reads'
+// and the forced save's byte checks once when the guard is not installed (no ride, not a hidden run; never the hooks).
+// Game thread. true when the game took it (pending in the holder); `msg` says why not ("refused: <reasons, cooldown,
+// queue> / pending / ...").
+bool StorySave(int type, char* msg, std::size_t cap) noexcept;
+// A save finished since *seen (the watch's count; start with FinishedCount()): its slot type (1 manual, 4 auto, -1
+// unknown), index and the save system's result; *seen moves on. Game thread.
+bool TakeFinished(unsigned* seen, int* type, int* index, bool* ok) noexcept;
+unsigned FinishedCount() noexcept;
+// Round 32 D (story follow, coop_session.cpp): the save reads' and result reads' byte checks, run once when the guard is
+// not installed (as StorySave does; never the hooks), so the watch counts the game's own saves (TakeFinished) in play
+// too. true when the reads and the result (slot type, index) can tell. Game thread.
+bool EnsureReads() noexcept;
 // Command 6 is armed and not expired: boarding and the carry start while that test save is pending (hidden tests only).
 bool TestAllowsCarry() noexcept;
 

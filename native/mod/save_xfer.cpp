@@ -146,6 +146,7 @@ const char* KindName(Kind k) noexcept {
         case Kind::end: return "END";
         case Kind::result: return "RESULT";
         case Kind::abort: return "ABORT";
+        case Kind::story: return "STORY";
     }
     return "?";
 }
@@ -159,6 +160,7 @@ const char* ResultCodeName(ResultCode c) noexcept {
         case ResultCode::disk: return "disk";
         case ResultCode::load_refused: return "load_refused";
         case ResultCode::load_failed: return "load_failed";
+        case ResultCode::story_mismatch: return "story_mismatch";
     }
     return "?";
 }
@@ -182,6 +184,7 @@ const char* ReasonName(Reason r) noexcept {
         case Reason::in_world_load: return "in_world_load";
         case Reason::retry: return "retry";
         case Reason::late_join: return "late_join";
+        case Reason::story_follow: return "story_follow";
     }
     return "?";
 }
@@ -346,7 +349,7 @@ std::size_t EncodeState(const State& s, std::uint8_t* out, std::size_t cap) noex
 }
 
 std::size_t EncodeGState(const GState& g, std::uint8_t* out, std::size_t cap) noexcept {
-    if (static_cast<std::uint8_t>(g.phase) > 4 || g.have_bytes > kMaxSaveBytes || g.refuse_reason > 6) return 0;
+    if (static_cast<std::uint8_t>(g.phase) > 4 || g.have_bytes > kMaxSaveBytes || g.refuse_reason > 7) return 0;
     Writer w(out, cap);
     Head(w, Kind::gstate, 0);
     w.U8(static_cast<std::uint8_t>(g.phase));
@@ -358,7 +361,7 @@ std::size_t EncodeGState(const GState& g, std::uint8_t* out, std::size_t cap) no
 }
 
 std::size_t EncodeOffer(std::uint32_t xfer_id, const Offer& o, std::uint8_t* out, std::size_t cap) noexcept {
-    if (!xfer_id || !IsSlotName(o.slot_name) || o.size == 0 || o.size > kMaxSaveBytes || static_cast<std::uint8_t>(o.reason) > 5 ||
+    if (!xfer_id || !IsSlotName(o.slot_name) || o.size == 0 || o.size > kMaxSaveBytes || static_cast<std::uint8_t>(o.reason) > 6 ||
         !BuildOk(o.version.build))
         return 0;
     Writer w(out, cap);
@@ -422,6 +425,19 @@ std::size_t EncodeAbort(std::uint32_t xfer_id, AbortCode code, std::uint8_t* out
     return w.Done();
 }
 
+std::size_t EncodeStory(std::uint32_t xfer_id, const Story& s, std::uint8_t* out, std::size_t cap) noexcept {
+    if (!xfer_id || !s.load_counter || (s.episode > 15 && s.episode != 0xFF)) return 0;
+    Writer w(out, cap);
+    Head(w, Kind::story, xfer_id);
+    w.U32(s.load_counter);
+    w.U32(s.world_counter);
+    w.U8(s.episode);
+    w.U16(s.main_done);
+    w.U16(s.sub_done);
+    w.U32(s.done_crc);
+    return w.Done();
+}
+
 // ---- decode ------------------------------------------------------------------------------------------------------
 bool Decode(const std::uint8_t* data, std::size_t size, Message& out) noexcept {
     if (!data || size < kHeaderSize || size > kMaxMessage) return false;
@@ -431,7 +447,7 @@ bool Decode(const std::uint8_t* data, std::size_t size, Message& out) noexcept {
     const std::uint8_t kind = r.U8();
     out.h.flags = r.U8();
     out.h.xfer_id = r.U32();
-    if (kind < 1 || kind > 8 || out.h.flags != 0) return false;
+    if (kind < 1 || kind > 9 || out.h.flags != 0) return false;
     out.h.kind = static_cast<Kind>(kind);
     const std::size_t body = size - kHeaderSize;
     const bool control = out.h.kind == Kind::state || out.h.kind == Kind::gstate;
@@ -458,7 +474,7 @@ bool Decode(const std::uint8_t* data, std::size_t size, Message& out) noexcept {
             r.Bytes(g.loaded_sha.data(), 32);
             g.have_bytes = r.U32();
             g.refuse_reason = r.U16();
-            if (phase > 4 || g.have_bytes > kMaxSaveBytes || g.refuse_reason > 6) return false;
+            if (phase > 4 || g.have_bytes > kMaxSaveBytes || g.refuse_reason > 7) return false;
             g.phase = static_cast<GuestPhase>(phase);
             break;
         }
@@ -474,7 +490,7 @@ bool Decode(const std::uint8_t* data, std::size_t size, Message& out) noexcept {
             const bool approx = GetBool(r, o.approx);
             const std::uint8_t reason = r.U8();
             const bool ver = GetVersion(r, o.version);
-            if (!name || !IsSlotName(o.slot_name) || o.size == 0 || o.size > kMaxSaveBytes || !approx || reason > 5 || !ver) return false;
+            if (!name || !IsSlotName(o.slot_name) || o.size == 0 || o.size > kMaxSaveBytes || !approx || reason > 6 || !ver) return false;
             o.reason = static_cast<Reason>(reason);
             break;
         }
@@ -514,6 +530,18 @@ bool Decode(const std::uint8_t* data, std::size_t size, Message& out) noexcept {
             const std::uint16_t code = r.U16();
             if (code < 1 || code > 5) return false;
             out.abort.code = static_cast<AbortCode>(code);
+            break;
+        }
+        case Kind::story: {
+            if (body != kStoryBody) return false;
+            Story& s = out.story;
+            s.load_counter = r.U32();
+            s.world_counter = r.U32();
+            s.episode = r.U8();
+            s.main_done = r.U16();
+            s.sub_done = r.U16();
+            s.done_crc = r.U32();
+            if (s.load_counter == 0 || (s.episode > 15 && s.episode != 0xFF)) return false;
             break;
         }
     }

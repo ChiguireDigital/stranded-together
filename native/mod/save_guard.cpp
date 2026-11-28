@@ -112,6 +112,13 @@ FnKick o_kick = nullptr;
 
 // ---------------------------------------------------------------- state
 std::uint32_t g_features = 0;
+// story_jump's Save here in a game without the guard installed (no ride, not a hidden run): the reads and the forced
+// save's byte checks, run once on its first use, never the hooks
+std::uint32_t g_story_features = 0;
+bool g_story_checked = false;
+std::uint32_t Feat() noexcept { return g_features | g_story_features; }
+std::atomic<unsigned> g_finished_n{0};  // saves the watch saw finish
+bool g_last_finished_ok = false;
 std::atomic<bool> g_hooked{false};
 std::atomic<bool> g_stopped{false};  // EmergencyStop: everything passes through, the ride's state is no longer read
 std::atomic<bool> g_hold_on{true};  // Command 4 (hidden tests)
@@ -364,7 +371,7 @@ bool CallReasons(std::uintptr_t m, std::uint32_t* mask, std::uint8_t a = 0, std:
 // The reasons the processor itself would see for the request in `m` now (its own arguments: M+0xC2 bit 5, kind 5);
 // false when they cannot be read (the diagnostics' byte checks failed, or the call faulted).
 bool ProcessorReasons(std::uintptr_t m, const Pending& p, std::uint32_t* mask) noexcept {
-    if (!(g_features & kDiag)) return false;
+    if (!(Feat() & kDiag)) return false;
     std::uint8_t flags = 0;
     mem::Rd(m + kMFlags, flags);
     return CallReasons(m, mask, static_cast<std::uint8_t>((flags >> 5) & 1), static_cast<std::uint8_t>(p.kind == 5));
@@ -779,7 +786,7 @@ void Narrow(const std::wstring& w, char* out, std::size_t cap) {
 
 // ---------------------------------------------------------------- the tick's watch of the save system
 void Watch() {
-    if (!(g_features & kReads)) return;
+    if (!(Feat() & kReads)) return;
     const std::uintptr_t s = SaveSystem();
     const int st = s ? HeadState(s) : 0;
     const bool busy = st >= 1 && st <= 4;  // a save's states only (the job pointer may serve a load too)
@@ -793,7 +800,7 @@ void Watch() {
     if (g_was_busy && !busy) {
         std::uint8_t res = 0, lt = 0xFF;
         std::int8_t li = -1;
-        if (g_features & kResult) {
+        if (Feat() & kResult) {
             mem::Rd(s + kSResult, res);
             const std::uintptr_t m = Holder();
             if (m) mem::Rd(m + kMLastType, lt), mem::Rd(m + kMLastIndex, li);
@@ -803,6 +810,8 @@ void Watch() {
         else ++g_n_failed;
         g_last_finished_type = lt;
         g_last_finished_index = li;
+        g_last_finished_ok = ok;
+        ++g_finished_n;
         char rel[260] = "-";
         std::wstring r;
         int t = -1, i = -1;
@@ -815,7 +824,7 @@ void Watch() {
         ForcedTag(g_cap_forced.load(), tag);
         Log("[save] finished %s: #%u%s (%s; the save system's result %u, slot type %u index %d); the newest save file in this run's scratch folder: %s (%s %d, "
             "written %.1f s ago)",
-            (g_features & kResult) ? (ok ? "ok" : "NOT ok") : "(result unchecked)", g_cap_req.load(), tag, ModeName(g_cap_mode.load()), res, lt, li, rel,
+            (Feat() & kResult) ? (ok ? "ok" : "NOT ok") : "(result unchecked)", g_cap_req.load(), tag, ModeName(g_cap_mode.load()), res, lt, li, rel,
             t == 4 ? "autosave" : t == 1 ? "manualsave" : t == 2 ? "quicksave" : "slot", i, age);
     }
     g_was_busy = busy;
@@ -909,7 +918,7 @@ void Tick(game::Entity* local, bool awake, double now_ms) noexcept {
 
 bool ReadsOk() noexcept { return (g_features & kReads) != 0; }
 bool Busy() noexcept {
-    if (!(g_features & kReads)) return false;
+    if (!(Feat() & kReads)) return false;
     const std::uintptr_t m = Holder();
     std::uint8_t t = 0xFF;
     if (m && mem::Rd(m + kMType, t) && t != 0xFF) return true;
@@ -943,6 +952,53 @@ void EmergencyStop() noexcept {
     g_test_holding.store(false);
     Log("[save] save guard stopped (the mod's emergency stop): every save and capture runs unchanged from now on");
 }
+
+bool EnsureReads() noexcept {
+    if (!g_story_checked) {
+        g_story_checked = true;
+        if (!g_features) {
+            std::uint32_t f = kReads | kResult | kForce | kDiag;
+            for (const Site& s : kSites)
+                if (!mem::CodeMatches(A(s.va), s.sig)) {
+                    f &= ~s.features;
+                    Log("[save] byte check FAILED: %s at 0x%llX (story save)", s.name, static_cast<unsigned long long>(s.va));
+                }
+            g_story_features = f;
+        }
+    }
+    return (Feat() & (kReads | kResult)) == (kReads | kResult);
+}
+
+bool StorySave(int type, char* msg, std::size_t cap) noexcept {
+    if (msg && cap) msg[0] = 0;
+    EnsureReads();
+    const std::uint32_t f = Feat();
+    if (!(f & kForce) || !(f & kReads)) return std::snprintf(msg, cap, "refused: the save's byte checks failed"), false;
+    if (type != 1 && type != 4) return std::snprintf(msg, cap, "refused: type 1 (manual) or 4 (autosave) only"), false;
+    if (!mem::Q(A(kGameModuleGlobal)) || !Holder()) return std::snprintf(msg, cap, "refused: not in a world (no save holder)"), false;
+    if (Busy()) return std::snprintf(msg, cap, "refused: pending (a save is pending or in progress already)"), false;
+    const bool ok = CallCreateSave(static_cast<std::uint8_t>(type));
+    const Pending p = ReadPending(Holder());
+    const bool accepted = ok && p.on && p.id == kCreateSaveId;
+    if (accepted) return std::snprintf(msg, cap, "pending (holder type %u, id 0x%08X)", p.type, p.id), true;
+    if (!ok) return std::snprintf(msg, cap, "refused: the DSCreateSaveGame call FAULTED"), false;
+    if (p.on) return std::snprintf(msg, cap, "refused: pending (another request is in the holder, id 0x%08X)", p.id), false;
+    char why[300] = "the reason query is off";
+    if (f & kDiag) LogWhy("story save refused", why, sizeof(why));
+    std::snprintf(msg, cap, "refused: %s", why);
+    return false;
+}
+
+bool TakeFinished(unsigned* seen, int* type, int* index, bool* ok) noexcept {
+    const unsigned n = g_finished_n.load();
+    if (!seen || n == *seen) return false;
+    *seen = n;
+    if (type) *type = g_last_finished_type == 0xFF ? -1 : static_cast<int>(g_last_finished_type);
+    if (index) *index = g_last_finished_index;
+    if (ok) *ok = g_last_finished_ok;
+    return true;
+}
+unsigned FinishedCount() noexcept { return g_finished_n.load(); }
 
 bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
     switch (op) {

@@ -1,0 +1,44 @@
+# Round 32 P1, part b (docs/real-partner-body.md section 44; cutscene-signals-probe has story points 12 and 10): the same
+# `scene 1 1` probe, solo, -SeedSaves story-pack, through story_load 11 and story_load 13 with 45 s logged each, `scene 0` at
+# each point, screenshots.
+# covers: cutscene story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start
+waitlog 10 \[scene\] cutscene presence
+wait 1000
+action scene 1 1
+waitlog 5 \[scene\] probe on
+action scene 0
+screenshot p00-start
+log STORY POINT 11
+action story_load 11
+waitlog 120 \[story\] load of manualsave11: in the world after
+action scene 0
+screenshot p11-a
+wait 15000
+action scene 0
+screenshot p11-b
+wait 15000
+screenshot p11-c
+wait 15000
+action scene 0
+screenshot p11-d
+log STORY POINT 13
+action story_load 13
+waitlog 120 \[story\] load of manualsave13: in the world after
+action scene 0
+screenshot p13-a
+wait 15000
+action scene 0
+screenshot p13-b
+wait 15000
+screenshot p13-c
+wait 15000
+action scene 0
+screenshot p13-d
+action scene 1 0
+nolog \[scene\].*FAULTED
+quit

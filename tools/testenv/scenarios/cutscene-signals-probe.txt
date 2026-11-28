@@ -1,0 +1,49 @@
+# Round 32 P1 (docs/real-partner-body.md section 44; design section 9): the cutscene signals, solo, -SeedSaves story-pack
+# (pwsh -File tools\testenv\Story-Library.ps1 -Pack). The `scene 1 1` probe logs every change with a timestamp: DSGameState
+# current and requested, Sam bound to a sequence, the frame / stop frame, the root GUID (and once per GUID the sequence, root and
+# resource RTTI names: the check of the resource +8 GUID offset), asleep, visible, the scene-hide counter, the area, the self
+# view shown. Route: story_load 12 (the bed close-up into the playable room) and 40 s logged, then story_load 10 and 45 s
+# (the run's 360 s cap: story points 11 and 13 are in cutscene-signals-probe-b). `scene 0` at each point. It settles whether
+# in-room scenes keep bit 39, the bound false positives, and the GUID offset (the same GUID for the same scene on both games).
+# covers: cutscene story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start
+waitlog 10 \[scene\] cutscene presence
+?waitlog 1 \[scene\] sequence reads verified
+wait 1000
+action scene 1 1
+waitlog 5 \[scene\] probe on
+action scene 0
+screenshot p00-start
+log STORY POINT 12 (THE PRIVATE ROOM)
+action story_load 12
+waitlog 120 \[story\] load of manualsave12: in the world after
+action scene 0
+screenshot p12-a
+wait 10000
+action scene 0
+screenshot p12-b
+wait 15000
+screenshot p12-c
+wait 15000
+action scene 0
+screenshot p12-d
+log STORY POINT 10
+action story_load 10
+waitlog 120 \[story\] load of manualsave10: in the world after
+action scene 0
+screenshot p10-a
+wait 15000
+action scene 0
+screenshot p10-b
+wait 15000
+screenshot p10-c
+wait 15000
+action scene 0
+screenshot p10-d
+action scene 1 0
+nolog \[scene\].*FAULTED
+quit

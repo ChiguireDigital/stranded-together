@@ -111,6 +111,13 @@ enum class Action : std::uint8_t {
     story,                // v[0] = 0 the story state to the log, 1 every main / sub mission's state, 2 the manual slots (story points),
                           //   3 whether story_load is allowed here (and why not)
     story_load,           // v[0] = manual slot: the game's Load Game of manualsave<v0> (the story library's are 10..19)
+    // Story jump tools (story_jump.hpp; docs/dev-tools.md "Story jump tools"): sandboxed saves only; lab = hidden runs or story_lab=1
+    story_save,           // v[0] = 1 manual (0 = 1) / 4 autosave: a save of this world as a new story point, once Sam stands 3 s
+    story_area,           // v[0] = area (0 100 200 400 500 510 520 600 700 1100 1200 1400): jump there; -1 back to the origin; -2 log
+    story_order,          // v[0] = op, v[1] = Order No.: 0 log, 5 go to its order point, 1 start; lab: 2 [N] complete, 4 N fail
+    story_episode,        // v[0] = episode 0..15: SetEpisode (the story facts only)
+    story_cut,            // v[0] = op, v[1] = demo-scene row: 0 census (read only), 1 play, 2 stop, 3 restore Sam, 4 row log (read only)
+    story_movie,          // v[0] = movie row (tools/testenv/movies.txt, 0-based): play it
     // Hidden-test world tools (docs/dev-tools.md "Go anywhere", "Boots"; dev_tools.cpp)
     dev_goto,             // v[0] x, v[1] y, v[2] z (0 = the ground under x, y): Sam there, then the ground streams in (sandboxed saves only)
     dev_boots,            // v[0] = 0 log the boots' life, 1 v[1] = percent: set it (sandboxed saves only), 2 v[1] = 0/1 a 1 s meter, 3 v[1] = boot type (SetShoesForcibly)
@@ -165,6 +172,10 @@ enum class Action : std::uint8_t {
     truck_v3,             // round 28 P2 (docs/enemy-sync.md 14.20; vehicle_truck_probe=1): v[0] = op 0 off / 1 [s] watch / 3 V3 status (T1) / 4 seat status (T2) / 8 seats / 9 identity
     bt_sync,              // round 28 lane B1 (bt_sync=1|2): v[0] = 0 status, 1 FIELD now, 3 test VOID, 4 test NOTICED; round 30: 5 test
                           // TROUBLE, 6 test GZST, 7 <hi16> <lo16> a kill here sent as KILL (3..7 hidden runs)
+    scene,                // round 32 B (scene_sync.hpp; docs/real-partner-body.md section 44): v[0] = 0 status, 1 <1|0> the probe,
+                          // 2 [mode] open the cutscene pause, 3 close it, 4 skip (2..4 hidden runs or dev_tools)
+    story_follow,         // round 32 D (coop_session.cpp; docs/coop-session.md "Story follow"): v[0] = 0 status; 9 hidden runs, host:
+                          // a fake story change (the trigger arms; the next save is offered)
     count
 
 };

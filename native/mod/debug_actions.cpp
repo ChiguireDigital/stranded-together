@@ -24,7 +24,10 @@
 #include "partner_tackle.hpp"
 #include "ride_together.hpp"
 #include "save_guard.hpp"
+#include "story_jump.hpp"
 #include "story_state.hpp"
+#include "scene_sync.hpp"
+#include "coop_session.hpp"
 
 namespace st::debug {
 namespace {
@@ -190,6 +193,8 @@ bool DoEnemyCensus(const Request& r, char* msg, std::size_t cap) {
     return enemy::Census(static_cast<int>(r.v[0]), r.v[1], static_cast<int>(r.v[2]), msg, cap);
 }
 bool DoBtProbe(const Request& r, char* msg, std::size_t cap) { return bt::Command(r.v, r.x, msg, cap); }
+bool DoScene(const Request& r, char* msg, std::size_t cap) { return scene::Command(r.v, msg, cap); }
+bool DoStoryFollow(const Request& r, char* msg, std::size_t cap) { return coop::StoryFollowCommand(static_cast<int>(r.v[0]), r.v, msg, cap); }
 bool DoBtSync(const Request& r, char* msg, std::size_t cap) { return bt::SyncCommand(r.v, msg, cap); }
 bool DoEnemyProbe(const Request& r, char* msg, std::size_t cap) { return esync::Probe(static_cast<int>(r.v[0]), r.v, msg, cap); }
 bool DoShots(const Request& r, char* msg, std::size_t cap) { return shots::Command(static_cast<int>(r.v[0]), r.v, msg, cap); }
@@ -240,6 +245,12 @@ bool DoDev(const Request& r, char* msg, std::size_t cap) {
 }
 bool DoStory(const Request& r, char* msg, std::size_t cap) { return story::Command(story::Op::show, r.v, msg, cap); }
 bool DoStoryLoad(const Request& r, char* msg, std::size_t cap) { return story::Command(story::Op::load, r.v, msg, cap); }
+bool DoStorySave(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::save, r.v, msg, cap); }
+bool DoStoryArea(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::area, r.v, msg, cap); }
+bool DoStoryOrder(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::order, r.v, msg, cap); }
+bool DoStoryEpisode(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::episode, r.v, msg, cap); }
+bool DoStoryCut(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::cut, r.v, msg, cap); }
+bool DoStoryMovie(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::movie, r.v, msg, cap); }
 template <int kTool>
 bool DoWorld(const Request& r, char* msg, std::size_t cap) {
     return game::WorldShareCommand(kTool, r.v, msg, cap);
@@ -364,6 +375,18 @@ constexpr Row kRows[] = {
      &DoStory},
     {{Action::story_load, Tab::dev, "Story load", "Load story point manualsave<n> (the story library's are 10..19; sandboxed saves only, never on the guest).", false},
      &DoStoryLoad},
+    {{Action::story_save, Tab::dev, "Story save", "Save here: a manual save (1, default) or autosave (4) of this world as a new story point, once Sam stands 3 s (sandboxed saves only).", false},
+     &DoStorySave},
+    {{Action::story_area, Tab::dev, "Story area", "Jump to area <n> at its start (0 100 200 400 500 510 520 600 700 1100 1200 1400); -1 back to the area and pose before the jump; -2 log the area manager (sandboxed saves only).", false},
+     &DoStoryArea},
+    {{Action::story_order, Tab::dev, "Story order", "Order <op> <N>: 0 log it, 5 go to its order point, 1 start it; lab tier (hidden runs, story_lab=1): 2 [N] complete the running one, 4 N fail it.", false},
+     &DoStoryOrder},
+    {{Action::story_episode, Tab::dev, "Story episode", "Set the episode <0..15> (SetEpisode: the story facts only; sandboxed saves only).", false},
+     &DoStoryEpisode},
+    {{Action::story_cut, Tab::dev, "Story cut", "Cutscene <op> <row>: 0 census of the loaded demo scenes, 1 play demo-scene row, 2 stop it, 3 restore Sam's pose, 4 log a row, 5 take Sam to a row's scene (play and go: sandboxed saves only).", false},
+     &DoStoryCut},
+    {{Action::story_movie, Tab::dev, "Story movie", "Play movie <row> of tools/testenv/movies.txt (0-based; sandboxed saves only).", false},
+     &DoStoryMovie},
     {{Action::dev_goto, Tab::dev, "Dev goto", "Teleport Sam anywhere in this area: x y [z] (z 0 = the topmost ground), then wait for the ground to stream in (sandboxed saves only).", false},
      &DoDev<dev::Op::go_to>},
     {{Action::dev_boots, Tab::dev, "Dev boots", "Boots: 0 log, 1 <percent> set the life (sandboxed saves only), 2 <0/1> a 1 s meter in the log, 3 <type 0..10> equip that boot type (sandboxed saves only).", false},
@@ -454,6 +477,16 @@ constexpr Row kRows[] = {
      &DoTruckV3},
     {{Action::bt_sync, Tab::tools, "Bt sync", "BT field sync B1 (bt_sync=1|2 in session.ini): <op> 0 the status line ([bt] sync status), 1 FIELD at the next census; hidden runs: 3 a test VOID, 4 a test NOTICED, 5 a test TROUBLE sequence, 6 a test GZST to the partner, 7 hi16 lo16 a real kill of that gazer here (0 0 nearest; sandboxed save) sent as KILL. Round 31 (the feature modules): 8 [secs 8..120, default 20] test HUNT / PULLED, 8 -1 1|0 real-save rehearsal of the rain spots (bt_hunt); 9 [m] [mode] test voidout, 9 1|0 4 the real-save stand-in (bt_void); 10 [m] test catcher (hidden runs: a test Quad (lion) m ahead, default 20, 1..500; SPAWN 100/60/20 %, GONE at 4.5 s); 11 <sub> <arg>: bt_extra's test (0 [field] test RESPAWN on the host, 0 = the nearest gazer's field; 1 [s] the sky call for s seconds; 2 1|0 the real-save stand-in for the RESPAWN gate); 12 [x y | 0 1|0 2|0 3] test tar HUNT (bt_tar); 13 <m> the mirror test (bt_mirror: 0 status, 1 turn only as a real-save guest, 2 normal).", false},
      &DoBtSync},
+    {{Action::scene, Tab::tools, "Scene",
+      "Round 32 B, the cutscene presence ('[scene] ...' lines): 0 the state once (game state, Sam bound, frame / stop frame, root GUID, the partner's CUT, the hold); 1 <1 | 0> the probe on / off (every change logged with a timestamp); hidden runs or dev_tools: 2 [mode, default 3] open the cutscene pause (DemoPause), 3 close it (OnContinue), 4 skip the cutscene through the pause menu's Skip (while it is open; a linked guest's is refused). Round 32 C: 5 pause / 6 resume as the player's Options does (our own cutscene: open / close our pause, the partner follows; a guest held behind the host's cutscene: PAUSE / RESUME to the host). Round 32 E: 7 the linear section state once (the host's area tracker, AREA, the guest's section hold).",
+      false},
+     &DoScene},
+    {{Action::story_follow, Tab::tools, "Story follow",
+      "Round 32 D, story follow in a host_save=1 session ('[coop] ... story ...' lines): 0 the state once (host: on/off, armed, the target, a "
+      "queued save, the last offer; guest: the gate, the last verify). Hidden runs only, host: 9 a fake story change (the trigger arms; the "
+      "game's next save, e.g. story_save 1, is offered as reason 6).",
+      false},
+     &DoStoryFollow},
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 static_assert(kRowCount == static_cast<std::size_t>(Action::count), "every Action needs exactly one registry row");
