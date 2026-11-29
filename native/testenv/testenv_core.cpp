@@ -381,7 +381,8 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "odradek_scan_sync", "bt_sync", "bt_trouble", "bt_markers", "bt_kill",
                                            "bt_weather", "bt_rain", "bt_tar", "bt_gazer_mirror", "bt_void", "bt_void_flash_m",
                                            "bt_catcher", "bt_crystals", "bt_respawn", "bt_sky", "bt_kill_look", "bt_test_real_save", "vehicle_mule_v3", "vehicle_mule_seat",
-                                           "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link"};
+                                           "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link", "section_rescue",
+                                           "boss_shared_classes", "boss_share", "boss_hits_lethal"};  // round 35 S1: the shared Cliff's switches
     for (const char* k : kAllowed)
         if (key == k) return true;
     return false;
@@ -420,9 +421,9 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "bt_sync", "bt_trouble", "bt_markers", "bt_kill",
                                            "bt_weather", "bt_rain", "bt_tar", "bt_gazer_mirror", "bt_void", "bt_void_flash_m",
                                            "bt_catcher", "bt_crystals", "bt_respawn", "bt_sky", "bt_kill_look", "bt_test_real_save", "vehicle_mule_v3", "vehicle_mule_seat",
-                                           "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link",
+                                           "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link", "section_rescue",
                                            "boss_sync", "boss_shared_classes", "boss_status_banner", "boss_buff", "boss_health_mult",
-                                           "boss_buff_classes", "boss_buff_when", "boss_buff_test_partner"};
+                                           "boss_buff_classes", "boss_buff_when", "boss_buff_test_partner", "boss_share", "boss_hits_lethal"};
 
     for (const char* k : kAllowed)
         if (key == k) return true;
@@ -809,7 +810,7 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
             for (const std::string& kv : *list)
                 if (!LauncherIniOverrideAllowed(kv.substr(0, kv.find('='))))
                     return *error = at + "plays the launcher's file: only test switches may be added (" + kv.substr(0, kv.find('=')) +
-                                    " is not one: fragile_suit_colour, fragile_textures, textures_send, textures_receive, textures_hot_reload, textures_free, textures_defaults, boots_look, boots_own_porter, held_items, room_outfit, fragile_hood, hood_hair, hood_colour, hood_fold_hide, shots_sync, shots_friendly_fire, enemy_*, odradek_probe, odradek_gear, odradek_pose, odradek_scan_sync, bt_sync, bt_trouble, bt_markers, bt_kill, bt_weather, bt_rain, bt_tar, bt_gazer_mirror, bt_void, bt_void_flash_m, bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_test_real_save, vehicle_mule_v3, vehicle_mule_seat, boss_probe, boss_watch, boss_fallback)",
+                                    " is not one: fragile_suit_colour, fragile_textures, textures_send, textures_receive, textures_hot_reload, textures_free, textures_defaults, boots_look, boots_own_porter, held_items, room_outfit, fragile_hood, hood_hair, hood_colour, hood_fold_hide, shots_sync, shots_friendly_fire, enemy_*, odradek_probe, odradek_gear, odradek_pose, odradek_scan_sync, bt_sync, bt_trouble, bt_markers, bt_kill, bt_weather, bt_rain, bt_tar, bt_gazer_mirror, bt_void, bt_void_flash_m, bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_test_real_save, vehicle_mule_v3, vehicle_mule_seat, boss_probe, boss_watch, boss_fallback, boss_shared_classes, boss_share, boss_hits_lethal)",
                            false;
         if (out->guest_unredirected) return *error = at + "and guest unredirected do not go together", false;
         if (!out->low_graphics) return *error = at + "needs 'graphics low' (the launcher's file has appdir_settings=1)", false;

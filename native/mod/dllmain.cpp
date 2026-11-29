@@ -51,6 +51,7 @@
 #include "scene_sync.hpp"
 #include "cut_follow.hpp"
 #include "boss_probe.hpp"
+#include "boss_share.hpp"
 #include "boss_sync.hpp"
 #include "boss_watch.hpp"
 #include "seh_guard.hpp"
@@ -130,7 +131,8 @@ bool GuardedEmergencyStop() noexcept {
     const bool world = GuardedStop(&st::wshare::EmergencyStop);   // shared structures: the detours pass everything through
     const bool suit = GuardedStop(&st::suitcol::PutBack);        // her Sam's suit colour byte: the world's own back (section 40)
     const bool coop = GuardedStop(&CoopStopAfterFault);
-    return l1 && tgt && phit && trk && odr && bts && save && coll && body && gear && veh && share && drive && ride && hit && world && suit && coop;
+    const bool boss = GuardedStop(&st::bossshare::EmergencyStop);  // round 35 S1: her Cliff copy given back, no more SBS1 / BHT1 or boss applies
+    return l1 && tgt && phit && trk && odr && bts && save && coll && body && gear && veh && share && drive && ride && hit && world && suit && coop && boss;
 }
 
 // frame_cap=<fps> (session.ini; the launcher's local two-instance test and hidden two-game
@@ -190,6 +192,7 @@ void HookedRunCallbacks() {
             st::ride::AfterStop();  // a carried passenger: capsule back on, put beside the vehicle (once)
             GuardedStop(&st::l1probe::AfterStop);  // round 27 M1: her parked probe stimulus removed
             GuardedStop(&st::etarget::AfterStop);  // round 27 M2: the parked partner stimulus removed
+            GuardedStop(&st::bossshare::AfterStop);  // round 35 S1: her Cliff copy's pending Occupied{0} (a stop in a cutscene)
         }
         return;
     }
@@ -340,6 +343,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::scene::Install(cfg);   // round 32 B (cutscene_sync): byte checks; the pause / skip / seek logging detours in hidden runs or with dev_tools
     st::cutfollow::Install(cfg);  // round 33 S3 (cut_follow, host_save=1): the host's network start detours (story_jump's checks first)
     st::bosssync::Install(cfg);   // round 34 F / G (boss_sync=1, host or guest or a hidden run): the boss buff's byte checks and applier detours
+    st::bossshare::Install(cfg);  // round 35 S1 (boss_share=1, host or guest): the shared Cliff's byte checks (nothing hooked)
     st::bossprobe::Install(cfg);  // round 34 P0a (boss_probe=1 with dev tools): the read-only amount / stun detours, byte-checked
     st::bosswatch::Install(cfg);  // round 34 H (boss_watch=1): the watchdog's keys (no game address, nothing hooked)
     // Real partner body (docs/real-partner-body.md): the pose hook goes in at start-up, never

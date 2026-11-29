@@ -397,7 +397,8 @@ private:
 
 // ---------------------------------------------------------------- BST1, the boss status (design F 2)
 // Both ways, 1 Hz (the host: its bosses; the guest: her census, the same format). All little-endian.
-//   header 20 B: 'BST1' | u8 version 2 | u8 n (0..8) | u8 flags (bit0 the sender is the guest; the rest 0) | u8 0 | u32 seq |
+//   header 20 B: 'BST1' | u8 version 2 | u8 n (0..8) | u8 flags (bit0 the sender is the guest, bit1 share ready, bit2 share host; the rest 0) |
+//                u8 share mask (round 35 S2: bit n = boss::Class n the sender can share now; 0 without a share flag) | u32 seq |
 //                u32 sender_ms | u16 area (the sender's current area, 0xFFFF unknown) | u16 0
 //   entry 48 B: 0 u8 class (1..6) | 1 u8 phase (0xFF unknown) | 2 u8 gs (kGs*) | 3 u8 0 | 4 u32 actor id (1..0x1FFFFE) | 8 16 B
 //               GUID (zero: none) | 24 i32 pos[3] mm | 36 f32 health (-1 unknown, else 0..1e7) | 40 f32 max (-1 unknown, else
@@ -409,12 +410,26 @@ inline constexpr std::size_t kBstHeader = 20, kBstEntry = 48;
 inline constexpr unsigned kBstMax = 8;
 inline constexpr std::size_t kBstMaxSize = kBstHeader + kBstMax * kBstEntry;  // 404 B
 inline constexpr std::uint8_t kBstVersion = 2, kBstFromGuest = 1;
+// Round 35 S1 (boss_share): the sender can share Cliff: kBstShareReady the guest (her mirror's byte checks passed),
+// kBstShareHost the host (the capture slot and the boss apply path). Set only while boss_share is on and the class is in
+// boss_shared_classes (default empty), so a default-configured game sends the old flag set; a round 34 peer's strict decoder drops
+// a BST1 with these bits (it then sees no partner boss: local both sides, never a half-shared boss).
+inline constexpr std::uint8_t kBstShareReady = 2, kBstShareHost = 4, kBstFlagsKnown = 7;
+// Round 35 S2 (design35b 1.2): header byte 7 = the sender's per-class share capability (bit n = boss::Class n: a boss class in its
+// boss_shared_classes whose own checks passed and that its role can do). Only boss classes (cliff..catcher_base, 0x3E); nonzero
+// only with a share flag (kBstShareReady / kBstShareHost). A round 35 S1 decoder (byte 7 strictly 0) drops such a BST1 whole: no
+// partner boss, local both sides (the fail-safe S1 chose for its flag bits).
+inline constexpr std::uint8_t kBstShareMaskKnown = 0x3E;
+inline constexpr bool ShareMaskOk(std::uint8_t flags, std::uint8_t mask) noexcept {
+    return !(mask & ~kBstShareMaskKnown) && (mask == 0 || (flags & (kBstShareReady | kBstShareHost)) != 0);
+}
 inline constexpr std::uint16_t kBstAreaUnknown = 0xFFFF;
-// The DSGameState bits carried: 15 BossBattle, 16 BeatBoss, 32 WW1, 34 HiggsFight, 42 the catcher no-damage bit
-inline constexpr std::uint8_t kGsBossBattle = 1, kGsBeatBoss = 2, kGsWW1 = 4, kGsHiggsFight = 8, kGsCatcherNoDamage = 16, kGsKnown = 0x1F;
+// The DSGameState bits carried: 15 BossBattle, 16 BeatBoss, 32 WW1, 34 HiggsFight, 42 PlayerDied (round 35 S0: the player's
+// death state, set by 0x1428FD570; once misread as a catcher no-damage bit)
+inline constexpr std::uint8_t kGsBossBattle = 1, kGsBeatBoss = 2, kGsWW1 = 4, kGsHiggsFight = 8, kGsPlayerDied = 16, kGsKnown = 0x1F;
 inline constexpr std::uint8_t GsBitsOf(std::uint64_t flags) noexcept {
     return static_cast<std::uint8_t>(((flags >> 15) & 1u) * kGsBossBattle | ((flags >> 16) & 1u) * kGsBeatBoss | ((flags >> 32) & 1u) * kGsWW1 |
-                                     ((flags >> 34) & 1u) * kGsHiggsFight | ((flags >> 42) & 1u) * kGsCatcherNoDamage);
+                                     ((flags >> 34) & 1u) * kGsHiggsFight | ((flags >> 42) & 1u) * kGsPlayerDied);
 }
 inline constexpr double kBstMaxCoordM = 2.0e6;
 inline constexpr float kBstHealthMax = 1.0e7f;
@@ -429,6 +444,7 @@ struct Status {
 };
 struct StatusMsg {
     std::uint8_t flags = 0;
+    std::uint8_t share_mask = 0;  // round 35 S2: header byte 7 (ShareMaskOk)
     std::uint32_t seq = 0, sender_ms = 0;
     std::uint16_t area = kBstAreaUnknown;
     std::uint8_t n = 0;
@@ -451,16 +467,17 @@ inline bool StatusOk(const Status& s) noexcept {
     return h && m;
 }
 }  // namespace detail
-// 0 when it does not encode (n over 8, flags beyond kBstFromGuest, an entry that would not decode, cap short).
+// 0 when it does not encode (n over 8, flags beyond kBstFlagsKnown, a share mask ShareMaskOk refuses, an entry that would not
+// decode, cap short).
 inline std::size_t EncodeStatus(const StatusMsg& m, std::uint8_t* out, std::size_t cap) noexcept {
-    if (!out || m.n > kBstMax || (m.flags & ~kBstFromGuest)) return 0;
+    if (!out || m.n > kBstMax || (m.flags & ~kBstFlagsKnown) || !ShareMaskOk(m.flags, m.share_mask)) return 0;
     const std::size_t size = kBstHeader + kBstEntry * m.n;
     if (cap < size) return 0;
     for (unsigned i = 0; i < m.n; ++i)
         if (!detail::StatusOk(m.s[i])) return 0;
     std::memset(out, 0, size);
     out[0] = 'B', out[1] = 'S', out[2] = 'T', out[3] = '1';
-    out[4] = kBstVersion, out[5] = m.n, out[6] = m.flags, out[7] = 0;
+    out[4] = kBstVersion, out[5] = m.n, out[6] = m.flags, out[7] = m.share_mask;
     detail::Put32(out + 8, m.seq);
     detail::Put32(out + 12, m.sender_ms);
     out[16] = static_cast<std::uint8_t>(m.area), out[17] = static_cast<std::uint8_t>(m.area >> 8);  // 18..19 zero
@@ -479,16 +496,17 @@ inline std::size_t EncodeStatus(const StatusMsg& m, std::uint8_t* out, std::size
     }
     return size;
 }
-// Strict: the magic, the version, n 0..8, the flags, byte 7, bytes 18..19 and each entry's reserved bytes zero, the exact size,
-// every entry as the encoder's rule. One bad entry rejects the message.
+// Strict: the magic, the version, n 0..8, the flags, byte 7 (the share mask, ShareMaskOk), bytes 18..19 and each entry's reserved
+// bytes zero, the exact size, every entry as the encoder's rule. One bad entry rejects the message.
 inline bool DecodeStatus(const std::uint8_t* d, std::size_t n, StatusMsg& out) noexcept {
-    if (!d || n < kBstHeader || d[0] != 'B' || d[1] != 'S' || d[2] != 'T' || d[3] != '1' || d[4] != kBstVersion || d[7] != 0 || d[18] || d[19])
+    if (!d || n < kBstHeader || d[0] != 'B' || d[1] != 'S' || d[2] != 'T' || d[3] != '1' || d[4] != kBstVersion || d[18] || d[19])
         return false;
     const unsigned count = d[5];
-    if (count > kBstMax || (d[6] & ~kBstFromGuest) || n != kBstHeader + kBstEntry * count) return false;
+    if (count > kBstMax || (d[6] & ~kBstFlagsKnown) || !ShareMaskOk(d[6], d[7]) || n != kBstHeader + kBstEntry * count) return false;
     StatusMsg m;
     m.n = static_cast<std::uint8_t>(count);
     m.flags = d[6];
+    m.share_mask = d[7];
     m.seq = detail::Get32(d + 8);
     m.sender_ms = detail::Get32(d + 12);
     m.area = detail::Get16(d + 16);
@@ -560,6 +578,23 @@ inline constexpr bool PartnerPresent(bool link_up, bool peer_ready, int our_area
 }
 // boss_buff_when=2 with the dev key boss_buff_test_partner=1 (hidden runs / dev_tools only): a partner counts as present.
 inline constexpr bool PartnerForBuff(bool present, int when, bool test_partner) noexcept { return present || (when == 2 && test_partner); }
+
+// A boss's life (round 35): the first meter of BossActor::m, Cliff's +0x160 (not +0x168, which is his endurance, 1000) and
+// Higgs' +0x158. The max is Cliff's config value (DSCliffConfig +0x20, 14000 in WW1) when it was read (> 0), else the highest
+// life seen (seen_max, kept by the caller per boss and raised here). Never below the life itself. -1 = unknown.
+inline constexpr int kLifeMeter = 0;
+struct Life {
+    float health = -1.0f, max = -1.0f;
+};
+inline Life LifeOf(float m0, bool ok, float cfg_max, float& seen_max) noexcept {
+    Life l;
+    if (!ok || !std::isfinite(m0) || m0 < 0.0f) return l;
+    l.health = m0;
+    if (!(seen_max >= m0)) seen_max = m0;
+    if (std::isfinite(cfg_max) && cfg_max > 0.0f) l.max = cfg_max > m0 ? cfg_max : m0;
+    else l.max = seen_max > 0.0f ? seen_max : -1.0f;
+    return l;
+}
 
 // The host's boss health on the guest (boss_status_banner): a whole percent, 0 only at 0 (-1 unknown).
 inline int HealthPct(float health, float max) noexcept {

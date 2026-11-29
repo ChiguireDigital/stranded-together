@@ -360,6 +360,10 @@ The plan is round 14's `enemy-design/plan.md` (R1, R1a, R1b, R2). Everything bel
 | 2 Occupied + Required, 3 | (invalid) | 0/s | 0 m | no longer realized: the probe kept reading a stale entity (fixed: a test now ends `ABANDONED`) |
 | 4 Occupied + Sleep, 3 | (invalid) | 0/s | 0 m | as above |
 
+Round 35 P review: the err column was sampled right after the probe's own placement, when entity +0xC8 holds the value just
+written, so its 0.00 m cannot show the mover pushing the MULE between two ticks. The probe now samples before the placement
+(the motion since the last commanded place). The release column (moved 22.4 m, turned 177 deg) is unaffected.
+
 The run ended early: our Sam had fainted (the camp's non-lethal fire; god mode 2 does not stop a faint), so the pose step was
 not reached. The probe was a FAIL as a run (line 47: `teleport refused: game state: Faint`). Since the review the scenario
 (`# select: probe`) refills Sam before every lever, walks him 3 s into the camp before the control, waits for each test's own
@@ -5216,7 +5220,7 @@ writes to the game or calls a game function; everything is on only with the dev 
 Round 34 F (boss sync) and G (the boss buff), adapted to what the probes showed (section 27; runs 20261128-21xxxx): in WW1
 (area 500) both worlds run the mission and each has its own DSCliffGameActor (actor 2E000); enemy sync already turns on
 there; lethal hits are refused; Cliff never came within 300 m of the player in the probes. So no boss is shared this round
-(`boss_shared_classes` is empty by default): each world keeps its own Cliff ("local"), the guest sees the host's Cliff's
+(round 34: `boss_shared_classes` was empty by default; since round 35 it is `cliff`, section 31): each world kept its own Cliff ("local"), the guest sees the host's Cliff's
 health in the co-op banner, and the buff stays at 1.0 unless a dev key asks for it.
 
 Nothing here writes boss state to either world, calls a game function or a game server, starts an order or a mission on the
@@ -5233,9 +5237,10 @@ byte-checked registry walk), link.cpp (BST1 split out of channel 6 into its own 
 | key | default | meaning |
 |---|---|---|
 | `boss_sync` | 1 | the census, BST1, the modes, the banner and the buff (0: none of it) |
-| `boss_shared_classes` | (empty) | the classes that may be shared (`cliff,higgs,...`); empty: no boss is shared |
+| `boss_shared_classes` | `cliff` (round 35; round 34: empty) | the classes that may be shared (`cliff,higgs,...`); `none`: no boss is shared |
 | `boss_status_banner` | 1 | the guest: the host's boss health in the co-op banner while the boss is local or host_only |
-| `boss_hits_lethal` | 0 | reserved: lethal hits on a boss stay refused (no relayed boss hits exist this round) |
+| `boss_hits_lethal` | 0 | round 35 S1 (section 31): the host's apply of her relayed Cliff hits; 0: his life stays >= 1 (lethal refused, the lethal guard) |
+| `boss_share` | 1 | round 35 S1 (section 31): the shared Cliff (needs `boss_sync`, `cliff` in `boss_shared_classes` and both games capable) |
 | `boss_buff` | 1 | the buff's applier detours |
 | `boss_health_mult` | 1.25 | x health = x 1/mult damage on the authoritative copy (clamped 1.0 to 2.0) |
 | `boss_buff_classes` | cliff,higgs | the classes detoured and buffed (Titan and Warrior: no hooks this round) |
@@ -5243,7 +5248,7 @@ byte-checked registry walk), link.cpp (BST1 split out of channel 6 into its own 
 | `boss_buff_test_partner` | 0 | dev: with `boss_buff_when=2`, a partner counts as present (needs dev_tools=1 or a hidden run) |
 
 All are in the scenario ini allow-list (testenv_core ScenarioIniKeyAllowed). The `[config]` lines:
-`[config] boss_sync=%d boss_shared_classes=%s boss_status_banner=%d boss_hits_lethal=%d` and
+`[config] boss_sync=%d boss_shared_classes=%s boss_status_banner=%d boss_hits_lethal=%d boss_share=%d` and
 `[config] boss_buff=%d boss_health_mult=%.2f boss_buff_classes=%s boss_buff_when=%d boss_buff_test_partner=%d`.
 
 Installed for role host or guest, and for role solo in a hidden run (no BST1 then); nothing for role none or echo.
@@ -5252,11 +5257,15 @@ Installed for role host or guest, and for role solo in a hidden run (no BST1 the
 
 `enemy::BossActors(full, ...)`: a full registry walk every 5 s in a linear section, while a boss was seen in the last 60 s or
 while the partner reports one, else every 30 s; in between the kept actor objects are read again. The first full walk logs its
-cost (`[boss] census: a full registry walk took %.1f ms (%d actors, %d Cliff / Higgs)`). Cliff's life is +0x168 (the applier
-takes max(entry+0, entry+8) off it), Higgs' +0x158; the max is the highest value seen per actor id in this area. On a change
-of the bosses, their whole life or phase:
+cost (`[boss] census: a full registry walk took %.1f ms (%d actors, %d Cliff / Higgs)`). Cliff's life is +0x160 (round 35:
+ForceReset 0x142FF25D0 fills +0x160 / +0x164 / +0x168 from his DSCliffConfig at actor+0xB8, +0x20 MaxLife / +0x24 MaxStamina /
++0x2C MaxEndurance; 0x142FE9C10, called by the applier, takes the hits off +0x160 and kills him at 0; the applier itself takes
+max(entry+0, entry+8) off +0x168, his endurance. Round 34 read +0x168 here: its census, BST1 health, banner and watchdog showed
+the endurance, 1000), Higgs' +0x158. The max: Cliff's config +0x20 (14000 at WW1) when that object's RTTI is DSCliffConfig
+(0x144CAE510), else the highest value seen per actor id in this area (`boss::LifeOf`, tested). On a change of the bosses, their
+whole life or phase:
 
-    [boss] census (host|guest|solo): cliff:2E000:1000/1000 (m160 %.0f m164 %.0f m168 %.0f s1F4 %d)
+    [boss] census (host|guest|solo): cliff:2E000:14000/14000 (m160 %.0f m164 %.0f m168 %.0f s1F4 %d)
     [boss] census (host|guest|solo): higgs:XXXXX:h/max (m158 %.0f s154 %d)
     [boss] census (host|guest|solo): none
 
@@ -5333,16 +5342,17 @@ boss state is written to either world)`, `[boss] sync off (boss_sync=0): ...`, `
 `boss-buff-ww1` (solo, `# select: probe`): `boss_buff_when=2`, `boss_buff_test_partner=1`, dev_tools=1; the WW1 order and
 story_area 500 as boss-probe-ww1. Required: the install line with 2/2 checks, `[boss] census (solo): cliff:...`, the mode
 host_only line and `[enemy] boss buff: scale 0.80 for cliff id ...: mode host_only, authoritative 1, partner 1 (the test
-partner)`. Optional (Cliff stayed out of reach in the probes): a `[enemy] boss scale id ... cliff ...: damage A -> 0.8 A`
-line, and the census line's m168 falling by 0.8 x max(+0, +8) of that hit.
+partner)`. Optional: a `[enemy] boss scale id ... cliff ...: damage A -> 0.8 A` line, and the census line's life (+0x160)
+falling; round 35 P reaches Cliff for it as boss-fight-ww1 does (section 30), those steps optional here.
 
 ### Not proven yet
 
 * That Cliff can be reached and hit in a hidden run (he stayed beyond 300 m), so the scaled-hit lines are unseen.
 * Which thread runs the appliers (the hooks need no particular one; their lines go through LogLater).
 * Higgs: never spawned in a probe (Q5); his detour and offsets come from the decompile only.
-* Shared mode: no freeze lever for the guest's copy exists yet, so `boss_shared_classes` should stay empty.
-* `boss_hits_lethal` changes nothing this round (no boss hits are relayed).
+* Shared mode: round 34 had no freeze lever for the guest's copy, so `boss_shared_classes` stayed empty. Round 35 S1 (section 31)
+  built and proved the shared Cliff, and `cliff` is its default since round 35.
+* `boss_hits_lethal` changes nothing this round (no boss hits are relayed; round 35 S1: it gates her relayed Cliff hits).
 
 ## 29. Sections (round 34)
 
@@ -5498,3 +5508,449 @@ for S s (hidden runs; a statue for the boss watch's B1)`); `[enemy] stall test: 
   change. The host leaving a section first is no B3 for its lethal refusals once its BST1 (sent at once on its area change)
   says another area; the second or so before that BST1 arrives is not covered.
 * "Her local hits on non-mirrored boss-class entities" (design H's inputs) are not counted: B3 sees only the relayed HITs.
+
+## 30. Round 35 P: reaching, hitting and holding Cliff (probe tooling, hidden runs)
+
+These are tools for the round 35 runs that fight Cliff (WW1, story point 13) and test a freeze lever on him. `shots 11`, `enemy_look -13` and the boss lever work in hidden runs only (`automation::Enabled()`). Two parts are not gated that way:
+
+* `anim_census -13` only reads, and it runs wherever `anim_census` runs.
+* The life fix (`boss::LifeOf`, `enemy::CliffMaxLife`) is live in real host and guest sessions too. That is intended (critic C1): round 34's census, BST1, banner and watchdog read his endurance as his life.
+
+Every game address that is newly called or read is byte-checked first.
+
+### His life
+
+In `enemy::BossActors` (section 28), Cliff's life is m[0] = +0x160. For Higgs it is +0x158. `life_max` is his DSCliffConfig +0x20, and `f1F8` / `s1FC` are his flags and battle phase.
+
+The census vitals (`enemy_census` flag 8 and `boss_probe`'s 1 Hz vitals) now start with the life:
+
+    [boss] vitals DSCliffGameActor actor 2E000: life 14000.00/14000 m160 14000.00 m164 2500.00 m168 1000.00 s1F4 %d f1F8 0x%08X s1FC %d, %.1f m
+
+The field reads `life <+0x160>/<config +0x20, or ? when unread>`. The m160 / m164 / m168 fields stay so older patterns still match.
+
+boss_sync's census, the BST1 health and max, the guest's banner percent and the watchdog's host health all follow this life (`boss::LifeOf`).
+
+### Aim and reach
+
+* `shots 11 <x> <y> <z>` points the steered aim (`shots 4 <deg> 1|2`) at a world point for 60 s. It logs:
+
+      [shots] aim at point %.2f %.2f %.2f (the steered aim, shots 4 <deg> 1|2, points there for 60 s)
+
+* `enemy_look -13 <m> [aim height m, default 1.4]` works on the nearest boss of `enemy::BossActors`, Cliff or Higgs. (enemy_look's other modes walk MULEs only.)
+  * Sam goes m from it (default 18), on the line from where he stands.
+  * The ground z follows the slope between the boss and Sam (`eprobe::BossLookPoint`, unit-tested) when Sam is within 60 m flat and 10 m of height: boss z + dz x (m / flat), so it is extrapolated past Sam when he stands nearer than m, and clamped to 2 m beyond the two heights. Otherwise, or with Sam on top of the boss, it is the boss's z.
+  * The dev_goto tracker places him (`dev::GotoFacing`): PlaceOn mode 1 at that z + 0.5, placed again while the ground streams in. It never uses the topmost-ground snap, which dropped Sam on roofs.
+  * Round 35 S0: that z is the ground under the target spot when a static-layer ray finds it there (`dev::GroundUnder`, from 20 m above the slope's z to 200 m below it); otherwise the slope's z, and dev_goto's own ground check decides (a hang over no ground is no longer `settled`). In run `20261129-110523` the guest's 25 m spot was Cliff's z with no ground under it; she fell about 1000 m. The look line's Sam part ends with `the ground there`, `the ground unchecked (ray r): the slope's z` or `no ground found there: the slope's z`.
+  * Sam faces the boss, and the steered aim follows its entity for 3 min (`shots::SetAimEntity`).
+  * `waitworld <s> goto` waits on the move.
+
+      [enemy] look boss id=%05X class cliff|higgs at %.1f m (life %.0f/%.0f; it stands at x, y, z; Sam to x, y, z, <ground>): <goto line>
+      [enemy] look boss: no boss known (the boss census has none): refused
+
+* `anim_census -13 <tag>` logs the nearest boss's body, so a run can read Cliff's joint count and layout (critic U3). Its lines:
+  * `[census] boss tag=<tag>: id %05X cliff entity %p at %.1f m`
+  * the census's body lines, including `[census]   anim ...; skeleton %p (%d joints, layout %08X, ...)`
+  * `[census] done tag=<tag> (boss)`
+  * `[census] boss tag=<tag>: no boss known ...` when there is none.
+
+### The boss lever (`enemy_probe 20 <lever> [s]`)
+
+The lever runs for 30 s by default. `enemy_probe 20 0` or `enemy_probe 9` releases it early.
+
+It works on the nearest realized Cliff (`enemy::NearestBoss`, vtable 0x143E2C958). It refuses when:
+
+* +0x1F8 already has bit 14;
+* he is hidden or asleep (actor +0x88 bits 0 / 1), since Occupied{1} would show and wake him (0x142FF2698..0x142FF26C0);
+* a cutscene runs or the world unloads (the stop rule below);
+* another lever, its after-release watch or a pending restore runs, or a MULE probe test runs. Both probes arm the shots observer's owner table, which clears every count, so the MULE test refuses while a lever runs too.
+
+| lever | what |
+|---|---|
+| 1 | Posts MsgGameActorSequenceOccupied{1} once (PostToActor 0x1422FB870, immediate; kOccupiedVt 0x143CFC0B8). His handler 0x142FF2660 sets +0x1F8 bit 14. |
+| 2 | Lever 1, plus his start transform every tick: Cliff's own vt+0x10 0x142FE3550, then Entity_ExportedSetWorldTransform 0x142361EA0. 0x142FE3550 has the same 32-byte prologue as the MULE's kVtSet 0x142ACFEB0, but it is another function (it writes +0x320 / +0x338, the MULE's +0xEB0 / +0xEC8). The call is safe because his own vtable slot is checked. |
+| 3 | Lever 2, plus +0x1F8 bit 12 (the applier's no-damage / x0.1 bit) for the duration. It is set with InterlockedOr, and set again (logged once) if the game clears it. |
+| 4 | The control: nothing is posted or written. It logs the same lines, without the after-release watch. |
+
+Each tick, before any call on him:
+
+* **The stop rule** (`eprobe::BossLeverStopFor`, unit-tested) reads DSGameState current | requested and the local area:
+  * Loading 0x400000 or AreaChanging 1 << 29: the world unloads.
+  * Another area than at the start, or none readable: the area changed.
+  * Cutscene 0x40, Movie 1 << 18 or InGameCutscene 1 << 19: a cutscene. His Occupied{0} calls vt+0x138 0x142DCA0F0, which hides and sleeps him while gs bit 6 is set, and an asleep entity refuses all damage (critic C5, C12).
+
+  Any of them releases the lever at once: `[boss] lever L id X released early: <why>`.
+* **Abandon:** Cliff is no longer realized with the lever's entity, or the game has begun removing it (entity +0x88 bit 31, World::RemoveEntityNow's mark before the destroy list). Nothing is called on the entity then. While the actor is still his (vtable, in use, id), the lever's own bit 12 is cleared and Occupied{0} is left pending until he is realized again. A freed or reused actor is left alone.
+* **The drift** is read before this tick's set. Read right after the set, entity +0xC8 is the value just written, so the old drift was always 0. Under levers 2 and 3 it is the mover's push since the previous tick's set (`since the last set`), and `pushed` sums it. Under 1 and 4 it is his distance from where the lever started (`from his start`).
+* **Occupied:** the seconds with bit 14 set are counted (`held N of M s`). The game dropping bit 14 mid-lever (a ForceReset, C6, or its own Occupied{0}) is logged once.
+
+At the end of a lever:
+
+* Occupied{0} is posted, but only if this lever posted Occupied{1}.
+* Bit 12 is cleared only if this lever set it and the game never held it too (`eprobe::BossBit12Clear`). 0x142FC78B0 sets +0x1F4 = 1 and +0x1F8 |= 2 | 0x1000 together (C2). When +0x1F4 is 1 or +0x1F8 bit 1 is set, now or at any tick of the lever, the bit stays and that is logged.
+* Actor +0x88 is read before and after. Bits the release itself set (`eprobe::BossRestoreBits`; vt+0x138 in a cutscene) are undone once he is realized and no cutscene runs. That uses his own vt+0x48 0x142FC58B0 (SetHidden: the base 0x1422F7CB0, then 0x142FF6610(!hidden)) and vt+0x50 0x1422F7FE0 (SetSleeping). It gives up after 180 s.
+* Then 15 s are watched, read only: how far he moves from where he was released, his entity's rounds, +0x1F8, phase, state, life and +0x88.
+
+"His entity's rounds" are the shots observer's count of bullets whose owner is his entity (`shots::ShotsBy`). His slot is reserved when the lever starts (`shots::ReserveOwner`), so 16 other shooters cannot starve it. Whether his DSCliffWeaponComponent's bullets carry his entity as their owner is unverified, so the line says so. When every slot was taken, the uncounted rounds of other owners are named in the line.
+
+The lever is SEH-guarded: a fault releases it.
+
+The byte checks run once, and all of them must pass or the lever is off:
+
+* the 32 bytes of Cliff's vt+0x10 0x142FE3550, and the slot [0x143E2C958 + 0x10]
+* the Occupied handler's 32 bytes
+* the 30 bytes of his vt+0x48 0x142FC58B0, and the slot [0x143E2C958 + 0x48]
+* the 18 bytes of SetSleeping 0x1422F7FE0, and the slot [0x143E2C958 + 0x50]
+* the enemy probe's own checks (PostToActor, the Occupied vtable, the entity setter)
+
+The lever's log lines:
+
+    [boss] lever byte checks: 7/7 ok                         (or: [boss] lever byte check FAILED: <what> at 0x<va>)
+    [boss] lever L id %05X on for %.0f s at (x, y, z), %.1f m: +0x1F8 0x%08X -> 0x%08X (occupied %d), a88 0x%X, phase(+0x1FC) %d, state(+0x1F4) %d, life %.0f[ (the control: nothing posted or written)]
+    [boss] lever L id %05X: drift %.2f m (since the last set|from his start), +0x1F8 0x%08X (occupied %d), phase(+0x1FC) %d, state(+0x1F4) %d, life %.0f      (1 Hz)
+    [boss] lever L id %05X released: max drift %.2f m (since the last set|from his start), pushed %.1f m, sets %u, his entity's rounds %u (owner unverified[; n rounds of other owners uncounted: the owner table full]), +0x1F8 0x%08X -> 0x%08X (occupied %d; held %.0f of %.0f s), a88 0x%X -> 0x%X, phase(+0x1FC) %d, state(+0x1F4) %d, life %.0f, %.0f s (<why>[; a release call FAULTED])
+    [boss] lever L id %05X after release: moved %.2f m in %.0f s, his entity's rounds %u, +0x1F8 0x%08X (occupied %d), phase(+0x1FC) %d, state(+0x1F4) %d, life %.0f, a88 0x%X
+    [boss] lever L id %05X after release: Cliff left the world after %.0f s (moved %.2f m so far)
+    [boss] lever L id %05X released early: a cutscene|the world unloads|the area changed
+    [boss] lever L id %05X: +0x1F8 bit 14 was cleared by the game (+0x1F8 0x%08X, state(+0x1F4) %d, %.1f s in)
+    [boss] lever L id %05X: +0x1F8 bit 12 was cleared by the game: set again
+    [boss] lever L id %05X: +0x1F8 bit 12 kept: the game holds it too (state(+0x1F4) %d, +0x1F8 0x%08X[; seen during the lever])
+    [boss] lever L id %05X: the release hid|slept|hid and slept him (a88 0x%X -> 0x%X): undone once no cutscene runs
+    [boss] lever L id %05X restored after the cutscene (shown and woken)|on his return (Occupied{0}): +0x1F8 0x%08X -> 0x%08X, a88 0x%X -> 0x%X[ (a call FAULTED)]
+    [boss] lever L id %05X: the pending restore dropped: the actor was freed or reused (nothing restored)
+    [boss] lever L id %05X: the pending restore given up after 180 s (+0x1F8 0x%08X, a88 0x%X)
+    [boss] lever L id %05X ABANDONED: <why> (bit 12 cleared|kept (the game holds it too)|not the lever's, Occupied{0} pending until he is realized again|not needed)
+    [boss] lever L id %05X ABANDONED: <why>; the actor was freed or reused (nothing restored)
+    [boss] lever L: no Cliff known (the boss census has none): refused
+    [boss] lever L: the Cliff %05X is not realized (or unreadable): refused
+    [boss] lever L refused: a cutscene|the world unloads|the area changed
+    [boss] lever L id %05X refused: +0x1F8 0x%08X already has Occupied (bit 14)
+    [boss] lever L id %05X refused: he is hidden or asleep (a88 0x%X)
+    [boss] FAULT in the boss lever ...: released
+
+### Scenarios (`# select: probe`, `-SeedSaves story-pack`)
+
+Both WW1 scenarios start with a 1.5 s walk (`pad none 1500 ly=32761`) to wake the pad. In run b35b (solo, point 13), every `pad` step said `the game read the pad 0 times`, with `device=1` in slot 0. The wheel never opened and LT+RT fired nothing. Why a solo hidden game sits on device 1 is not known yet (the two-game runs read the pad on `device=3`).
+
+* `boss-fight-ww1` (solo, `boss_buff=0`):
+  1. The pad walk, then gear in area 100: `dev_give 1`, `dev_give 5`, `dev_ammo 1`.
+  2. Order 39 (id 320), then `story_area 500` with the intro skipped.
+  3. The shield (`enemy_probe 5 1`) and `dev_god 2`, then the weapon wheel.
+  4. `dev_goto` to the arrival marker (-4.9 -65.9 87.4), then to 18 m short of Cliff (11.6 -80.77 86.9). A new vitals line (`waitnew`) must put Sam within 100 m.
+  5. `anim_census -13 351`, `enemy_look -13 18 1.4`, then three `shots 4 2 2`.
+
+  Required:
+  * the game reads the wheel's `pad dpad_right 900` step (`the game read the pad [1-9]`). It is checked before the bursts, so a dead pad fails there;
+  * a new `[shots] enqueue: ... => ours (1)` after the first burst;
+  * his life below 14000 in a new vitals or census line after the bursts.
+* `boss-freeze-ww1` (solo): the same reach and one burst. Then `waitworld 30` (no cutscene), the control `enemy_probe 20 4 15`, and levers 1, 2 and 3 for 15 s each.
+  * Required: each one's on, 1 Hz and released lines, and each lever's after-release line.
+  * Optional:
+    * Cliff alerted before the control: a vitals line with s1FC not 0, or our round. Without it, a still Cliff under a lever proves only the lever's mechanics (U1).
+    * Lever 2's max drift below 0.5 m.
+  * The levers run in a row on one Cliff. Occupied{1} stops his live weapon objects, and Occupied{0} only re-enables the set (C5), so his rounds under 2 and 3 are not independent of lever 1.
+  * `nolog` on any ABANDONED, released early or refused line.
+* `boss-buff-ww1` now uses the same reach and bursts (optional steps there). Its life check takes a new census line only.
+* The order sweep needs no scenario of its own. Run b35b (`r35-reach-ww1`, 20261129-082923, point 13, read only) logged every order:
+
+  | order | id | area |
+  |---|---|---|
+  | 16 | 20130 | 1100 |
+  | 46 | 20430 | 1200 |
+  | 54 | 500 | 510 |
+  | 64 | 20610 | 1400 |
+  | 65 | 615 | 600 |
+  | 67 | 630 | 520 |
+  | 68 | 20640 | 100 |
+  | 69 | 650 | 600 |
+
+  `story-order-sweep` and `r35-reach-ww1` were removed.
+* Neither WW1 scenario waits for a second intro. Runs 20261128-212216 / 212618 and b35b saw only one cutscene after the jump. b35b's second `?waitnew 40 [self] cutscene` timed out, and a pause opened then lands in gameplay. Instead, the levers refuse in a cutscene, or end early when one starts.
+
+### Not proven yet
+
+* None of this has run in a hidden run. Every line above comes from the code and from static byte reads of ds.exe.
+* Why the solo game's pad is on device 1 and reads nothing (b35b). The pad walk is a guess.
+* That the wheel's upper-left slot holds a dev_give weapon on the point 13 save, and that Cliff fights back at 18 m.
+* What Occupied, the held place and bit 12 do to his AI. The lever runs are that test.
+* Whether his weapons' bullets carry his entity as their owner (his rounds could read 0 while he fires).
+
+## 31. Round 35 S1: shared Cliff
+
+In a two-game session where both worlds run WW1 (area 500) and each has its own Cliff (DSCliffGameActor, vtable 0x143E2C958,
+actor 2E000), Cliff becomes ONE boss, the host's, when his class is in `boss_shared_classes` and both games are capable. The
+host's Cliff fights as before and is the only one that takes damage; the guest's Cliff is frozen and becomes a copy of his.
+Anything missing or failing gives her copy back and the pair is local again (section 28: each world its own Cliff). Higgs and
+the other bosses are not shared this stage (S2 / S3).
+
+Nothing here relays NotifyBeatBoss 0x1433CA050 / NotifyBossBattle 0x1433CA0C0 or game state bits 15 / 16 to the guest, writes
+the game's save, or starts anything in her world. Her copy is never killed on her side.
+
+Files: `native/mod/boss_share.cpp/.hpp` (the module), `native/mod/boss_share_rules.hpp` (pure: the SBS1 / BHT1 codecs, the
+capability rule, the guest's step, the life clamp, the host's hit gate, the lethal room; `tests/boss_share_rules_tests.cpp`).
+Hooks in existing files: boss_sync (the capability gate, BST1's flag, `bosssync::CliffShare`), enemy_combat (OnHit on her copy,
+`ecombat::BossApply`), boss_buff (her copy's damage not applied, the host's lethal guards, both inside the Cliff applier detour
+0x142FB6FB0), enemy_sync (the freeze, place and pose helpers, `esync::BossShareCheck`), link (BHT1's queue, the combat frame
+kind 5), boss_watch (her copy counts as mirrored; F1 releases it).
+
+### Keys
+
+`boss_share` (default 1) turns the module on; it needs `boss_sync=1`. `boss_shared_classes` stays the per-class switch; its
+default is `cliff` since round 35 (`two-games-boss-share-ww1` passed twice, WW2 and Vietnam once each, and the guest's section
+safety, run 20261129-134939). `boss_hits_lethal`
+(default 0) applies to the host's apply of her relayed hits: with 0 his life stays >= 1 ("The host" below). The `[config]`
+line ends `boss_hits_lethal=%d boss_share=%d`. All three are allowed in a scenario's `ini` and over `launcherini`.
+
+### Capability (boss_sync, 1 Hz)
+
+Each game advertises in BST1's flags: the guest `kBstShareReady` (2), the host `kBstShareHost` (4), only while `boss_share` and
+`boss_sync` are on, `cliff` is in its `boss_shared_classes`, and its own checks pass: the share byte checks, no hold-off, the Cliff
+applier detour in (`bossbuff::Hooked`), and for the host the boss apply path (`ecombat::BossApplyReady`), for the guest the
+OnHit capture (`ecombat::BossCaptureReady`). `bshare::Capability`: on when this game is capable and the partner's newest BST1
+(younger than 5 s) has its flag. For a paired Cliff whose mode would be shared, boss_sync keeps it shared only when capable,
+else local. Each change logs once:
+
+    [boss] share cliff XXXXX: on (both games capable)
+    [boss] share cliff XXXXX: off (<the class is not in boss_shared_classes | this game's checks did not pass | the partner does not advertise it ... | the partner's flag is stale (no BST1 for 5 s)>)
+
+Install logs `[boss] share on (<role>): cliff is|is NOT in boss_shared_classes, byte checks ok|FAILED (not capable), gauge ok|off,
+boss_hits_lethal 0|1` or `[boss] share off (boss_sync=0|boss_share=0): Cliff stays local in both games`.
+
+### The host
+
+* The sender: while the pair is shared and linked, `[boss] share: host sending cliff XXXXX (SBS1 10 Hz; her hits applied here,
+  boss_hits_lethal n)`. Every 100 ms an SBS1 on the unreliable combat frame (kind 5): place, yaw, velocity, life, max, stamina,
+  +0x1F8, state, phase and, when a pose slot is his, his pose. `[boss] share: SBS1 #n sent (...)` for #1 and every 600th. It
+  stops with `[boss] share: host stopped sending cliff XXXXX (<why>; n SBS1 sent, n with his pose)`.
+* The pose slot: one of the enemy pose slots (`enemy_rules` PoseAlloc kind `kBoss` = 3) is borrowed for his capture, only when
+  one is free and his skinned model has the 77-joint sam layout; any MULE take wins it back (`... given up (a MULE took it):
+  SBS1 without his pose for now`). Retried every 5 s.
+* Hits: her BHT1 hits (and `boss_hit`) go through `bshare::HitGate` (shared, the paired id, realized, not dead (state 2), not
+  phase 3, not asleep or hidden (+0x88 bits 0 / 1), the point within 8 m of his root, a known attack, sane values, at most 10 a
+  second, lethal only with `boss_hits_lethal=1` or life > 1), then `ecombat::BossApply`: the HIT apply's direct path on his
+  entity with the credit stamp (owner = the session's credit id, serial `0x5B......`). With `boss_hits_lethal=0` each applied
+  relayed hit sets its own lethal guard (up to 8 pending, `bossbuff::SetLethalGuard`, set before the apply and dropped when the
+  apply does not deliver): the handler 0x142FC8160 only queues the entry (comp +0xA8 / +0xB0) and the applier takes it later,
+  so the guard lives until that hit's entry (that actor, that attack, or an entry the handler merged it into: +0x68 bit 22)
+  reaches the applier, plus the rest of that queue flush (2 ms), or 1 s at most. The Cliff applier detour caps such an entry's
+  life damage (+0) so that his life stays >= 1 (`bshare::LethalRoom` with his config's largest multiplier; `[boss] lethal
+  guard: ...`). Entries no pending relayed hit names pass (the host's own hits, the game's scripted entries). The result goes
+  back to her as a BHT1 result. Lines (his life read back once
+  it moved, or after 600 ms): `[boss] her hit #n on cliff XXXXX attack 0x..: applied (life a -> b)` / `refused (<why>)`.
+* A fault in the apply: `[boss] FAULT in the boss apply`, and the boss apply stops for the session.
+
+### The guest
+
+* The freeze: when the pair is shared, her Cliff is realized and alive, an SBS1 is younger than 500 ms and the host's Cliff is
+  within 250 m of hers: `MsgGameActorSequenceOccupied{1}` posted to her Cliff (PostToActor 0x1422FB870, the message's ctor
+  0x1422FD130, vtable 0x143CFC0B8), and +0x1F8 bit 14 read back: `[boss] share: her Cliff XXXXX frozen (the host's XXXXX, d m
+  away; +0x1F8 0x.. -> 0x..; pose slot k|none; gauge ok|off)`, or `... NOT frozen (...): local` and a 5 s hold-off. Her copy's
+  OnHit is redirected (`ecombat::SetBossMirror`) and its other damage not applied (`bossbuff::SetMirrorActor`). Never frozen
+  (`her Cliff XXXXX: none (<why>)`, the pair stays local and it is tried again each tick): while her Cliff or the host's (SBS1's
+  hidden / asleep flags) is hidden or asleep (+0x88 bits 0 / 1: Occupied{1} would show and wake hers, his handler 0x142FF2660
+  calls vt+0x48 / vt+0x50, and nothing would hide her again), and while her Cliff's +0x1F8 already has bit 14 (the game's own
+  sequence hold, which our Occupied{0} would end; or a release of ours still pending).
+* The place: his SBS1 track (rendered with the MULE mirrors' delay) through `erules::Band`: within 2 m his vt+0x10 (0x142FE3550)
+  then `Entity_ExportedSetWorldTransform` 0x142361EA0, beyond it the actor teleport 0x1422F8D90. Not holding (10 m after 3
+  teleports in 2 s): released, 5 s hold-off.
+* The pose: the host's pose (SBS1's JointFrame, layout 0xBE39C83F) pushed into a borrowed enemy pose slot
+  (`[boss] share: her pose slot k applies the host's pose on XXXXX`, logged at the freeze when a slot was free, and again when
+  one is borrowed after a MULE took it), with the same yield to MULEs as the host's.
+* SBS1 is unreliable: a frame whose seq is at or before the newest accepted one (within 64, under 3 s) is a reorder and dropped
+  whole (its life and pose too; `bshare::SbsAccept`, counted `late`); the host keeps one seq across sender restarts. While her
+  copy is frozen, frames of another host Cliff id than the one it was paired with are ignored (`[boss] share: an SBS1 of the
+  host's cliff XXXXX ignored: her copy follows XXXXX`), so a changed pair ends in the 3 s release.
+* The life: the host's life clamped to [1, max] written into her copy's +0x160 (`[boss] share: her copy's life a -> b (the
+  host's c)`, the first 40 and every 50th), and her HUD gauge posted the way the game's life function 0x142FE9C10 does, only when
+  its int value changes: the message (ctor 0x14240B760, vtable 0x143DA5DF0, +0x18 = 0x17, +0x1C the HUD id from the
+  DSCliffDamageComponent's [+0x58]+0x314 or 0x1FFFFF, +0x20 = 0x34D394F, +0x24 life, +0x28 max, +0x30 = 0) posted with
+  0x1433BACF0 to the manager at 0x147C0AFD8, then its dtor 0x1419F0360. The component (vtable 0x143E2C8E0) is found in the
+  entity's component list (+0x90 count, +0x98 list). The HUD id is read without the game's lock (an aligned u32).
+* Her hits: OnHit on her copy drops every hit there and captures hers (`[boss] a hit on the Cliff mirror XXXXX (depth d, ...):
+  attack 0x.. serial 0x.., ours n, ctx ..: dropped here, captured (BHT1)`, the first 4); each is relayed as a BHT1 hit (the point as an
+  offset from his root, world axes, clamped to 20 m): `[boss] her hit #n on cliff XXXXX attack 0x..: sent (BHT1, <kind>, d m
+  from his root)`, then the host's result `applied on the host (life a -> b)` / `refused on the host (<why>)`. Other damage on
+  her copy (area, scripted) is not applied: the Cliff applier detour returns without calling the original (a void applier; its
+  caller 0x142FDA110 drops the entry from the queue either way) (`[boss] her local damage on the mirror not applied (n)`).
+  Zeroing the entry was not enough: the applier always runs the life function 0x142FE9C10, which compares her copy's life (the
+  host's, written by us) with her copy's own phase threshold (its +0x210 never advances) and would start Cliff's escape there
+  (FUN_142FE2090 with 1, "Escape").
+* Re-freeze: +0x1F8 bit 14 dropped while frozen: posted again (`re-frozen`); 3 in 10 s: released, not capable until the area
+  changes.
+* Release (`Occupied{0}`, the hidden / asleep bits she changed restored, the pose slot returned, the OnHit redirect and the
+  damage drop cleared): `[boss] share: her Cliff XXXXX released (<why>; Occupied{0} ..., +0x1F8 .. -> .., a88 .. -> ..)` on:
+  not shared any more (unshared, the partner's flag stale, link loss), no SBS1 for 3 s (the host's Cliff gone; a dead host
+  Cliff keeps her copy placed until his SBS1 stop), her Cliff not realized any more, the area changed, the boss watch's F1
+  (`bossshare::ReleaseId`, then a 5 s hold-off), the mod's stop. While her copy is frozen a cutscene defers the release
+  (Occupied{0} runs vt+0x138, which hides and sleeps him in a cutscene). A release that cannot post Occupied{0} now (a
+  cutscene or an unload, he is not realized, the area changed or the mod stopped during one) leaves it pending while the actor
+  is still his and bit 14 is set (`Occupied{0} pending until he is realized and no cutscene or unload runs`): posted once he is
+  realized and nothing stops it (`[boss] share: her Cliff XXXXX restored after the release (<why>): Occupied{0} posted, ...`),
+  dropped when the actor is freed or reused, given up after 2 min. After the mod's stop `bossshare::AfterStop` (dllmain, each
+  frame) runs it.
+
+### Wire
+
+SBS1 (60 B + the pose, at most 660 B; unreliable combat frame kind 5, 10 Hz):
+
+    0 'SBS1' | 4 u8 version 1 | 5 u8 class | 6 u8 flags (1 pose, 2 dead, 4 asleep, 8 hidden) | 7 u8 phase (0..3, 0xFF unknown) |
+    8 u32 actor id | 12 u32 seq | 16 u32 sender_ms | 20 f32 pos[3] | 32 u16 yaw (2^16 a turn) | 34 s16 vel[3] (cm/s) |
+    40 f32 life | 44 f32 max | 48 f32 stamina | 52 u32 +0x1F8 | 56 u8 state | 57 u8 0 | 58 u16 pose bytes | 60 the pose (STJ1)
+
+BHT1 (72 B; reliable, channel 6, split out by link into `link::PopBossHit`): type 1 a hit (guest to host), 2 its result:
+
+    0 'BHT1' | 4 u8 version 1 | 5 u8 type | 6 u8 class | 7 u8 result | 8 u32 actor id (the host's) | 12 u32 hit seq |
+    16 u16 attack | 18 u8 flags (1 lethal, 2 on a part) | 19 u8 kind | 20 f32 amount | 24 f32 mult | 28 f32 a20 |
+    32 u32 power bits | 36 u32 part | 40 f32 point[3] (m from his root, world axes) | 52 f32 life before | 56 f32 life after |
+    60 u8 b12E | 61 u8 b180 | 62 u16 0 | 64 u32 v130 | 68 u32 v188
+
+Both decoders are strict: any field out of range, a stray byte or a wrong size drops the message (`[boss] share: a bad SBS1
+dropped (n so far)`, `a bad BHT1`). BST1 version 2 keeps its layout; flags 2 and 4 are now known.
+
+### Byte checks
+
+* `[boss] share byte checks: n/6 ok`: the boss lever's 7 (section 30, counted as one), PostToActor 0x1422FB870, the Occupied
+  ctor 0x1422FD130, the Occupied vtable 0x143CFC0B8 (the ctor's RIP target), the actor teleport 0x1422F8D90,
+  Entity_ExportedSetWorldTransform 0x142361EA0. Any failure: not capable in this game.
+* `[boss] share: gauge byte checks n/14 ok`: the life function 0x142FE9C10's prologue and its 8 gauge sites (0x142FEA0B8 ctor
+  call, 0x142FEA0C1 vtable, 0x142FEA0D0 0x1FFFFF, 0x142FEA0E5 0x17, 0x142FEA128 0x34D394F, 0x142FEA14F manager, 0x142FEA16C
+  post call, 0x142FEA175 dtor call), the ctor, dtor and post prologues, the message vtable's first entry (0x14299DED0) and
+  DSCliffDamageComponent's vtable's first entry (0x142FBF080). Every rel32 / RIP target in them was checked by hand against
+  the addresses above. A failure only turns the gauge posts off (her copy's life is still written).
+
+### Test actions and scenarios
+
+`boss_hit`, `boss_hit_send` and `boss_share` ([debug-actions.md](debug-actions.md) "Shared Cliff"). Scenarios:
+`boss-hit-ww1` (solo, the host's apply on Cliff) and `two-games-boss-share-ww1` (the whole path), both `# select: probe`
+until they pass ([hidden-testing.md](hidden-testing.md) "Round 35 S1").
+
+### Not proven yet
+
+* None of it has run in a game. Every line above comes from the code, the decompiles and static byte reads of ds.exe.
+* That Cliff's skeleton is the sam layout (77 joints) so a pose slot can carry his pose; without it SBS1 carries no pose and her
+  copy stands in his own idle while placed.
+* The gauge message's field offsets at runtime, and that a post outside his life function moves her HUD.
+* That the solo game's credit id is found (`boss-hit-ww1` answers it) and that Cliff is awake (+0x88 bits clear) at 18 m.
+* That Occupied{1} keeps her copy still while it is placed every tick (round 35 P's lever 2 is the closest proof).
+* Not done this stage: hiding her copy when the host's Cliff is hidden after the freeze (before it, a hidden or asleep Cliff
+  is never frozen), and blending the pose on a hold.
+
+## 32. Round 35 S2: the profile table and the shared Higgs
+
+S2 makes the shared boss table-driven: one pure `bshare::Profile` per shareable class in `boss_share_rules.hpp` (the rules), one
+`Layout` per class in `boss_share.cpp` (the game's fields), and every gate, line and call of section 31 takes the class from them.
+Cliff's profile is section 31 unchanged (the same calls, the same lines). Higgs (DSHiggsGameActor, vtable 0x143E2B738) is the
+second mirror profile and is **opt-in only**: `boss_shared_classes=cliff,higgs` (the default is `cliff` only). One pair is shared at a
+time: the one frozen or being sent stays; otherwise the first profile whose pair is shared, else the first with a pair.
+
+The same online gate as section 31: nothing relays NotifyBeatBoss 0x1433CA050 / NotifyBossBattle 0x1433CA0C0 or game state bits
+15 / 16 to the guest, nothing writes a save. For Higgs nothing calls his SetPhase 0x142FE3320 and nothing writes his down latch
++0x174 (read only).
+
+### The profile table
+
+| | Cliff | Higgs |
+|---|---|---|
+| kind | mirror | mirror |
+| log word / title | `cliff` / `Cliff` | `higgs` / `Higgs` |
+| life / max | f32 +0x160 / [+0xB8]+0x20 | f32 +0x158 / by his u8 phase +0x154: +0x160, +0x164, +0x168 (phase 3 reads phase 2's) |
+| SBS1 stamina | f32 +0x164 | the down latch u8 +0x174 as 0 / 1 (read only) |
+| Occupied bit (SBS1 `+0x1F8` field) | +0x1F8 bit 14 | +0x150 bit 0x20 (0x142FD57F0) |
+| phases held | any (3 refused by the hit gate) | 0..2 (3 or unknown: her copy held, released after `kPhaseHoldMs` 5 s; the host refuses) |
+| HUD gauge posted by us | yes (section 31) | no (his HUD reads his meter itself [I]) |
+| the lethal guard on a relayed hit | yes (the Cliff applier detour) | no (`LethalRule::by_phase` instead) |
+| lethal rule | refused at life <= 1 unless `boss_hits_lethal=1` | phases 0 / 1: refused only at life <= 0 (his applier 0x142FEA2E0 floors at 0 and the phase ends on the host); phase 2: as Cliff's |
+| attacks | any a hit carries (`erules::AttackOk`) | his handler's allow-list: 0x104-0x106, 0x10B, 0x117-0x119, 0x11D-0x11F, 0x124-0x129, 0x15C |
+| immune | never read | entity +0x88 bit 8 (his hit handler 0x142FC8CE0 drops a hit while it is set): `HitR::immune` |
+| hidden follow | no | yes (Higgs teleports by hiding [I]) |
+| shown after a release (X7) | no | yes |
+| her local damage skipped | the Cliff applier detour (`bossbuff::SetMirrorActor`) | the Higgs applier detour 0x142FEA2E0 (`bossbuff::SetMirrorHiggs`, X8) |
+| test attack (`boss_hit 0`) | 0x47 | 0x104 |
+| BHT1 amount cap (X18) | `erules::kHitAmountMax` | `erules::kHitAmountMax` |
+| damage taken from (`amount_from_entry`) | the relayed amount | the attack's own entry (the relayed amount and its cap are not used); an apply that leaves his life unchanged is `HitR::no_change`: `no change (life a -> a: ...)` on the host, `no change on the host` on her side |
+
+A link profile (`ShareKind::link`, life points measured on her side, `kBhtMeasured`) has a slot in the table (`amount_cap`,
+`amount_cap_frac`: the cap is the smaller of the two, `bshare::AmountCap` / `CapMeasured`); none is listed this stage (S3:
+Titan and the catchers are not built).
+
+### Capability: BST1 byte 7
+
+BST1's header byte 7 (reserved until S1) is the share mask: bit n = `boss::Class` n, only the known classes (`kBstShareMaskKnown`
+0x3E), and nonzero only together with a share flag (`boss::ShareMaskOk`; the decoder drops anything else as a bad BST1). Each game
+sends `bshare::AdvertiseMask`: its `boss_shared_classes`, the profile table's classes and the classes whose own checks pass. A
+pair is capable when this game's checks pass for its class (`bossshare::ChecksOk(cls)`: the common gates, the class's byte checks,
+boss_buff's applier detour for the class, the role's path) and the partner's newest BST1 has its flag and the class's bit
+(`bshare::PeerCapable`). An older peer sends byte 7 = 0: nothing is capable with it (it never shared anything but Cliff, and S1
+games drop a nonzero byte 7 as a bad BST1, so an S1 / S2 pair never shares). The capability line names the class:
+`[boss] share higgs XXXXX: on (both games capable)` (Cliff's line unchanged).
+
+Install, with higgs in `boss_shared_classes` (after Cliff's own line, which then reads `cliff is NOT in boss_shared_classes`):
+
+    [boss] share Higgs byte checks: n/14 ok[ (the shared Higgs is off in this game)]
+    [boss] share Higgs byte check FAILED: <what> at 0x...
+    [boss] share on (<role>): higgs is in boss_shared_classes, byte checks ok|FAILED (not capable), his applier detour in|NOT in (not capable: boss_buff=0 or its byte check) (her copy's local damage skipped)
+
+The 15 checks: PostToActor, the Occupied ctor and its vtable, the actor teleport, Entity_ExportedSetWorldTransform (section 31's),
+his vt+0x10 0x1422F8AA0 (32 bytes) and its vtable slot, vtable +0x40 = the actor teleport 0x1422F8D90, vt+0x48 0x142FC58E0
+(SetHidden) and its slot, vt+0x50 0x142FDD890 (SetSleeping) and its slot, his Occupied handler's thunk 0x142FF2A40 (`E9 AB 2D FE
+FF`) and its body 0x142FD57F0, and (review fix) his message-handler table's entry at 0x144CAC710 that routes Occupied (RTTI
+0x144AF1C60) to that thunk.
+
+### X18: a BHT1 hit's kind, before the hit gate
+
+`bshare::BhtKindGate` on the host, before `HitGate`: a class without a profile is `not shared`; a test hit (kind 4) is refused
+while the host's debug tools are off (`a test hit (kind 4) while the host's debug tools are off`); a measured amount
+(`kBhtMeasured`, BHT1 flag 4, now a known flag) on a mirror class, or none on a link class, is `a measured amount on a mirror class
+(or none on a link class)`. Then `HitGate` adds the class's phase (`PhaseOk`), immune, attack, amount cap and lethal rules. New
+results (appended on the wire: an older peer drops them as a bad BHT1): `immune`, `test_off`, `kind`.
+
+### Higgs on the guest
+
+* The freeze is Cliff's (section 31) with his Occupied bit: `[boss] share: her Higgs XXXXX frozen (the host's XXXXX, d m away;
+  +0x150 0x.. -> 0x..; pose slot k[ none: his own idle]; gauge his own HUD)`. Never frozen in phase 3 or an unknown phase
+  (`her Higgs XXXXX: none (a phase the share does not hold (Higgs: 3, or unknown))`), hers or the host's (SBS1's phase).
+* Frozen, a phase beyond 2 (the host's ending, or hers) holds her copy where it is: no place, no life (released on the area
+  change or when his SBS1 stop).
+* The hidden follow: while placed, her copy is hidden through his own vt+0x48 when the host's SBS1 says he is hidden, and shown
+  again when his shows, only when we hid it (`bshare::HiddenFollow`): `[boss] share: her Higgs XXXXX hidden|shown again (the
+  host's is hidden|visible): vt+0x48 called` (the first 20 and every 50th).
+* X7: his Occupied{0} (0x142FD57F0 with msg+0x10 = 0) in phases 0 / 1 calls vt+0x48(0) then vt+0x48(1) and leaves him hidden.
+  The release's own restore (section 31: the +0x88 bits the release set are undone) shows him again; when her copy is still
+  hidden after the release and the hidden follow had hidden it, it is always shown: `[boss] share: her Higgs XXXXX shown after
+  the release (the hidden follow had hidden her copy): vt+0x48(0) called`; else, when it is hidden (one from before) and the
+  host's newest SBS1 has him visible, it is shown once: `[boss] share: her Higgs XXXXX shown after the release (Occupied{0} left
+  her copy hidden; the host's is visible): vt+0x48(0) called, a88 0x.. -> 0x..`; else `... left hidden after the release (no
+  SBS1 of the host's to compare | the host's is hidden too)`.
+* X8: the Higgs applier detour (boss_buff, 0x142FEA2E0) returns without calling the original for her frozen copy's entries (its
+  entity [comp+0x48], or the actor id at that entity's +0x314): her copy's life is the host's, and his applier's phase-0/1 floor
+  and its type-6 tar kill never run on it. The same line as Cliff's: `[boss] her local damage on the mirror not applied (n)`. A
+  fault in the check: `the Higgs applier detour (the mirror check)` (boss_buff's detour fault line).
+* Her life: the host's life clamped to [1, her phase's max] into +0x158. Her phase is never written (S2a): a phase change on the
+  host leaves her copy's phase and max behind until the release.
+* Her hits: only his allow-listed attacks are sent; any other is dropped before the wire: `[boss] her hit #n on higgs XXXXX attack
+  0x..: not an attack Higgs takes (not sent)`. The rest as Cliff's, with `higgs` in the lines.
+
+### Higgs on the host
+
+The sender and the hit lines are Cliff's with `higgs` (`[boss] share: host sending higgs XXXXX (SBS1 10 Hz; ...)`, `[boss] hit
+test #n higgs XXXXX attack 0x104: applied (life a -> b)`, `[boss] her hit #n on higgs ...`). No lethal guard is set for him; the
+by-phase rule refuses only the hits that would take him below what his own applier allows. The status line (`boss_share`) adds
+`, class higgs, hidden follow n hides n shows` when the pair is his.
+
+### Test actions and scenarios
+
+`boss_hit <attack | 0> [count] [class]` (class 0 any, 1 cliff, 2 higgs; attack 0 the profile's test attack), `boss_hit_send`
+(her copy's profile), `boss_share`, and `story_order_id` (route C: a mission by its id; [debug-actions.md](debug-actions.md),
+[dev-tools.md](dev-tools.md)). Scenarios, both `# select: probe`: `boss-probe-higgs-order-id` (solo, story point 14:
+`story_order_id 0 / 5 / 1 20615`, the post-game Higgs mission, then the census) and `two-games-boss-share-higgs` (the whole
+path with `boss_shared_classes=higgs` on both) ([hidden-testing.md](hidden-testing.md) "Round 35 S2").
+
+### Not proven yet
+
+* None of it has run in a game. The Higgs fields, vtable slots, signatures and his Occupied body were read from ds.exe (Ghidra
+  :8089 and static byte reads); the [I] items are inferences.
+* That mission 20615 starts from story point 14 by its id, and that its fight loads Higgs in both games (round 35's route A probe
+  found his arena loads without his fight scene).
+* That his skeleton is the 77-joint sam layout (else no pose: her copy stands in his own idle while placed).
+* That Occupied{1} keeps her Higgs still while placed, and that his teleports show as SBS1's hidden flag.
+* That entity +0x88 bit 8 is the only drop in his hit handler (the gate reads it; it is not byte-checked).
+* Her copy's phase is never advanced: after a host phase change her max (and the life clamp) is the old phase's.

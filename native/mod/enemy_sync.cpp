@@ -23,10 +23,12 @@
 #include "enemy_census.hpp"
 #include "enemy_combat.hpp"
 #include "enemy_probe_rules.hpp"
+#include "dev_tools.hpp"
 #include "game_actions.hpp"
 #include "log.hpp"
 #include "partner_source.hpp"
 #include "real_body.hpp"
+#include "rescue_rules.hpp"
 #include "sam_damage.hpp"
 #include "save_guard.hpp"
 #include "scene_sync.hpp"
@@ -140,6 +142,8 @@ struct Test {
     double t0 = 0, t_end = 0, watch_end = 0;
     int phase = 0;  // 1 frozen and driven, 2 released and watched
     WorldTransform start{}, rel{};
+    WorldTransform last_cmd{};  // the place the last placement (Drive) commanded: the next sample's reference
+    bool have_cmd = false;
     double heading[3] = {};
     std::vector<double> err;
     double self_moved = 0, moved_after = 0, turned_after = 0;
@@ -277,7 +281,12 @@ bool Check(char* msg, std::size_t cap) {
     return g_ok;
 }
 
+// Round 35 P (below): a boss lever or its after-release watch runs. Both probes arm the shots observer's owner table, which clears
+// every count: never two at once.
+bool BossLeverBusy() noexcept;
+
 bool PickNearest(double radius, char* msg, std::size_t cap) {
+    if (BossLeverBusy()) return std::snprintf(msg, cap, "a boss lever runs (enemy_probe 20 0 releases it)"), false;
     game::Entity* le = nullptr;
     WorldTransform sx{};
     if (!game::TryGetLocalPlayer(&le) || !le || !game::TryGetTransform(le, &sx)) return std::snprintf(msg, cap, "no local Sam"), false;
@@ -377,6 +386,7 @@ void Finish() {
 
 bool Start(int lever, int mode, char* msg, std::size_t cap) {
     if (g_t.on) return std::snprintf(msg, cap, "a test runs"), false;
+    if (BossLeverBusy()) return std::snprintf(msg, cap, "a boss lever runs (enemy_probe 20 0 releases it)"), false;
     if (!StillOurs()) return std::snprintf(msg, cap, "no picked MULE (enemy_probe 0)"), false;
     std::uint32_t state = 0;
     if (!mem::Rd(g_pick.actor + kActState, state) || state != 2) return std::snprintf(msg, cap, "the MULE left the world"), false;
@@ -429,6 +439,7 @@ void Drive() {
         ++g_t.teleports;
         g_t.next_teleport = g_now + 500;
     }
+    if (ok) g_t.last_cmd = c, g_t.have_cmd = true;
     if (!ok) {
         ++g_t.faults;
         Log("[enemy] FAULT in the placement (mode %d): released", g_t.mode);
@@ -476,18 +487,20 @@ void TickBody(double now) {
         }
     }
     if (g_t.phase == 1) {
-        if (g_t.mode) Drive();
+        // round 35 P review: sampled BEFORE this tick's placement (read right after it, entity +0xC8 is the value just written and
+        // the error is always 0): the error is the mover's motion against the last commanded place since the previous tick
         if (now >= g_t.next_sample) {
             g_t.next_sample = now + 500;
             WorldTransform cur{};
             if (ReadXf(g_pick.entity, cur)) {
-                const WorldTransform c = Commanded((now - g_t.t0) / 1000.0);
+                const WorldTransform c = g_t.have_cmd ? g_t.last_cmd : Commanded((now - g_t.t0) / 1000.0);
                 g_t.err.push_back(Dist(cur, c));
                 const double sm = Dist(cur, g_t.start);
                 if (sm > g_t.self_moved) g_t.self_moved = sm;
             }
         }
-        if (now >= g_t.t_end) {
+        if (g_t.mode) Drive();
+        if (g_t.phase == 1 && now >= g_t.t_end) {
             const realbody::EnemySlotStats s = realbody::GetEnemySlotStats(false);
             g_t.anim_calls = s.calls;
             g_t.anim_secs = (now - g_t.t0) / 1000.0;
@@ -518,6 +531,474 @@ bool TickGuarded(double now) noexcept {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+// ---------------------------------------------------------------- round 35 P: the boss lever (enemy_probe 20 <lever> [s])
+// On the nearest realized Cliff (enemy::NearestBoss), hidden runs only, docs/enemy-sync.md 30. Lever 1: MsgGameActorSequenceOccupied
+// {1} posted once (PostToActor, immediate; his handler 0x142FF2660 sets +0x1F8 bit 14 from msg +0x10). Lever 2: 1 + every tick his
+// start transform (Cliff's own vt+0x10 0x142FE3550: the same prologue as the MULE's kVtSet but another function, so the vtable slot
+// is what is checked; then Entity_ExportedSetWorldTransform). Lever 3: 2 + +0x1F8 bit 12 (the applier's no-damage bit) for the
+// duration. Lever 4: the control (nothing posted or written; the same lines). At the end Occupied{0} and the lever's own bits back,
+// then 15 s watched (read only). A cutscene, the world unloading or an area change ends a lever before any call on him
+// (eprobe::BossLeverStopFor); +0x88 bits the release itself set (his vt+0x138 0x142DCA0F0 hides and sleeps him in a cutscene) are
+// undone once no cutscene runs, through his own vt+0x48 / vt+0x50. Byte-checked (BossLeverCheck).
+constexpr std::uintptr_t kCliffVt = 0x143E2C958;          // DSCliffGameActor
+constexpr std::uintptr_t kCliffVtSet = 0x142FE3550;       // its vt+0x10
+constexpr std::uintptr_t kCliffOccHandler = 0x142FF2660;  // its Occupied handler
+constexpr std::uintptr_t kCliffVtHidden = 0x142FC58B0;    // its vt+0x48 SetHidden: 0x1422F7CB0 (+0x88 bit 0), then 0x142FF6610(!hidden)
+// its vt+0x50 is the actors' common SetSleeping kVtSleep 0x1422F7FE0 (+0x88 bit 1)
+constexpr const char* kCliffVtSetSig = "C5 F8 10 02 C5 F8 11 41 28 C5 FB 10 4A 10 4C 8D 42 18 4C 8D 49 40 C5 FB 11 49 38 4D 3B C8 74 12";
+constexpr const char* kCliffOccSig = "48 89 5C 24 10 57 48 83 EC 40 48 8B 05 BF E9 F6 01 48 33 C4 48 89 44 24 38 80 7A 10 00 48 8B FA";
+constexpr const char* kCliffHiddenSig = "40 53 48 83 EC 20 0F B6 DA E8 F2 23 33 FF 80 F3 01 0F B6 CB 48 83 C4 20 5B E9 42 0D 03 00";
+constexpr const char* kSleepSig = "44 8B 81 88 00 00 00 41 8B C0 D1 E8 24 01 3A C2 74 45";
+constexpr std::uintptr_t kCliffLife = 0x160, kCliffState = 0x1F4, kCliffFlags = 0x1F8, kCliffPhase = 0x1FC;
+constexpr std::uint32_t kCliffBit12 = 1u << 12, kCliffBitOcc = 1u << 14;
+// Round 35 S2 (boss_share's Higgs profile; Ghidra :8089, docs/enemy-sync.md section 32): DSHiggsGameActor. Its vtable's +0x10 is
+// the actors' generic transform copy 0x1422F8AA0 (no override), +0x40 the actor teleport, +0x48 his SetHidden override
+// 0x142FC58E0 (0x1422F7CB0: +0x88 bit 0), +0x50 his SetSleeping override 0x142FDD890 (0x1422F7FE0, then a message 0x1F7B879A).
+// Occupied reaches the thunk 0x142FF2A40 -> 0x142FD57F0: {1} sets +0x150 |= 0x20 and wakes / shows him; {0} clears it and, in
+// phases 0 / 1 (u8 +0x154 < 2), runs vt+0x48(0) then vt+0x48(1): he ends hidden (X7). Life +0x158; no state field. Never his
+// SetPhase 0x142FE3320, never +0x174.
+constexpr std::uintptr_t kHiggsVt = 0x143E2B738, kHiggsVtSet = 0x1422F8AA0, kHiggsVtHidden = 0x142FC58E0, kHiggsVtSleep = 0x142FDD890;
+constexpr std::uintptr_t kHiggsOccThunk = 0x142FF2A40, kHiggsOccBody = 0x142FD57F0;
+// Review fix: DSHiggsGameActor's message-handler table entry that routes Occupied to that thunk (map-re-others: {RTTI
+// MsgGameActorSequenceOccupied 0x144AF1C60, 0x142FF2A40} at 0x144CAC710; read from ds.exe's data, Ghidra :8089).
+constexpr std::uintptr_t kHiggsOccEntry = 0x144CAC710, kOccupiedRtti = 0x144AF1C60;
+constexpr const char* kHiggsVtSetSig = "C5 F8 10 02 C5 F8 11 41 28 C5 FB 10 4A 10 C5 FB 11 49 38 48 83 C1 40 48 83 C2 18 48 3B CA 74 0E";
+constexpr const char* kHiggsHiddenSig = "40 57 48 83 EC 20 48 8B F9 E8 C2 23 33 FF 48 8B 57 68 33 C9 48 85 D2 48 8D 42 E0 48 0F 44 C1 48";
+constexpr const char* kHiggsSleepSig = "48 89 5C 24 18 57 48 83 EC 50 48 8B 05 8F 37 F8 01 48 33 C4 48 89 44 24 48 0F B6 DA 48 8B F9 E8";
+constexpr const char* kHiggsOccThunkSig = "E9 AB 2D FE FF";
+constexpr const char* kHiggsOccBodySig = "4C 8B DC 55 48 83 EC 60 48 8B 05 31 B8 F8 01 48 33 C4 48 89 44 24 40 80 7A 10 00 48 8B EA 8B 81";
+constexpr std::uintptr_t kHiggsLife = 0x158, kHiggsFlags = 0x150, kHiggsPhase = 0x154;
+// One boss class's actor as the share reads and moves it (cls 1 Cliff, 2 Higgs).
+struct BossDesc {
+    std::uintptr_t vt, vt_set, vt_hidden, vt_sleep;
+    std::uintptr_t life, flags, phase;
+    bool phase_u8;
+    std::intptr_t state;  // -1: none (Higgs)
+};
+constexpr BossDesc kCliffDesc{kCliffVt, kCliffVtSet, kCliffVtHidden, kVtSleep, kCliffLife, kCliffFlags, kCliffPhase, false, kCliffState};
+constexpr BossDesc kHiggsDesc{kHiggsVt, kHiggsVtSet, kHiggsVtHidden, kHiggsVtSleep, kHiggsLife, kHiggsFlags, kHiggsPhase, true, -1};
+const BossDesc* DescOf(int cls) noexcept { return cls == 1 ? &kCliffDesc : cls == 2 ? &kHiggsDesc : nullptr; }
+constexpr std::uint64_t kEntRemoving = 1ull << 31;  // entity +0x88: World::RemoveEntityNow's mark, before the destroy list (entity_remove_hook.hpp)
+constexpr double kBossLeverDefaultS = 30.0, kBossWatchMs = 15000.0, kBossRestoreGiveUpMs = 180000.0;
+constexpr int kBossControl = 4;
+
+bool g_bl_checked = false, g_bl_ok = false;
+bool BossLeverCheck() {
+    if (g_bl_checked) return g_bl_ok;
+    g_bl_checked = true;
+    unsigned n = 0, ok = 0;
+    const struct {
+        bool good;
+        const char* what;
+        std::uintptr_t va;
+    } kChecks[] = {
+        {mem::CodeMatches(A(kCliffVtSet), kCliffVtSetSig), "DSCliffGameActor vt+0x10 (the same prologue as the MULE's kVtSet)", kCliffVtSet},
+        {mem::Q(A(kCliffVt) + 0x10) == A(kCliffVtSet), "DSCliffGameActor vtable +0x10", kCliffVt + 0x10},
+        {mem::CodeMatches(A(kCliffOccHandler), kCliffOccSig), "Cliff's Occupied handler", kCliffOccHandler},
+        {mem::CodeMatches(A(kCliffVtHidden), kCliffHiddenSig), "DSCliffGameActor vt+0x48 SetHidden", kCliffVtHidden},
+        {mem::Q(A(kCliffVt) + 0x48) == A(kCliffVtHidden), "DSCliffGameActor vtable +0x48", kCliffVt + 0x48},
+        {mem::CodeMatches(A(kVtSleep), kSleepSig), "actor vt+0x50 SetSleeping", kVtSleep},
+        {mem::Q(A(kCliffVt) + 0x50) == A(kVtSleep), "DSCliffGameActor vtable +0x50", kCliffVt + 0x50},
+    };
+    for (const auto& c : kChecks) {
+        ++n;
+        if (c.good) ++ok;
+        else Log("[boss] lever byte check FAILED: %s at 0x%llX", c.what, static_cast<unsigned long long>(c.va));
+    }
+    g_bl_ok = ok == n;
+    Log("[boss] lever byte checks: %u/%u ok%s", ok, n, g_bl_ok ? "" : " (the boss lever is off)");
+    return g_bl_ok;
+}
+
+// +0x1F8's bits (an aligned u32 of the actor): set or cleared atomically, SEH.
+bool FlagBits(std::uintptr_t at, std::uint32_t bits, bool set) noexcept {
+    if (at & 3) return false;
+    __try {
+        auto* p = reinterpret_cast<volatile LONG*>(at);
+        if (set) InterlockedOr(p, static_cast<LONG>(bits));
+        else InterlockedAnd(p, static_cast<LONG>(~bits));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+struct BossLever {
+    bool on = false;
+    int lever = 0;
+    std::uint32_t id = 0;
+    std::uintptr_t actor = 0, entity = 0;
+    WorldTransform start{};
+    double t0 = 0, t_end = 0, next_line = 0, last_tick = 0;
+    bool posted_occ = false, set_bit12 = false, bit12_logged = false, bit12_game = false, occ_lost_logged = false;
+    bool area_ok = false;
+    std::uint16_t area = 0;
+    std::uint32_t flags0 = 0, a88_0 = 0;
+    double max_drift = 0, drift = 0, pushed = 0, occ_s = 0;
+    unsigned shots0 = 0, missed0 = 0, sets = 0;
+};
+BossLever g_bl;
+// the 15 s after a release (read only): does he move and fire again
+struct BossWatch {
+    bool on = false;
+    int lever = 0;
+    std::uint32_t id = 0;
+    std::uintptr_t actor = 0, entity = 0;
+    WorldTransform rel{};
+    double t0 = 0, t_end = 0, moved = 0;
+    unsigned shots0 = 0;
+};
+BossWatch g_bw;
+// a restore left for later: Occupied{0} once he is realized again (an abandoned lever), the +0x88 bits once no cutscene runs
+struct BossPending {
+    bool on = false;
+    int lever = 0;
+    std::uint32_t id = 0;
+    std::uintptr_t actor = 0;
+    bool occ0 = false;
+    std::uint32_t bits = 0;
+    double give_up = 0;
+};
+BossPending g_bp;
+
+bool BossLeverBusy() noexcept { return g_bl.on || g_bw.on; }
+
+float BossLife(std::uintptr_t actor) noexcept {
+    float f = -1.0f;
+    return mem::Rd(actor + kCliffLife, f) && std::isfinite(f) ? f : -1.0f;
+}
+std::int32_t I32(std::uintptr_t a) noexcept {
+    std::int32_t v = -1;
+    mem::Rd(a, v);
+    return v;
+}
+// The same Cliff actor (his vtable, in use, the same id): its memory is still his. (cls: round 35 S2, the class's vtable)
+bool BossSameActor(std::uintptr_t actor, std::uint32_t want, int cls = 1) noexcept {
+    const BossDesc* d = DescOf(cls);
+    std::uint8_t in_use = 0;
+    std::uint32_t id = 0;
+    return d && actor && mem::Q(actor) == A(d->vt) && mem::Rd(actor + kActInUse, in_use) && in_use && mem::Rd(actor + kActId, id) && id == want;
+}
+// ... and still realized, with the same entity.
+bool BossRealized(std::uintptr_t actor, std::uint32_t id, std::uintptr_t entity, int cls = 1) noexcept {
+    std::uint32_t state = 0;
+    const std::uintptr_t ref = mem::Q(actor + kActEntRef);
+    return BossSameActor(actor, id, cls) && mem::Rd(actor + kActState, state) && state == 2 && ref && ref - 0x20 == entity;
+}
+bool EntityRemoving(std::uintptr_t e) noexcept { return e && (U64(e + 0x88) & kEntRemoving); }
+// The stop rule now (area0_ok false: the area is not compared).
+eprobe::BossStop BossStopNow(bool area0_ok, std::uint16_t area0) noexcept {
+    std::uint64_t cur = 0, req = 0;
+    game::ReadGameState(&cur, &req);  // false: both 0
+    std::uint16_t a = 0;
+    const bool a_ok = game::ReadArea(&a);
+    return eprobe::BossLeverStopFor(cur, req, area0_ok, area0, a_ok, a);
+}
+const char* DriftWhat(int lever) noexcept { return lever == 2 || lever == 3 ? "since the last set" : "from his start"; }
+
+void BossLeverRelease(const char* why) noexcept {
+    if (!g_bl.on) return;
+    g_bl.on = false;
+    const std::uintptr_t ac = g_bl.actor;
+    const unsigned id = g_bl.id & 0x1FFFFFu;
+    const std::uint32_t before = U32(ac + kCliffFlags), a88_before = U32(ac + kActFlags88);
+    bool ok = true;
+    if (g_bl.posted_occ) ok &= Post(g_bl.id, kOccupiedVt, 0);
+    bool kept12 = false;
+    if (g_bl.set_bit12) {
+        if (eprobe::BossBit12Clear(true, g_bl.bit12_game, I32(ac + kCliffState), U32(ac + kCliffFlags))) ok &= FlagBits(ac + kCliffFlags, kCliffBit12, false);
+        else kept12 = true;
+    }
+    const std::uint32_t after = U32(ac + kCliffFlags), a88_after = U32(ac + kActFlags88);
+    const unsigned rounds = g_bl.entity ? shots::ShotsBy(g_bl.entity) - g_bl.shots0 : 0, missed = shots::OwnerRoundsMissed() - g_bl.missed0;
+    char own[112] = "owner unverified";
+    if (missed) std::snprintf(own, sizeof(own), "owner unverified; %u rounds of other owners uncounted: the owner table full", missed);
+    Log("[boss] lever %d id %05X released: max drift %.2f m (%s), pushed %.1f m, sets %u, his entity's rounds %u (%s), +0x1F8 0x%08X -> 0x%08X "
+        "(occupied %d; held %.0f of %.0f s), a88 0x%X -> 0x%X, phase(+0x1FC) %d, state(+0x1F4) %d, life %.0f, %.0f s (%s%s)",
+        g_bl.lever, id, g_bl.max_drift, DriftWhat(g_bl.lever), g_bl.pushed, g_bl.sets, rounds, own, before, after, (after & kCliffBitOcc) ? 1 : 0, g_bl.occ_s,
+        (g_now - g_bl.t0) / 1000.0, a88_before, a88_after, I32(ac + kCliffPhase), I32(ac + kCliffState), static_cast<double>(BossLife(ac)),
+        (g_now - g_bl.t0) / 1000.0, why, ok ? "" : "; a release call FAULTED");
+    if (kept12)
+        Log("[boss] lever %d id %05X: +0x1F8 bit 12 kept: the game holds it too (state(+0x1F4) %d, +0x1F8 0x%08X%s)", g_bl.lever, id, I32(ac + kCliffState), after,
+            g_bl.bit12_game ? "; seen during the lever" : "");
+    const std::uint32_t bits = eprobe::BossRestoreBits(a88_before, a88_after);
+    if (bits) {
+        Log("[boss] lever %d id %05X: the release %s him (a88 0x%X -> 0x%X): undone once no cutscene runs", g_bl.lever, id,
+            bits == 3u ? "hid and slept" : bits == 1u ? "hid" : "slept", a88_before, a88_after);
+        g_bp = BossPending{};
+        g_bp.on = true, g_bp.lever = g_bl.lever, g_bp.id = g_bl.id, g_bp.actor = ac, g_bp.bits = bits, g_bp.give_up = g_now + kBossRestoreGiveUpMs;
+    }
+    if (g_bl.lever != kBossControl && BossRealized(ac, g_bl.id, g_bl.entity)) {
+        BossWatch w;
+        w.lever = g_bl.lever, w.id = g_bl.id, w.actor = ac, w.entity = g_bl.entity;
+        w.on = ReadXf(g_bl.entity, w.rel);
+        w.t0 = g_now, w.t_end = g_now + kBossWatchMs;
+        w.shots0 = shots::ShotsBy(g_bl.entity);
+        g_bw = w;
+    }
+}
+
+// Cliff is no longer realized with the lever's entity: nothing is called on the entity. While the actor is still his, the lever's
+// own bit 12 is cleared and Occupied{0} left pending until he is realized again; a freed or reused actor is left alone.
+void BossLeverAbandon(const char* why) noexcept {
+    const BossLever l = g_bl;
+    g_bl = BossLever{};
+    const unsigned id = l.id & 0x1FFFFFu;
+    if (!BossSameActor(l.actor, l.id)) {
+        Log("[boss] lever %d id %05X ABANDONED: %s; the actor was freed or reused (nothing restored)", l.lever, id, why);
+        return;
+    }
+    const char* b12 = "not the lever's";
+    if (l.set_bit12) {
+        if (eprobe::BossBit12Clear(true, l.bit12_game, I32(l.actor + kCliffState), U32(l.actor + kCliffFlags)))
+            b12 = FlagBits(l.actor + kCliffFlags, kCliffBit12, false) ? "cleared" : "FAULTED";
+        else b12 = "kept (the game holds it too)";
+    }
+    const bool occ = l.posted_occ && (U32(l.actor + kCliffFlags) & kCliffBitOcc);
+    Log("[boss] lever %d id %05X ABANDONED: %s (bit 12 %s, Occupied{0} %s)", l.lever, id, why, b12, occ ? "pending until he is realized again" : "not needed");
+    if (occ) {
+        g_bp = BossPending{};
+        g_bp.on = true, g_bp.lever = l.lever, g_bp.id = l.id, g_bp.actor = l.actor, g_bp.occ0 = true, g_bp.give_up = g_now + kBossRestoreGiveUpMs;
+    }
+}
+
+void BossLeverTick(double now) {
+    const double dt = g_bl.last_tick > 0 && now > g_bl.last_tick ? (now - g_bl.last_tick) / 1000.0 : 0.0;
+    g_bl.last_tick = now;
+    const unsigned id = g_bl.id & 0x1FFFFFu;
+    if (!BossRealized(g_bl.actor, g_bl.id, g_bl.entity)) return BossLeverAbandon("Cliff left the world");
+    if (EntityRemoving(g_bl.entity)) return BossLeverAbandon("the game removes his entity");
+    // nothing on him in a cutscene, while the world unloads or after an area change
+    const eprobe::BossStop stop = BossStopNow(g_bl.area_ok, g_bl.area);
+    if (stop != eprobe::BossStop::none) {
+        Log("[boss] lever %d id %05X released early: %s", g_bl.lever, id, eprobe::BossStopText(stop));
+        BossLeverRelease(eprobe::BossStopText(stop));
+        return;
+    }
+    // his place BEFORE this tick's set (read after it, entity +0xC8 is the value just written): under levers 2 and 3 the mover's
+    // motion since the previous tick's set, under 1 and 4 his distance from where the lever started
+    WorldTransform cur{};
+    if (ReadXf(g_bl.entity, cur)) {
+        g_bl.drift = Dist(cur, g_bl.start);
+        if (g_bl.drift > g_bl.max_drift) g_bl.max_drift = g_bl.drift;
+        if (g_bl.lever == 2 || g_bl.lever == 3) g_bl.pushed += g_bl.drift;
+    }
+    if (g_bl.lever == 2 || g_bl.lever == 3) {
+        if (!(ActorXf(g_bl.actor, kCliffVtSet, g_bl.start) && EntityXf(g_bl.entity, g_bl.start))) {
+            Log("[boss] FAULT in the boss lever's placement: released");
+            BossLeverRelease("fault");
+            return;
+        }
+        ++g_bl.sets;
+    }
+    const std::uint32_t fl = U32(g_bl.actor + kCliffFlags);
+    const std::int32_t st = I32(g_bl.actor + kCliffState);
+    if (fl & kCliffBitOcc) {
+        g_bl.occ_s += dt;
+    } else if (g_bl.posted_occ && !g_bl.occ_lost_logged) {
+        g_bl.occ_lost_logged = true;
+        Log("[boss] lever %d id %05X: +0x1F8 bit 14 was cleared by the game (+0x1F8 0x%08X, state(+0x1F4) %d, %.1f s in)", g_bl.lever, id, fl, st,
+            (now - g_bl.t0) / 1000.0);
+    }
+    if (g_bl.set_bit12) {
+        if (st == 1 || (fl & 0x2u)) g_bl.bit12_game = true;  // 0x142FC78B0's companions: the game holds bit 12 too
+        if (!(fl & kCliffBit12)) {
+            if (!g_bl.bit12_logged) g_bl.bit12_logged = true, Log("[boss] lever %d id %05X: +0x1F8 bit 12 was cleared by the game: set again", g_bl.lever, id);
+            FlagBits(g_bl.actor + kCliffFlags, kCliffBit12, true);
+        }
+    }
+    if (now >= g_bl.next_line) {
+        g_bl.next_line = now + 1000;
+        Log("[boss] lever %d id %05X: drift %.2f m (%s), +0x1F8 0x%08X (occupied %d), phase(+0x1FC) %d, state(+0x1F4) %d, life %.0f", g_bl.lever, id, g_bl.drift,
+            DriftWhat(g_bl.lever), fl, (fl & kCliffBitOcc) ? 1 : 0, I32(g_bl.actor + kCliffPhase), st, static_cast<double>(BossLife(g_bl.actor)));
+    }
+    if (now >= g_bl.t_end) BossLeverRelease("the end");
+}
+
+void BossWatchTick(double now) {
+    if (!g_bw.on) return;
+    const unsigned id = g_bw.id & 0x1FFFFFu;
+    if (!BossRealized(g_bw.actor, g_bw.id, g_bw.entity) || EntityRemoving(g_bw.entity)) {
+        Log("[boss] lever %d id %05X after release: Cliff left the world after %.0f s (moved %.2f m so far)", g_bw.lever, id, (now - g_bw.t0) / 1000.0, g_bw.moved);
+        g_bw = BossWatch{};
+        return;
+    }
+    WorldTransform cur{};
+    if (ReadXf(g_bw.entity, cur)) {
+        const double d = Dist(cur, g_bw.rel);
+        if (d > g_bw.moved) g_bw.moved = d;
+    }
+    if (now < g_bw.t_end) return;
+    const std::uintptr_t ac = g_bw.actor;
+    const std::uint32_t fl = U32(ac + kCliffFlags);
+    Log("[boss] lever %d id %05X after release: moved %.2f m in %.0f s, his entity's rounds %u, +0x1F8 0x%08X (occupied %d), phase(+0x1FC) %d, "
+        "state(+0x1F4) %d, life %.0f, a88 0x%X",
+        g_bw.lever, id, g_bw.moved, (now - g_bw.t0) / 1000.0, shots::ShotsBy(g_bw.entity) - g_bw.shots0, fl, (fl & kCliffBitOcc) ? 1 : 0, I32(ac + kCliffPhase),
+        I32(ac + kCliffState), static_cast<double>(BossLife(ac)), U32(ac + kActFlags88));
+    g_bw = BossWatch{};
+}
+
+void BossPendingTick(double now) {
+    if (!g_bp.on) return;
+    const unsigned id = g_bp.id & 0x1FFFFFu;
+    const std::uintptr_t ac = g_bp.actor;
+    if (!BossSameActor(ac, g_bp.id)) {
+        Log("[boss] lever %d id %05X: the pending restore dropped: the actor was freed or reused (nothing restored)", g_bp.lever, id);
+        g_bp = BossPending{};
+        return;
+    }
+    if (now >= g_bp.give_up) {
+        Log("[boss] lever %d id %05X: the pending restore given up after %.0f s (+0x1F8 0x%08X, a88 0x%X)", g_bp.lever, id, kBossRestoreGiveUpMs / 1000.0,
+            U32(ac + kCliffFlags), U32(ac + kActFlags88));
+        g_bp = BossPending{};
+        return;
+    }
+    std::uint32_t state = 0;
+    const std::uintptr_t ref = mem::Q(ac + kActEntRef);
+    if (!mem::Rd(ac + kActState, state) || state != 2 || !ref || EntityRemoving(ref - 0x20)) return;  // not realized: later
+    if (BossStopNow(false, 0) != eprobe::BossStop::none) return;                                     // a cutscene or an unload: later
+    const std::uint32_t f0 = U32(ac + kCliffFlags), a0 = U32(ac + kActFlags88);
+    bool ok = true;
+    if (g_bp.occ0 && (f0 & kCliffBitOcc)) ok &= Post(g_bp.id, kOccupiedVt, 0);
+    if ((g_bp.bits & 1u) && (U32(ac + kActFlags88) & 1u)) ok &= ActorBool(ac, kCliffVtHidden, 0);
+    if ((g_bp.bits & 2u) && (U32(ac + kActFlags88) & 2u)) ok &= ActorBool(ac, kVtSleep, 0);
+    Log("[boss] lever %d id %05X restored %s: +0x1F8 0x%08X -> 0x%08X, a88 0x%X -> 0x%X%s", g_bp.lever, id,
+        g_bp.occ0 ? "on his return (Occupied{0})" : "after the cutscene (shown and woken)", f0, U32(ac + kCliffFlags), a0, U32(ac + kActFlags88),
+        ok ? "" : " (a call FAULTED)");
+    g_bp = BossPending{};
+}
+
+void BossTick(double now) {
+    if (g_bl.on) BossLeverTick(now);
+    BossWatchTick(now);
+    BossPendingTick(now);
+}
+bool BossTickGuarded(double now) noexcept {
+    __try {
+        BossTick(now);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool BossLeverStart(int lever, double secs, char* msg, std::size_t cap) {
+    if (lever == 0) {
+        if (!g_bl.on) return std::snprintf(msg, cap, "no boss lever runs"), true;
+        BossLeverRelease("enemy_probe 20 0");
+        return std::snprintf(msg, cap, "released"), true;
+    }
+    if (lever < 1 || lever > kBossControl)
+        return std::snprintf(msg, cap,
+                             "enemy_probe 20 <lever: 1 Occupied, 2 + held at his place, 3 + +0x1F8 bit 12, 4 the control (nothing written); 0 releases> "
+                             "[s, default 30]"),
+               false;
+    if (g_bl.on) return std::snprintf(msg, cap, "a boss lever runs (enemy_probe 20 0 releases it)"), false;
+    if (g_bw.on) return std::snprintf(msg, cap, "lever %d's after-release watch runs (15 s)", g_bw.lever), false;
+    if (g_bp.on) return std::snprintf(msg, cap, "a restore of lever %d is pending", g_bp.lever), false;
+    if (g_t.on) return std::snprintf(msg, cap, "a MULE probe test runs (its shot counts would be cleared)"), false;
+    if (!BossLeverCheck()) return std::snprintf(msg, cap, "the boss lever is off: its byte checks"), false;
+    const eprobe::BossStop stop = BossStopNow(false, 0);
+    if (stop != eprobe::BossStop::none) {
+        Log("[boss] lever %d refused: %s", lever, eprobe::BossStopText(stop));
+        return std::snprintf(msg, cap, "refused: %s", eprobe::BossStopText(stop)), false;
+    }
+    game::Entity* le = nullptr;
+    WorldTransform sx{};
+    double at[3] = {};
+    if (game::TryGetLocalPlayer(&le) && le && game::TryGetTransform(le, &sx)) at[0] = sx.pos.x, at[1] = sx.pos.y, at[2] = sx.pos.z;
+    enemy::BossActor b;
+    double d = 0;
+    if (!enemy::NearestBoss(at, 1, &b, &d)) {
+        Log("[boss] lever %d: no Cliff known (the boss census has none): refused", lever);
+        return std::snprintf(msg, cap, "no Cliff known"), false;
+    }
+    BossLever l;
+    l.lever = lever, l.actor = b.obj, l.entity = b.entity;
+    mem::Rd(b.obj + kActId, l.id);
+    if (!BossRealized(l.actor, l.id, l.entity) || !ReadXf(l.entity, l.start)) {
+        Log("[boss] lever %d: the Cliff %05X is not realized (or unreadable): refused", lever, b.actor & 0x1FFFFFu);
+        return std::snprintf(msg, cap, "Cliff not realized"), false;
+    }
+    const unsigned id = l.id & 0x1FFFFFu;
+    l.flags0 = U32(l.actor + kCliffFlags);
+    l.a88_0 = U32(l.actor + kActFlags88);
+    if (l.flags0 & kCliffBitOcc) {
+        Log("[boss] lever %d id %05X refused: +0x1F8 0x%08X already has Occupied (bit 14)", lever, id, l.flags0);
+        return std::snprintf(msg, cap, "already occupied"), false;
+    }
+    if (l.a88_0 & 3u) {  // Occupied{1} shows and wakes him (0x142FF2698..0x142FF26C0), and nothing would hide him again
+        Log("[boss] lever %d id %05X refused: he is hidden or asleep (a88 0x%X)", lever, id, l.a88_0);
+        return std::snprintf(msg, cap, "hidden or asleep"), false;
+    }
+    l.area_ok = game::ReadArea(&l.area);
+    const double s = secs > 0 && secs <= 600 ? secs : kBossLeverDefaultS;
+    l.t0 = g_now, l.t_end = g_now + s * 1000.0, l.next_line = g_now + 1000, l.last_tick = g_now;
+    shots::ArmOwnerCounts(true);
+    shots::ReserveOwner(l.entity);  // his slot first: 16 other shooters cannot starve his count
+    l.shots0 = shots::ShotsBy(l.entity);
+    l.missed0 = shots::OwnerRoundsMissed();
+    l.on = true;
+    g_bl = l;
+    bool ok = true;
+    if (lever != kBossControl) {
+        ok = Post(l.id, kOccupiedVt, 1);
+        g_bl.posted_occ = ok;
+    }
+    if (ok && lever == 3 && !(l.flags0 & kCliffBit12)) ok = g_bl.set_bit12 = FlagBits(l.actor + kCliffFlags, kCliffBit12, true);
+    if (!ok) {
+        Log("[boss] FAULT in the boss lever %d: released", lever);
+        BossLeverRelease("fault");
+        return std::snprintf(msg, cap, "fault"), false;
+    }
+    const std::uint32_t fl = U32(l.actor + kCliffFlags);
+    Log("[boss] lever %d id %05X on for %.0f s at (%.2f, %.2f, %.2f), %.1f m: +0x1F8 0x%08X -> 0x%08X (occupied %d), a88 0x%X, phase(+0x1FC) %d, "
+        "state(+0x1F4) %d, life %.0f%s",
+        lever, id, s, l.start.pos.x, l.start.pos.y, l.start.pos.z, d, l.flags0, fl, (fl & kCliffBitOcc) ? 1 : 0, U32(l.actor + kActFlags88),
+        I32(l.actor + kCliffPhase), I32(l.actor + kCliffState), static_cast<double>(BossLife(l.actor)),
+        lever == kBossControl ? " (the control: nothing posted or written)" : "");
+    return std::snprintf(msg, cap, "boss lever %d on %05X for %.0f s", lever, id, s), true;
+}
+
+// enemy_look -13 <m> [aim height m] (round 35): our Sam m from the nearest boss, on the line from where he stands, at a ground z
+// (eprobe::BossLookPoint; dev_goto's placement and tracker, never the topmost-ground snap), facing it; the steered aim follows its
+// entity.
+bool LookBoss(double m, double up, char* msg, std::size_t cap) {
+    game::Entity* le = nullptr;
+    WorldTransform sx{};
+    if (!game::TryGetLocalPlayer(&le) || !le || !game::TryGetTransform(le, &sx)) return std::snprintf(msg, cap, "no local Sam"), false;
+    const double sp[3] = {sx.pos.x, sx.pos.y, sx.pos.z};
+    enemy::BossActor b;
+    double d = 0;
+    if (!enemy::NearestBoss(sp, 0, &b, &d)) {
+        Log("[enemy] look boss: no boss known (the boss census has none): refused");
+        return std::snprintf(msg, cap, "no boss known"), false;
+    }
+    const double dist = m > 0 && m <= 200 ? m : 18.0, aim_up = up > 0 && up < 5 ? up : 1.4;
+    const double bp[3] = {b.pos[0], b.pos[1], b.pos[2]};
+    const eprobe::BossLook p = eprobe::BossLookPoint(sp, bp, dist);
+    // Round 35 S0 (run 20261129-110523: the guest's spot 25 m off had no ground at the boss's z): the ground under the spot
+    // (dev::GroundUnder, the static layer, 20 m above to 200 m below), else the old height (dev_goto's ground check then decides).
+    // Review fix: first from just above the spot (2 m: the ground there, not an overhang, a roof or a canopy above it); the ray
+    // from 20 m only when that one finds nothing (the slope's z under the surface).
+    double gz = 0;
+    int gr = dev::GroundUnder(p.x, p.y, p.z + rescue::rules::kStartNearUpM, p.z - rescue::rules::kStartDownM, &gz);
+    if (gr == 0) gr = dev::GroundUnder(p.x, p.y, p.z + rescue::rules::kStartUpM, p.z - rescue::rules::kStartDownM, &gz);
+    const bool ground = rescue::rules::StartGround(gr, gz, p.z);
+    const double tz = ground ? (gz == 0 ? 0.001 : gz) : p.z;  // z 0 would mean dev_goto's topmost-ground snap
+    char gnote[64];
+    if (ground) std::snprintf(gnote, sizeof(gnote), "the ground there");
+    else if (gr < 0) std::snprintf(gnote, sizeof(gnote), "the ground unchecked (ray %d): the slope's z", gr);
+    else std::snprintf(gnote, sizeof(gnote), "no ground found there: the slope's z");
+    char why[200] = {};
+    const bool ok = dev::GotoFacing(p.x, p.y, tz, p.fx, p.fy, "look boss", why, sizeof(why));
+    if (ok) shots::SetAimEntity(b.entity, aim_up, 180000.0);  // 3 min: the goto, a census and three bursts
+    Log("[enemy] look boss id=%05X class %s at %.1f m (life %.0f/%.0f; it stands at %.2f, %.2f, %.2f; Sam to %.2f, %.2f, %.2f, %s): %s", b.actor & 0x1FFFFFu,
+        b.cls == 1 ? "cliff" : "higgs", dist, b.m_ok[0] ? static_cast<double>(b.m[0]) : -1.0, static_cast<double>(b.life_max), b.pos[0], b.pos[1], b.pos[2], p.x,
+        p.y, tz, gnote, why);
+    return std::snprintf(msg, cap, "boss %05X: %s", b.actor & 0x1FFFFFu, why), ok;
 }
 
 }  // namespace
@@ -567,7 +1048,9 @@ bool Probe(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
             Log("[enemy] probe shield %s: every damage message on our Sam dropped while on (%u dropped so far)", v[1] != 0 ? "on" : "off", g_shield_drops.load());
             return std::snprintf(msg, cap, "shield %s (%u dropped)", v[1] != 0 ? "on" : "off", g_shield_drops.load()), true;
         }
+        case 20: return BossLeverStart(static_cast<int>(v[1]), v[2], msg, cap);  // round 35: the boss lever
         case 9:
+            BossLeverRelease("enemy_probe 9");
             Release("enemy_probe 9");
             if (g_pick.sm) realbody::SetEnemyPoseSlot(0, 0);
             g_t.on = false;
@@ -578,6 +1061,16 @@ bool Probe(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
 }
 
 static void ProbeTick(game::Entity* /*local*/, bool /*local_ok*/, double now) noexcept {
+    if (g_bl.on || g_bw.on || g_bp.on) {
+        g_now = now;
+        if (!BossTickGuarded(now)) {
+            Log("[boss] FAULT in the boss lever tick: released");
+            BossLeverRelease("fault");
+            g_bl = BossLever{};
+            g_bw = BossWatch{};
+            g_bp = BossPending{};
+        }
+    }
     if (!g_t.on && !g_pose_on) {
         g_now = now;
         return;
@@ -835,20 +1328,24 @@ void LogDi(const char* head, const samdmg::View& v) {
         static_cast<unsigned long long>(w[9]), static_cast<unsigned long long>(w[10]), static_cast<unsigned long long>(w[11]), static_cast<unsigned long long>(w[12]),
         static_cast<unsigned long long>(w[13]), static_cast<unsigned long long>(w[14]), static_cast<unsigned long long>(w[15]));
 }
+// round 35 S2 (X9): a frozen mirror soldier (g_mset) or her frozen boss copy (ecombat::BossMirrorEntity, 0 when none)
+bool MirrorKey(std::uintptr_t key, std::uintptr_t boss) { return key && (g_mset.Find(key) || (boss && key == boss)); }
 bool MirrorAttacker(std::uintptr_t attacker) {
     if (!attacker) return false;
-    if (g_mset.Find(attacker)) return true;
+    const std::uintptr_t boss = ecombat::BossMirrorEntity();
+    if (MirrorKey(attacker, boss)) return true;
     const std::uintptr_t owner = mem::Q(attacker + 0x300);  // a weapon instance of a mirror [I]
-    if (owner && g_mset.Find(owner)) return true;
+    if (MirrorKey(owner, boss)) return true;
     // a weapon entity (DSWeaponEntity: the host's MULE hits name it, run 20261124-102043): its instance (+0x338), whose +0x300 is
     // the holder (the Enqueue's own test for our Sam)
     const std::uintptr_t inst = mem::Q(attacker + 0x338);
     const std::uintptr_t holder = inst ? mem::Q(inst + 0x300) : 0;
-    return holder && g_mset.Find(holder);
+    return MirrorKey(holder, boss);
 }
 samdmg::Verdict MirrorAttackerFilter(const samdmg::View& v) {
     if (ephit::IsOwnApply(v.ctx)) return samdmg::Verdict::keep;  // round 28 E2: this game's own PHIT apply (the MULE's mirror as its attacker)
-    if (!g_any_frozen.load(std::memory_order_relaxed) || !MirrorAttacker(v.attacker)) return samdmg::Verdict::keep;
+    const bool any = g_any_frozen.load(std::memory_order_relaxed) || ecombat::BossMirrorEntity() != 0;
+    if (!any || !MirrorAttacker(v.attacker)) return samdmg::Verdict::keep;
     g_att_seen.fetch_add(1, std::memory_order_relaxed);
     erules::DamageIn d;
     d.mirror_attacker = true;
@@ -5251,6 +5748,7 @@ bool Look(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         if (attack) Log("[enemy] fire loop: attack 0x%X", attack);
         return std::snprintf(msg, cap, "fire loop on (%.0f s, %s)", secs, attack ? "test HITs" : "her rifle"), true;
     }
+    if (v[0] == -13) return LookBoss(v[1], v[2], msg, cap);  // round 35: the nearest boss (enemy::BossActors)
     if (v[0] == -11) {
         // run 3 (round 27, TB): our Sam v[1] m from the last enemy_look's enemy, v[2] deg (default 25) off its line to her, on its
         // facing's side, facing it (both players in its view, apart)
@@ -5722,5 +6220,170 @@ bool ShotTest(const double (&v)[3], char* msg, std::size_t cap) noexcept {
 bool PeerDownNow() noexcept { return g_peer_down != 0; }
 bool OurDownNow() noexcept { return g_our_down != 0; }
 bool CutsceneNow() noexcept { return InCutscene(); }
+
+// ---------------------------------------------------------------- round 35 S1: the shared Cliff (boss_share.cpp; game thread)
+namespace {
+const char* SiteSig(std::uintptr_t va) noexcept {
+    for (const Site& s : kSites)
+        if (s.va == va) return s.sig;
+    return nullptr;
+}
+bool g_bs_checked = false, g_bs_ok = false;
+}  // namespace
+bool BossShareCheck() noexcept {
+    if (g_bs_checked) return g_bs_ok;
+    g_bs_checked = true;
+    unsigned n = 1, ok = BossLeverCheck() ? 1u : 0u;  // the lever's 7 (Cliff's vt+0x10 / +0x48 / +0x50, his Occupied handler)
+    const char* post = SiteSig(kPostToActor);
+    const char* ctor = SiteSig(kOccupiedCtor);
+    const char* tele = SiteSig(kActorTeleport);
+    const char* setx = SiteSig(kEntitySetXf);
+    const struct {
+        bool good;
+        const char* what;
+        std::uintptr_t va;
+    } kChecks[] = {
+        {post && mem::CodeMatches(A(kPostToActor), post), "PostToActor", kPostToActor},
+        {ctor && mem::CodeMatches(A(kOccupiedCtor), ctor), "MsgGameActorSequenceOccupied ctor", kOccupiedCtor},
+        {mem::RipTarget(A(kOccupiedCtor + 5), 3, 7) == A(kOccupiedVt), "the Occupied vtable", kOccupiedVt},
+        {tele && mem::CodeMatches(A(kActorTeleport), tele), "the actor teleport", kActorTeleport},
+        {setx && mem::CodeMatches(A(kEntitySetXf), setx), "Entity_ExportedSetWorldTransform", kEntitySetXf},
+    };
+    for (const auto& c : kChecks) {
+        ++n;
+        if (c.good) ++ok;
+        else Log("[boss] share byte check FAILED: %s at 0x%llX", c.what, static_cast<unsigned long long>(c.va));
+    }
+    g_bs_ok = ok == n;
+    Log("[boss] share byte checks: %u/%u ok%s", ok, n, g_bs_ok ? "" : " (the shared Cliff is off in this game)");
+    return g_bs_ok;
+}
+bool g_bh_checked = false, g_bh_ok = false;
+bool BossHiggsCheck() noexcept {
+    if (g_bh_checked) return g_bh_ok;
+    g_bh_checked = true;
+    const char* post = SiteSig(kPostToActor);
+    const char* ctor = SiteSig(kOccupiedCtor);
+    const char* tele = SiteSig(kActorTeleport);
+    const char* setx = SiteSig(kEntitySetXf);
+    unsigned n = 0, ok = 0;
+    const struct {
+        bool good;
+        const char* what;
+        std::uintptr_t va;
+    } kChecks[] = {
+        {post && mem::CodeMatches(A(kPostToActor), post), "PostToActor", kPostToActor},
+        {ctor && mem::CodeMatches(A(kOccupiedCtor), ctor), "MsgGameActorSequenceOccupied ctor", kOccupiedCtor},
+        {mem::RipTarget(A(kOccupiedCtor + 5), 3, 7) == A(kOccupiedVt), "the Occupied vtable", kOccupiedVt},
+        {tele && mem::CodeMatches(A(kActorTeleport), tele), "the actor teleport", kActorTeleport},
+        {setx && mem::CodeMatches(A(kEntitySetXf), setx), "Entity_ExportedSetWorldTransform", kEntitySetXf},
+        {mem::CodeMatches(A(kHiggsVtSet), kHiggsVtSetSig), "the actors' transform copy (DSHiggsGameActor vt+0x10)", kHiggsVtSet},
+        {mem::Q(A(kHiggsVt) + 0x10) == A(kHiggsVtSet), "DSHiggsGameActor vtable +0x10", kHiggsVt + 0x10},
+        {mem::Q(A(kHiggsVt) + 0x40) == A(kActorTeleport), "DSHiggsGameActor vtable +0x40", kHiggsVt + 0x40},
+        {mem::CodeMatches(A(kHiggsVtHidden), kHiggsHiddenSig), "DSHiggsGameActor vt+0x48 SetHidden", kHiggsVtHidden},
+        {mem::Q(A(kHiggsVt) + 0x48) == A(kHiggsVtHidden), "DSHiggsGameActor vtable +0x48", kHiggsVt + 0x48},
+        {mem::CodeMatches(A(kHiggsVtSleep), kHiggsSleepSig), "DSHiggsGameActor vt+0x50 SetSleeping", kHiggsVtSleep},
+        {mem::Q(A(kHiggsVt) + 0x50) == A(kHiggsVtSleep), "DSHiggsGameActor vtable +0x50", kHiggsVt + 0x50},
+        {mem::CodeMatches(A(kHiggsOccThunk), kHiggsOccThunkSig), "Higgs' Occupied handler (the thunk)", kHiggsOccThunk},
+        {mem::CodeMatches(A(kHiggsOccBody), kHiggsOccBodySig), "Higgs' Occupied handler (its body)", kHiggsOccBody},
+        {mem::Q(A(kHiggsOccEntry)) == A(kOccupiedRtti) && mem::Q(A(kHiggsOccEntry) + 8) == A(kHiggsOccThunk),
+         "DSHiggsGameActor's message table entry {Occupied, the thunk}", kHiggsOccEntry},
+    };
+    for (const auto& c : kChecks) {
+        ++n;
+        if (c.good) ++ok;
+        else Log("[boss] share Higgs byte check FAILED: %s at 0x%llX", c.what, static_cast<unsigned long long>(c.va));
+    }
+    g_bh_ok = ok == n;
+    Log("[boss] share Higgs byte checks: %u/%u ok%s", ok, n, g_bh_ok ? "" : " (the shared Higgs is off in this game)");
+    return g_bh_ok;
+}
+bool BossLeverRunning() noexcept { return BossLeverBusy() || g_bp.on; }
+bool BossIsRealized(std::uintptr_t actor, std::uint32_t id, std::uintptr_t entity, int cls) noexcept {
+    return actor && entity && BossRealized(actor, id, entity, cls) && !EntityRemoving(entity);
+}
+bool BossSameNow(std::uintptr_t actor, std::uint32_t id, int cls) noexcept { return BossSameActor(actor, id, cls); }
+bool BossRealizedNow(std::uintptr_t actor, std::uint32_t id, int cls) noexcept {
+    std::uint32_t state = 0;
+    const std::uintptr_t ref = BossSameActor(actor, id, cls) ? mem::Q(actor + kActEntRef) : 0;
+    return ref && mem::Rd(actor + kActState, state) && state == 2 && !EntityRemoving(ref - 0x20);
+}
+bool BossOccupied(std::uint32_t id, bool on) noexcept { return Post(id, kOccupiedVt, on ? 1 : 0); }
+bool BossFlags(std::uintptr_t actor, std::uint32_t* f1F8, std::uint32_t* a88, std::int32_t* state, std::int32_t* phase, float* life, int cls) noexcept {
+    const BossDesc* d = DescOf(cls);
+    if (!d || !actor || mem::Q(actor) != A(d->vt)) return false;
+    if (f1F8) *f1F8 = U32(actor + d->flags);
+    if (a88) *a88 = U32(actor + kActFlags88);
+    if (state) *state = d->state >= 0 ? I32(actor + static_cast<std::uintptr_t>(d->state)) : 0;
+    if (phase) {
+        std::uint8_t b = 0xFF;
+        *phase = !d->phase_u8 ? I32(actor + d->phase) : mem::Rd(actor + d->phase, b) ? static_cast<std::int32_t>(b) : -1;
+    }
+    if (life) {
+        float f = -1.0f;
+        *life = mem::Rd(actor + d->life, f) && std::isfinite(f) ? f : -1.0f;
+    }
+    return true;
+}
+bool BossReadPlace(std::uintptr_t entity, double (&pos)[3], float* yaw) noexcept {
+    WorldTransform x{};
+    if (!ReadXf(entity, x)) return false;
+    pos[0] = x.pos.x, pos[1] = x.pos.y, pos[2] = x.pos.z;
+    if (yaw) *yaw = YawOfXf(x);
+    return true;
+}
+// The lever's per-tick set (his vt+0x10, then Entity_ExportedSetWorldTransform): the same pair round 35's probe held him with.
+bool BossPlace(std::uintptr_t actor, std::uintptr_t entity, const double (&pos)[3], float yaw, int cls) noexcept {
+    const BossDesc* d = DescOf(cls);
+    WorldTransform cur{};
+    if (!d || !actor || !entity || !ReadXf(entity, cur)) return false;
+    if (mem::Q(actor) != A(d->vt) || mem::Q(A(d->vt) + 0x10) != A(d->vt_set)) return false;
+    const WorldTransform x = XfFromYaw(cur, pos, yaw);
+    return ActorXf(actor, d->vt_set, x) && EntityXf(entity, x);
+}
+// A long jump (beyond 10 m): the actor teleport (his vt+0x10, then the realized entity's teleport).
+bool BossTeleport(std::uintptr_t actor, std::uintptr_t entity, const double (&pos)[3], float yaw, int cls) noexcept {
+    const BossDesc* d = DescOf(cls);
+    WorldTransform cur{};
+    if (!d || !actor || !entity || !ReadXf(entity, cur) || mem::Q(actor) != A(d->vt)) return false;
+    return ActorXf(actor, kActorTeleport, XfFromYaw(cur, pos, yaw));
+}
+// +0x88 bits 0 (hidden) / 1 (asleep) in `bits` undone through his own vt+0x48 / vt+0x50 (what a release set).
+bool BossShow(std::uintptr_t actor, std::uint32_t bits, int cls) noexcept {
+    const BossDesc* d = DescOf(cls);
+    if (!d || !actor || mem::Q(actor) != A(d->vt)) return false;
+    bool ok = true;
+    const std::uint32_t now = U32(actor + kActFlags88);
+    if ((bits & 1u) && (now & 1u)) ok = ActorBool(actor, d->vt_hidden, 0) && ok;
+    if ((bits & 2u) && (now & 2u)) ok = ActorBool(actor, d->vt_sleep, 0) && ok;
+    return ok;
+}
+// Round 35 S2 (the hidden follow): +0x88 bit 0 set or cleared through his own vt+0x48 (only when it differs).
+bool BossSetHidden(std::uintptr_t actor, bool hidden, int cls) noexcept {
+    const BossDesc* d = DescOf(cls);
+    if (!d || !actor || mem::Q(actor) != A(d->vt) || mem::Q(A(d->vt) + 0x48) != A(d->vt_hidden)) return false;
+    if (((U32(actor + kActFlags88) & 1u) != 0) == hidden) return true;
+    return ActorBool(actor, d->vt_hidden, hidden ? 1 : 0);
+}
+int BossStopKind() noexcept { return static_cast<int>(BossStopNow(false, 0)); }
+// One of the 8 enemy pose slots for boss_share (erules::PoseAlloc::kBoss: a free one only; it yields to any MULE take).
+int BorrowBossSlot(std::uintptr_t sm, bool capture) noexcept {
+    if (!sm) return -1;
+    const int k = g_palloc.Take(erules::PoseAlloc::kBoss, 1);
+    if (k < 0) return -1;
+    if (!realbody::SetEnemySlot(static_cast<unsigned>(k), sm, capture ? realbody::EnemySlotMode::capture : realbody::EnemySlotMode::apply)) {
+        g_palloc.Free(k);
+        return -1;
+    }
+    return k;
+}
+bool BossSlotHeld(int k, std::uintptr_t sm) noexcept {
+    return k >= 0 && g_palloc.At(k) == erules::PoseAlloc::kBoss && realbody::EnemySlotModel(static_cast<unsigned>(k)) == sm;
+}
+void ReturnBossSlot(int k) noexcept {
+    if (k < 0 || g_palloc.At(k) != erules::PoseAlloc::kBoss) return;  // a MULE took it: its own now
+    realbody::SetEnemySlot(static_cast<unsigned>(k), 0, realbody::EnemySlotMode::off);
+    g_palloc.Free(k);
+}
 
 }  // namespace st::esync

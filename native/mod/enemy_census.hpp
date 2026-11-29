@@ -209,10 +209,12 @@ int BossScan(const double (&at)[3], double radius_m, BossVital* out, int max) no
 // Round 34 F (boss_sync.cpp, docs/enemy-sync.md "Bosses (round 34)"): the Cliff and Higgs actors anywhere in this world, read only
 // (the same registry walk and byte-checked classes as BossScan, by the actor's own vtable: no component reads). `full`: walk the
 // whole registry (about 4 ms for 11,000 actors; its cost logged once: `[boss] census: a full registry walk took ...`) and keep the
-// boss actors found; else read those kept again. Vitals: Cliff m[0..2] = +0x160 / +0x164 / +0x168 (the applier 0x142FB6FB0
-// takes max(entry+0, entry+8) off +0x168, the life [D], and entry+8 off +0x164), phase = the i32 at +0x1F4 (its state [I]);
-// Higgs m[0] = +0x158 health, phase = the u8 at +0x154 (the applier 0x142FEA2E0 [D]). Game thread. The count (up to max), -1
-// when the census or both classes are off (their byte checks).
+// boss actors found; else read those kept again. Vitals: Cliff m[0..2] = +0x160 life / +0x164 stamina / +0x168 endurance (round
+// 35: ForceReset 0x142FF25D0 fills them from the DSCliffConfig at +0xB8, +0x20 / +0x24 / +0x2C; the life is +0x160, max
+// life_max = that config's +0x20 when its RTTI checks, 14000 at WW1; round 34 wrongly took +0x168), phase = the i32 at +0x1F4 (its
+// state [I]), f1F8 its flags, s1FC its battle phase; Higgs m[0] = +0x158 health, phase = the u8 at +0x154 (the applier
+// 0x142FEA2E0 [D]). The life is m[boss::kLifeMeter] for both. Game thread. The count (up to max), -1 when the census or both
+// classes are off (their byte checks).
 struct BossActor {
     std::uint32_t actor = kActorNone;
     int cls = 0;  // 1 Cliff, 2 Higgs (boss::Class)
@@ -222,7 +224,14 @@ struct BossActor {
     float m[3] = {};
     bool m_ok[3] = {};
     int phase = -1;
+    float life_max = -1.0f;  // Cliff: DSCliffConfig +0x20 (-1 unread); Higgs: -1
+    bool flags_ok = false;   // Cliff: f1F8 / s1FC read
+    std::uint32_t f1F8 = 0;
+    int s1FC = -1;
 };
 int BossActors(bool full, BossActor* out, int max) noexcept;
+// Round 35 (enemy_look -13, enemy_probe 20, anim_census -13): the nearest boss actor to `at` (cls 0 any, 1 Cliff, 2 Higgs) that
+// has an entity and a place, by a full BossActors walk. False when none.
+bool NearestBoss(const double (&at)[3], int cls, BossActor* out, double* dist_m) noexcept;
 
 }  // namespace st::enemy

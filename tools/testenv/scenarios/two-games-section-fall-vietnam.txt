@@ -1,0 +1,104 @@
+# Round 35 S0b, the guest's fall rescue in a Vietnam section (order 67, id 630, area 520; docs/coop-session.md "The guest down in a
+# section", docs/debug-actions.md "dev_drop"), two games, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-section-fall-vietnam -SeedSaves story-pack -GuestSeed profile-only -Id r35-section-fall
+# The setup is two-games-boss-share-vietnam's, up to both games in area 520 and both at 18 m from Cliff (enemy_look -13 18 1.4),
+# with boss_shared_classes at its default (cliff since round 35: the boss share runs beside the falls). Then the guest is lifted 80 m straight up (dev_drop 80: no
+# ground snap, no goto fall watch) and falls about 2 s, under the rescue's 2.5 s: she lands, the game's fall death writes -inf
+# health (ds.exe+0x2702437, run 20261129-134653) and the death guard keeps her alive ("[rescue] death guard: her health kept").
+# Then 200 m: a fall of more than 2.5 s, so the fall rescue places her at the host's position ("[rescue] fall rescue #1: ...
+# placed at the host's position"). After each she must not go down (no "[rescue] down:" line: the gs bit 42 PlayerDied /
+# KnotSpace down of rescue_rules DownStep, and no down story follow).
+# Never: a rescue refused for good, she down, a dev_drop refused.
+# Probe-selected until it passes once.
+# covers: story section-follow
+# select: probe
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini shots_sync=1
+# each game skips its own intro below: the guest's section intro link off (its kept host SKIP would race her own pause)
+@guest ini section_intro_link=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+# the guest's section rescue (round 35 S0) is on in the war sections
+@guest waitlog 10 \[config\] section_rescue=1
+@guest waitlog 10 \[scene\] section rescue on: a fall out of a section is caught
+@guest waitplayer 60
+wait 3000
+# ---- the host: the Vietnam order logged (must be id 630), then started once its gate is free
+action story_order 0 67
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 67: id 630 .* ep [0-9]+
+until 90 5000 \[story\] order 67: id 630 .*; start gate free => action story_order 0 67
+log HOST: ORDER 39 START
+action story_order 1 67
+waitlog 10 \[story\] order 67 start requested
+waitlog 40 \[story\] order 67 started: attempt [0-9]+ after
+wait 5000
+# ---- the host into Vietnam; the guest follows (each game skips its own intro once, as two-games-section-enemy-ww1)
+log HOST: AREA JUMP TO 500 (Vietnam)
+action story_area 520
+waitlog 10 \[story\] area jump [0-9]+ -> 520 requested
+?waitnew 40 \[self\] cutscene \(state
+wait 2500
+?action scene 2
+wait 1500
+?action scene 4
+?@guest waitlog 60 \[self\] cutscene(: Sam shown)? \(state
+wait 2500
+?@guest action scene 2
+wait 1500
+?@guest action scene 4
+waitlog 120 \[story\] area jump: in area 520 after
+@guest waitlog 150 \[story\] area jump: in area 520 after
+wait 3000
+# ---- near Cliff: the host at the arrival marker, then 18 m from him; the guest the same 18 m off hers (her own ground found under it)
+log HOST: NEAR CLIFF
+?action enemy_probe 5 1
+action dev_god 2
+?@guest action dev_god 2
+action enemy_look -13 18 1.4
+waitworld 45 goto
+?@guest action enemy_look -13 18 1.4
+?@guest waitworld 45 goto
+wait 5000
+@guest screenshot 00-guest-before
+# ---- drop 1: 80 m straight up; she lands (a short fall) and the death guard keeps her alive
+log GUEST: DROP 80
+@guest action dev_drop 80
+@guest waitlog 10 \[dev\] drop #1: Sam lifted 80 m to
+@guest waitlog 15 \[rescue\] death guard on: she falls in
+@guest waitlog 15 \[rescue\] death guard: her health kept at
+wait 5000
+@guest screenshot 01-guest-landed-1
+@guest nolog \[rescue\] down:
+@guest nolog \[rescue\] fall rescue to the (host|safe position) refused
+@guest nolog \[dev\] drop #1: Sam NOT lifted
+@guest nolog \[coop\] guest: story follow: she is down in a section
+# ---- drop 2: 200 m; a long fall: the rescue places her at the host's position
+log GUEST: DROP 200
+@guest action dev_drop 200
+@guest waitlog 10 \[dev\] drop #2: Sam lifted 200 m to
+@guest waitnew 20 \[rescue\] fall rescue #1
+@guest waitlog 5 \[rescue\] fall rescue #1: .*placed at the host's position
+wait 5000
+@guest screenshot 02-guest-rescue-2
+@guest nolog \[rescue\] down:
+@guest nolog \[rescue\] fall rescue to the (host|safe position) refused
+@guest nolog \[dev\] drop #2: Sam NOT lifted
+@guest nolog \[coop\] guest: story follow: she is down in a section
+# ---- back: the host by story_area -1; the guest follows
+log HOST: BACK FROM Vietnam
+action story_area -1
+waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
+?@guest waitnew 150 \[story\] area jump: in area (?!520 )[0-9]+ after|\[coop\] guest: in the world after .*the host's save #([2-9]|[1-9][0-9])
+wait 3000
+@guest screenshot 03-guest-back
+@guest quit
+wait 3000
+quit

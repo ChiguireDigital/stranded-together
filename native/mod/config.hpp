@@ -188,6 +188,11 @@ struct Config {
     // game's arrival there: the host alone skips it, and the host's skip (kept up to 60 s while the guest still loads) ends
     // the guest's copy 3 s into it. 0: each game's intro is its own (the guest may skip hers; the host's skip is not kept).
     bool section_intro_link = true;
+    // Round 35 S0 (docs/coop-session.md "The guest down in a section"; a host_save=1 guest with section_follow=1):
+    // section_rescue=1 (default): in a linear section a fall of hers out of the world is caught (placed at the host's position,
+    // else the game's safe position), a lethal health write is dropped (the ride health guard's hook), and after 20 s down
+    // (KnotSpace / PlayerDied) the host's story-follow save loads in the Seam or her section follow is forced. 0: none of it.
+    bool section_rescue = true;
     // Round 6 (docs/real-partner-body.md section 31): what is in a player's hand on the other screen. held_items (0 off: only
     // the cutscene-prop weapons of v0.9; 1 the ladder, PCC and climbing anchor; 2, the default, every weapon / tool without a
     // cutscene prop) is drawn as a plain entity made from the item's own resource ("held clone").
@@ -658,14 +663,22 @@ struct Config {
     // mode per boss (shared / host_only / local / none) and the guest's banner of the host's boss health. 0: none of it (and the
     // buff, which needs the modes, scales nothing).
     bool boss_sync = true;
-    // boss_shared_classes=<classes> (default empty): the classes whose boss, present in both worlds, is one shared boss (the host's).
-    // Empty this round: no freeze lever on a boss is proven, so Cliff (in both worlds in WW1, run 20261128-212618) is "local".
-    std::uint32_t boss_shared_classes = 0;
+    // boss_shared_classes=<classes> (default cliff; round 35): the classes whose boss, present in both worlds, is one shared boss
+    // (the host's). Cliff is proven shared in WW1, WW2 and Vietnam (runs 20261129-105739 / 110200 / 110523, 133349) and the guest is
+    // safe in his sections (run 20261129-134939); higgs is built but unproven (opt in: boss_shared_classes=cliff,higgs); "none": off.
+    std::uint32_t boss_shared_classes = 1u << 1;  // boss::Bit(boss::Class::cliff)
     // boss_status_banner=1 (default 1): the guest sees the host's boss health ("<host>'s Cliff: 80%") through the co-op banner while
     // that boss is local or host_only, at most every 20 s and on big changes. 0: logs only.
     bool boss_status_banner = true;
-    // boss_hits_lethal=0 (default 0): reserved for shared mode's relayed boss hits (none this round); logged only.
+    // boss_hits_lethal=0 (default 0; round 35 S1, boss_share.hpp): the host's apply of the guest's relayed hits on the shared Cliff
+    // never takes his life below 1 (a hit at life <= 1 is refused, and the Cliff applier hook caps the life damage of a relayed
+    // hit so his life stays >= 1). 1: her hits are applied as they are (she can finish him).
     bool boss_hits_lethal = false;
+    // boss_share=1 (default 1; round 35 S1, boss_share.hpp; needs boss_sync and the Cliff hook of boss_buff): a Cliff in both worlds,
+    // his class in boss_shared_classes and both games capable, is ONE boss, the host's: the guest's copy is frozen and follows the
+    // host's (place, pose, life; SBS1 at 10 Hz) and her hits on it are applied on the host's (BHT1). Any check failing: local.
+    // boss_shared_classes stays the per-class switch (default cliff).
+    bool boss_share = true;
     // boss_buff=1 (default 1): the Cliff / Higgs damage appliers detoured (byte-checked; host or guest, or a hidden run) and the
     // damage scaled by 1 / boss_health_mult on the authoritative copy while a partner is present (boss_buff_when).
     bool boss_buff = true;

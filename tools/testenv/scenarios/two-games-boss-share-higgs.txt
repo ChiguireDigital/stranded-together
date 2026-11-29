@@ -1,0 +1,122 @@
+# Round 35 S2 (docs/enemy-sync.md section 32): the shared Higgs (the second mirror profile) on two games, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-share-higgs -SeedSaves story-pack -GuestSeed profile-only -Id r35-boss-share-higgs
+# The launcher's Local test files (host_save=1, dev_tools=1), boss_shared_classes=higgs on both (opt-in only: the default stays
+# empty), boss_share=1 (its default). The host loads story point 14 (postgame-ep15), logs and starts the post-game Higgs mission
+# by its id (story_order_id 0 / 1 20615: an order start only, never a complete or a fail; the guest is never sent a story_order*);
+# the guest follows by section follow; each game skips its own intro cutscene once. Required: both games' Higgs byte checks, the
+# pair's capability on in both ("share higgs <id>: on"), the host's sender, her copy frozen (+0x150 bit 0x20) and the host's SBS1
+# received; the host's test hits (boss_hit 0 3 2: his apply with 0x104, life a -> b) followed by her copy's life; her relayed test
+# hits (boss_hit_send 0x104 3: BHT1) applied on the host. Optional (questions this probe answers): the order point and the fight's
+# start, her pose slot, the hidden follow, her copy shown after the release (X7), her local damage skipped (X8), the release on
+# the way back. Never: her copy NOT frozen, a boss apply or share FAULT, a Higgs byte check FAILED, a bad BST1 / SBS1 / BHT1, a
+# watchdog fallback, a hit of an attack Higgs does not take sent.
+# Probe-selected until it passes once (boss_shared_classes' default stays empty either way).
+# covers: enemies story section-follow
+# select: probe
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini boss_shared_classes=higgs
+ini shots_sync=1
+# each game skips its own intro below: the guest's section intro link off (its kept host SKIP would race her own pause)
+@guest ini section_intro_link=0
+start story 14 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 10 \[config\] boss_sync=1 boss_shared_classes=higgs boss_status_banner=[01] boss_hits_lethal=[01] boss_share=1
+@guest waitlog 10 \[config\] boss_sync=1 boss_shared_classes=higgs boss_status_banner=[01] boss_hits_lethal=[01] boss_share=1
+waitlog 10 \[boss\] share Higgs byte checks: 15/15 ok
+@guest waitlog 10 \[boss\] share Higgs byte checks: 15/15 ok
+waitlog 10 \[boss\] share on \(host\): higgs is in boss_shared_classes, byte checks ok, his applier detour in
+@guest waitlog 10 \[boss\] share on \(guest\): higgs is in boss_shared_classes, byte checks ok, his applier detour in
+@guest waitplayer 60
+wait 3000
+# ---- the host: the Higgs mission logged by its id, then (optionally) to its order point, then started once its gate is free
+action story_order_id 0 20615
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order id 20615:
+?until 90 5000 \[story\] order id 20615: .*; start gate free => action story_order_id 0 20615
+?action story_order_id 5 20615
+?waitworld 45 goto
+wait 2000
+log HOST: ORDER ID 20615 START
+?action story_order_id 1 20615
+?waitlog 10 \[story\] order id 20615 start requested
+?waitlog 40 \[story\] order id 20615 started: attempt 4 after
+# the fight's own intro, if one plays: each game skips its own once
+?waitnew 40 \[self\] cutscene \(state
+wait 2500
+?action scene 2
+wait 1500
+?action scene 4
+?@guest waitlog 60 \[self\] cutscene(: Sam shown)? \(state
+wait 2500
+?@guest action scene 2
+wait 1500
+?@guest action scene 4
+wait 5000
+# ---- Higgs in both games, the pair's mode
+log HOST: NEAR HIGGS
+action dev_god 2
+?@guest action dev_god 2
+waitlog 90 \[boss\] census \(host\): .*higgs:[0-9A-F]{5}:
+@guest waitlog 90 \[boss\] census \(guest\): .*higgs:[0-9A-F]{5}:
+# ---- the capability and the share: on in both, the host sends, her copy frozen, his SBS1 here
+waitlog 30 \[boss\] share higgs [0-9A-F]{5}: on
+@guest waitlog 30 \[boss\] share higgs [0-9A-F]{5}: on
+waitlog 15 \[boss\] mode shared id [0-9A-F]{5} higgs
+waitlog 15 \[boss\] share: host sending higgs [0-9A-F]{5} \(SBS1 10 Hz
+@guest waitlog 20 \[boss\] share: her Higgs [0-9A-F]{5} frozen \(the host's [0-9A-F]{5}
+@guest waitlog 20 \[boss\] share: SBS1 received from the host \(higgs
+?@guest waitlog 15 \[boss\] share: her pose slot [0-9]+ applies the host's pose
+wait 3000
+@guest screenshot 00-guest-copy
+screenshot 00-host-higgs
+@both action boss_share
+# ---- the host's test hits on his Higgs (class 2, his test attack 0x104): his life drops, her copy's follows
+log HOST: BOSS HIT x3 (HIGGS)
+action boss_hit 0 3 2
+# any judged outcome passes (refused: asleep or hidden mid-teleport, lethal, a phase; no change: his handler dropped it)
+waitnew 15 \[boss\] hit test #1 higgs [0-9A-F]{5} attack 0x104: (applied \(life [0-9]+ -> [0-9]+\)|refused \(|no change \(life)
+?waitnew 15 \[boss\] hit test #[0-9]+ higgs [0-9A-F]{5} attack 0x104: applied \(life [0-9]+ -> [0-9]+\)
+?@guest waitnew 10 \[boss\] share: her copy's life [0-9]+ -> [0-9]+ \(the host's [0-9]+\)
+wait 2000
+# ---- her relayed test hits (BHT1): judged on the host, the result back to her
+log GUEST: BOSS HIT SEND x3 (HIGGS)
+@guest action boss_hit_send 0x104 3
+@guest waitnew 10 \[boss\] her hit #[0-9]+ on higgs [0-9A-F]{5} attack 0x104: sent \(BHT1
+waitnew 15 \[boss\] her hit #[0-9]+ on higgs [0-9A-F]{5} attack 0x104: (applied \(life|refused \(|no change \(life)
+@guest waitnew 15 \[boss\] her hit #[0-9]+ on higgs [0-9A-F]{5} attack 0x104: (applied|refused|no change) on the host
+?@guest waitnew 10 \[boss\] share: her copy's life [0-9]+ -> [0-9]+
+?@guest waitlog 5 \[boss\] her local damage on the mirror not applied
+?@guest waitlog 5 \[boss\] share: her Higgs [0-9A-F]{5} (hidden|shown again) \(the host's is
+wait 2000
+@both action boss_share
+@guest screenshot 01-guest-after-hits
+screenshot 01-host-after-hits
+nolog \[boss\] share: her Higgs [0-9A-F]{5} NOT frozen
+@guest nolog \[boss\] share: her Higgs [0-9A-F]{5} NOT frozen
+nolog \[boss\] FAULT in the boss apply
+nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] share: .*FAULTED
+nolog \[boss\] share Higgs byte check FAILED
+@guest nolog \[boss\] share Higgs byte check FAILED
+@guest nolog \[boss\] her hit #[0-9]+ on higgs .*: not an attack Higgs takes
+nolog \[boss\] share: a bad (SBS1|BHT1)
+@guest nolog \[boss\] share: a bad (SBS1|BHT1)
+nolog \[boss\] a bad BST1
+@guest nolog \[boss\] a bad BST1
+nolog \[enemy\] boss fallback:
+@guest nolog \[enemy\] boss fallback:
+nolog \[enemy\] census byte check FAILED
+@guest nolog \[enemy\] census byte check FAILED
+# ---- the end: the guest leaves first (the host's sender stops when the link or her area goes), then the host
+log GUEST: QUIT
+@guest quit
+?waitlog 30 \[boss\] share: host stopped sending higgs [0-9A-F]{5}
+wait 3000
+quit

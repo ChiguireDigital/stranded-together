@@ -226,4 +226,41 @@ bool Probe(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept;  
 // The probe's picked MULE's entity while it is still the same realized actor (else 0): the shots' aimed test (hidden runs).
 std::uintptr_t PickedEntity() noexcept;
 
+// ---- Round 35 S1 (boss_share.cpp; docs/enemy-sync.md "Round 35 S1: shared Cliff"), game thread, every call SEH-guarded:
+// BossShareCheck  once: the boss lever's 7 checks plus PostToActor, the Occupied ctor and vtable, the actor teleport and
+//                 Entity_ExportedSetWorldTransform ("[boss] share byte checks: n/m ok")
+// BossLeverRunning a boss lever or its pending restore (boss_share keeps off his actor meanwhile)
+// BossIsRealized  his vtable, in use, the same id, realized with that entity, the entity not being removed
+// BossSameNow     his vtable, in use, the same id (the actor's memory is still his; realized or not)
+// BossRealizedNow BossSameNow, realized (state 2) with some entity that is not being removed
+// BossOccupied    MsgGameActorSequenceOccupied{on} posted to his id (handled at once)
+// BossFlags       his +0x1F8, +0x88, state +0x1F4, phase +0x1FC, life +0x160 (false: not a Cliff actor)
+// BossPlace       his vt+0x10 then Entity_ExportedSetWorldTransform at (pos, yaw) (the lever's per-tick set)
+// BossTeleport    the actor teleport (a jump beyond 10 m)
+// BossShow        +0x88 bits 0 / 1 in `bits` undone (his vt+0x48 / vt+0x50)
+// BossStopKind    eprobe::BossStop now (0 none, else unload / area / cutscene)
+// BorrowBossSlot  one enemy pose slot (PoseAlloc::kBoss, a free one only, it yields to any MULE take) set to capture / apply on
+//                 `sm`; -1 none. BossSlotHeld: still ours on `sm`. ReturnBossSlot: off and free (when still ours).
+// Round 35 S2: `cls` (boss::Class: 1 Cliff, the default; 2 Higgs) picks the class's vtable and fields. Higgs: BossFlags' f1F8 is
+// his +0x150 (Occupied: 0x20), state 0, phase his u8 +0x154, life +0x158; BossPlace needs his vt+0x10 to be the generic
+// transform copy 0x1422F8AA0. BossHiggsCheck: his byte checks (the vtable slots, SetHidden / SetSleeping, the Occupied handler,
+// and the shared sites), logged once. BossSetHidden: +0x88 bit 0 set or cleared through his own vt+0x48 (the hidden follow).
+bool BossShareCheck() noexcept;
+bool BossHiggsCheck() noexcept;
+bool BossLeverRunning() noexcept;
+bool BossIsRealized(std::uintptr_t actor, std::uint32_t id, std::uintptr_t entity, int cls = 1) noexcept;
+bool BossSameNow(std::uintptr_t actor, std::uint32_t id, int cls = 1) noexcept;
+bool BossRealizedNow(std::uintptr_t actor, std::uint32_t id, int cls = 1) noexcept;
+bool BossOccupied(std::uint32_t id, bool on) noexcept;
+bool BossFlags(std::uintptr_t actor, std::uint32_t* f1F8, std::uint32_t* a88, std::int32_t* state, std::int32_t* phase, float* life, int cls = 1) noexcept;
+bool BossReadPlace(std::uintptr_t entity, double (&pos)[3], float* yaw) noexcept;
+bool BossPlace(std::uintptr_t actor, std::uintptr_t entity, const double (&pos)[3], float yaw, int cls = 1) noexcept;
+bool BossTeleport(std::uintptr_t actor, std::uintptr_t entity, const double (&pos)[3], float yaw, int cls = 1) noexcept;
+bool BossShow(std::uintptr_t actor, std::uint32_t bits, int cls = 1) noexcept;
+bool BossSetHidden(std::uintptr_t actor, bool hidden, int cls) noexcept;
+int BossStopKind() noexcept;
+int BorrowBossSlot(std::uintptr_t sm, bool capture) noexcept;
+bool BossSlotHeld(int k, std::uintptr_t sm) noexcept;
+void ReturnBossSlot(int k) noexcept;
+
 }  // namespace st::esync

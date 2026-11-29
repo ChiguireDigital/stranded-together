@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "dev_tools.hpp"
+#include "boss_share.hpp"
 #include "bt_sync.hpp"
 #include "enemy_census.hpp"
 #include "enemy_combat.hpp"
@@ -197,7 +198,13 @@ bool DoScene(const Request& r, char* msg, std::size_t cap) { return scene::Comma
 bool DoStoryFollow(const Request& r, char* msg, std::size_t cap) { return coop::StoryFollowCommand(static_cast<int>(r.v[0]), r.v, msg, cap); }
 bool DoBtSync(const Request& r, char* msg, std::size_t cap) { return bt::SyncCommand(r.v, msg, cap); }
 bool DoEnemyProbe(const Request& r, char* msg, std::size_t cap) { return esync::Probe(static_cast<int>(r.v[0]), r.v, msg, cap); }
-bool DoShots(const Request& r, char* msg, std::size_t cap) { return shots::Command(static_cast<int>(r.v[0]), r.v, msg, cap); }
+bool DoShots(const Request& r, char* msg, std::size_t cap) {
+    if (static_cast<int>(r.v[0]) == 11) {  // round 35: shots 11 <x> <y> <z> (z is the 4th number)
+        const double p[3] = {r.v[1], r.v[2], r.x[0]};
+        return shots::AimAtPoint(p, msg, cap);
+    }
+    return shots::Command(static_cast<int>(r.v[0]), r.v, msg, cap);
+}
 bool DoShotsTest(const Request& r, char* msg, std::size_t cap) {
     return shots::Test(r.v[0], static_cast<int>(r.v[1]), static_cast<int>(r.v[2]), msg, cap);
 }
@@ -221,6 +228,9 @@ bool DoEnemyL1(const Request& r, char* msg, std::size_t cap) { return l1probe::C
 bool DoTruckV3(const Request& r, char* msg, std::size_t cap) { return truckv3::Command(r.v, msg, cap); }
 bool DoEnemyTgt(const Request& r, char* msg, std::size_t cap) { return etarget::Command(r.v, msg, cap); }
 bool DoEnemyStallTest(const Request& r, char* msg, std::size_t cap) { return esync::StallTest(r.v, msg, cap); }
+bool DoBossHit(const Request& r, char* msg, std::size_t cap) { return bossshare::HitTest(r.v, msg, cap); }
+bool DoBossHitSend(const Request& r, char* msg, std::size_t cap) { return bossshare::HitSend(r.v, msg, cap); }
+bool DoBossShare(const Request& r, char* msg, std::size_t cap) { return bossshare::Status(r.v, msg, cap); }
 bool DoOdra(const Request& r, char* msg, std::size_t cap) { return odra::Command(r.v, msg, cap); }
 bool DoOdraReplay(const Request& r, char* msg, std::size_t cap) { return odra::Replay(r.v, msg, cap); }
 bool DoAudioProbe(const Request& r, char* msg, std::size_t cap) { return game::AudioProbeCommand(static_cast<int>(r.v[0]), r.v, msg, cap); }
@@ -249,6 +259,7 @@ bool DoStoryLoad(const Request& r, char* msg, std::size_t cap) { return story::C
 bool DoStorySave(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::save, r.v, msg, cap); }
 bool DoStoryArea(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::area, r.v, msg, cap); }
 bool DoStoryOrder(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::order, r.v, msg, cap); }
+bool DoStoryOrderId(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::order_id, r.v, msg, cap); }
 bool DoStoryEpisode(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::episode, r.v, msg, cap); }
 bool DoStoryCut(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::cut, r.v, msg, cap); }
 bool DoStoryMovie(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::movie, r.v, msg, cap); }
@@ -318,7 +329,7 @@ constexpr Row kRows[] = {
     {{Action::set_verbose, Tab::tools, "Verbose logging", "Per-2s trace lines from the sync.", false}, &DoVerbose},
     {{Action::holo_catalog, Tab::tools, "Holo catalog", "Spawn, log and screenshot collectors holograms one by one (start count [distance]).", false}, &DoHoloCatalog},
     {{Action::clip_survey, Tab::tools, "Clip survey", "Log every loaded animation clip with root motion, and which fit Sam's skeleton.", false}, &DoClipSurvey},
-    {{Action::anim_census, Tab::tools, "Anim census", "Log every animated body in the world (radius tag scan).", false}, &DoAnimCensus},
+    {{Action::anim_census, Tab::tools, "Anim census", "Log every animated body in the world (radius tag scan); -13 tag: the nearest boss's body (round 35).", false}, &DoAnimCensus},
     {{Action::pose_dump, Tab::tools, "Pose dump", "Dump Sam's animation manager and model memory (tag frames delay_ms).", false}, &DoPoseDump},
     {{Action::pose_scan, Tab::tools, "Pose scan", "Scan memory for world-space joint data near Sam (tag).", false}, &DoPoseScan},
     {{Action::look_at_body, Tab::tools, "Look at body", "Teleport Sam behind the n-th body of the last census (index distance).", false}, &DoLookAtBody},
@@ -382,6 +393,8 @@ constexpr Row kRows[] = {
      &DoStoryArea},
     {{Action::story_order, Tab::dev, "Story order", "Order <op> <N>: 0 log it, 5 go to its order point, 1 start it; lab tier (hidden runs, story_lab=1): 2 [N] complete the running one, 4 N fail it.", false},
      &DoStoryOrder},
+    {{Action::story_order_id, Tab::dev, "Story order id", "Round 35 S2: a mission by its id <op> <id>: 0 log it, 5 go to its order point, 1 start it (e.g. 1 20615, the Higgs rematch); never complete or fail, never on the guest, the same gates as story_order 1, the episode never set (sandboxed saves only).", false},
+     &DoStoryOrderId},
     {{Action::story_episode, Tab::dev, "Story episode", "Set the episode <0..15> (SetEpisode: the story facts only; sandboxed saves only).", false},
      &DoStoryEpisode},
     {{Action::story_cut, Tab::dev, "Story cut", "Cutscene <op> <row>: 0 census of the loaded demo scenes, 1 play demo-scene row, 2 stop it, 3 restore Sam's pose, 4 log a row, 5 take Sam to a row's scene (play and go: sandboxed saves only).", false},
@@ -390,6 +403,8 @@ constexpr Row kRows[] = {
      &DoStoryMovie},
     {{Action::dev_goto, Tab::dev, "Dev goto", "Teleport Sam anywhere in this area: x y [z] (z 0 = the topmost ground), then wait for the ground to stream in (sandboxed saves only).", false},
      &DoDev<dev::Op::go_to>},
+    {{Action::dev_drop, Tab::dev, "Dev drop", "Lift Sam straight up <5..300 m> from where he stands, with no ground snap: he falls (the fall rescue's test; sandboxed saves only, not in a vehicle or while carried).", false},
+     &DoDev<dev::Op::drop>},
     {{Action::dev_boots, Tab::dev, "Dev boots", "Boots: 0 log, 1 <percent> set the life (sandboxed saves only), 2 <0/1> a 1 s meter in the log, 3 <type 0..10> equip that boot type (sandboxed saves only).", false},
      &DoDev<dev::Op::boots>},
     {{Action::world_dump, Tab::dev, "World dump", "Structures (world sync): the census to the log: counts per category and net type, the nearest n (category c or -1 all, n default 16). Read only.", false},
@@ -414,15 +429,15 @@ constexpr Row kRows[] = {
      &DoEnemyCensus},
     {{Action::bt_probe, Tab::tools, "Bt probe", "BT sync B0, read only: the BT field census to the log ([bt]): gazers, their fields and killed lists, the hunter area, the catchers, the concentration meter. <op> 0 stop, 1 once a second [seconds], 2 one full dump. Hidden runs or session.ini bt_probe. Round 30, hidden runs only: 9 gazer update threads, 10 hi16 lo16 kill that locator, 11 [m] guarded crater, 12 weather dump, 14 [m] hunter area ahead. Round 31 (hidden runs; up to 5 numbers; (s) a sandboxed save): 15 [s] weather dump, 16 [s] hook threads (again: the counts), 17 forecast hash check, 18 r state s forecast write (s), 19 m radius kind mode rain spot (s), 20 [s] gazer dump, 21 [s] gazer trace, 22 hi lo kind variant gazer mirror (s), 23 hi lo deg gazer yaw (s), 24 [s] hunt dump, 25 variant own hunt (s), 26 m radius list tar record (s), 28 crater dump, 29 m fx blast (s), 30 m radius flags crater record (s), 31 catcher dump, 32 [s] catcher log, 33 [cmd] catcher bring (s), 34 s sky bit (s), 35 a real voidout at Sam (s; LAST step of a run only: it ends in the game's GameOver), 36 hi lo reason kill look (s). 27 is not built.", false},
      &DoBtProbe},
-    {{Action::enemy_probe, Tab::tools, "Enemy probe", "Enemy sync P1-0, hidden runs only: 0 [m] check and pick the nearest realized MULE, 3 s path the next tests' length and path, 1 lever mode freeze / drive / release / watch, 2 s our Sam's pose onto it, 9 release.", false},
+    {{Action::enemy_probe, Tab::tools, "Enemy probe", "Enemy sync P1-0, hidden runs only: 0 [m] check and pick the nearest realized MULE, 3 s path the next tests' length and path, 1 lever mode freeze / drive / release / watch, 2 s our Sam's pose onto it, 9 release, 20 lever [s]: the boss lever on the nearest Cliff (1 Occupied, 2 + held at his place, 3 + +0x1F8 bit 12; default 30 s; round 35).", false},
      &DoEnemyProbe},
-    {{Action::shots, Tab::tools, "Shots", "The players' shots on the other screen (shots_sync): 0 status, 1 on, 2 off, 3 m deg our Sam beside the partner body facing it, 4 [deg] [1 steered, 2 steered then 2 s of fire] aim the camera at it, 5 target n aimed test, 6 cargo target, 8 muzzle magazine, 9 yaw pitch aim offset, 10 m the enemy replays' start along the shot (hidden runs).", false}, &DoShots},
+    {{Action::shots, Tab::tools, "Shots", "The players' shots on the other screen (shots_sync): 0 status, 1 on, 2 off, 3 m deg our Sam beside the partner body facing it, 4 [deg] [1 steered, 2 steered then 2 s of fire] aim the camera at it, 5 target n aimed test, 6 cargo target, 8 muzzle magazine, 9 yaw pitch aim offset, 10 m the enemy replays' start along the shot, 11 x y z the steered aim at a world point (hidden runs).", false}, &DoShots},
     {{Action::shots_test, Tab::tools, "Shots test", "One replayed bullet at our own Sam (the last captured shot's ids): m ahead, flags (1 the filter keeps it, 2 no weapon, 4 no magazine, 16 leak test), count.", false},
      &DoShotsTest},
     {{Action::shots_echo, Tab::tools, "Shots echo", "Solo: our own shots replayed beside us: 0/1, m to the right (default 2.5).", false}, &DoShotsEcho},
     {{Action::enemy_sync, Tab::tools, "Enemy sync", "Enemy mirrors (enemy_sync): 0 status, 1 on, 2 off (every mirror released), 3 the mirror table, 4 the hits' outcome table; ownership (P1b: only with enemy_owner=1 on both games, off by default and not offered to players yet): 5 its table, 8 0/1 off (everything back to the host) / on; hidden runs: 6 0/1 far placement variant, 7 0/3 the teleport cadence, 9 <1 host|2 guest> <0 clear|1 down|2 limbo> a player down faked (round 23 C).", false},
      &DoEnemySync},
-    {{Action::enemy_look, Tab::tools, "Enemy look", "Hidden runs: our Sam m from an enemy, facing it: <id | 0 nearest (the guest: a frozen mirror, never one seated in a V3 truck) | -1 the one the partner faces (the guest: likewise) | -2 the newest replayed (the host: sent) shooter | -3 behind it | -4 beside its line | -5 the newest HIT's enemy | -6 the probe's pick | -7 the nearest the guest owns | -8 in front of the newest one, along its facing | -10 the same, 40 deg off its facing | -11 m off its line to the partner body: <-11> <m, default 15> [deg, default 25] (run 3) | -9 the newest outcome set (enemy_camp 3) or carried here (P1c) | -12 the fire loop (round 34, the guest): <-12> <s, 0 = 90; -1 stops it> [attack: 0 her rifle, else test HITs of it] at the nearest live mirror (never a seated V3 one) until the host's OUTCOME dead> <m> [aim height m, default 1.2]; a steered aim (shots 4 <deg> 1) then follows it.", false},
+    {{Action::enemy_look, Tab::tools, "Enemy look", "Hidden runs: our Sam m from an enemy, facing it: <id | 0 nearest (the guest: a frozen mirror, never one seated in a V3 truck) | -1 the one the partner faces (the guest: likewise) | -2 the newest replayed (the host: sent) shooter | -3 behind it | -4 beside its line | -5 the newest HIT's enemy | -6 the probe's pick | -7 the nearest the guest owns | -8 in front of the newest one, along its facing | -10 the same, 40 deg off its facing | -11 m off its line to the partner body: <-11> <m, default 15> [deg, default 25] (run 3) | -9 the newest outcome set (enemy_camp 3) or carried here (P1c) | -12 the fire loop (round 34, the guest): <-12> <s, 0 = 90; -1 stops it> [attack: 0 her rifle, else test HITs of it] at the nearest live mirror (never a seated V3 one) until the host's OUTCOME dead | -13 the nearest boss (round 35: Cliff / Higgs, Sam placed by dev_goto on his line)> <m> [aim height m, default 1.2]; a steered aim (shots 4 <deg> 1) then follows it.", false},
      &DoEnemyLook},
     {{Action::enemy_shot_test, Tab::tools, "Enemy shot test", "Hidden runs, the guest: 3 enemy replays level at our Sam's chest from 2 m, from a mirror's side (its hand's line and 50 deg either side): <id | 0 the last looked-at, else nearest> [1 nohurt].", false},
      &DoEnemyShotTest},
@@ -490,6 +505,12 @@ constexpr Row kRows[] = {
       "game's next save, e.g. story_save 1, is offered as reason 6).",
       false},
      &DoStoryFollow},
+    {{Action::boss_hit, Tab::tools, "Boss hit", "Round 35 S1, hidden runs or dev_tools, the host or solo: credited hits on this game's Cliff with the host's apply code, 150 ms apart, gated as her relayed hits are ('[boss] hit test #n cliff <id> attack 0x..: applied (life a -> b)' or 'refused (why)'): <attack | 0 = 0x47> [count] [class: 0 any, 1 cliff, 2 higgs (S2; attack 0 = 0x104)].", false},
+     &DoBossHit},
+    {{Action::boss_hit_send, Tab::tools, "Boss hit send", "Round 35 S1, hidden runs or dev_tools, the guest with her Cliff copy frozen (shared): test hits at its chest relayed to the host as BHT1 ('[boss] her hit #n on cliff <id> ...: sent', then the host's result): <attack | 0 = 0x47> [count].", false},
+     &DoBossHitSend},
+    {{Action::boss_share, Tab::tools, "Boss share", "Round 35 S1: the shared Cliff's status line ('[boss] share: role, mode, capability, mirror, frozen, place error, pose slot, life host / hers, hits, SBS1 / BHT1 counts').", false},
+     &DoBossShare},
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 static_assert(kRowCount == static_cast<std::size_t>(Action::count), "every Action needs exactly one registry row");

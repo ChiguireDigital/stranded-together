@@ -10,6 +10,7 @@
 
 #include "audio_probe.hpp"
 #include "boss_probe.hpp"
+#include "boss_share.hpp"
 #include "boss_sync.hpp"
 #include "boss_watch.hpp"
 #include "body_choice.hpp"
@@ -1758,7 +1759,8 @@ void Tick() noexcept {
     PublishStatus(now);
     audioprobe::Tick(g_local, now);  // audio_probe=1 only: drains the probe rings (docs/audio-research.md section 9)
     odra::Tick(g_local, now);        // odradek_probe=1 only: the local inventory, the request timeouts, the "[odra]" lines
-    bosssync::Tick(now);             // round 34 F / G: the boss census, BST1, the modes, the guest's banner, the buff's scales
+    bosssync::Tick(now);
+    bossshare::Tick(now);            // round 35 S1: the shared Cliff (the host's SBS1 and her hits' applies; the guest's frozen copy)             // round 34 F / G: the boss census, BST1, the modes, the guest's banner, the buff's scales
     bossprobe::Tick(now, g_local);   // round 34 P0a, boss_probe=1 only: the site summaries, the boss vitals, the gs bits ("[boss]" lines)
     bosswatch::Tick(now);            // round 34 H (boss_watch=1): the 1 Hz watchdog in a section or with a boss known, its fallbacks
     selfvoice::Tick(g_local, now);   // self_voice muting only: publishes the local player and the menu figure, logs counts

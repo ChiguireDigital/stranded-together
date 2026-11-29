@@ -1,0 +1,94 @@
+# Round 35 H0 (Higgs route A; design35b 2.2 P-H1): the Beach boss probe plus the Higgs demo scenes, solo, hidden, read-only:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-probe-higgs-route-a -SeedSaves story-pack -Id round35
+# As boss-probe-beach (point 13, order 65 started, story_area 600), then: story_cut 0 (the scene census), story_cut 4 for rows
+# 36-38 (cs07_00800 / 00850 / the next: activated, condition, forced, origin, radius), story_cut 5 36 (Sam to the fight scene's
+# origin so it streams) and two more censuses (tags 604, 605): is Higgs there once the scene streams? story_cut 1 36 last, which
+# should refuse with 'its condition is false here' if the fight is gated by ldfp_00610_success. Every question step is optional.
+# covers: enemies story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+ini boss_probe=1
+start story 13
+waitworld 120
+waitlog 10 \[config\] boss_probe=1
+waitlog 30 \[boss\] probe on: byte checks 2/2 ok; amount detour in, stun detour in
+?waitlog 10 \[boss\] gs bits now BossBattle
+wait 3000
+log BASELINE CENSUS
+action enemy_census 100 0 13
+waitlog 30 \[enemy\] census done tag=100
+?waitlog 5 \[enemy\] census boss classes: [0-9]+/[0-9]+ byte checks ok
+action story_order 0 65
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 65: id 615 .* ep [0-9]+
+until 90 5000 \[story\] order 65: id 615 .*; start gate free => action story_order 0 65
+log ORDER 65 START
+?action story_order 1 65
+?waitlog 10 \[story\] order 65 start requested
+?waitlog 40 \[story\] order 65 started: attempt 4 after
+wait 5000
+?action story_order 0 65
+screenshot 00-order-started
+log AREA JUMP TO 600 (BEACH)
+action story_area 600
+waitlog 10 \[story\] area jump [0-9]+ -> 600 requested
+waitlog 90 \[story\] area jump: in area 600 after
+wait 5000
+log CENSUS +5 S
+action enemy_census 601 0 13
+waitlog 30 \[enemy\] census done tag=601
+screenshot 01-beach-5s
+wait 10000
+log CENSUS +15 S
+action enemy_census 602 0 13
+waitlog 30 \[enemy\] census done tag=602
+screenshot 02-beach-15s
+wait 8000
+log CENSUS +30 S
+action enemy_census 603 0 13
+waitlog 30 \[enemy\] census done tag=603
+?waitnew 5 \[boss\] vitals DS[A-Za-z]+ actor [0-9A-F]{5}:
+?waitlog 5 \[boss\] gs bits now .*HiggsFight 1
+screenshot 03-beach-30s
+wait 2000
+log DEMO SCENE CENSUS
+action story_cut 0
+?waitlog 20 \[story\] cut census: [0-9]+ scenes
+action story_cut 4 36
+?waitlog 10 \[story\] cut row 36
+action story_cut 4 37
+?waitlog 10 \[story\] cut row 37
+action story_cut 4 38
+?waitlog 10 \[story\] cut row 38
+wait 2000
+log TO THE FIGHT SCENE ORIGIN
+?action story_cut 5 36
+?waitlog 60 \[story\] cut go cs07_00800 \(row 36\)
+wait 15000
+action story_cut 4 36
+?waitlog 10 \[story\] cut row 36
+log CENSUS AT THE SCENE
+action enemy_census 604 0 13
+waitlog 30 \[enemy\] census done tag=604
+screenshot 05-scene-origin
+wait 8000
+action enemy_census 605 0 13
+waitlog 30 \[enemy\] census done tag=605
+?waitnew 5 \[boss\] vitals DSHiggs
+log PLAY TEST (EXPECTED REFUSAL)
+?action story_cut 1 36
+?waitlog 10 \[story\] cut (play )?.*cs07_00800
+wait 3000
+log BACK FROM THE BEACH
+action story_area -1
+waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
+wait 3000
+screenshot 04-back
+nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe FAULT
+nolog \[enemy\] census byte check FAILED
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+quit

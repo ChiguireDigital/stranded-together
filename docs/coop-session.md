@@ -622,6 +622,39 @@ the guest's side only, needs `host_save=1` and `section_follow=1`; `0`: the roun
   the pause to open; the 3 s check's seek-all proof outside hidden runs. Test: `two-games-section-intro-skip` (story point 13,
   WW1; only the host skips its intro).
 
+### The guest down in a section (round 35 S0)
+
+Fragile never has a save of her own, so the Seam's way back (a load of her own save) never comes. In run
+`20261129-110523-two-games-boss-share-vietnam` she fell out of Vietnam and went down (gs bit 42 PlayerDied, then KnotSpace).
+Her section follow then waited forever on its Sam gate (`game::PlacementGate` refuses KnotSpace|bit42), and so did the host's
+story-follow save, which the Seam holds (`StoryCapBlock` "KnotSpace": a state that ends in the game's own load). Round 35 S0
+adds three guards. They apply to a guest of a host_save=1 session with section follow on, `section_rescue=1` (the default; 0
+turns all three off), in a linear section (`scenerules::LinearArea`; kept while she is down). The pure rules are in
+`native/mod/rescue_rules.hpp` (`st_rescue_rules_tests`); the game side is in `scene_sync.cpp` `RescueTick`.
+
+* **The fall rescue.** Her z is sampled every tick (`FallStep`: falling is descending at 6 m/s or more; a hitch under 250 ms is
+  kept, and a step over 50 m is a teleport that restarts the track). While she falls, a static-layer ray under her runs at
+  4 Hz. After 2.5 s of falling (about 30 m), or after 0.8 s when she is already 30 m below the host or over no ground within
+  300 m, she is placed at the host's newest position (PlaceOn mode 1, at most 1 s old, in her area, the host on foot), or at
+  the game's own safe position (`game::Unstuck`) when there is none. Never while she is carried, and at most once every 5 s.
+* **The death guard.** While she falls, and for 3 s after a rescue, ride_together's health setter hook (0x1427400F0,
+  byte-checked; installed with `ride_together=1`) drops a write that would take her health below 1 (`DeathGuardBlocks`).
+  Combat outside a fall stays lethal (`enemy_hits_lethal_section`). Her death state entry 0x1428FD570 is not hooked: it
+  sets bit 42 with no god check and writes many state fields, so skipping it is not safe. A death that does not pass through
+  the health setter is left to the fall rescue.
+* **The down timeout.** After 20 s down (KnotSpace or bit 42) in a section, her game is moved on (`DownStep`):
+  * With a story-follow save of the host's waiting at its gate, or arriving, the coop gate loads it even in the Seam
+    (`coop::SetStoryDownForce`, `StoryLoadWhileDown`: only when "KnotSpace" is the gate's only reason; a cutscene, a load, an
+    area change or a game over still hold it).
+  * Otherwise, with the host fresh in another area she can follow into, her section follow is forced past its Sam gate
+    (`storyjump::FollowAreaForced`: the world gate without its PlacementGate step). She lands at the host's position when he
+    is on foot in that area, else at the area's arrival point. It is tried again every 10 s while she stays down and no area
+    change of hers runs.
+  * With the host in her own section, nothing is forced and one line says she waits for his next save or her own input.
+* Config: `section_rescue` (session.ini; testenv scenarios may pin it). Logs: docs/hidden-testing.md "Round 35 S0".
+* Unproven (no hidden run yet): an area change or a save load started from the Seam; `game::Unstuck`'s safe position inside a
+  section; the static layer holding every section's ground.
+
 ## 6. Byte checks (coop_session.cpp `kSites`)
 
 | Address | What | Bytes checked | Needed by |

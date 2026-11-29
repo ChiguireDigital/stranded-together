@@ -20,6 +20,7 @@
 //     front of him (for a screenshot).
 #pragma once
 #include <cstddef>
+#include <cstdint>
 
 namespace st::census {
 
@@ -27,6 +28,10 @@ namespace st::census {
 // outside the world list; bit 2 = also scan for delivery points and MULE camp locators.
 // radius_m <= 0: no distance limit. "[census] done tag=<tag>" ends it (after the scan).
 bool StartAnimCensus(double radius_m, int tag, int scan, char* msg, std::size_t cap) noexcept;
+// Round 35 (anim_census -13 <tag>): one boss body (debug_actions picks the nearest of enemy::BossActors): "[census] boss tag=<tag>:
+// id <id> <class> entity <p> at <d> m", then the census's body lines (its skeleton: "skeleton <p> (<n> joints, layout <hex>,
+// ...)"), then "[census] done tag=<tag> (boss)". Reads only. False (and "[census] boss tag=<tag>: no boss known ...") for 0.
+bool BossBody(std::uintptr_t entity, std::uint32_t id, const char* cls, double dist, int tag, char* msg, std::size_t cap) noexcept;
 bool PoseDump(int tag, int frames, double delay_ms, char* msg, std::size_t cap) noexcept;
 bool StartPoseScan(int tag, char* msg, std::size_t cap) noexcept;
 bool LookAt(int index, double dist_m, char* msg, std::size_t cap) noexcept;

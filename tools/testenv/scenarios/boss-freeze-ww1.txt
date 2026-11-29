@@ -1,0 +1,112 @@
+# Round 35 P (docs/enemy-sync.md 30, "Round 35 P: reaching, hitting and holding Cliff"): the freeze levers on Cliff in WW1,
+# solo, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-freeze-ww1 -SeedSaves story-pack -Id r35-boss-freeze
+# The reach of boss-fight-ww1 (the pad woken, gear in area 100, order 39, WW1 with the intro skipped, shield + god mode, the
+# wheel, dev_goto to the arrival marker, enemy_look -13 18 1.4), one burst from 18 m, then (no cutscene: waitworld) the control
+# enemy_probe 20 4 15 (nothing written, the same lines) and levers 1, 2 and 3 for 15 s each: 1 Occupied{1} posted once, 2 + held
+# at his start place every tick, 3 + +0x1F8 bit 12. Each lever is released at its end (Occupied{0}, the lever's own bit back)
+# and watched for 15 s after (read only: moved, his entity's rounds, +0x1F8). Required: each one's on, 1 Hz and released lines,
+# and each lever's after-release line. Optional: Cliff alerted before the control (his vitals' s1FC not 0, or our round:
+# without it a still Cliff under a lever proves only the lever's own mechanics) and lever 2's max drift (the mover's push between
+# two sets) below 0.5 m. The levers run in a row on one Cliff: Occupied{1} stops his live weapon objects and Occupied{0} only
+# re-enables the set (critic C5), so his rounds under 2 and 3 are not independent of 1.
+# covers: enemies story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+ini boss_probe=1
+ini boss_buff=0
+ini shots_sync=1
+start story 13
+waitworld 120
+waitlog 10 \[config\] boss_probe=1
+waitlog 30 \[boss\] probe on: byte checks 2/2 ok; amount detour in, stun detour in
+pad none 1500 ly=32761
+# ---- gear in area 100
+action dev_give 1
+waitlog 15 \[dev\] give weapons: [0-9]+/[0-9]+ arrived
+action dev_give 5
+waitlog 15 \[dev\] give supplies: [0-9]+/[0-9]+ arrived
+action dev_ammo 1
+# ---- the WW1 order and the area (the intro skipped once: runs 20261128-212216 / 212618 and b35b saw no second one)
+action story_order 0 39
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 39: id 320 .* ep [0-9]+
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+action story_order 1 39
+waitlog 10 \[story\] order 39 start requested
+waitlog 40 \[story\] order 39 started: attempt 4 after
+wait 4000
+action story_area 500
+waitlog 10 \[story\] area jump [0-9]+ -> 500 requested
+?waitnew 40 \[self\] cutscene \(state
+wait 2500
+?action scene 2
+wait 1500
+?action scene 4
+wait 4000
+waitlog 120 \[story\] area jump: in area 500 after
+waitlog 60 \[boss\] census \(solo\): cliff:[0-9A-F]{5}:[0-9]+/[0-9]+
+action enemy_probe 5 1
+waitlog 5 \[enemy\] probe shield on
+action dev_god 2
+pad dpad_right 600 keep
+pad dpad_right 900 lx=-23170 ly=23170 rx=-23170 ry=23170 keep
+pad dpad_right 400 keep
+pad none 0
+wait 1500
+action shots 0
+# ---- reach and one burst from 18 m
+action dev_goto -4.9 -65.9 87.4
+waitworld 45 goto
+action enemy_look -13 18 1.4
+waitlog 10 \[enemy\] look boss id=[0-9A-F]{5} class cliff at 18\.0 m \(life
+waitworld 45 goto
+screenshot 00-cliff-near
+action shots 4 2 2
+?waitnew 30 \[shots\] camera aimed #[0-9]+ .*firing 2 s
+wait 3000
+# ---- alerted? (optional: the levers still run), then no cutscene before the levers (waitworld: playable, no cutscene)
+?waitlog 10 (\[boss\] vitals DSCliffGameActor actor [0-9A-F]{5}: .* s1FC [1-9]|\[shots\] enqueue: .*=> ours \(1\))
+waitworld 30
+# ---- the control: nothing written, the same lines
+action enemy_probe 20 4 15
+waitlog 10 \[boss\] lever byte checks: 7/7 ok
+waitlog 5 \[boss\] lever 4 id [0-9A-F]{5} on for 15 s .*\(the control: nothing posted or written\)
+waitnew 5 \[boss\] lever 4 id [0-9A-F]{5}: drift [0-9.]+ m \(from his start\), \+0x1F8 0x[0-9A-F]{8} \(occupied 0\), phase\(\+0x1FC\) -?[0-9]+, state\(\+0x1F4\) -?[0-9]+, life [0-9-]+
+waitlog 25 \[boss\] lever 4 id [0-9A-F]{5} released: 
+# ---- lever 1: Occupied{1}
+action enemy_probe 20 1 15
+waitlog 5 \[boss\] lever 1 id [0-9A-F]{5} on for 15 s
+waitnew 5 \[boss\] lever 1 id [0-9A-F]{5}: drift [0-9.]+ m \(from his start\), \+0x1F8 0x[0-9A-F]{8} \(occupied [01]\), phase\(\+0x1FC\) -?[0-9]+, state\(\+0x1F4\) -?[0-9]+, life [0-9-]+
+screenshot 01-lever1
+waitlog 25 \[boss\] lever 1 id [0-9A-F]{5} released: 
+waitlog 25 \[boss\] lever 1 id [0-9A-F]{5} after release: moved [0-9.]+ m
+# ---- lever 2: + held at his start place
+action enemy_probe 20 2 15
+waitlog 5 \[boss\] lever 2 id [0-9A-F]{5} on for 15 s
+waitnew 5 \[boss\] lever 2 id [0-9A-F]{5}: drift [0-9.]+ m \(since the last set\)
+screenshot 02-lever2
+waitlog 25 \[boss\] lever 2 id [0-9A-F]{5} released: 
+?waitlog 1 \[boss\] lever 2 id [0-9A-F]{5} released: max drift 0\.[0-4][0-9] m
+waitlog 25 \[boss\] lever 2 id [0-9A-F]{5} after release: moved [0-9.]+ m
+# ---- lever 3: + +0x1F8 bit 12
+action enemy_probe 20 3 15
+waitlog 5 \[boss\] lever 3 id [0-9A-F]{5} on for 15 s
+waitnew 5 \[boss\] lever 3 id [0-9A-F]{5}: drift [0-9.]+ m \(since the last set\)
+screenshot 03-lever3
+waitlog 25 \[boss\] lever 3 id [0-9A-F]{5} released: 
+waitlog 25 \[boss\] lever 3 id [0-9A-F]{5} after release: moved [0-9.]+ m
+screenshot 04-released
+action enemy_probe 5 0
+nolog \[boss\] lever byte check FAILED
+nolog \[boss\] FAULT in the boss lever
+nolog \[boss\] lever [0-9] id [0-9A-F]{5} ABANDONED
+nolog \[boss\] lever [0-9] id [0-9A-F]{5} released early
+nolog \[boss\] lever [0-9] .*refused
+nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe FAULT
+nolog \[story\].*FAULTED
+quit

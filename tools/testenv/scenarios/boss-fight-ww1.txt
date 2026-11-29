@@ -1,0 +1,108 @@
+# Round 35 P (docs/enemy-sync.md 30, "Round 35 P: reaching, hitting and holding Cliff"): a solo fight with Cliff in WW1, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-fight-ww1 -SeedSaves story-pack -Id r35-boss-fight
+# Story point 13: a 1.5 s walk (the pad woken; run b35b read it 0 times in this setup), the gear in area 100 (dev_give 1
+# weapons, dev_give 5 magazines, dev_ammo 1), the WW1 order (39, id 320)
+# started, story_area 500 with the intro skipped (scene 2 pause, scene 4 skip), the shield (enemy_probe 5 1) and dev_god 2,
+# the weapon wheel's upper-left slot, then dev_goto in two hops (the arrival marker, then 18 m short of Cliff at
+# 24.97 -92.82 86.44 on that line), Cliff's body census (anim_census -13), enemy_look -13 18 1.4 (Sam placed by the dev_goto
+# tracker, facing him, the steered aim on his entity) and three bursts (shots 4 2 2). The buff stays OFF (boss_buff=0): a pure
+# damage proof. Required: the wheel's pad hold read by the game ("the game read the pad [1-9]": it fails here, before the
+# bursts, when the pad is dead), our own round ("=> ours (1)") and his life (+0x160, the census's cliff:<id>:<life>/<max> or
+# the vitals' "life <l>/<max>") below 14000, both new after the steps that should cause them (waitnew).
+# covers: enemies story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+ini boss_probe=1
+ini boss_buff=0
+ini shots_sync=1
+start story 13
+waitworld 120
+waitlog 10 \[config\] boss_probe=1
+waitlog 10 \[config\] boss_buff=0
+waitlog 30 \[boss\] probe on: byte checks 2/2 ok; amount detour in, stun detour in
+# ---- the pad woken early (the odd ly=32761 makes its result line unique)
+pad none 1500 ly=32761
+# ---- gear in area 100 (dev_give is proven in the open world)
+action dev_give 1
+waitlog 15 \[dev\] give weapons: [0-9]+/[0-9]+ arrived
+action dev_give 5
+waitlog 15 \[dev\] give supplies: [0-9]+/[0-9]+ arrived
+action dev_ammo 1
+waitlog 5 \[dev\] infinite ammo: DebugSettings \+0x28
+# ---- the WW1 order: logged (must be id 320), then started once its gate is free
+action story_order 0 39
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 39: id 320 .* ep [0-9]+
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+action story_order 1 39
+waitlog 10 \[story\] order 39 start requested
+waitlog 40 \[story\] order 39 started: attempt 4 after
+wait 4000
+# ---- into WW1, the intro skipped once (the pause, then Skip; optional: none may play)
+action story_area 500
+waitlog 10 \[story\] area jump [0-9]+ -> 500 requested
+?waitnew 40 \[self\] cutscene \(state
+wait 2500
+?action scene 2
+wait 1500
+?action scene 4
+wait 4000
+waitlog 120 \[story\] area jump: in area 500 after
+waitlog 60 \[boss\] census \(solo\): cliff:[0-9A-F]{5}:[0-9]+/[0-9]+
+# ---- survive: the shield (proven against the camp) and god mode
+action enemy_probe 5 1
+waitlog 5 \[enemy\] probe shield on
+action dev_god 2
+waitlog 5 \[dev\] god mode: DebugSettings
+# ---- the weapon wheel: the upper-left slot, then what is equipped
+pad dpad_right 600 keep
+pad dpad_right 900 lx=-23170 ly=23170 rx=-23170 ry=23170 keep
+screenshot 00-wheel
+pad dpad_right 400 keep
+pad none 0
+wait 1500
+action shots 0
+# ---- reach: the arrival marker (the ground there is proven), then 18 m short of Cliff on the line from it
+action dev_goto -4.9 -65.9 87.4
+waitworld 45 goto
+action dev_goto 11.6 -80.77 86.9
+waitworld 45 goto
+waitnew 10 \[boss\] vitals DSCliffGameActor actor [0-9A-F]{5}: life [0-9.]+/[0-9?]+ m160 .*, [0-9]{1,2}\.[0-9]+ m
+# ---- his body (critic U3: the joint count and layout), then Sam 18 m from him, facing him, the aim on his entity
+action anim_census -13 351
+waitlog 10 \[census\] boss tag=351: id [0-9A-F]{5} cliff entity
+?waitlog 5 \[census\] +anim .*skeleton [^ ]+ \([0-9]+ joints, layout [0-9A-F]{8}
+waitlog 5 \[census\] done tag=351 \(boss\)
+action enemy_look -13 18 1.4
+waitlog 10 \[enemy\] look boss id=[0-9A-F]{5} class cliff at 18\.0 m \(life
+waitworld 45 goto
+screenshot 01-cliff-near
+# ---- fire: the pad must be live (the wheel's hold read), then the steered aim and 2 s of RT while it follows; three bursts
+waitlog 1 pad dpad_right 900 .*-> ok: .*the game read the pad [1-9]
+action shots 4 2 2
+waitnew 30 \[shots\] camera aimed #[0-9]+ .*firing 2 s
+waitnew 15 \[shots\] enqueue: .*=> ours \(1\)
+?waitnew 10 \[boss\] amount site 0x142FC8570
+wait 3000
+screenshot 02-cliff-hit
+action shots 4 2 2
+waitnew 30 \[shots\] camera aimed #[0-9]+ .*firing 2 s
+wait 3000
+action shots 4 2 2
+waitnew 30 \[shots\] camera aimed #[0-9]+ .*firing 2 s
+wait 3000
+# ---- his life (+0x160) below 14000 in the vitals or the census (1 Hz: a new line)
+waitnew 20 (\[boss\] vitals DSCliffGameActor actor [0-9A-F]{5}: life (1[0-3][0-9]{3}|[0-9]{1,4})\.[0-9]+/|\[boss\] census \(solo\): cliff:[0-9A-F]{5}:(1[0-3][0-9]{3}|[0-9]{1,4})/)
+screenshot 03-after-fire
+action enemy_probe 5 0
+?action story_area -1
+?waitlog 60 \[story\] area jump: in area [0-9]+ after .*back at the origin
+nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe FAULT
+nolog \[enemy\] boss buff: scale 0\.80 for cliff
+nolog \[enemy\] census byte check FAILED
+nolog \[story\].*FAULTED
+quit

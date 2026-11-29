@@ -249,17 +249,23 @@ SRWLOCK g_bst_lock = SRWLOCK_INIT;
 RxBst g_bst_q[kBstQueue];
 unsigned g_bst_head = 0, g_bst_count = 0;
 volatile LONG64 g_rx_bst = 0, g_rx_bst_dropped = 0;
+// Received BHT1 (round 35 S1, boss_share.cpp: the guest's hits on the shared Cliff and the host's results): their own queue, 16
+// deep, so boss_sync's 1 Hz BST1 drain never delays or drops a hit. Under g_bst_lock too.
+constexpr unsigned kBhtQueue = 16;
+RxBst g_bht_q[kBhtQueue];
+unsigned g_bht_head = 0, g_bht_count = 0;
+volatile LONG64 g_rx_bht = 0, g_rx_bht_dropped = 0;
 // The combat frames (SEH1 the beacon, SEN1 enemy states, SEP1 enemy poses, SFX1 shots; docs/enemy-sync.md): raw bytes per kind
 // (the magic and the size bound checked here, the strict decoders run on the game thread), oldest first; when full the oldest
-// goes (counted). Queues of 2 / 8 / 16 / 32 / 4 (SEH1, SEN1, SEP1, SFX1, SPV1). Under g_rx.
+// goes (counted). Queues of 2 / 8 / 16 / 32 / 4 / 4 (SEH1, SEN1, SEP1, SFX1, SPV1, SBS1). Under g_rx.
 constexpr std::size_t kCombatFrameMax = 1024;
 struct RxC {
     std::uint8_t bytes[kCombatFrameMax];
     std::uint16_t size;
     std::uint32_t generation;
 };
-constexpr unsigned kCKinds = 5, kCQueueMax = 32;
-constexpr unsigned kCQueueCap[kCKinds] = {2, 8, 16, 32, 4};
+constexpr unsigned kCKinds = 6, kCQueueMax = 32;
+constexpr unsigned kCQueueCap[kCKinds] = {2, 8, 16, 32, 4, 4};  // round 35 S1: SBS1 (the shared boss) 4
 RxC g_cqueue[kCKinds][kCQueueMax];
 unsigned g_cq_head[kCKinds] = {}, g_cq_count[kCKinds] = {};
 volatile LONG64 g_rx_cframes[kCKinds] = {}, g_tx_cframes[kCKinds] = {}, g_rx_cdropped[kCKinds] = {};
@@ -270,6 +276,7 @@ int CombatKindOf(const std::uint8_t* d, std::size_t n) noexcept {
     if (d[1] == 'E' && d[2] == 'P' && d[3] == '1') return 2;
     if (d[1] == 'F' && d[2] == 'X' && d[3] == '1') return 3;
     if (d[1] == 'P' && d[2] == 'V' && d[3] == '1') return n == 32 ? 4 : -1;
+    if (d[1] == 'B' && d[2] == 'S' && d[3] == '1') return n >= 60 ? 5 : -1;  // round 35 S1: SBS1 (boss_share_rules.hpp)
     return -1;
 }
 // Hidden tests (TestBlackout): received datagrams are dropped until this NowMs().
@@ -377,6 +384,26 @@ void DrainCombatLocked(std::uint64_t now, std::uint32_t generation) noexcept {
             ++g_bt_count;
             ReleaseSRWLockExclusive(&g_bt_lock);
             InterlockedIncrement64(&g_rx_bt);
+            continue;
+        }
+        if (got >= 4 && std::memcmp(slot.bytes, "BHT1", 4) == 0) {  // round 35 S1: a shared-boss hit or its result
+            if (got > kBossMax) {
+                InterlockedIncrement64(&g_rx_bht_dropped);
+                continue;
+            }
+            AcquireSRWLockExclusive(&g_bst_lock);
+            if (g_bht_count == kBhtQueue) {
+                g_bht_head = (g_bht_head + 1) % kBhtQueue;
+                --g_bht_count;
+                InterlockedIncrement64(&g_rx_bht_dropped);
+            }
+            RxBst& s = g_bht_q[(g_bht_head + g_bht_count) % kBhtQueue];
+            std::memcpy(s.bytes, slot.bytes, got);
+            s.size = static_cast<std::uint16_t>(got);
+            s.generation = generation;
+            ++g_bht_count;
+            ReleaseSRWLockExclusive(&g_bst_lock);
+            InterlockedIncrement64(&g_rx_bht);
             continue;
         }
         if (got >= 4 && std::memcmp(slot.bytes, "BST1", 4) == 0) {  // round 34 F: the boss status
@@ -700,6 +727,8 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
             AcquireSRWLockExclusive(&g_bst_lock);  // round 34 F: BST1
             g_bst_count = 0;
             g_bst_head = 0;
+            g_bht_count = 0;  // round 35 S1: BHT1
+            g_bht_head = 0;
             ReleaseSRWLockExclusive(&g_bst_lock);
             ReleaseSRWLockExclusive(&g_combat_lock);
         }
@@ -1644,6 +1673,32 @@ bool PopBoss(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_
 void BossCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
     if (received) *received = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_bst, 0, 0));
     if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_bst_dropped, 0, 0));
+}
+
+bool PopBossHit(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_bst_lock);
+    while (g_bht_count && out && g_bht_q[g_bht_head].size > cap) {  // never left to block the queue
+        g_bht_head = (g_bht_head + 1) % kBhtQueue;
+        --g_bht_count;
+        InterlockedIncrement64(&g_rx_bht_dropped);
+    }
+    if (g_bht_count && out) {
+        const RxBst& s = g_bht_q[g_bht_head];
+        std::memcpy(out, s.bytes, s.size);
+        size = s.size;
+        generation = s.generation;
+        g_bht_head = (g_bht_head + 1) % kBhtQueue;
+        --g_bht_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_bst_lock);
+    return ok;
+}
+
+void BossHitCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
+    if (received) *received = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_bht, 0, 0));
+    if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_bht_dropped, 0, 0));
 }
 
 bool SendCombatFrame(const std::uint8_t* bytes, std::size_t size) noexcept {

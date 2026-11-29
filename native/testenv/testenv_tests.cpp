@@ -1063,6 +1063,8 @@ void SandboxRules() {
           "scenario: textures_dir is the supervisor's alone");
     Check(te::ScenarioIniKeyAllowed("section_intro_link") && te::LauncherIniOverrideAllowed("section_intro_link"),
           "scenario ini: section_intro_link can be pinned (also on top of launcherini)");
+    Check(te::ScenarioIniKeyAllowed("section_rescue") && te::LauncherIniOverrideAllowed("section_rescue"),
+          "scenario ini: section_rescue can be pinned (also on top of launcherini)");
     {
         te::SessionOptions so2;
         so2.role = "host";

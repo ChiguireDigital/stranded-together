@@ -1,0 +1,78 @@
+# Round 35 S1 (docs/enemy-sync.md "Round 35 S1: shared Cliff"): the host's boss apply on Cliff, solo, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-hit-ww1 -SeedSaves story-pack -Id r35-boss-hit
+# Story point 13, the WW1 order started, story_area 500 (as boss-buff-ww1), enemy_hits=1 (the HIT apply's direct path, which
+# boss_hit uses: a solo game has no session to turn it on), boss_buff_when=2 with boss_buff_test_partner=1 (the buff's 0.80
+# for Cliff). Near Cliff (dev_goto to the arrival marker, enemy_look 18 m, as boss-freeze-ww1), then boss_hit 0 3: three
+# credited hits of 0x47 on his actor with the host's apply code, gated as her relayed hits are. Required: the first one's
+# result line ("applied (life a -> b)" or "refused (why)": the solo credit id and his waking are unproven, and the line's
+# reason is this run's answer) and no FAULT. Optional: an applied line, the buff's scale line for it, a census life below max.
+# covers: enemies story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+ini enemy_hits=1
+ini boss_buff_when=2
+ini boss_buff_test_partner=1
+start story 13
+waitworld 120
+waitlog 10 \[config\] boss_sync=1 boss_shared_classes=\(none\) boss_status_banner=1 boss_hits_lethal=0 boss_share=1
+waitlog 30 \[enemy\] boss buff: byte checks 2/2 ok \(cliff in, higgs in\); scale 0\.80 with a partner
+waitlog 10 \[boss\] sync on \(solo\): census at 1 Hz
+waitlog 30 \[enemy\] hits installed: owner 
+wait 3000
+# ---- the WW1 order: logged (must be id 320), then started once its gate is free
+action story_order 0 39
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 39: id 320 .* ep [0-9]+
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+log ORDER 39 START
+action story_order 1 39
+waitlog 10 \[story\] order 39 start requested
+waitlog 40 \[story\] order 39 started: attempt 4 after
+wait 4000
+# ---- into WW1 (the intro skipped once, as boss-buff-ww1)
+log AREA JUMP TO 500 (WW1)
+action story_area 500
+waitlog 10 \[story\] area jump [0-9]+ -> 500 requested
+?waitnew 40 \[self\] cutscene \(state
+wait 2500
+?action scene 2
+wait 1500
+?action scene 4
+wait 4000
+waitlog 120 \[story\] area jump: in area 500 after
+waitlog 60 \[boss\] census \(solo\): cliff:[0-9A-F]{5}:[0-9]+/[0-9]+
+waitlog 10 \[enemy\] boss buff: scale 0\.80 for cliff id [0-9A-F]{5}
+# ---- near Cliff
+log NEAR CLIFF
+?action enemy_probe 5 1
+action dev_god 2
+action dev_goto -4.9 -65.9 87.4
+waitworld 45 goto
+?action enemy_look -13 18 1.4
+?waitworld 45 goto
+screenshot 00-cliff-near
+# ---- three test hits with the host's apply
+log BOSS HIT x3
+action boss_hit 0 3
+waitnew 15 \[boss\] hit test #1 cliff [0-9A-F]{5} attack 0x47: (applied \(life [0-9]+ -> [0-9]+\)|refused \()
+?waitlog 10 \[boss\] hit test #[0-9]+ cliff [0-9A-F]{5} attack 0x47: applied \(life
+?waitlog 10 \[enemy\] boss scale id [0-9A-F]{5} cliff attack 0x47: damage [0-9.]+ -> [0-9.]+
+wait 3000
+?waitlog 10 \[boss\] census \(solo\): cliff:[0-9A-F]{5}:(1[0-3][0-9]{3}|[0-9]{1,4})/
+action boss_share
+screenshot 01-after-hits
+# ---- back
+log BACK FROM WW1
+action story_area -1
+waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
+wait 3000
+nolog \[boss\] FAULT in the boss apply
+nolog \[enemy\] boss buff FAULT
+nolog \[enemy\] boss buff OFF for
+nolog \[enemy\] census byte check FAILED
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+quit

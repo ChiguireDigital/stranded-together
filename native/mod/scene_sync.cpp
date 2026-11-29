@@ -5,6 +5,7 @@
 #include <intrin.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -13,6 +14,7 @@
 #include "automation.hpp"
 #include "coop_session.hpp"
 #include "cut_follow.hpp"
+#include "dev_tools.hpp"
 #include "game_actions.hpp"
 #include "link.hpp"
 #include "log.hpp"
@@ -20,6 +22,8 @@
 #include "partner_source.hpp"
 #include "player_sync.hpp"
 #include "real_body.hpp"
+#include "rescue_rules.hpp"
+#include "ride_together.hpp"
 #include "scene_rules.hpp"
 #include "shot_sync.hpp"
 #include "shot_wire.hpp"
@@ -161,6 +165,7 @@ struct Cfg {
     bool follow_area = true;    // round 33 S2: session.ini section_follow_area (0: the flashbacks only)
     bool cut_follow = false;    // round 33 S3: cut_follow=1 for a host or guest of a host_save=1 session with cutscene_sync=1 (CUTPLAN)
     bool intro_link = false;    // round 34: section_intro_link=1 for a guest of a host_save=1 session with section follow on
+    bool rescue = false;        // round 35 S0: section_rescue=1 for a guest of a host_save=1 session with section follow on
 } g_cfg;
 bool g_installed = false;
 bool g_detect_ok = false;  // the sequence reads
@@ -1912,6 +1917,193 @@ void IntroTrackTick(double now, const Local& l, const R::AreaMsg& p, bool fresh,
             static_cast<int>(l.area));
 }
 
+// ---------------------------------------------------------------- round 35 S0: the guest in a section (rescue_rules.hpp)
+// A guest of a host_save=1 session with section follow and section_rescue=1, in a linear section (docs/coop-session.md "The
+// guest down in a section"). Hidden run 20261129-110523: her goto left her hanging over no ground at Cliff's z, she fell for
+// 8 s, went down (PlayerDied, then the Seam) and her section follow waited for her Sam forever.
+//   the fall rescue   falling (rescue::rules::FallStep) long enough, or far below the host / over no ground: placed at the
+//                     host's fresh position in her area (PlaceOn mode 1), else at the game's own safe position (Unstuck)
+//   the death guard   while she falls (and 3 s after a rescue): a lethal write to her health is dropped (ride_together's
+//                     byte-checked health setter hook; off when that hook is off). Combat outside a fall stays lethal.
+//   the down timeout  down (KnotSpace / bit 42) 20 s in a section: the host's story-follow save loads in the Seam (coop), else
+//                     her section follow is forced past its Sam gate when the host is in another area, else one wait line.
+namespace RR = rescue::rules;
+constexpr std::uint64_t kGsPlayerDiedBit = 1ull << 42;  // the player's death state (0x1428FD570 sets it; bossrules::kGsPlayerDied)
+constexpr double kRescueRayMs = 250;                    // the ground ray under her while she falls (4 Hz)
+constexpr double kGuardAfterRescueMs = 3000;            // the death guard stays on this long after a rescue
+struct GuestRescue {
+    RR::FallTrack fall;
+    double last_ms = -1;     // the newest rescue
+    int rescues = 0;
+    double ray_next = 0;
+    bool no_ground = false;  // the newest ray while falling found nothing within kRayDownM
+    char refused[160] = {};  // the newest refusal logged (each logged once)
+    RR::DownTrack down;
+    int section = -1;        // her linear section (kept while she is down: the Seam's area read is not hers)
+    int guard = -3;          // the death guard's newest state (ride::SectionGuard; -3 never asked)
+    bool down_force = false;
+    double fall_x = 0, fall_y = 0;  // where the fall started (the log)
+    double refused_ms = -1;  // review fix: the newest refused try in this fall (RescueIn::refused_ms)
+    int host_refusals = 0;   // review fix: tries to the host refused in this fall
+} g_rs;
+
+void RescueRefused(const char* what, const char* why) {
+    char line[160];
+    std::snprintf(line, sizeof(line), "%s: %s", what, why && why[0] ? why : "refused");
+    if (std::strcmp(line, g_rs.refused) == 0) return;
+    std::snprintf(g_rs.refused, sizeof(g_rs.refused), "%s", line);
+    Log("[rescue] %s", line);
+}
+
+void RescueGuard(std::uintptr_t sam) {
+    const int st = ride::SectionGuard(sam);
+    const int was = g_rs.guard;
+    g_rs.guard = st;
+    if (st == was || st == -2) return;
+    if (st == 1) Log("[rescue] death guard on: she falls in %s (a lethal health write is dropped)", R::AreaLabel(g_rs.section));
+    else if (st == 0 && was == 1) Log("[rescue] death guard off");
+    else if (st == -1 && sam) Log("[rescue] death guard unavailable: the health setter hook is off (ride_together=0 or its byte check)");
+}
+
+void RescueTick(double now, const Local& l, game::Entity* local) {
+    if (!g_cfg.rescue) return;
+    // Review fix: only as the guest of a live co-op session (GuestSectionTick's in.session); a dropped link or a leftover
+    // role=guest ini plays alone: the guard and the down force off, nothing tracked.
+    if (!(coop::Active() && coop::SessionRole() == 2)) {
+        RescueGuard(0);
+        if (g_rs.down_force) {
+            g_rs.down_force = false;
+            coop::SetStoryDownForce(false);
+            Log("[rescue] down: she is up again (or out of the section)");
+        }
+        g_rs.fall = RR::FallTrack{}, g_rs.down = RR::DownTrack{};
+        g_rs.refused_ms = -1, g_rs.host_refusals = 0;
+        return;
+    }
+    const std::uintptr_t sam = reinterpret_cast<std::uintptr_t>(local);
+    const bool down = l.gs_ok && ((l.cur | l.req) & (R::kGsKnotSpace | kGsPlayerDiedBit)) != 0;
+    if (l.area_ok && R::LinearArea(l.area)) g_rs.section = l.area;
+    else if (l.area_ok && !down) g_rs.section = -1;
+    const bool in_section = g_rs.section >= 0;
+    // Review fix: a cutscene, her Sam bound to a sequence (a scripted move), a load or an area change: no fall is tracked, no
+    // guard, no rescue (a scripted drop is the scene's); a goto placing her: its own tracker owns her falls.
+    const bool scene = l.kind != 0 || (l.seq_ok && l.bound) || LocalLoading(l) || dev::GotoMoving();
+    // ---- the fall
+    double pos[3] = {};
+    const bool have_pos = sam && !down && mem::Read(sam + game::entity_off::kPosition, pos, sizeof(pos)) && std::isfinite(pos[2]);
+    double fall_ms = 0;
+    if (in_section && have_pos && !scene) fall_ms = RR::FallStep(g_rs.fall, pos[2], now);
+    else g_rs.fall = RR::FallTrack{};
+    if (fall_ms <= 0) {
+        g_rs.no_ground = false, g_rs.ray_next = 0;
+        g_rs.refused_ms = -1, g_rs.host_refusals = 0;
+        if (have_pos) g_rs.fall_x = pos[0], g_rs.fall_y = pos[1];
+    } else if (now >= g_rs.ray_next) {
+        g_rs.ray_next = now + kRescueRayMs;
+        double gz = 0;
+        g_rs.no_ground = dev::GroundUnder(pos[0], pos[1], pos[2] + RR::kRayUpM, pos[2] - RR::kRayDownM, &gz) == 0;
+    }
+    const bool guard_on = in_section && sam && !down && !scene && (fall_ms > 0 || (g_rs.last_ms >= 0 && now - g_rs.last_ms < kGuardAfterRescueMs));
+    RescueGuard(guard_on ? sam : 0);
+    if (fall_ms > 0) {
+        double hp[3] = {};
+        float yaw = 0;
+        bool riding = false;
+        double rx = 0;
+        const bool have = sync::PartnerNewestPose(hp, &yaw, &riding, &rx);
+        RR::RescueIn in;
+        in.on = true;
+        in.in_section = in_section;
+        in.riding = ride::Carried();
+        in.fall_ms = fall_ms;
+        in.z = pos[2];
+        in.host_ok = have && now - rx <= RR::kHostFreshMs && g_pa.since_area == g_rs.section && R::HostPoseInArea(rx, g_pa.area_since);
+        in.host_riding = riding;
+        in.host_z = hp[2];
+        in.no_ground = g_rs.no_ground;
+        in.now = now;
+        in.last_ms = g_rs.last_ms;
+        in.refused_ms = g_rs.refused_ms;
+        in.host_refusals = g_rs.host_refusals;
+        const RR::Rescue r = RR::RescueDecide(in);
+        if (r != RR::Rescue::none) {
+            char m[200] = {};
+            // review fix: the placement gate first (a vehicle, carried, a ladder, a sequence, a save, a scene's wait): a refusal
+            // is retried after kRescueRetryMs, and after kHostRefusalsMax to the host the safe position is tried instead
+            const bool gate_ok = game::PlacementGate(m, sizeof(m)) == 0;
+            const bool ok = gate_ok && (r == RR::Rescue::to_host ? game::TeleportLocalPlayer(hp[0], hp[1], hp[2] + 0.5, game::TeleportMode::place, m, sizeof(m))
+                                                                 : game::Unstuck(m, sizeof(m)));
+            const double drop = RR::FallDrop(g_rs.fall);
+            if (ok) {
+                g_rs.last_ms = now, ++g_rs.rescues, g_rs.refused[0] = 0;
+                g_rs.refused_ms = -1, g_rs.host_refusals = 0;
+                g_rs.fall = RR::FallTrack{};
+                dev::EndGotoWatch("the fall rescue placed her");  // review fix: never sent back to a goto's start after it
+                if (r == RR::Rescue::to_host)
+                    Log("[rescue] fall rescue #%d: she fell %.0f m in %.1f s in %s (from (%.1f, %.1f), now z %.1f, the host at z %.1f%s): placed at the host's "
+                        "position (%.2f, %.2f, %.2f): %s",
+                        g_rs.rescues, drop, fall_ms / 1000.0, R::AreaLabel(g_rs.section), g_rs.fall_x, g_rs.fall_y, pos[2], hp[2],
+                        g_rs.no_ground ? ", no ground under her" : "", hp[0], hp[1], hp[2], m);
+                else
+                    Log("[rescue] fall rescue #%d: she fell %.0f m in %.1f s in %s (from (%.1f, %.1f), now z %.1f%s; no fresh host position on foot in her "
+                        "area): placed at the game's safe position: %s",
+                        g_rs.rescues, drop, fall_ms / 1000.0, R::AreaLabel(g_rs.section), g_rs.fall_x, g_rs.fall_y, pos[2],
+                        g_rs.no_ground ? ", no ground under her" : "", m);
+            } else {
+                g_rs.refused_ms = now;
+                if (r == RR::Rescue::to_host) ++g_rs.host_refusals;
+                RescueRefused(r == RR::Rescue::to_host ? "fall rescue to the host refused" : "fall rescue to the safe position refused", m);
+            }
+        }
+    }
+    // ---- down in a section
+    RR::DownIn di;
+    di.on = g_cfg.host_save;
+    di.in_section = in_section;
+    di.down = down;
+    di.follow_busy = storyjump::FollowBusy();
+    const bool fresh = g_pa.have && now - g_pa.rx_ms <= R::kAreaStaleMs;
+    const int target = fresh ? static_cast<int>(g_pa.msg.area) : -1;
+    di.follow_due = fresh && target != g_rs.section && R::FollowableArea(target);
+    di.save_here = coop::HostSaveIncoming() != nullptr;
+    di.now = now;
+    const RR::DownAct act = RR::DownStep(g_rs.down, di);
+    const double down_ms = RR::DownFor(g_rs.down, now);
+    const bool force = down_ms >= RR::kDownForceMs;
+    if (force != g_rs.down_force) {
+        g_rs.down_force = force;
+        coop::SetStoryDownForce(force);
+        if (force)
+            Log("[rescue] down: she is down (KnotSpace|bit42) in %s for 20 s: her game is moved on (the host's save, else the forced follow)",
+                R::AreaLabel(g_rs.section));
+        else
+            Log("[rescue] down: she is up again (or out of the section)");
+    }
+    const double secs = down_ms / 1000.0;
+    if (act == RR::DownAct::follow) {
+        double hp[3] = {};
+        float yaw = 0;
+        bool riding = false;
+        double rx = 0;
+        const bool have = sync::PartnerNewestPose(hp, &yaw, &riding, &rx);
+        const bool at_host = have && !riding && g_pa.since_area == target && R::HostPoseInArea(rx, g_pa.area_since);
+        char m[200] = {};
+        const bool ok = storyjump::FollowAreaForced(target, at_host ? hp : nullptr, yaw, m, sizeof(m));
+        if (ok) R::FollowRequested(g_af.st, now, static_cast<std::uint16_t>(target));
+        Log("[rescue] down: she is down (KnotSpace|bit42) in %s for %.0f s: forcing the follow to %s (area %d, %s, try %d): %s%s", R::AreaLabel(g_rs.section),
+            secs, R::AreaLabel(target), target, at_host ? "the host's position" : "the area's arrival point", g_rs.down.forces, ok ? "" : "REFUSED: ",
+            m[0] ? m : "refused");
+    } else if (act == RR::DownAct::load_save && !g_rs.down.told_wait) {
+        g_rs.down.told_wait = true;
+        Log("[rescue] down: she is down in %s for %.0f s: the host's story-follow save loads in the Seam", R::AreaLabel(g_rs.section), secs);
+    } else if (act == RR::DownAct::wait_host && !g_rs.down.told_wait) {
+        g_rs.down.told_wait = true;
+        Log("[rescue] down: she is down in %s for %.0f s and the host is in her section: nothing to follow (she waits for his next save "
+            "or her own input)",
+            R::AreaLabel(g_rs.section), secs);
+    }
+}
+
 // The guest: the host's section / moment, this game's own area, the hold and the banner.
 void GuestSectionTick(double now, const Local& l) {
     if (g_cfg.role != 2 || !g_cfg.section) return;
@@ -2047,6 +2239,7 @@ void Install(const Config& cfg) noexcept {
     g_cfg.follow_area = cfg.section_follow_area;
     g_cfg.cut_follow = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.host_save && g_cfg.sync && cfg.cut_follow;
     g_cfg.intro_link = g_cfg.role == 2 && g_cfg.host_save && g_cfg.section && cfg.section_intro_link;
+    g_cfg.rescue = g_cfg.role == 2 && g_cfg.host_save && g_cfg.section && cfg.section_rescue;
     InstallChecks();
     if (g_cfg.probes || g_cfg.stage_c) InstallHooks();
     Log("[scene] cutscene presence %s (role %s, cutscene_hold=%d, host_save=%d)", g_cfg.sync ? "on" : "off (cutscene_sync=0)", RoleText(g_cfg.role),
@@ -2087,6 +2280,14 @@ void Install(const Config& cfg) noexcept {
             : !g_cfg.section          ? "off: section follow is off"
                                       : "off",
             cfg.section_intro_link ? 1 : 0);
+    // Round 35 S0: the guest's fall rescue, death guard and down timeout in the linear sections (RescueTick).
+    if (g_cfg.role == 2)
+        Log("[scene] section rescue %s (section_rescue=%d)",
+            g_cfg.rescue              ? "on: a fall out of a section is caught, and 20 s down there moves her game on"
+            : !g_cfg.host_save        ? "off: host_save=0"
+            : !g_cfg.section          ? "off: section follow is off"
+                                      : "off",
+            cfg.section_rescue ? 1 : 0);
 }
 
 void Tick(double now_ms, game::Entity* local) noexcept {
@@ -2103,6 +2304,7 @@ void Tick(double now_ms, game::Entity* local) noexcept {
     if (want_local) {
         AreaSendTick(now_ms);
         GuestSectionTick(now_ms, l);
+        RescueTick(now_ms, l, local);  // round 35 S0: the guest's fall rescue and down timeout in a section
     }
     StoryTagTick(now_ms);  // Stage D: the story warning (host_save=0, story_warn=1)
     MirrorTick(now_ms);  // Stage C: the detours' events, the held guest's START, the skip mirror and its 3 s check

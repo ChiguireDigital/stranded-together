@@ -156,6 +156,24 @@ Code: `dev_tools.cpp` `MarkerGo` / `MarkerTick`, the pure rules in `dev_rules.hp
   ground streams in before the action reports `settled`. If it times out with Sam more than 5 m below the target (he fell
   through), he is put back where he started (`[dev] goto #n: NOT settled ...: returning Sam to where he started`, then
   `Sam is back where he started`; the goto still reports failed). The menu shows the goto's outcome under the button.
+* **dev_goto: the ground and the fall watch** (round 35 S0; `rescue_rules.hpp`). When the tracker finds Sam still, one
+  static-layer ray under him (2 m above his feet to 300 m below) decides before `settled`. Ground within 1.5 m below and 1 m
+  above his feet: settled. Still at exactly the height PlaceOn was given (its +-2 m probe hit nothing) with the ground further
+  below: placed again on it (`[dev] goto #n: no ground under (x, y) at z Z (...): the ground is D m below, placed again on it
+  (#k)`). With no ground at all, or no placement left: `[dev] goto #n: no ground under (x, y): Sam hangs at z Z where PlaceOn
+  put him after S s (...)`, and he goes back to his start (the goto fails). With no ray, or standing off the placement height
+  on something the static ray does not see: settled, with `; the ground unchecked (no ray)` / `; the static ray sees no ground
+  under his feet (a structure?)` at the end. For 10 s after `settled`, a fall of 1 s and 8 m puts him back at his start:
+  `[dev] goto #n: Sam is falling S s after it settled at (x, y, z): D m in F s, now z Z; putting him back at his start`.
+  Run `20261129-110523`: the guest hung at Cliff's z + 0.5 over no ground, was called settled, and fell about 1000 m.
+* **dev_drop `<metres>`** (round 35 S0, the test of the guest's fall rescue). Lifts Sam straight up by 5..300 m from where he
+  stands, through the raw placement `dev_goto` uses before its ground snap, with no ground snap and no goto tracker or fall
+  watch: he falls. Dev tools on and a sandboxed save only (the gate `dev_goto` has); on the guest it runs in her own game
+  (`@guest action dev_drop 80`). Refused while a goto runs, in a vehicle, carried, or in a menu / cutscene / load
+  (`drop refused: ...`). Log `[dev] drop #n: Sam lifted D m to (x, y, z) (ground at G): he falls` (G the static ray's z under
+  him before the lift, or `unknown`), or `[dev] drop #n: Sam NOT lifted D m from (...): <why>`. Scenario
+  `two-games-section-fall-vietnam`: she is dropped 80 m, then 200 m, at Cliff's place in Vietnam and `[rescue] fall rescue #n:
+  ... placed at the host's position` follows.
 * **Refusals** (the result line; the button is greyed with the reason as its tooltip): `no map marker: place one on the map
   screen first`; `map marker C0 is on another map (the Eastern Region (Area01)); you are in the Central Region (Area02)` (the
   in-memory area is always 0xFFFF: the mod tags each pool slot's marker, its id and place, with the area it first saw it in,
@@ -260,6 +278,10 @@ Both use only the partner hologram's byte-checked spawner calls and ReadProcessM
 `native/mod/anim_census.cpp`. Reads only (ReadProcessMemory), except the byte-checked teleport.
 
 * `action anim_census <radius_m> <tag> <scan>`: every world-list entity with an AnimationManager, a Humanoid type, AIEntityType Humanoid or a 77-joint skinned body (type, resource, components, skeleton, animation manager, flags, position), the akukan Sam resource, then optionally a worker-thread memory scan (bit 1: AnimationManagers/Humanoids outside the world list; bit 2: every `DSDeliveryPointInfoResource` and MULE camp locator with its world position). Ends with `[census] done tag=<tag>`.
+* `action anim_census -13 <tag>` (round 35 P): the nearest boss's body only (`enemy::BossActors`: Cliff or Higgs), so a run can read
+  Cliff's joint count and layout: `[census] boss tag=<tag>: id <id> cliff|higgs entity <p> at <d> m`, the census's body lines
+  (`[census]   anim ...; skeleton <p> (<n> joints, layout <hex>, ...)`), `[census] done tag=<tag> (boss)`; with no boss known
+  `[census] boss tag=<tag>: no boss known (the boss census has none)` and the action fails.
 * `action pose_dump <tag> <frames> <delay_ms>`: Sam's (tag >= 1000: census body tag-1000) AnimationManager, its resource, SkinnedModel and model resource plus the buffers they point to, on consecutive ticks, to `automation\out\pose-<tag>-<n>.bin`.
 * `action pose_scan <tag>`: worker thread; world-space float/double triples near Sam and references to his Skeleton, to `posescan-<tag>.bin`.
 * `action look_at_body <index> <distance>`: teleport (mode 1) so census body `index` stands `distance` m ahead of Sam.
@@ -289,7 +311,8 @@ our own Sam's entity and place come from the mod's usual guarded getters (GetLoc
     1500 characters goes on in `[enemy] census tag=<tag>: actor <id> comps (more): <list>`); then
     `[enemy] census tag=<tag>: components of <n> actors (<c> candidates, <b> with a boss class; flags <f>)`.
   * flags value 8, boss vitals: `[enemy] census tag=<tag>: vitals <class> actor <id>: <values>` for a DSCliffGameActor
-    (`m160 m164 m168 s1F4 f1F8 s1FC`), a DSHiggsGameActor (`phase154 health158 b174`), a DSCatcherBaseComponent
+    (`life <+0x160>/<DSCliffConfig +0x20 or ?> m160 m164 m168 s1F4 f1F8 s1FC`; round 35: +0x160 is his life, +0x168 his
+    endurance), a DSHiggsGameActor (`phase154 health158 b174`), a DSCatcherBaseComponent
     (`health13C max138`), a DSCatcherTitanDamageComponent (`p880 set|null <type> health max scale8E0 cap8E4 queue50`), a
     DSCliffDamageComponent (`queueA8 actor60 <type>`), a DSHiggsDamageComponent (`queueB0`), a DSCatcherQuadDamageComponent
     (`present (no vitals known)`). An unreadable or non-finite value reads `bad`. The offsets are from the decompile, not yet
@@ -321,7 +344,8 @@ hidden run); otherwise `[boss] probe OFF: boss_probe=1 needs dev_tools=1 (or a h
   `[boss] amount sites: the table is full (64 sites): <n> calls from other sites not counted so far`.
 * Every 100 ms, on a change, the DSGameState bits (current | requested):
   `[boss] gs bits now BossBattle <0|1>, BeatBoss <0|1>, WW1 <0|1>, HiggsFight <0|1>, bit42 <0|1>` (each with ` (requested)`
-  when only requested). Bit 42 is the catcher no-damage bit; its name is unproven.
+  when only requested). Bit 42 is PlayerDied (round 35 S0: the player's death state 0x1428FD570 sets it; `bossrules::kGsPlayerDied`,
+  once read as a catcher no-damage bit).
 * At 1 Hz, the boss-class actors within 300 m of our Sam (the census's walk, `enemy::BossScan`: the whole registry every 5 s,
   between only the actors that showed a boss class then; the first full walk's cost once:
   `[enemy] boss scan: a full registry walk took <ms> ms (<n> actors, <k> with a boss class); every 5 s, the boss-class actors alone between`):
@@ -332,6 +356,51 @@ hidden run); otherwise `[boss] probe OFF: boss_probe=1 needs dev_tools=1 (or a h
   `[boss] probe stopped after a fault: no more summaries, vitals or bits`.
 
 Scenarios (probes, hidden): `boss-probe-ww1`, `boss-probe-beach`, `boss-probe-catcher`, `two-games-boss-probe-ww1`.
+
+### Shared Cliff (`boss_hit`, `boss_hit_send`, `boss_share`; session.ini `boss_share=1`, default on, with `boss_shared_classes=cliff`; round 35 S1, [enemy-sync.md](enemy-sync.md) "Round 35 S1: shared Cliff")
+
+`native/mod/boss_share.cpp` (`bossshare::HitTest` / `HitSend` / `Status`). Rows on the Tools tab ("Boss hit", "Boss hit send",
+"Boss share"). The two hit actions need a hidden run or `dev_tools=1` (else `hidden runs or dev_tools only`).
+
+* `boss_hit <attack | 0> [count]` (the host, or solo in a hidden run; count 1..50, default 1; attack 0: 0x47): credited hits on
+  this game's Cliff (the shared pair's, else the nearest of `enemy::BossActors`) with the host's own apply code
+  (`ecombat::BossApply`: the HIT apply's direct path, the credit stamp, serial `0x5B......`), 150 ms apart, at his chest (1.2 m
+  above his root), gated exactly as her relayed hits are (`bshare::HitGate`: dead, phase 3, asleep or hidden, beyond 8 m, the
+  attack, the values, 10 a second, lethal per `boss_hits_lethal`). Each logs once his life moves, or after 600 ms at the latest
+  (his life read back):
+  `[boss] hit test #n cliff XXXXX attack 0x..: applied (life a -> b)` or `[boss] hit test #n cliff XXXXX attack 0x..: refused
+  (<why>[: <the apply's reason>])`. The buff's `[enemy] boss scale id ...` line follows an applied hit when the buff is on.
+  Refusals: `boss sync is off here`, `the guest sends (boss_hit_send)`, `the apply path is off (enemy_hits, its byte checks, a
+  stop)`, `no Cliff here`.
+* `boss_hit_send <attack | 0> [count]` (the guest, her Cliff copy frozen): test hits (kind 4, power 1.0) at her frozen copy's
+  chest, relayed to the host as BHT1 (the path her real hits take after OnHit drops them on the copy):
+  `[boss] her hit #n on cliff XXXXX attack 0x..: sent (BHT1, <kind>, d m from his root)`; the host logs `[boss] her hit #n on
+  cliff XXXXX attack 0x..: applied (life a -> b)` (or `refused (<why>)`) and sends the result back:
+  `[boss] her hit #n on cliff XXXXX attack 0x..: applied on the host (life a -> b)` or `refused on the host (<why>)`. If her copy
+  is given back meanwhile: `[boss] hit send test: her Cliff is not frozen (no shared copy): stopped`. Refusals: `the guest's (the
+  host uses boss_hit)`, `her Cliff is not frozen (not shared)`.
+* `boss_share` (no numbers; any role): one status line, `[boss] share: role host|guest|solo, on|off, mode <boss_sync's mode>,
+  capability <why>, mirror XXXXX, frozen 0|1, place err e m (sets n, teleports n, re-freezes n), pose slot k applies n captures n
+  (pushed n), life host h / hers h (writes n, gauge n), hits sent n applied n refused n (at OnHit n seen, n captured, n dropped;
+  not applied n, capped n), SBS1 sent n received n dropped n late n other n, BHT1 sent n bad n[, a release pending]` (`not
+  applied`: her copy's entries the Cliff applier detour did not apply; `late`: SBS1 reorders dropped; `other`: SBS1 of another
+  host Cliff id while her copy is frozen).
+
+Round 35 S2 ([enemy-sync.md](enemy-sync.md) section 32: the profile table, the shared Higgs with `boss_shared_classes=higgs`,
+opt-in only):
+
+* `boss_hit <attack | 0> [count] [class]`: class 0 (default) any (the shared pair's first, then the census, Cliff first), 1
+  Cliff, 2 Higgs; attack 0 is the profile's test attack (Cliff 0x47, Higgs 0x104). The lines name the class (`[boss] hit test #n
+  higgs XXXXX attack 0x104: applied (life a -> b)`); Higgs' gate adds his phases (0..2), his attack allow-list, `immune (entity
+  +0x88 bit 8: his handler drops it)` and his by-phase lethal rule. Refusals add `no Higgs here`; with class 0 and no boss, `no
+  Cliff here (nor Higgs)`.
+* `boss_hit_send` uses her frozen copy's profile (attack 0: its test attack). On Higgs an attack outside his allow-list is not
+  sent: `[boss] her hit #n on higgs XXXXX attack 0x..: not an attack Higgs takes (not sent)`. The host's new refusals of a
+  relayed hit (X18): `a test hit (kind 4) while the host's debug tools are off`, `a measured amount on a mirror class (or none on
+  a link class)`.
+* `boss_share` adds `, class higgs, hidden follow n hides n shows` when the pair is his.
+
+Scenarios (probes, hidden): `boss-hit-ww1` (solo: the host's apply on Cliff), `two-games-boss-share-ww1` (the shared Cliff).
 
 ### Bt probe (`bt_probe`; round 28 P3, [enemy-sync.md](enemy-sync.md) section 18; hidden runs or session.ini bt_probe)
 
@@ -649,6 +718,20 @@ Needs `pose_hook=1` for the pose step and the shared Sam damage detour (`shots_s
 * `enemy_probe 5 <1|0>`: the shield on / off: a Sam damage filter (after the shots' own; the hit counter observes first) drops
   every damage message on our Sam while on (`[enemy] probe shield on|off: ... (n dropped so far)`). dev_god 2 did not keep the
   camp from knocking him out (`Faint`) in three probe runs, the last `20261124-081850`.
+* `enemy_probe 20 <lever> [s]` (round 35 P, default 30 s; [enemy-sync.md](enemy-sync.md) section 30): the boss lever on the
+  nearest realized Cliff: 1 MsgGameActorSequenceOccupied{1} posted once, 2 + his start transform every tick (his own vt+0x10
+  and Entity_ExportedSetWorldTransform), 3 + +0x1F8 bit 12 for the duration, 4 the control (nothing posted or written). At
+  the end Occupied{0} is posted if the lever posted Occupied{1}, and bit 12 is cleared if the lever set it and the game never
+  held it too. +0x88 bits the release itself set (hidden / asleep, in a cutscene) are undone once no cutscene runs (his vt+0x48
+  and vt+0x50). Levers 1-3 are then watched 15 s, read only. A cutscene, an unload or an area change releases it at once
+  (`released early: <why>`).
+  `[boss] lever byte checks: 7/7 ok`, `[boss] lever L id XXXXX on for S s at (...)`, at 1 Hz `[boss] lever L id XXXXX: drift
+  D m (since the last set|from his start), +0x1F8 0x... (occupied 0|1), phase(+0x1FC) P, state(+0x1F4) S, life L`, then
+  `[boss] lever L id XXXXX released: max drift D m (...), pushed P m, sets N, his entity's rounds R (owner unverified), ...
+  (occupied 0|1; held H of T s), a88 0x.. -> 0x.., ...` and `[boss] lever L id XXXXX after release: moved D m in 15 s, ...`.
+  `enemy_probe 20 0` (or `9`) releases now. Refused with a line when no Cliff is known or realized, he already has Occupied
+  (bit 14), he is hidden or asleep, a cutscene runs or the world unloads; refused with a reply while a lever, its watch, a
+  pending restore or a MULE probe test runs (and the MULE test refuses while a lever or its watch runs).
 
 Scenario: `enemy-freeze-probe`.
 
@@ -778,6 +861,15 @@ hidden (not down) for a second, or silent 3 s), `enemy_attack_registry` (shots w
   the last `enemy_look`, deg off its line to the partner body, on the side its facing is on, facing it (snapped to the ground):
   `[enemy] look id=XXXXX dist d m (g deg off its line to her, on its facing's side; it stands at x, y, z): <teleport text>`.
   `enemy_tgt 11` uses the same placement (esync::PlaceLocalOffLine) for TF0 / TF1 (170 m, 40 deg) and, along its facing, CS.
+* `enemy_look -13 <m> [aim height m]` (hidden runs, round 35 P; m default 18, height default 1.4): the nearest boss of
+  `enemy::BossActors` (Cliff or Higgs; the other modes walk MULEs only). Our Sam m from it on the line from where he stands, at a
+  ground z (between his and the boss's when within 60 m and 10 m of height, else the boss's), placed by the dev_goto tracker
+  (`dev::GotoFacing`, never the topmost-ground snap; `waitworld <s> goto` waits on it), facing it; the steered aim (`shots 4
+  <deg> 1|2`) then follows its entity for 3 min: `[enemy] look boss id=XXXXX class cliff at 18.0 m (life l/max; it stands at
+  x, y, z; Sam to x, y, z, <ground>): <goto line>`, or `[enemy] look boss: no boss known (the boss census has none): refused`.
+  Round 35 S0: that z is the ground under the target spot when a static-layer ray (20 m above the slope's z to 200 m below
+  it, `dev::GroundUnder`) finds one (`<ground>` = `the ground there`); else the slope's z (`the ground unchecked (ray r): the
+  slope's z` / `no ground found there: the slope's z`), and dev_goto's ground check decides.
 
 ### Enemy hits (`enemy_dump`, `enemy_attack`, `enemy_ctx`, `enemy_hit_mode`, `enemy_hit`, `enemy_hit_send`, `enemy_hit_watch`; `session.ini enemy_hits`, default on with `enemy_sync`; [enemy-sync.md](enemy-sync.md) section 9)
 
@@ -1085,6 +1177,8 @@ camp), `two-games-enemy-single-walk` and its -know, -camp, -tickets, -hold, -rol
   run `20261123-221121`: the pulsed yaw left the pitch where the teleport put it and her shots went into the ground. `shots 4
   <deg> 2` (round 16b): steered, then RT held 2 s while the stick keeps the aim on its point (`...; firing 2 s while it
   follows`, then `[shots] camera aim: fired while following (yaw .., pitch .. deg off at the end)`; LT stays held).
+* `shots 11 <x> <y> <z>` (hidden runs, round 35 P): the steered aim (`shots 4 <deg> 1|2`) points at that world point for 60 s
+  instead of the partner body: `[shots] aim at point X Y Z (the steered aim, shots 4 <deg> 1|2, points there for 60 s)`.
 * `shots_test <m> <flags> [count]` (hidden runs only since the review; also refused while this game cannot replay): one CreateBullet from m ahead of our Sam toward his chest through the replay path, with the
   last captured shot's attack / weapon / magazine ids (fire once first). flags 1: the filter keeps it (the proof under
   `dev_god 0`), 2 no weapon id, 4 no magazine id, 16 the leak test: count (<= 400) replays into the ground 10 m ahead, 4 a tick,
@@ -2165,7 +2259,7 @@ The place list and the page's view are refreshed once a second on the game threa
 awake, nothing loading, no stopping game event): `GetCurrentArea`'s slow path, called during a load, held the game thread for
 200 s (runs `20261120-040412` / `040828`, the guest's load).
 
-### Story jump tools (`story_save`, `story_area`, `story_order`, `story_episode`, `story_cut`, `story_movie`; round 32; docs/dev-tools.md "Story jump tools")
+### Story jump tools (`story_save`, `story_area`, `story_order`, `story_order_id`, `story_episode`, `story_cut`, `story_movie`; round 32; docs/dev-tools.md "Story jump tools")
 
 Code: `native/mod/story_jump.{hpp,cpp}` (`st::storyjump`, ticked from `story::Tick`), the rules in `native/mod/story_rules.hpp`
 (`DecideJump`, the area table, `OrderStartCheck`; `st_story_rules_tests`), the catalogue in `native/mod/story_catalogue.{hpp,inc}`
@@ -2190,6 +2284,7 @@ None of these is proven in a game run yet: the probe scenarios `story-*` (`# sel
 | `story_order` | `5 N` | Sam to Order N's order point (`dev_goto`) when it is in this area; else `Order N starts in area A2 (you are in A): story_area A2 first, or a story point there`. |
 | `story_order` | `1 N` | The game's own order start (`0x1433B80A0(MS, id, 0, 0)`: CanStart, then the start queued). `storyrules::OrderStartCheck` first: `Order N is completed in this save; load an earlier story point`, `Order N is already running (attempt state S)`, `Order M is in progress; complete it or load a point`, `Order N starts in area A; story_area A first`. The episode is set first when it is behind (`[story] order N: episode set E0 -> E first (SetEpisode)`; when the start then does not happen: `[story] order N: the start did not happen; episode E -> E0 restored|NOT restored`; with SetEpisode off: `order N start refused: it needs episode E (now E0) and SetEpisode is off`). `[story] order N start requested (id I, episode E)`, `[story] order N attempt X -> Y, order state .. -> .. (T s)`, `[story] order N started: attempt 4 after T s: running`; 30 s without: `[story] order N stalled at X after 30 s`. The game's refusal: `the game refused the start (CanStart: pending op or capacity)`. |
 | `story_order` | `2 [N]` | Lab tier. The game's order success (`0x1433B82D0(MS, id, 0, 0)`) for the running order (N 0: the only running main order; `no order running`, `two orders run, give N`). The attempt must be 4 or 0x800. `[story] order N complete requested (id I, attempt A)`, `[story] order N completed by request after T s (done_crc 0x.. -> 0x..; menu open yes\|no; gs 0x..). graph tail skipped: no end cutscene, no next order opened, no episode change`. `the game refused (pending op)`; 15 s without: `complete not seen within 15 s`. |
+| `story_order_id` | `0 id` / `5 id` / `1 id` | Round 35 S2 (route C): a mission by its id instead of its Order No. (the post-game ones; `1 20615` the Higgs rematch). The info is the game's own lookup `0x14333B210(MS+0xA8, id, 0xFF)`; the main / sub list's resource with that id, when there is one, adds its Order No., order point and episode. 0 (read only): `[story] order id I: in the Order list\|not in the Order list; order N: id I ...; start gate free\|: <why>` (or `no mission with that id in this world`). 5: Sam to its order point in this area (`[story] order id I: go to its order point x y z: <goto>`; `order id I: no readable order point`, `order id I starts in area A2 (you are in A): ...`). 1: `storyrules::OrderStartCheck` (as `story_order 1`), then `0x1433B80A0(MS, id, 0, 0)`: `[story] order id I start requested (Order N, attempt A, order state S)`, `[story] order id I attempt X -> Y, order state .. -> .. (T s)`, `[story] order id I started: attempt 4 after T s: running`, `[story] order id I stalled at X after 30 s`; `order id I: the game refused the start (CanStart: its conditions, a pending op or capacity)`. It never sets the episode (`order id I start refused: it needs episode E (now E0); story_order_id never sets the episode`), never completes or fails (ops 2 / 4 refused: `story_order_id: 0 id log, 5 id go to its order point, 1 id start (no complete, no fail)`), and is refused on the guest (`story_order_id: never on the guest (the host's or a solo sandbox only)`). The same sandbox gate as `story_order 1` / `5`. |
 | `story_order` | `4 N` | Lab tier. The game's order fail (`0x1433B75E0(MS, info)`): `[story] order N fail requested ...`, `[story] order N failed by request after T s (attempt A, order state S)`. |
 | `story_episode` | `E` | `SetEpisode 0x14335F3A0(&Episodes[E] +8)`: the story facts only. `[story] episode set E0 -> E (index fact F, hash 0x..; matched M)`. `no mission goals (not in a world)`, `episode E is not in the Episodes array (0..15)`. |
 | `story_cut` | `0` | Census (read only): the scene array (`0x147BC9218` +0x20 / +0x28) against `demo-scenes.txt`: `[story] cut census: N scenes, M demo scenes known: cs01_s00300 (row R, active A startable S forced F) ...` (the whole list; the page shows `cut census: N scenes, M demo scenes known (the list is in the log)`), `[story] cut census: K scenes not in demo-scenes.txt; first: <guid> ...`. |

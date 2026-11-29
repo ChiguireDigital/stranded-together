@@ -1114,6 +1114,21 @@ void TestPoseAlloc() {
     a.Free(5);
     CHECK(a.At(5) == PoseAlloc::kFree && a.Count(PoseAlloc::kApply) == 5);
     // the probe's slot 7
+    {  // round 35 S1: the boss slot takes a free one only and yields to any MULE take that finds none free
+        PoseAlloc c;
+        CHECK(c.Take(PoseAlloc::kBoss, 1) == 0 && c.At(0) == PoseAlloc::kBoss && c.Take(PoseAlloc::kBoss, 1) == -1);
+        for (int i = 1; i < 8; ++i) CHECK(c.Take(PoseAlloc::kCapture, 8) == i);
+        bool st = true;
+        CHECK(c.Take(PoseAlloc::kApply, 6, &st) == 0 && !st && c.At(0) == PoseAlloc::kApply && c.Count(PoseAlloc::kBoss) == 0);
+        PoseAlloc d;
+        for (int i = 0; i < 7; ++i) CHECK(d.Take(PoseAlloc::kCapture, 8) == i);
+        CHECK(d.Take(PoseAlloc::kBoss, 1) == 7 && d.Take(PoseAlloc::kCapture, 8) == 7 && d.Count(PoseAlloc::kCapture) == 8);
+        CHECK(d.Take(PoseAlloc::kBoss, 1) == -1);  // nothing free: the boss never steals
+        PoseAlloc e;
+        e.SetProbing(true);
+        for (int i = 0; i < 7; ++i) CHECK(e.Take(PoseAlloc::kApply, 8) == i);
+        CHECK(e.Take(PoseAlloc::kBoss, 1) == -1 && e.At(7) == PoseAlloc::kFree);  // the probe's slot 7 stays
+    }
     PoseAlloc b;
     b.SetProbing(true);
     for (int i = 0; i < 7; ++i) CHECK(b.Take(PoseAlloc::kApply, 8) == i);

@@ -316,6 +316,10 @@ inline bool OrderStartCheck(const OrderStartIn& in, char* why, std::size_t cap) 
         return say("Order %d starts in area %d; story_area %d first", in.order_no, in.start_area);
     return true;
 }
+// Round 35 S2, story_order_id <op> <id> (route C: a mission by its id, 0x14333B210): ops 0 log, 5 go to its order point, 1 start
+// only (never 2 complete or 4 fail: those fake a result the game may report online); the id a whole number 1 .. 2^32 - 1.
+inline constexpr bool OrderIdOpOk(int op) noexcept { return op == 0 || op == 1 || op == 5; }
+inline constexpr bool OrderIdOk(double id) noexcept { return id >= 1.0 && id <= 4294967295.0 && static_cast<double>(static_cast<std::uint64_t>(id)) == id; }
 
 // ---------------------------------------------------------------- the [Slot] text of a checkpoint.dat
 // Three 8-byte decimal sizes (ini, PNG, data), then the ini ("Key = Value" lines, values URL-encoded: %22, %0A).

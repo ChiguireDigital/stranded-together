@@ -321,6 +321,76 @@ void TestRound26() {
     CHECK(!TakeAlone(true, true, 0, 3));   // the first member of a forced whole-camp take (enemy_own .. 2, R1's camp verdict)
 }
 
+// round 35 P: the boss lever's stop rule, its bit 12 and +0x88 restore rules, enemy_look -13's place
+void TestRound35() {
+    // the stop rule: gs current | requested, the area against the start's
+    CHECK(BossLeverStopFor(0, 0, true, 500, true, 500) == BossStop::none);
+    CHECK(BossLeverStopFor(0x900000000ull, 0, true, 500, true, 500) == BossStop::none);  // WW1's own state (run b35b)
+    CHECK(BossLeverStopFor(0x40, 0, true, 500, true, 500) == BossStop::cutscene);
+    CHECK(BossLeverStopFor(0, 0x40, true, 500, true, 500) == BossStop::cutscene);  // requested leads current by a tick
+    CHECK(BossLeverStopFor(1ull << 18, 0, true, 500, true, 500) == BossStop::cutscene);
+    CHECK(BossLeverStopFor(1ull << 19, 0, true, 500, true, 500) == BossStop::cutscene);
+    CHECK(BossLeverStopFor(0x400000, 0, true, 500, true, 500) == BossStop::unload);
+    CHECK(BossLeverStopFor(0, 1ull << 29, true, 500, true, 500) == BossStop::unload);
+    CHECK(BossLeverStopFor(0x400040, 0, true, 500, true, 500) == BossStop::unload);  // unloading wins over a cutscene
+    CHECK(BossLeverStopFor(0, 0, true, 500, true, 100) == BossStop::area);
+    CHECK(BossLeverStopFor(0, 0, true, 500, false, 0) == BossStop::area);   // unreadable: an area change runs
+    CHECK(BossLeverStopFor(0, 0, false, 0, false, 0) == BossStop::none);    // never read at the start: not used
+    CHECK(BossLeverStopFor(0, 0, false, 0, true, 100) == BossStop::none);
+    CHECK(std::strcmp(BossStopText(BossStop::cutscene), "a cutscene") == 0 && std::strcmp(BossStopText(BossStop::unload), "the world unloads") == 0 &&
+          std::strcmp(BossStopText(BossStop::area), "the area changed") == 0 && std::strcmp(BossStopText(BossStop::none), "none") == 0);
+    // bit 12: only the lever's own
+    CHECK(BossBit12Clear(true, false, 0, 0x5000));
+    CHECK(!BossBit12Clear(false, false, 0, 0x5000));     // not set by the lever (he had it, or lever 1 / 2)
+    CHECK(!BossBit12Clear(true, true, 0, 0x5000));       // the game held its companions during the lever
+    CHECK(!BossBit12Clear(true, false, 1, 0x5000));      // +0x1F4 == 1 now (0x142FC78B0's state)
+    CHECK(!BossBit12Clear(true, false, 0, 0x5002));      // +0x1F8 bit 1 now
+    CHECK(BossBit12Clear(true, false, 2, 0x1000));
+    // the release's own +0x88 bits
+    CHECK(BossRestoreBits(0, 3) == 3);
+    CHECK(BossRestoreBits(1, 3) == 2);
+    CHECK(BossRestoreBits(3, 3) == 0);
+    CHECK(BossRestoreBits(2, 0) == 0);
+    CHECK(BossRestoreBits(0x100, 0x105) == 1);  // other bits ignored
+    // enemy_look -13: far (boss z), level and near (between), nearer than m (extrapolated, clamped), on top of him
+    const double boss[3] = {0, 0, 10};
+    {
+        const double sam[3] = {100, 0, 30};
+        const BossLook l = BossLookPoint(sam, boss, 18);
+        CHECK(Near(l.x, 18) && Near(l.y, 0) && Near(l.z, 10) && Near(l.fx, -1) && Near(l.fy, 0));
+    }
+    {
+        const double sam[3] = {0, 36, 14};  // 36 m flat, 4 m up: 18 m is half way, 2 m up
+        const BossLook l = BossLookPoint(sam, boss, 18);
+        CHECK(Near(l.x, 0) && Near(l.y, 18) && Near(l.z, 12) && Near(l.fx, 0) && Near(l.fy, -1));
+    }
+    {
+        const double sam[3] = {9, 0, 11};  // 9 m flat, 1 m up: 18 m is past Sam on the slope, 2 m up
+        const BossLook l = BossLookPoint(sam, boss, 18);
+        CHECK(Near(l.x, 18) && Near(l.z, 12));
+    }
+    {
+        const double sam[3] = {3, 0, 19};  // 3 m flat, 9 m up: x6 would be 64 m up, clamped to Sam's z + 2
+        const BossLook l = BossLookPoint(sam, boss, 18);
+        CHECK(Near(l.x, 18) && Near(l.z, 21));
+    }
+    {
+        const double sam[3] = {3, 0, 1.5};  // 8.5 m down, the other way: clamped to Sam's z - 2
+        const BossLook l = BossLookPoint(sam, boss, 18);
+        CHECK(Near(l.z, -0.5));
+    }
+    {
+        const double sam[3] = {0.1, 0.1, 13};  // on top of him: the +x side, his z
+        const BossLook l = BossLookPoint(sam, boss, 18);
+        CHECK(Near(l.x, 18) && Near(l.y, 0) && Near(l.z, 10) && Near(l.fx, -1));
+    }
+    {
+        const double sam[3] = {0, -20, 25};  // 15 m up: not level, his z
+        const BossLook l = BossLookPoint(sam, boss, 18);
+        CHECK(Near(l.y, -18) && Near(l.z, 10) && Near(l.fy, 1));
+    }
+}
+
 int main() {
     TestNames();
     TestFresh();
@@ -334,6 +404,7 @@ int main() {
     TestRound25();
     TestRound25e();
     TestRound26();
+    TestRound35();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

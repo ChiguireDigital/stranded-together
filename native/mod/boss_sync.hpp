@@ -5,8 +5,9 @@
 //   census   game thread, 1 Hz, both games (host, guest, or a hidden run): the Cliff and Higgs actors anywhere in this world
 //            (enemy::BossActors: the census's byte-checked registry walk, a full walk every 5 s in a section or while a boss is
 //            known, every 30 s otherwise; the kept actors read again in between). "[boss] census (<role>): <list>" on a change of
-//            the bosses, their life or phase. Cliff's life is +0x168 (the applier takes the damage off it [D]); its max is the
-//            highest value seen (1000 in runs 20261128-21xxxx); all three meters are in the line.
+//            the bosses, their life or phase. Cliff's life is +0x160 (round 35: ForceReset fills it from his DSCliffConfig +0x20,
+//            0x142FE9C10 takes the hits off it, death at 0 [D]; +0x168 is his endurance); its max is that config's +0x20 (14000
+//            at WW1) when read, else the highest value seen (boss::LifeOf); all three meters are in the line.
 //   BST1     channel 6 (after the partner's SEH1 beacon): this game's census every 1 s while it sees a boss, else the header alone
 //            (n 0: its area, its world ready) every 5 s. Received: "[boss] status from host|guest: <class> id <id> health <h>/<max>
 //            phase <p>" on a change or every 10 s.
@@ -48,6 +49,23 @@ bool PartnerArea(double now_ms, std::uint16_t* area) noexcept;
 // Pins boss `id` to local until the next section edge (this game's area changes): mirroring / relay for it stop, the buff's
 // scale for it drops to 1.0 under boss_buff_when=1. Game thread; logged once per id.
 void ForceLocal(std::uint32_t id) noexcept;
+// Round 35 S1 (boss_share.cpp), game thread: the Cliff pair as boss_sync saw it at its last 1 Hz step. have: a Cliff in both
+// censuses, paired; shared: its mode shared now (both games capable, not forced local). our_id / actor / entity: this game's
+// Cliff (the census'; re-check before use); peer_*: the partner's (its BST1). why: the capability's reason text.
+struct ShareView {
+    int cls = 1;  // round 35 S2: boss::Class of the pair (1 cliff, 2 higgs)
+    bool have = false, shared = false, host_side = true;
+    std::uint32_t our_id = 0, peer_id = 0;
+    std::uintptr_t actor = 0, entity = 0;
+    double peer_pos[3] = {};
+    bool peer_pos_ok = false;
+    int area = -1;
+    bool same_area = false;
+    double at_ms = 0;
+};
+bool CliffShare(ShareView* out, const char** why) noexcept;
+// Round 35 S2: the same for any shareable class (bshare::ProfileOf; CliffShare is ClassShare(1, ...)).
+bool ClassShare(int cls, ShareView* out, const char** why) noexcept;
 // Bootstrap thread, after MH_Initialize (dllmain): the buff's byte checks and detours (boss_buff.hpp), the one "[boss] sync"
 // line. Nothing for role none, or role solo outside a hidden run.
 void Install(const Config&) noexcept;

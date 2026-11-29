@@ -1,0 +1,86 @@
+# Round 35 S2 (docs/enemy-sync.md section 32, route C): the Higgs rematch by its mission id, solo, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-probe-higgs-order-id -SeedSaves story-pack -Id r35-higgs-order-id
+# Story point 14 (postgame-ep15, Episode 15: the only pack point past the Beach fight). boss_probe=1. A baseline census (tag 140,
+# flags 13); story_order_id 0 20615 logs the post-game Higgs mission by its id (0x14333B210: in the Order list or not, its info,
+# its order point, the start gate); story_order_id 5 20615 takes Sam to its order point when it is in this area (optional);
+# story_order_id 1 20615 starts it (0x1433B80A0(MS, id, 0, 0): an order start only, never a complete or a fail; the episode is
+# never set); the census is repeated 5, 15 and 30 s after the start (tags 141-143: is a DSHiggsGameActor there, his damage
+# components, phase and health; the gs HiggsFight bit). Answers whether route C reaches Higgs at all, so every step whose outcome
+# is a question is optional (a failed optional step still marks the run failed; read the log).
+# covers: enemies story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+ini boss_probe=1
+start story 14
+waitworld 120
+waitlog 10 \[config\] boss_probe=1
+waitlog 30 \[boss\] probe on: byte checks 2/2 ok; amount detour in, stun detour in
+wait 3000
+# ---- baseline
+log BASELINE CENSUS
+action enemy_census 140 0 13
+waitlog 30 \[enemy\] census done tag=140
+?waitlog 5 \[enemy\] census boss classes: [0-9]+/[0-9]+ byte checks ok
+# ---- the mission by its id: logged, then (optionally) Sam to its order point, then started once its gate is free
+action story_order_id 0 20615
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order id 20615:
+?until 90 5000 \[story\] order id 20615: .*; start gate free => action story_order_id 0 20615
+?action story_order_id 5 20615
+?waitworld 45 goto
+wait 2000
+log ORDER ID 20615 START
+?action story_order_id 1 20615
+?waitlog 10 \[story\] order id 20615 start requested
+?waitlog 40 \[story\] order id 20615 started: attempt 4 after
+wait 5000
+?action story_order_id 0 20615
+screenshot 00-order-started
+# ---- onto the Beach (area 600): the rematch runs there, not at the order point
+log AREA JUMP TO 600 (BEACH)
+action story_area 600
+waitlog 10 \[story\] area jump [0-9]+ -> 600 requested
+waitlog 90 \[story\] area jump: in area 600 after
+wait 3000
+action story_cut 4 36
+?waitlog 10 \[story\] cut row 36: cs07_00800
+log CENSUS +5 S
+action enemy_census 141 0 13
+waitlog 30 \[enemy\] census done tag=141
+screenshot 01-higgs-5s
+wait 10000
+log CENSUS +15 S
+action enemy_census 142 0 13
+waitlog 30 \[enemy\] census done tag=142
+screenshot 02-higgs-15s
+wait 8000
+log CENSUS +30 S
+action enemy_census 143 0 13
+waitlog 30 \[enemy\] census done tag=143
+?waitnew 5 \[boss\] vitals DSHiggsGameActor actor [0-9A-F]{5}:
+?waitlog 5 \[boss\] gs bits now .*HiggsFight 1
+screenshot 03-higgs-30s
+# ---- the fight scene: its origin, so it streams; the census there
+log TO THE FIGHT SCENE ORIGIN
+?action story_cut 5 36
+?waitlog 60 \[story\] cut go cs07_00800 \(row 36\)
+wait 10000
+action story_cut 4 36
+?waitlog 10 \[story\] cut row 36: cs07_00800
+action enemy_census 144 0 13
+waitlog 30 \[enemy\] census done tag=144
+?waitnew 5 \[boss\] vitals DSHiggsGameActor actor [0-9A-F]{5}:
+screenshot 04-scene-origin
+# ---- back
+log BACK FROM THE BEACH
+action story_area -1
+waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
+nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe FAULT
+nolog \[enemy\] census byte check FAILED
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+quit

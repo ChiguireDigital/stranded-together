@@ -455,6 +455,11 @@ bool Restrain(const double (&)[3], char* msg, std::size_t cap) noexcept { return
 bool M2Probe(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "enemy m2 (stub)"), true; }
 bool TargetProbe(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "enemy target (stub)"), true; }
 }  // namespace st::ecombat
+namespace st::bossshare {
+bool HitTest(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss hit (stub)"), true; }
+bool HitSend(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss hit send (stub)"), true; }
+bool Status(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss share (stub)"), true; }
+}  // namespace st::bossshare
 namespace st::l1probe {
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "enemy l1 (stub)"), true; }
 }  // namespace st::l1probe
@@ -487,6 +492,7 @@ namespace st::shots {
 bool Command(int, const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "shots (stub)"), true; }
 bool Test(double, int, int, char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "shots test (stub)"), true; }
 bool Echo(bool, double, char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "shots echo (stub)"), true; }
+bool AimAtPoint(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "aim at point (stub)"), true; }
 }  // namespace st::shots
 namespace st::enemy {
 bool Census(int tag, double, int, char* msg, std::size_t cap) noexcept {

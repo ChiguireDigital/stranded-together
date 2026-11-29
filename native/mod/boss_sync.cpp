@@ -16,6 +16,8 @@
 #include "automation.hpp"
 #include "boss_buff.hpp"
 #include "boss_rules.hpp"
+#include "boss_share.hpp"
+#include "boss_share_rules.hpp"
 #include "boss_watch.hpp"
 #include "coop_session.hpp"
 #include "enemy_census.hpp"
@@ -64,6 +66,7 @@ struct Mine {
     bool m_ok[3] = {};
     float health = -1, max = -1;
     int phase = -1;
+    std::uintptr_t obj = 0, entity = 0;  // round 35 S1: his actor and entity (the census'; boss_share re-checks them each tick)
 };
 Mine g_mine[kMine];
 unsigned g_mine_n = 0;
@@ -154,13 +157,11 @@ void Census(double now, bool ready) {
         if (b.have_pos) m.pos[0] = b.pos[0], m.pos[1] = b.pos[1], m.pos[2] = b.pos[2];
         for (int k = 0; k < 3; ++k) m.m[k] = b.m[k], m.m_ok[k] = b.m_ok[k];
         m.phase = b.phase;
-        const int hk = b.cls == 1 ? 2 : 0;  // Cliff's life +0x168, Higgs' +0x158
-        if (b.m_ok[hk] && b.m[hk] >= 0.0f) {
-            m.health = b.m[hk];
-            float& mx = g_max[m.id];
-            if (m.health > mx) mx = m.health;
-            m.max = mx > 0.0f ? mx : -1.0f;
-        }
+        m.obj = b.obj, m.entity = b.entity;
+        // the life: Cliff's +0x160 (round 35; +0x168 is his endurance), max his config's MaxLife, else the highest seen; Higgs' +0x158
+        const int hk = B::kLifeMeter;
+        const B::Life life = B::LifeOf(b.m[hk], b.m_ok[hk], b.cls == 1 ? b.life_max : -1.0f, g_max[m.id]);
+        if (life.health >= 0.0f) m.health = life.health, m.max = life.max;
     }
     if (g_mine_n) g_boss_seen_ms = now;
     // the line, on a change of the bosses, their life (whole) or phase
@@ -276,7 +277,8 @@ void Send(double now, bool ready, bool connected) {
     game::ReadGameState(&cur, &req);
     const std::uint8_t gs = B::GsBitsOf(cur | req);  // the logs only: the partner never sets them in its world
     B::StatusMsg m;
-    m.flags = g_c.guest ? B::kBstFromGuest : 0;
+    m.flags = static_cast<std::uint8_t>((g_c.guest ? B::kBstFromGuest : 0) | bossshare::AdvertiseFlag());  // round 35 S1: 0 unless capable
+    m.share_mask = (m.flags & (B::kBstShareReady | B::kBstShareHost)) ? bossshare::AdvertiseMask() : std::uint8_t{0};  // round 35 S2: byte 7
     m.seq = ++g_seq;
     m.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(now));
     m.area = static_cast<std::uint16_t>(g_area);
@@ -323,6 +325,53 @@ void SetMode(std::map<std::uint32_t, B::Mode>& next, std::uint32_t id, int cls, 
     }
 }
 
+// ---------------------------------------------------------------- round 35 S1 / S2: the shared pairs' capability and views
+// One view per shareable class (bshare::ProfileOf: cliff, higgs), indexed by boss::Class.
+std::map<std::uint32_t, std::string> g_share_text;  // the last "[boss] share <class>" line per id
+ShareView g_views[B::kClasses];
+bshare::CapWhy g_view_why[B::kClasses] = {bshare::CapWhy::config, bshare::CapWhy::config, bshare::CapWhy::config, bshare::CapWhy::config,
+                                          bshare::CapWhy::config, bshare::CapWhy::config, bshare::CapWhy::config};
+static_assert(B::kClasses == 7, "g_view_why");
+
+// Shared for a pair of a shareable class needs both games capable for that class (bshare::Capability: the partner's BST1 share
+// flag and its byte-7 mask bit); without it the pair is local (each game its own boss).
+B::Mode ShareGate(double now, B::Class cls, std::uint32_t id, B::Mode m) {
+    bshare::CapIn c;
+    c.share_on = bossshare::ShareOn();
+    c.class_in = (g_c.shared_mask & B::Bit(cls)) != 0;
+    c.checks_ok = bossshare::ChecksOk(static_cast<int>(cls));
+    c.peer_flag = g_peer.have && bshare::PeerCapable(g_c.host_side, g_peer.msg.flags, g_peer.msg.share_mask, cls);
+    c.peer_age_ms = g_peer.have ? now - g_peer.recv_ms : -1.0;
+    const bshare::CapWhy w = bshare::Capability(c);
+    g_view_why[static_cast<unsigned>(cls)] = w;
+    char line[200];
+    std::snprintf(line, sizeof(line), "[boss] share %s %05X: %s (%s)", B::ClassName(cls), id, w == bshare::CapWhy::on ? "on" : "off", bshare::CapWhyText(w));
+    std::string& last = g_share_text[id];
+    if (last != line) last = line, Log("%s", line);
+    return w == bshare::CapWhy::on ? m : B::Mode::local;
+}
+// The view boss_share reads: the class's pair (ours and the partner's), its mode now.
+void ShareViewOf(double now, B::Class cls, std::uint32_t our_id, std::uint32_t peer_id, B::Mode m, bool forced) {
+    ShareView v;
+    v.have = true;
+    v.cls = static_cast<int>(cls);
+    v.shared = m == B::Mode::shared && !forced;
+    v.host_side = g_c.host_side;
+    v.our_id = our_id, v.peer_id = peer_id;
+    for (unsigned i = 0; i < g_mine_n; ++i)
+        if (g_mine[i].id == our_id && g_mine[i].cls == cls) v.actor = g_mine[i].obj, v.entity = g_mine[i].entity;
+    if (PeerFresh(now))
+        for (unsigned i = 0; i < g_peer.msg.n; ++i)
+            if (g_peer.msg.s[i].actor_id == peer_id) {
+                for (int k = 0; k < 3; ++k) v.peer_pos[k] = g_peer.msg.s[i].pos[k];
+                v.peer_pos_ok = true;
+            }
+    v.area = g_area;
+    v.same_area = PeerFresh(now) && g_peer.msg.area != B::kBstAreaUnknown && static_cast<int>(g_peer.msg.area) == g_area;
+    v.at_ms = now;
+    g_views[static_cast<unsigned>(cls)] = v;
+}
+
 void Modes(double now) {
     B::Ref mine[kMine], peer[B::kBstMax];
     unsigned nm = 0, np = 0;
@@ -334,11 +383,25 @@ void Modes(double now) {
     const B::Ref* G = g_c.host_side ? peer : mine;
     const unsigned ng = g_c.host_side ? np : nm;
     std::map<std::uint32_t, B::Mode> next;
+    bool viewed[B::kClasses] = {};
     for (unsigned i = 0; i < nh; ++i) {
         const int j = B::PairOf(H, nh, i, G, ng);
-        const B::Mode m = B::Forced(B::HostMode(H, nh, i, G, ng, g_c.shared_mask), g_forced.count(H[i].id) != 0);
+        B::Mode m0 = B::HostMode(H, nh, i, G, ng, g_c.shared_mask);
+        // round 35 S1 / S2: a pair of a shareable class (cliff, higgs) is shared only while both games can share it (else local,
+        // round 34's)
+        const unsigned ci = static_cast<unsigned>(H[i].cls);
+        const bool share_pair = bshare::Shareable(H[i].cls) && j >= 0 && ci < B::kClasses;
+        if (share_pair && m0 == B::Mode::shared && g_c.linked) m0 = ShareGate(now, H[i].cls, H[i].id, m0);
+        const bool forced = g_forced.count(H[i].id) != 0;
+        const B::Mode m = B::Forced(m0, forced);
         SetMode(next, H[i].id, static_cast<int>(H[i].cls), m, true, H[i].id, j >= 0, j >= 0 ? G[j].id : 0);
+        if (share_pair && !viewed[ci] && g_c.linked) {
+            viewed[ci] = true;
+            ShareViewOf(now, H[i].cls, g_c.host_side ? H[i].id : G[j].id, g_c.host_side ? G[j].id : H[i].id, m, forced);
+        }
     }
+    for (unsigned c = 0; c < B::kClasses; ++c)
+        if (!viewed[c]) g_views[c] = ShareView{}, g_views[c].cls = static_cast<int>(c), g_views[c].host_side = g_c.host_side, g_views[c].area = g_area, g_views[c].at_ms = now;
     for (unsigned j = 0; j < ng; ++j) {
         bool paired = false;
         for (unsigned i = 0; i < nh && !paired; ++i) paired = B::PairOf(H, nh, i, G, ng) == static_cast<int>(j);
@@ -468,6 +531,15 @@ bool BothWorldsReady(double now_ms) noexcept {
         return false;
     }
 }
+
+bool ClassShare(int cls, ShareView* out, const char** why) noexcept {
+    const unsigned c = cls > 0 && static_cast<unsigned>(cls) < B::kClasses ? static_cast<unsigned>(cls) : 0u;
+    if (why) *why = bshare::CapWhyText(c ? g_view_why[c] : bshare::CapWhy::config);
+    if (!out || !g_on || !c) return false;
+    *out = g_views[c];
+    return g_views[c].have;
+}
+bool CliffShare(ShareView* out, const char** why) noexcept { return ClassShare(static_cast<int>(B::Class::cliff), out, why); }
 
 bool PartnerArea(double now_ms, std::uint16_t* area) noexcept {
     if (!area || !g_on || !PeerFresh(now_ms) || g_peer.msg.area == B::kBstAreaUnknown) return false;

@@ -277,6 +277,7 @@ struct LandCheck {
 
 struct OrderRun {
     enum Kind : std::uint8_t { none, start, success, fail } kind = none;
+    bool by_id = false;  // round 35 S2: story_order_id's start (polled by its mission id, its lines "order id <id>")
     int order = 0;
     std::uint64_t id = 0;
     double t0 = 0, next_poll = 0;
@@ -320,6 +321,7 @@ bool g_cut_went = false;
 bool g_cut_as_mission = false;  // story_cut 1 row 1: the play fact set without NoteFactStart (the watch's test)
 bool g_follow_cmd = false;  // FollowArea: the area jump without the tier gate (the caller's)
 bool g_follow_sam = false;  // review fix: the last FollowArea was refused by WorldGate's Sam step (PlacementGate: a ride, a menu)
+bool g_follow_force = false;  // round 35 S0 FollowAreaForced: the world gate without its Sam step (the guest down in a section)
 // Round 33 S2 FollowAreaAt: the arrival transform given by the caller (the host's position), for that one AreaCmd call.
 struct FollowPoseReq {
     bool on = false;
@@ -757,7 +759,7 @@ bool AreaCmd(int target, char* msg, std::size_t cap) {
     }
     if (!Has(kFArea | kFGate, msg, cap)) return false;
     char b[200];
-    if (const char* why = g_follow_cmd ? WorldGate(false, b, sizeof(b)) : Gate(sr::JumpTier::sandbox, false, b, sizeof(b))) {
+    if (const char* why = g_follow_cmd ? WorldGate(false, b, sizeof(b), g_follow_force) : Gate(sr::JumpTier::sandbox, false, b, sizeof(b))) {
         // the caller retries: its own line, once per reason. WorldGate returns `b` only for its Sam step (Sam not free)
         if (g_follow_cmd) return g_follow_sam = why == b, Put(msg, cap, "%s", why), false;
         return Say(g_area_line, sizeof(g_area_line), "area jump refused: %s", why), Put(msg, cap, "%s", why), false;
@@ -1023,6 +1025,121 @@ std::uintptr_t EpisodeGuid(int i) {
     return ep ? ep + 8 : 0;
 }
 
+// ---------------------------------------------------------------- story_order_id (round 35 S2, route C)
+// A mission by its id rather than its Order No.: the post-game missions the Order No. list does not reach (the Higgs rematch,
+// 20615). The info is the game's own lookup (0x14333B210, by id); the resource, when the main / sub list has one with that id,
+// adds its order point and episode. Ops 0 log, 5 go to its order point, 1 start (0x1433B80A0(MS, id, 0, 0): its CanStart, then
+// the start queued). Never a complete or a fail (no op 2 / 4), never on the guest, the same gates as story_order 1. It never
+// sets the episode: a mission of a later episode is refused.
+bool FindById(std::uint64_t id, OrderRes* o, char* why, std::size_t cap) {
+    static std::uintptr_t list[1024];
+    const int count = ReadList(list, 1024);
+    if (count < 0) return Put(why, cap, "the mission list is not there (not in a world)"), false;
+    for (int i = 0; i < count; ++i) {
+        std::uint64_t rid = 0;
+        if (!list[i] || !mem::Rd(list[i] + kResId, rid) || rid != id) continue;
+        return FillOrder(list[i], o, why, cap);
+    }
+    *o = OrderRes{};  // not in the list: the info alone
+    o->id = id;
+    o->order = -1;
+    const std::uintptr_t ms = Ms();
+    if (!ms) return Put(why, cap, "no mission system (not in a world)"), false;
+    if (!CallInfo(ms + kMsDb, id, &o->info)) {
+        g_features &= ~(kFOrder | kFOrderLab | kFOrderFail);
+        Put(g_off, sizeof(g_off), "story jump: the mission info lookup faulted");
+        return Put(why, cap, "the mission info lookup faulted; the order tools are off for this run"), false;
+    }
+    if (o->info) {
+        mem::Rd(o->info + kInfoOpen0, o->open0);
+        mem::Rd(o->info + kInfoOpen1, o->open1);
+        mem::Rd(o->info + kInfoOrderState, o->ostate);
+        mem::Rd(o->info + kInfoState, o->attempt);
+        mem::Rd(o->info + kInfoFlags, o->flags);
+    }
+    return true;
+}
+bool OrderIdCmd(int op, double idv, char* msg, std::size_t cap) {
+    if (g_session.role == 2) return Put(msg, cap, "story_order_id: never on the guest (the host's or a solo sandbox only)"), false;
+    if (!sr::OrderIdOpOk(op)) return Put(msg, cap, "story_order_id: 0 id log, 5 id go to its order point, 1 id start (no complete, no fail)"), false;
+    if (!sr::OrderIdOk(idv)) return Put(msg, cap, "story_order_id: a mission id (1 .. 4294967295)"), false;
+    const std::uint64_t id = static_cast<std::uint64_t>(idv);
+    const unsigned long long idl = static_cast<unsigned long long>(id);
+    char why[200] = {};
+    OrderRes o;
+    if (op == 0) {
+        if (!Has(kFOrder, msg, cap)) return false;
+        if (!FindById(id, &o, why, sizeof(why))) return Say(g_order_line, sizeof(g_order_line), "order id %llu: %s", idl, why), Put(msg, cap, "%s", why), false;
+        if (!o.info && o.order < 0)
+            return Say(g_order_line, sizeof(g_order_line), "order id %llu: no mission with that id in this world", idl), Put(msg, cap, "%s", g_order_line), false;
+        char t[300], b[200];
+        OrderText(o, t, sizeof(t));
+        const char* w = (g_features & kFGate) ? Gate(sr::JumpTier::sandbox, false, b, sizeof(b), true) : "off (game build differs)";
+        Say(g_order_line, sizeof(g_order_line), "order id %llu: %s; %s; start gate %s%s", idl, o.order >= 0 ? "in the Order list" : "not in the Order list", t,
+            w ? ": " : "free", w ? w : "");
+        return Put(msg, cap, "%s", g_order_line), true;
+    }
+    if (!Has(kFOrder | kFGate, msg, cap)) return false;
+    char b[200];
+    if (const char* w = Gate(sr::JumpTier::sandbox, false, b, sizeof(b), op != 5))
+        return Say(g_order_line, sizeof(g_order_line), "order id %llu: refused: %s", idl, w), Put(msg, cap, "%s", w), false;
+    if (g_order.kind != OrderRun::none) return Put(msg, cap, "order %d is still being watched", g_order.order), false;
+    if (!FindById(id, &o, why, sizeof(why))) return Say(g_order_line, sizeof(g_order_line), "order id %llu: %s", idl, why), Put(msg, cap, "%s", why), false;
+    if (!o.info) return Say(g_order_line, sizeof(g_order_line), "order id %llu: no mission info in this world", idl), Put(msg, cap, "%s", g_order_line), false;
+    const int cur_area = CurrentArea();
+    if (op == 5) {
+        if (!o.point) return Say(g_order_line, sizeof(g_order_line), "order id %llu: no readable order point", idl), Put(msg, cap, "%s", g_order_line), false;
+        if (o.point_area != cur_area) {
+            Say(g_order_line, sizeof(g_order_line), "order id %llu starts in area %d (you are in %d): story_area %d first, or a story point there", idl, o.point_area,
+                cur_area, o.point_area);
+            return Put(msg, cap, "%s", g_order_line), false;
+        }
+        HostNote();
+        const double v[3] = {o.point_pos[0], o.point_pos[1], o.point_pos[2]};
+        char m[200] = {};
+        const bool ok = dev::Command(dev::Op::go_to, v, m, sizeof(m));
+        Say(g_order_line, sizeof(g_order_line), "order id %llu: go to its order point %.1f %.1f %.1f: %s", idl, v[0], v[1], v[2], m);
+        return Put(msg, cap, "%s", m), ok;
+    }
+    // op 1: story_order 1's checks, then the start
+    sr::OrderStartIn in;
+    in.order_no = o.order;
+    in.id = o.id;
+    in.order_state = o.ostate;
+    in.attempt = o.attempt;
+    OrderRes other;
+    if (RunningMain(o.order, &other) > 0) in.other_running_order = other.order;
+    in.start_area = o.point ? o.point_area : -1;
+    in.current_area = cur_area;
+    if (!sr::OrderStartCheck(in, why, sizeof(why)))
+        return Say(g_order_line, sizeof(g_order_line), "order id %llu start refused: %s", idl, why), Put(msg, cap, "%s", why), false;
+    const int ep_now = CurrentEpisode();
+    if (o.episode >= 0 && ep_now >= 0 && ep_now < o.episode)
+        return Say(g_order_line, sizeof(g_order_line), "order id %llu start refused: it needs episode %d (now %d); story_order_id never sets the episode", idl,
+                   o.episode, ep_now),
+               Put(msg, cap, "%s", g_order_line), false;
+    HostNote();
+    const int r = CallOrder(A(kOrderStart), Ms(), o.id);
+    if (r < 0) {
+        g_features &= ~kFOrder;
+        return Say(g_order_line, sizeof(g_order_line), "order id %llu: the start FAULTED; the order tools are off for this run", idl), Put(msg, cap, "%s", g_order_line),
+               false;
+    }
+    if (r == 0)
+        return Say(g_order_line, sizeof(g_order_line), "order id %llu: the game refused the start (CanStart: its conditions, a pending op or capacity)", idl),
+               Put(msg, cap, "%s", g_order_line), false;
+    g_order = OrderRun{};
+    g_order.kind = OrderRun::start;
+    g_order.by_id = true;
+    g_order.order = o.order;
+    g_order.id = o.id;
+    g_order.t0 = g_now;
+    g_order.attempt = o.attempt;
+    g_order.ostate = o.ostate;
+    Say(g_order_line, sizeof(g_order_line), "order id %llu start requested (Order %d, attempt %u, order state %u)", idl, o.order, o.attempt, o.ostate);
+    return Put(msg, cap, "%s", g_order_line), true;
+}
+
 bool OrderCmd(int op, int n, char* msg, std::size_t cap) {
     char why[200] = {};
     OrderRes o;
@@ -1149,24 +1266,28 @@ void OrderTick() {
     g_order.next_poll = g_now + 500;  // 2 Hz
     OrderRes o;
     char why[200] = {};
-    if (!FindOrder(g_order.order, &o, why, sizeof(why)) || !o.info) {
-        Say(g_order_line, sizeof(g_order_line), "order %d: no longer readable after %.1f s (%s)", g_order.order, Secs(g_order.t0), why[0] ? why : "no info");
+    char head[48];  // "order N", or story_order_id's "order id N"
+    if (g_order.by_id) Put(head, sizeof(head), "order id %llu", static_cast<unsigned long long>(g_order.id));
+    else Put(head, sizeof(head), "order %d", g_order.order);
+    const bool found = g_order.by_id ? FindById(g_order.id, &o, why, sizeof(why)) : FindOrder(g_order.order, &o, why, sizeof(why));
+    if (!found || !o.info) {
+        Say(g_order_line, sizeof(g_order_line), "%s: no longer readable after %.1f s (%s)", head, Secs(g_order.t0), why[0] ? why : "no info");
         g_order.kind = OrderRun::none;
         return;
     }
     const double t = Secs(g_order.t0);
     if (o.attempt != g_order.attempt || o.ostate != g_order.ostate) {
-        Log("[story] order %d attempt %u -> %u, order state %u -> %u (%.1f s)%s", g_order.order, g_order.attempt, o.attempt, g_order.ostate, o.ostate, t,
+        Log("[story] %s attempt %u -> %u, order state %u -> %u (%.1f s)%s", head, g_order.attempt, o.attempt, g_order.ostate, o.ostate, t,
             o.attempt == sr::kStateProgress ? ": running" : "");
         g_order.attempt = o.attempt;
         g_order.ostate = o.ostate;
     }
     if (g_order.kind == OrderRun::start) {
         if (o.attempt == sr::kStateProgress) {
-            Say(g_order_line, sizeof(g_order_line), "order %d started: attempt 4 after %.1f s: running", g_order.order, t);
+            Say(g_order_line, sizeof(g_order_line), "%s started: attempt 4 after %.1f s: running", head, t);
             g_order.kind = OrderRun::none;
         } else if (t > 30) {
-            Say(g_order_line, sizeof(g_order_line), "order %d stalled at %u after 30 s", g_order.order, o.attempt);
+            Say(g_order_line, sizeof(g_order_line), "%s stalled at %u after 30 s", head, o.attempt);
             g_order.kind = OrderRun::none;
         }
     } else if (g_order.kind == OrderRun::success) {
@@ -2330,6 +2451,7 @@ bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
         case Op::save: ok = SaveCmd(a, msg, cap); break;
         case Op::area: ok = AreaCmd(a, msg, cap); break;
         case Op::order: ok = OrderCmd(a, b, msg, cap); break;
+        case Op::order_id: ok = OrderIdCmd(a, v[1], msg, cap); break;
         case Op::episode: ok = EpisodeCmd(a, msg, cap); break;
         case Op::cut:
             if (a == 1) g_cut_as_mission = static_cast<int>(v[2]) == 1;
@@ -2384,6 +2506,12 @@ void FollowTick(double now_ms) noexcept {
     if (cut) CutTick();  // round 33 S3: the guest's copy of the host's cutscene (its play fact back, its end)
 }
 bool FollowBusy() noexcept { return g_area.on; }
+bool FollowAreaForced(int area, const double pos[3], float yaw, char* msg, std::size_t cap) noexcept {
+    g_follow_force = true;
+    const bool ok = pos ? FollowAreaAt(area, pos, yaw, msg, cap) : FollowArea(area, msg, cap);
+    g_follow_force = false;
+    return ok;
+}
 
 void CheckNow() noexcept { Check(); }
 void HostWatchPlayFacts(double now_ms) noexcept { WatchPlayFacts(now_ms); }

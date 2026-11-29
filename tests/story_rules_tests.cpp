@@ -229,6 +229,19 @@ void TestOrderStart() {
     CHECK(OrderStartCheck(c, why, sizeof(why)));  // m650 skips the area check only
     c.other_running_order = 7;
     CHECK(!OrderStartCheck(c, why, sizeof(why)));
+    // round 35 S2, story_order_id: ops 0 / 1 / 5 only (never 2 complete, 4 fail), a whole id 1 .. 2^32 - 1
+    CHECK(OrderIdOpOk(0) && OrderIdOpOk(1) && OrderIdOpOk(5));
+    CHECK(!OrderIdOpOk(2) && !OrderIdOpOk(3) && !OrderIdOpOk(4) && !OrderIdOpOk(-1) && !OrderIdOpOk(6));
+    CHECK(OrderIdOk(20615) && OrderIdOk(1) && OrderIdOk(4294967295.0));
+    CHECK(!OrderIdOk(0) && !OrderIdOk(-5) && !OrderIdOk(20615.5) && !OrderIdOk(4294967296.0));
+    // a mission not in the Order list (order_no -1): its own start checks as story_order 1's
+    OrderStartIn x;
+    x.order_no = -1;
+    x.id = 20615;
+    x.order_state = kOrderCompleted;
+    CHECK(!OrderStartCheck(x, why, sizeof(why)));
+    x.order_state = kOrderNotStarted;
+    CHECK(OrderStartCheck(x, why, sizeof(why)));
     // an unknown start area is not a refusal
     c = in;
     c.start_area = -1;

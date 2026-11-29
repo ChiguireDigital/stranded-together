@@ -203,6 +203,7 @@ struct OwnCount {
     OwnRound ring[kOwnRing];  // round n (1-based) at ring[(n - 1) % kOwnRing] (the L1 probe's real round lines)
 };
 OwnCount g_own[16];
+std::atomic<unsigned> g_own_missed{0};  // round 35 P: rounds of a new owner while all 16 slots were taken (since the last arm)
 
 // our replays (game thread): what the detour patches in, and what it found
 struct Patch {
@@ -571,6 +572,7 @@ void CountOwner(std::uintptr_t owner, std::uintptr_t rec) noexcept {
     }
     if (at < 0 && free_i >= 0) at = free_i, g_own[at].e = owner, g_own[at].n = 0;
     if (at >= 0) g_own[at].ring[g_own[at].n++ % kOwnRing] = r;
+    else g_own_missed.fetch_add(1, std::memory_order_relaxed);
     ReleaseSRWLockExclusive(&g_cap_lock);
 }
 
@@ -2571,7 +2573,8 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
         default:
             return std::snprintf(msg, cap,
                                  "unknown op %d (0 status, 1 on, 2 off, 3 m deg: beside the partner, 4 [deg] aim the camera at it, 5 target n: aimed test, 6 drop a "
-                                 "carried piece, 8 muzzle sound, 9 yaw pitch: aim offset, 10 m: enemy replays' start along the shot)",
+                                 "carried piece, 8 muzzle sound, 9 yaw pitch: aim offset, 10 m: enemy replays' start along the shot, 11 x y z: "
+                                 "the steered aim at a world point)",
                                  op),
                    false;
     }
@@ -2665,6 +2668,15 @@ void SetAimEntity(std::uintptr_t entity, double up_m, double for_ms) noexcept {
     g_aim_override[0] = x.pos.x, g_aim_override[1] = x.pos.y, g_aim_override[2] = x.pos.z + up_m;
     g_aim_ent = entity, g_aim_ent_up = up_m;
     g_aim_override_until = g_now + for_ms;
+}
+
+bool AimAtPoint(const double (&p)[3], char* msg, std::size_t cap) noexcept {
+    if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
+    for (double c : p)
+        if (!std::isfinite(c) || std::fabs(c) > 1e6) return std::snprintf(msg, cap, "not a world point"), false;
+    SetAimTarget(p, kAimPointMs);
+    Log("[shots] aim at point %.2f %.2f %.2f (the steered aim, shots 4 <deg> 1|2, points there for %.0f s)", p[0], p[1], p[2], kAimPointMs / 1000.0);
+    return std::snprintf(msg, cap, "aim at %.2f %.2f %.2f", p[0], p[1], p[2]), true;
 }
 
 bool MirrorGuardReady() noexcept { return g_hooked && g_hit_hooked && !g_stopped.load(); }
@@ -2777,9 +2789,26 @@ bool EnemyShotTest(std::uintptr_t mirror, std::uint32_t id, bool nohurt, char* m
 void ArmOwnerCounts(bool on) noexcept {
     AcquireSRWLockExclusive(&g_cap_lock);
     for (auto& o : g_own) o = OwnCount{};
+    g_own_missed.store(0, std::memory_order_relaxed);
     ReleaseSRWLockExclusive(&g_cap_lock);
     g_own_armed.store(on);
 }
+
+bool ReserveOwner(std::uintptr_t entity) noexcept {
+    if (!entity) return false;
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_cap_lock);
+    for (const auto& o : g_own)
+        if (o.e == entity) ok = true;
+    for (auto& o : g_own) {
+        if (ok) break;
+        if (!o.e) o.e = entity, o.n = 0, ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_cap_lock);
+    return ok;
+}
+
+unsigned OwnerRoundsMissed() noexcept { return g_own_missed.load(std::memory_order_relaxed); }
 
 unsigned ShotsBy(std::uintptr_t entity) noexcept {
     unsigned n = 0;

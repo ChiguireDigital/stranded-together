@@ -23,6 +23,11 @@
 //   RoleWhileHers       R2: the camp role her taken MULE gets while it is hers (role 1 -> 0)
 //   FaceYaw             F1: the yaw her taken MULE is turned to at the take (her Sam more than 60 deg off, 0.5..30 m)
 //   TakeAlone           round 26: whether her take is a single take (the levers act on those only)
+// Round 35 P (docs/enemy-sync.md 30, the boss lever and enemy_look -13):
+//   BossLeverStopFor    a cutscene, the world unloading or another area: the boss lever ends (or refuses) before touching Cliff
+//   BossBit12Clear      whether a release clears +0x1F8 bit 12 (only the lever's own, never the game's)
+//   BossRestoreBits     the +0x88 hidden / asleep bits a release itself set
+//   BossLookPoint       Sam's place and facing m from a boss, z on the slope between them
 #pragma once
 #include <cmath>
 #include <cstddef>
@@ -385,6 +390,67 @@ inline bool FaceYaw(int key, double yaw, double mx, double my, double sx, double
 // R1's "the whole camp is taken instead", arrives as one OWN per member in one batch: none of them is alone).
 inline bool TakeAlone(bool forced, bool camp_read, unsigned owned_others, unsigned forced_in_batch) noexcept {
     return forced && camp_read && owned_others == 0 && forced_in_batch <= 1;
+}
+
+// ---------------------------------------------------------------- round 35 P: the boss lever (docs/enemy-sync.md 30)
+// BossLeverStopFor: what ends a boss lever (or refuses one) before any call on Cliff this tick, from the DSGameState flags
+// (current | requested) and the local area:
+//   unload    Loading 0x400000 or AreaChanging 1 << 29: the world is going (his entity may be torn down under the lever)
+//   area      the area is not the one the lever started in (or unreadable: an area change runs)
+//   cutscene  Cutscene 0x40, Movie 1 << 18 or InGameCutscene 1 << 19: his Occupied{0} calls vt+0x138 (0x142DCA0F0), which hides
+//             and sleeps him while gs bit 6 is set, and an asleep entity refuses all damage (critic C5, C12)
+inline constexpr std::uint64_t kBossGsCutscene = 0x40ull | (1ull << 18) | (1ull << 19);
+inline constexpr std::uint64_t kBossGsUnload = 0x400000ull | (1ull << 29);
+enum class BossStop : int { none = 0, unload, area, cutscene };
+inline BossStop BossLeverStopFor(std::uint64_t gs_cur, std::uint64_t gs_req, bool area0_ok, std::uint16_t area0, bool area_ok,
+                                 std::uint16_t area) noexcept {
+    const std::uint64_t gs = gs_cur | gs_req;
+    if (gs & kBossGsUnload) return BossStop::unload;
+    if (area0_ok && (!area_ok || area != area0)) return BossStop::area;
+    if (gs & kBossGsCutscene) return BossStop::cutscene;
+    return BossStop::none;
+}
+inline const char* BossStopText(BossStop s) noexcept {
+    switch (s) {
+        case BossStop::unload: return "the world unloads";
+        case BossStop::area: return "the area changed";
+        case BossStop::cutscene: return "a cutscene";
+        default: return "none";
+    }
+}
+// BossBit12Clear: whether a release (or an abandon) clears Cliff's +0x1F8 bit 12. Only the lever's own: it set the bit, and the
+// game was never seen holding bit 12's companions with it (0x142FC78B0 sets +0x1F4 = 1 and +0x1F8 |= 2 | 0x1000 together:
+// critic C2), neither during the lever (`game_seen`) nor now.
+inline bool BossBit12Clear(bool set_by_lever, bool game_seen, std::int32_t state1F4, std::uint32_t flags1F8) noexcept {
+    return set_by_lever && !game_seen && state1F4 != 1 && !(flags1F8 & 0x2u);
+}
+// BossRestoreBits: the actor +0x88 bits (bit 0 hidden, bit 1 asleep) that a release itself set (before -> after), to undo once no
+// cutscene runs.
+inline std::uint32_t BossRestoreBits(std::uint32_t a88_before, std::uint32_t a88_after) noexcept { return (a88_after & ~a88_before) & 0x3u; }
+
+// BossLookPoint (enemy_look -13): Sam's place m from the boss on the flat line from the boss to Sam, facing the boss. The ground z
+// follows the slope between them when Sam is within kBossLookNearM flat and kBossLookLevelM of height (extrapolated past Sam when he
+// is closer than m), clamped to 2 m beyond the two heights; otherwise the boss's z. Sam within 0.5 m flat: the +x side, boss z.
+inline constexpr double kBossLookNearM = 60.0, kBossLookLevelM = 10.0, kBossLookZMarginM = 2.0;
+struct BossLook {
+    double x = 0, y = 0, z = 0, fx = 0, fy = 0;
+};
+inline BossLook BossLookPoint(const double (&sam)[3], const double (&boss)[3], double m) noexcept {
+    double dx = sam[0] - boss[0], dy = sam[1] - boss[1];
+    const double flat = std::sqrt(dx * dx + dy * dy);
+    const bool on_top = !(flat >= 0.5);
+    if (on_top) dx = 1, dy = 0;
+    else dx /= flat, dy /= flat;
+    const double dz = sam[2] - boss[2];
+    double z = boss[2];
+    if (!on_top && flat <= kBossLookNearM && std::fabs(dz) < kBossLookLevelM) {
+        z = boss[2] + dz * (m / flat);
+        const double lo = (sam[2] < boss[2] ? sam[2] : boss[2]) - kBossLookZMarginM, hi = (sam[2] > boss[2] ? sam[2] : boss[2]) + kBossLookZMarginM;
+        z = z < lo ? lo : z > hi ? hi : z;
+    }
+    BossLook r;
+    r.x = boss[0] + dx * m, r.y = boss[1] + dy * m, r.z = z, r.fx = -dx, r.fy = -dy;
+    return r;
 }
 
 }  // namespace st::eprobe

@@ -98,6 +98,11 @@ bool ShieldCovers(std::uintptr_t entity) noexcept;
 // this amount (capped). The health guard then lets our Sam's health go down by up to twice that within 0.5 s (only that:
 // never a kill, never another source); without it the knock-down played and his health stayed at 1000.
 void AllowOwnHit(float amount) noexcept;
+// Round 35 S0, the guest's death guard in a section (scene_sync.cpp, game thread, every tick): `sam` our Sam while she is in a
+// linear section of a host_save=1 session (0 off). The health guard's setter hook (0x1427400F0, byte-checked) then drops a
+// write that would kill her (rescue::rules::DeathGuardBlocks; "[rescue] death guard: her health kept at ..."). 1 on, 0 off,
+// -1 unavailable (the hook is off: ride_together=0 or a byte check), -2 her health object unreadable (tried again next tick).
+int SectionGuard(std::uintptr_t sam) noexcept;
 // Our Sam got off this vehicle under 3 s ago (partner_tackle: the vehicle he just rode never hits him; v0.21).
 bool JustRode(std::uintptr_t vehicle_entity) noexcept;
 // Driver's game: while the partner rides our vehicle, its body's place this tick (our vehicle's transform, one frame ahead,

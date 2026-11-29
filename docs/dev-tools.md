@@ -28,6 +28,12 @@ Sam again when he falls more than 5 m below the target (ground not loaded yet) a
 places of area 100 (Capital / Port Knot City) need a save there (`dev_places` on the story pack's early slots); "Fragile's
 safehouse" is not a delivery point of area 200: which spot is meant is open.
 
+Round 35 S0: before `settled`, a static-layer ray under Sam checks the ground. If he still hangs at the height PlaceOn was
+given, the step does not pass. With ground further below, he is placed again on it; with none within 300 m, he goes back to
+his start and the goto fails (`[dev] goto #n: no ground under (x, y) ...`). For 10 s after `settled`, a fall (1 s, 8 m) also
+puts him back at his start (`[dev] goto #n: Sam is falling ...`). Details: docs/debug-actions.md "dev_goto: the ground and
+the fall watch".
+
 Places and markers (round 18, docs/debug-actions.md "Dev tools" `dev_place` and "Teleport to map marker"): a place teleport
 lands Sam beside the structure, at its stand point or on a ring around its collision box, facing it, and checks he is
 outside the box once settled (a post box or MULE post used to swallow him: `place-teleport.txt` keeps the old landing as a
@@ -248,6 +254,11 @@ game-server writes), the linear order probe, and the area jump to 500 / 600 and 
 * **Lab** (`story_order 2` complete, `4` fail): sandbox, and a hidden run or `story_lab=1` in session.ini (default 0): `refused:
   lab tool, it fakes an order result the game may report online (hidden runs, or story_lab=1 in session.ini)`.
 * Read-only ops (`story_order 0`, `story_area -2`, `story_cut 0` / `4`) need only the dev tools on.
+* Round 35 S2, `story_order_id <op> <id>` (route C: a mission by its id, for the post-game ones the Order No. list does not reach,
+  e.g. `1 20615`, the Higgs rematch): ops 0 log, 5 go to its order point, 1 start only, with `story_order 1`'s sandbox tier,
+  world gate and `OrderStartCheck`; never a complete or a fail (no lab ops at all), never the episode set (a mission of a later
+  episode is refused), and refused on the guest of any session (`never on the guest (the host's or a solo sandbox only)`); its
+  op 0 is refused there too.
 * The host of a host-held save may jump; once per run: `[story] jump on the host: the guest does not follow until the next
   offered save`. (Round 33 S2: with `section_follow_area=1`, the default, the guest's game follows the host's area by its own
   area change all the same: `storyjump::FollowAreaAt`, the same jump without the tier gate, landing at the host's position or
@@ -281,6 +292,7 @@ refused).
 | `story_save` | save_guard's `CallCreateSave` (`DSCreateSaveGame`), type 1 / 4 | save_guard's watch: `saveguard::TakeFinished` (60 s) |
 | `story_area` | arrival set `0x1432C86C0` (a ground pose for 500 / 510 / 520 / 600, the kept pose for -1; other areas: clear `0x1432C7060`), `RequestAreaChange 0x1426368A0`; the loading screen's `OnPressAccept 0x143258EB0` (see below) | manager `+0x48` / `+0x4C`, gs, 3 s standing (110 s) |
 | `story_order` | info by id `0x14333B210`, start `0x1433B80A0`, success `0x1433B82D0`, fail `0x1433B75E0`, `SetEpisode 0x14335F3A0` | the info's `+0x2A` / `+0x2C` at 2 Hz (30 s / 15 s) |
+| `story_order_id` (round 35 S2) | info by id `0x14333B210` (the main / sub list `+0x618B0` walked for a resource with that id at `+0x38`), start `0x1433B80A0`; op 5: `dev_goto`. The same byte checks as `story_order` (feature `order`) | the info's `+0x2A` / `+0x2C` at 2 Hz by its id (30 s) |
 | `story_episode` | `SetEpisode 0x14335F3A0(&Episodes[E] +8)` | the story summary right after |
 | `story_cut` | scene array `0x147BC9218`, the SequenceNetworkInstance registry `[0x147BD3050]`, `SetForcedActivation 0x14241DEC0`, the FactDatabase `[0x145794720]` bool set `0x141AFD260` / get `0x141AFCC10` with the Global context `0x1448887B0`, `DSNotifyStartSequence 0x1433CA200` / `DSNotifyEndSequence 0x1433CA170`, network `Start 0x1424E8520` / `Stop 0x1424E8570`, the gate `0x142E1FC20`, `CanStartCutscene 0x1433CB250`; op 5: `dev_goto` | the scene's stream / content bytes, the network's started / busy bytes and current node (`+0x70`), gs `0x40`, bound, scene_sync's frames (`scene::GetLocalCut`), 4 Hz (30 s spawn, 20 s wait loop, 240 s) |
 | `story_movie` (off: `story_movie=1`) | StreamingRef copy `0x141DDB460` / release `0x141DE4320` (a temporary proxy `{ds/movies/movie_list, GUID}`, priority 7; String ctor / dtor `0x14190AA00` / `0x14190AD20`), `PlayMovie 0x143634F70(session +0x880, res)` | the ref's loaded bit (10 s), gs `0x40000` (15 s to open, 600 s at most) |
@@ -371,6 +383,7 @@ census, "Loaded only"), **Play cutscene**, **Stop**, **Restore Sam**, **Log row*
 | `story-save-point` | story point 13, `story_save 1`: the slot it lands in, the slot list after |
 | `story-order-start` | story point 12, Order 4: log, start, then (lab) complete |
 | `story-order-linear` | story point 13, `story_order 1 39`: does the order's graph change the area? |
+| `boss-probe-higgs-order-id` | story point 14, `story_order_id 0 / 5 / 1 20615`: does the post-game Higgs mission start by its id, and is a DSHiggsGameActor there after it (the census at 5 / 15 / 30 s)? |
 | `story-cut-play` | story point 13, `story_cut 4 16`: the scene not streamed and its distance from Sam (out of range: `story_cut 1` would be refused), `story_cut 5 16`, the network spawned in its wait loop, `story_cut 1 16` (its play fact), the wait loop left and the fact back, the skip (scene 2 / 4), the end line, `story_cut 3` |
 
 The order complete is in `story-order-start` only: never in a non-probe scenario.

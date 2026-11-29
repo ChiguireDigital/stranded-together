@@ -73,6 +73,10 @@ std::uint32_t LastEnemyShooter() noexcept;  // the newest replayed (the guest) o
 void SetAimTarget(const double (&p)[3], double for_ms) noexcept;
 // ... or at an entity's place + up_m, followed every tick (a mirror walks while the aim settles).
 void SetAimEntity(std::uintptr_t entity, double up_m, double for_ms) noexcept;
+// Hidden runs (debug action `shots 11 <x> <y> <z>`, round 35): SetAimTarget(p) for kAimPointMs; logs "[shots] aim at point X Y Z
+// (...)". False (msg) outside hidden runs or for a non-finite point.
+inline constexpr double kAimPointMs = 60000.0;
+bool AimAtPoint(const double (&p)[3], char* msg, std::size_t cap) noexcept;
 // The frozen mirrors' own bullet records seen / dropped in the Enqueue (any thread).
 void MirrorShotCounts(unsigned* seen, unsigned* dropped) noexcept;
 // enemy sync's guard (the guest freezes nothing without it): the Enqueue hooked and the drop at the bullet installed (a frozen
@@ -115,6 +119,10 @@ bool EnemyShotTest(std::uintptr_t mirror_entity, std::uint32_t id, bool nohurt, 
 // The enemy probe (enemy_sync.cpp): bullets enqueued by an owner entity while armed (a table of 16).
 void ArmOwnerCounts(bool on) noexcept;
 unsigned ShotsBy(std::uintptr_t entity) noexcept;
+// Round 35 P (the boss lever): a slot claimed for `entity` now, so 16 other owners firing first cannot starve its count (false: the
+// table is full); the rounds of new owners not counted because every slot was taken, since the last ArmOwnerCounts.
+bool ReserveOwner(std::uintptr_t entity) noexcept;
+unsigned OwnerRoundsMissed() noexcept;
 // The L1 probe (round 27 M1): round n (1-based, as ShotsBy counts) of that owner while still among its newest 16: the record's
 // origin (+0x60) and unit direction (its velocity +0x70). False: not kept (or no velocity).
 bool RoundOf(std::uintptr_t entity, unsigned n, double (&origin)[3], double (&dir)[3]) noexcept;

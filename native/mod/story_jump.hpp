@@ -29,7 +29,9 @@ void Tick(double now_ms, const devrules::Session& session) noexcept;
 //   story_episode E        SetEpisode(E) (facts only)
 //   story_cut     op row   0 census of the loaded scenes, 1 row play demo scene `row`, 2 stop it, 3 restore Sam, 4 row log
 //   story_movie   row      play movie `row` of the catalogue
-enum class Op : std::uint8_t { save, area, order, episode, cut, movie };
+//   story_order_id op id   round 35 S2: a mission by its id (0 log, 5 go to its order point, 1 start; never complete / fail;
+//                          never on the guest; the same gates as story_order 1; never sets the episode)
+enum class Op : std::uint8_t { save, area, order, episode, cut, movie, order_id };
 bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
 // Round 32 E, section follow into a flashback (scene_sync.cpp, the guest of a host-held save session only: its saves are
@@ -42,6 +44,10 @@ bool FollowArea(int area, char* msg, std::size_t cap) noexcept;
 // arrival point: `pos` / `yaw` the host's own (Z up), the arrival transform scenerules::FollowTransform of it (1 m behind the
 // host, 1 m up, turned its way). pos nullptr: FollowArea. Game thread.
 bool FollowAreaAt(int area, const double pos[3], float yaw, char* msg, std::size_t cap) noexcept;
+// Round 35 S0 (scene_sync.cpp, the guest down in a section for 20 s: KnotSpace / PlayerDied, which game::PlacementGate refuses):
+// FollowAreaAt (pos nullptr: FollowArea) with the world gate's Sam step skipped; every other gate (a load, busy, the area
+// manager mid-change, a cutscene) and byte check stays. Game thread.
+bool FollowAreaForced(int area, const double pos[3], float yaw, char* msg, std::size_t cap) noexcept;
 // Every tick (scene_sync, cut_follow; game thread): the jump's own steps (the loading screen's Accept, the arrival) and a
 // followed cutscene's watch (its play fact back, its end) when the dev tools' Tick does not run them this frame. Once a frame.
 void FollowTick(double now_ms) noexcept;

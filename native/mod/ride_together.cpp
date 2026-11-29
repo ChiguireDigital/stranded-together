@@ -25,6 +25,7 @@
 #include "partner_source.hpp"
 #include "pose_wire.hpp"
 #include "real_body.hpp"
+#include "rescue_rules.hpp"
 #include "ride_camera.hpp"
 #include "ride_wire.hpp"
 #include "save_guard.hpp"
@@ -569,6 +570,13 @@ struct HealthBlock {
 };
 HealthBlock g_hb[8];
 std::atomic<unsigned> g_hb_n{0}, g_hb_logged{0};
+// Round 35 S0: the guest's death guard in a section (SectionGuard, scene_sync.cpp): her health object while it covers her
+std::atomic<std::uintptr_t> g_sec_hobj{0};
+std::atomic<std::uint32_t> g_sec_blocked{0};
+HealthBlock g_sb[8];
+std::atomic<unsigned> g_sb_n{0};
+unsigned g_sb_logged = 0;  // game thread
+std::uintptr_t g_sec_sam = 0;  // game thread: the Sam the guard was set for (0 off)
 void H_SetHealth(std::uintptr_t obj, float value, int mode, int flag) {
     if (obj && obj == g_shield_hobj.load(std::memory_order_acquire)) {
         const float cur = *reinterpret_cast<const volatile float*>(obj + 0xC0);
@@ -593,6 +601,17 @@ void H_SetHealth(std::uintptr_t obj, float value, int mode, int flag) {
             g_health_blocked.fetch_add(1, std::memory_order_relaxed);
             const unsigned i = g_hb_n.fetch_add(1, std::memory_order_relaxed);
             if (i < 8) g_hb[i].from = cur, g_hb[i].to = value, g_hb[i].caller = reinterpret_cast<std::uint64_t>(_ReturnAddress());
+            return;
+        }
+    }
+    // Round 35 S0: the guest in a section (SectionGuard): a write that would kill her is dropped (the same "no decrease" return;
+    // a hit that leaves her above rescue::rules::kDeathFloor and every heal pass)
+    if (obj && obj == g_sec_hobj.load(std::memory_order_acquire)) {
+        const float cur = *reinterpret_cast<const volatile float*>(obj + 0xC0);
+        if (rescue::rules::DeathGuardBlocks(cur, value)) {
+            g_sec_blocked.fetch_add(1, std::memory_order_relaxed);
+            const unsigned i = g_sb_n.fetch_add(1, std::memory_order_relaxed);
+            if (i < 8) g_sb[i].from = cur, g_sb[i].to = value, g_sb[i].caller = reinterpret_cast<std::uint64_t>(_ReturnAddress());
             return;
         }
     }
@@ -627,6 +646,40 @@ void InstallHealthGuard() {
     g_health_hooked.store(true);
     Log("[ride] health guard ON: %u byte checks; a carried Sam (and 1.5 s after the ride) loses no health and is never killed",
         static_cast<unsigned>(sizeof(kHealthSites) / sizeof(kHealthSites[0])) + 1);
+}
+// Round 35 S0 (scene_sync.cpp, every tick of the guest): see ride_together.hpp.
+int SectionGuardImpl(std::uintptr_t sam) noexcept {
+    if (!g_health_hooked.load()) {
+        g_sec_hobj.store(0, std::memory_order_release);
+        g_sec_sam = 0;
+        return -1;
+    }
+    if (sam != g_sec_sam) {
+        std::uintptr_t hobj = 0;
+        if (sam) {
+            const std::uintptr_t pc = mem::Q(sam + 0x54C0);
+            hobj = pc ? mem::Q(pc + 0x2E0) : 0;
+            float hv = 0;
+            if (!hobj || !mem::Rd(hobj + 0xC0, hv) || !std::isfinite(hv)) hobj = 0;
+        }
+        // review fix: a new guard episode (off -> on) gets its own 8 logged writes (the hook writes g_sb only while it is on)
+        if (hobj && !g_sec_sam && g_sb_logged >= (std::min)(8u, g_sb_n.load())) g_sb_n.store(0), g_sb_logged = 0;
+        g_sec_hobj.store(hobj, std::memory_order_release);
+        g_sec_sam = hobj ? sam : 0;
+        if (sam && !hobj) return -2;  // tried again next tick (g_sec_sam stays 0)
+    }
+    const unsigned n = (std::min)(8u, g_sb_n.load());
+    for (unsigned i = g_sb_logged; i < n; ++i)
+        Log("[rescue] death guard: her health kept at %.1f (the game set %.1f, called from ds.exe+0x%llX)", g_sb[i].from, g_sb[i].to,
+            static_cast<unsigned long long>(g_sb[i].caller - mem::Base()));
+    g_sb_logged = n;
+    if (n == 8 && g_sb_n.load() > 8) {
+        // past the 8 recorded: counted only, a line every 8 more
+        static std::uint32_t s_told = 8;
+        const std::uint32_t all = g_sec_blocked.load(std::memory_order_relaxed);
+        if (all >= s_told + 8) s_told = all, Log("[rescue] death guard: %u lethal writes dropped so far", all);
+    }
+    return g_sec_sam ? 1 : 0;
 }
 void HealthGuardTick() {
     const unsigned n = (std::min)(8u, g_hb_n.load());
@@ -2896,6 +2949,7 @@ Pillion PillionNow() noexcept {
 bool PackHidden() noexcept { return g_pack.held; }
 bool ShieldCovers(std::uintptr_t entity) noexcept { return ShieldActiveFor(entity); }
 void AllowOwnHit(float amount) noexcept { AllowOwnHitImpl(amount); }
+int SectionGuard(std::uintptr_t sam) noexcept { return SectionGuardImpl(sam); }
 bool JustRode(std::uintptr_t vehicle_entity) noexcept {
     return vehicle_entity && vehicle_entity == g_last_ride_entity && g_now - g_last_ride_end_ms < kAfterRideNoHitMs;
 }

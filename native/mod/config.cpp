@@ -107,9 +107,10 @@ Config LoadConfig(const std::wstring& dir) {
             continue;
         }
         // Round 34 F / G keys (boss_sync.hpp, boss_buff.hpp), outside the else-if chain (C1061)
-        if (k == "boss_sync" || k == "boss_status_banner" || k == "boss_hits_lethal" || k == "boss_buff" || k == "boss_buff_test_partner") {
+        if (k == "boss_sync" || k == "boss_status_banner" || k == "boss_hits_lethal" || k == "boss_buff" || k == "boss_buff_test_partner" ||
+            k == "boss_share") {
             bool& f = k == "boss_sync" ? c.boss_sync : k == "boss_status_banner" ? c.boss_status_banner : k == "boss_hits_lethal" ? c.boss_hits_lethal
-                    : k == "boss_buff" ? c.boss_buff : c.boss_buff_test_partner;
+                    : k == "boss_buff" ? c.boss_buff : k == "boss_share" ? c.boss_share : c.boss_buff_test_partner;
             f = ParseBool(v);
             continue;
         }
@@ -190,6 +191,10 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "section_intro_link") {  // round 34: scene_sync.cpp (the guest's section intro link)
             c.section_intro_link = ParseBool(v);
+            continue;
+        }
+        if (k == "section_rescue") {  // round 35 S0: scene_sync.cpp (the guest's fall rescue, death guard and down timeout)
+            c.section_rescue = ParseBool(v);
             continue;
         }
         if (k == "cutscene_pause_sync") {  // round 32 C (section 45)
@@ -714,6 +719,7 @@ Config LoadConfig(const std::wstring& dir) {
         c.section_follow_area ? 1 : 0);
     Log("[config] cut_follow=%d", c.cut_follow ? 1 : 0);
     Log("[config] section_intro_link=%d", c.section_intro_link ? 1 : 0);
+    Log("[config] section_rescue=%d", c.section_rescue ? 1 : 0);
     Log("[config] held_items=%d (%s)", c.held_items,
         c.held_items == 2 ? "every item in a hand drawn on the other screen" : c.held_items == 1 ? "ladder, PCC, climbing anchor" : "off: cutscene-prop weapons only");
     Log("[config] waist_cargo=%d cargo_cases_any_slot=%d", c.waist_cargo ? 1 : 0, c.cargo_cases_any_slot ? 1 : 0);
@@ -745,8 +751,8 @@ Config LoadConfig(const std::wstring& dir) {
         char sh[64], bc[64];
         boss::ClassesText(c.boss_shared_classes, sh, sizeof(sh));
         boss::ClassesText(c.boss_buff_classes, bc, sizeof(bc));
-        Log("[config] boss_sync=%d boss_shared_classes=%s boss_status_banner=%d boss_hits_lethal=%d", c.boss_sync ? 1 : 0,
-            c.boss_shared_classes ? sh : "(none)", c.boss_status_banner ? 1 : 0, c.boss_hits_lethal ? 1 : 0);
+        Log("[config] boss_sync=%d boss_shared_classes=%s boss_status_banner=%d boss_hits_lethal=%d boss_share=%d", c.boss_sync ? 1 : 0,
+            c.boss_shared_classes ? sh : "(none)", c.boss_status_banner ? 1 : 0, c.boss_hits_lethal ? 1 : 0, c.boss_share ? 1 : 0);
         Log("[config] boss_buff=%d boss_health_mult=%.2f boss_buff_classes=%s boss_buff_when=%d boss_buff_test_partner=%d", c.boss_buff ? 1 : 0,
             c.boss_health_mult, bc, c.boss_buff_when, c.boss_buff_test_partner ? 1 : 0);
     }

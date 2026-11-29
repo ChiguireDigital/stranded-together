@@ -4,8 +4,10 @@
 # Story point 13, the WW1 order started, story_area 500 (as boss-probe-ww1). boss_buff_when=2 with boss_buff_test_partner=1
 # (dev_tools=1): a partner counts as present, so this game's Cliff (mode host_only: no partner census) gets the scale 1 / 1.25.
 # Proven by the lines: the install (both appliers byte-checked and detoured), the census seeing Cliff 2E000, the buff's 0.80
-# activation for him. Optional (Cliff stayed > 300 m away in every probe): a scaled hit ("boss scale id 2E000 cliff ... damage A
-# -> 0.8 A") and the census line's m168 falling by 0.8 x max(+0, +8) of that hit.
+# activation for him. Optional: a scaled hit ("boss scale id 2E000 cliff ... damage A -> 0.8 A") and the census line's life
+# (+0x160, cliff:<id>:<life>/<max>; round 35: +0x168 is his endurance) falling. Round 35 P: Cliff is reached as in
+# boss-fight-ww1 (gear in area 100, the shield, the wheel, dev_goto to the arrival marker, enemy_look -13 18 1.4, three
+# bursts); those steps are optional here (the buff's activation is this scenario's proof).
 # covers: enemies story
 # select: probe
 role solo
@@ -21,6 +23,12 @@ waitlog 10 \[config\] boss_buff=1 boss_health_mult=1\.25 boss_buff_classes=cliff
 waitlog 30 \[enemy\] boss buff: byte checks 2/2 ok \(cliff in, higgs in\); scale 0\.80 with a partner, classes cliff,higgs, when 2
 waitlog 10 \[boss\] sync on \(solo\): census at 1 Hz, BST1 off \(no partner\).*the test partner counts as present
 wait 3000
+# ---- gear in area 100 (round 35 P: for the shots below)
+?action dev_give 1
+?waitlog 15 \[dev\] give weapons: [0-9]+/[0-9]+ arrived
+?action dev_give 5
+?waitlog 15 \[dev\] give supplies: [0-9]+/[0-9]+ arrived
+?action dev_ammo 1
 # ---- the WW1 order: logged (must be id 320), then started once its gate is free
 action story_order 0 39
 waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
@@ -51,14 +59,29 @@ waitlog 60 \[boss\] census \(solo\): cliff:[0-9A-F]{5}:[0-9]+/[0-9]+
 waitlog 10 \[boss\] mode host_only id [0-9A-F]{5} cliff \(host [0-9A-F]{5}, guest none\)
 waitlog 10 \[enemy\] boss buff: scale 0\.80 for cliff id [0-9A-F]{5}: mode host_only, authoritative 1, partner 1 \(the test partner\)
 screenshot 01-ww1
-# ---- a few rounds at the nearest enemy (optional: Cliff may be out of reach)
+# ---- three bursts at Cliff from 18 m (round 35 P, as boss-fight-ww1; optional)
 log SHOTS
+?action enemy_probe 5 1
 ?action dev_god 2
-?action enemy_look 0 8 1.0
+pad dpad_right 600 keep
+pad dpad_right 900 lx=-23170 ly=23170 rx=-23170 ry=23170 keep
+pad dpad_right 400 keep
+pad none 0
 wait 1500
+?action shots 0
+?action dev_goto -4.9 -65.9 87.4
+?waitworld 45 goto
+?action enemy_look -13 18 1.4
+?waitworld 45 goto
 ?action shots 4 2 2
 ?waitnew 30 \[enemy\] boss scale id [0-9A-F]{5} cliff attack 0x[0-9A-F]+: damage [0-9.]+ -> [0-9.]+
-wait 12000
+wait 3000
+?action shots 4 2 2
+wait 3000
+?action shots 4 2 2
+wait 4000
+?waitnew 5 \[boss\] census \(solo\): cliff:[0-9A-F]{5}:(1[0-3][0-9]{3}|[0-9]{1,4})/
+?action enemy_probe 5 0
 ?waitnew 15 \[enemy\] boss scale summary: [0-9]+ hits
 screenshot 02-shots
 # ---- back

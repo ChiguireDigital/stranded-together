@@ -10,6 +10,7 @@
 #include <map>
 
 #include "boss_rules.hpp"
+#include "boss_share.hpp"
 #include "boss_sync.hpp"
 #include "coop_session.hpp"
 #include "enemy_combat.hpp"
@@ -104,7 +105,9 @@ void Act(double now, std::uint32_t id, const Entry& e, boss::Verdict v, boss::Fa
         case boss::Fallback::f1: {
             std::snprintf(why, sizeof(why), "boss watch F1: %s", boss::VerdictText(v));
             Log("[enemy] boss fallback: %s for %s (%s)", boss::FallbackText(f), what, boss::VerdictText(v));
-            if (!esync::ReleaseMirrorId(id, why)) Log("[enemy] boss fallback: id %05X had no frozen mirror here (nothing released)", id);
+            const bool mule = esync::ReleaseMirrorId(id, why);
+            const bool cliff = bossshare::ReleaseId(id, why);  // round 35 S1: the shared Cliff's copy
+            if (!mule && !cliff) Log("[enemy] boss fallback: id %05X had no frozen mirror here (nothing released)", id);
             break;
         }
         case boss::Fallback::f2: {
@@ -261,6 +264,18 @@ void Step(double now) {
         it->second.mirrored = true;
         it->second.frame_age_ms = mage[i];
         g_w[mids[i]].seen_ms = now;
+    }
+    // round 35 S1: the shared Cliff (the guest's frozen copy, its newest SBS1's age; the host: its sender, the last send's age)
+    {
+        std::uint32_t bid = 0;
+        double bage = -1;
+        if (bossshare::MirrorWatch(&bid, &bage)) {
+            auto it = in.find(bid);
+            if (it == in.end()) it = in.emplace(bid, base).first;
+            it->second.mirrored = true;
+            it->second.frame_age_ms = bage;
+            g_w[bid].seen_ms = now;
+        }
     }
 
     // step every watch (one without inputs this second steps with the base: no B1 / B2 / B4 / B5, B3 from its events)

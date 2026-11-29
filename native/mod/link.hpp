@@ -182,12 +182,17 @@ void SceneCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
 inline constexpr std::size_t kBossMax = 404;
 bool PopBoss(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
 void BossCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
+// Round 35 S1 (boss_share.cpp): BHT1 messages on channel 6 (a hit on the shared Cliff, the guest to the host, and its result
+// back; boss_share_rules.hpp), split out into their own queue, 16 deep (the oldest dropped), at most kBossMax bytes; a new link
+// session clears them.
+bool PopBossHit(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+void BossHitCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
 // The combat frames, unreliable: SEH1 (the beacon, 24 B), SEN1 (enemy states), SEP1 (enemy poses), SFX1 (shots), SPV1 (the
-// player's own visibility, 32 B; round 27 M2), each one FRAME
+// player's own visibility, 32 B; round 27 M2), SBS1 (round 35 S1: the shared boss, >= 60 B; boss_share_rules.hpp), each one FRAME
 // message in a datagram of its own; received ones as raw bytes per kind (the magic and the size checked here; the strict
 // decoders run on the game thread), oldest first, in queues of 2 / 8 / 16 / 32 / 4 (the oldest dropped when full, counted), with
-// the generation counter. A new link session clears them.
-enum class CombatFrame : std::uint8_t { beacon = 0, enemies = 1, poses = 2, shots = 3, visibility = 4 };
+// the generation counter. A new link session clears them. (Round 35 S1: SBS1's queue 4.)
+enum class CombatFrame : std::uint8_t { beacon = 0, enemies = 1, poses = 2, shots = 3, visibility = 4, boss = 5 };
 bool SendCombatFrame(const std::uint8_t* bytes, std::size_t size) noexcept;
 bool PopCombatFrame(CombatFrame kind, std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
 void CombatCounts(CombatFrame kind, std::uint64_t* sent, std::uint64_t* received, std::uint64_t* dropped) noexcept;

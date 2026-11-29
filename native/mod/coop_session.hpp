@@ -60,6 +60,9 @@ std::uint32_t LocalWorldSerial() noexcept;
 // game (being received, received and waiting to load, waiting at the story-follow gate, or loading): what, else nullptr (and
 // always nullptr off the guest of a running session). The follow then waits: that load brings this game to the host anyway.
 const char* HostSaveIncoming() noexcept;
+// Game thread. Round 35 S0 (scene_sync.cpp, the guest down in a section for 20 s: rescue::rules::DownStep): while on, a
+// story-follow save of the host's that only the Seam holds (StoryCapBlock "KnotSpace") loads at once (logged).
+void SetStoryDownForce(bool on) noexcept;
 // The shared vehicles' notice in the co-op banner (any thread): shown until `until_ms` (the tick clock) while no session
 // notice is. "" clears it.
 void SetVehicleNotice(const char* text, bool warn, double until_ms) noexcept;

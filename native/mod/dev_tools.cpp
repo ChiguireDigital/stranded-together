@@ -8,10 +8,12 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #include "automation.hpp"
 #include "config.hpp"
+#include "enemy_combat.hpp"
 #include "game_actions.hpp"
 #include "game_api.hpp"
 #include "give_rules.hpp"
@@ -19,6 +21,8 @@
 #include "overlay/overlay_menu.hpp"
 #include "partner_source.hpp"
 #include "quickstart.hpp"
+#include "ride_together.hpp"
+#include "rescue_rules.hpp"
 #include "story_state.hpp"
 #include "vehicle_share.hpp"
 
@@ -854,8 +858,20 @@ struct GotoRun {
     double start[3] = {};    // where Sam stood when the goto started (the way back)
     bool returning = false;  // Sam is being put back at start; fail[] says why
     char fail[160] = {};
+    double placed_z = 0;     // round 35 S0: the height the newest PlaceOn mode 1 was given (NaN: the topmost-ground snap, mode 2)
+    bool ground = true;      // round 35 S0 review fix: the settle ground check and the fall watch (dev tools only; never Teleport
+                             // to map marker, a player feature that needs no dev tools)
 };
 GotoRun g_goto;
+// Round 35 S0: the fall watch after "settled" (rescue::rules::GotoWatchStep): Sam falling from there is put back at his start.
+struct GotoWatch {
+    bool on = false;
+    std::uint32_t serial = 0;
+    double settled_ms = 0;
+    double at[3] = {};
+    rescue::rules::FallTrack fall;
+};
+GotoWatch g_watch;
 SRWLOCK g_goto_lock = SRWLOCK_INIT;
 GotoState g_goto_state;  // published (g_goto_lock)
 std::uint32_t g_goto_serial = 0;
@@ -873,11 +889,24 @@ void PublishGoto(GotoState::Phase phase, const char* fmt, ...) {
     ReleaseSRWLockExclusive(&g_goto_lock);
 }
 
-bool PlaceSam(const GotoRun& g, char* why, std::size_t cap) {
+// Round 35 S0: one world ray straight down at (x, y) from `top` to `bottom` on the static layer (0x2F "Ray vs Static", the
+// terrain and the level's static geometry; ecombat::WorldRay: byte-checked, SEH-guarded, latched off after a fault). The hit
+// count (0 none; < 0 not cast) and the first (topmost) hit's z. Game thread.
+int GroundRay(double x, double y, double top, double bottom, double* hit_z) noexcept {
+    *hit_z = std::numeric_limits<double>::quiet_NaN();
+    const double a[3] = {x, y, top}, b[3] = {x, y, bottom};
+    double hit[3] = {}, len = 0;
+    const int r = ecombat::WorldRay(a, b, 0.0, hit, &len, ecombat::kRayLayerStatic);
+    if (r > 0 && std::isfinite(hit[2])) *hit_z = hit[2];
+    return r;
+}
+
+bool PlaceSam(GotoRun& g, char* why, std::size_t cap) {
     const devrules::GotoTrack& t = g.t;
     const bool snap = t.z == 0 || t.snap;
     const game::TeleportMode mode = snap ? game::TeleportMode::snap_to_ground : game::TeleportMode::place;
     const double z = t.z == 0 ? game::kSnapRayCentreZ : t.snap ? t.z + 10.0 : t.z + 0.5;  // mode 2: the ray's centre (+-2000 m)
+    g.placed_z = snap ? std::numeric_limits<double>::quiet_NaN() : z;  // round 35 S0: the hang test (rescue::rules::SettleGround)
     if (g.facing && game::TeleportLocalPlayerFacing(t.x, t.y, z, g.fx, g.fy, mode, why, cap)) return true;
     return game::TeleportLocalPlayer(t.x, t.y, z, mode, why, cap);
 }
@@ -898,7 +927,8 @@ bool RefuseGoto(const char* msg) {
 
 // The one start of every goto: Sam playable, the placement gate, the first placement, the tracker. `face` (may be null): the
 // flat direction Sam faces. `tag` names the caller in the log ("goto", "place 3", "marker C0"). `line` gets "goto #n: ...".
-bool StartGoto(double x, double y, double z, const double* face, const char* tag, const PlaceCheck* pc, double now_ms, char* line, std::size_t cap) {
+bool StartGoto(double x, double y, double z, const double* face, const char* tag, const PlaceCheck* pc, double now_ms, char* line, std::size_t cap,
+               bool ground = true) {
     if (!devrules::GotoTargetOk(x, y, z)) return Put(line, cap, "%s: the target (%.2f, %.2f, %.2f) is off the map", tag, x, y, z), RefuseGoto(line);
     Sam s;
     if (const char* why = Playing(&s)) return Put(line, cap, "%s refused: %s", tag, why), RefuseGoto(line);
@@ -907,8 +937,10 @@ bool StartGoto(double x, double y, double z, const double* face, const char* tag
     if (gate != 0) return Put(line, cap, "%s refused (on a vehicle? get off first): %s", tag, why), RefuseGoto(line);
     if (g_goto.on) PublishGoto(GotoState::failed, "goto #%u: replaced by a newer goto", g_goto_serial);
     g_goto = GotoRun{};
+    g_watch.on = false;  // round 35 S0: a newer goto ends the older one's fall watch
     g_goto.t.x = x, g_goto.t.y = y, g_goto.t.z = z;
     g_goto.t.t0 = g_goto.t.last_place = now_ms;
+    g_goto.ground = ground;
     if (face && (face[0] * face[0] + face[1] * face[1]) > 1e-6) g_goto.facing = true, g_goto.fx = face[0], g_goto.fy = face[1];
     Put(g_goto.tag, sizeof(g_goto.tag), "%s", tag);
     if (pc) g_goto.pc = *pc;
@@ -992,8 +1024,43 @@ void GotoTick(double now_ms) {
         Log("[dev] goto #%u: Sam at z %.2f, %.1f m below the target after %.1f s (the ground was not in yet): placed again (#%d): %s", g_goto_serial, pos[2],
             g_goto.t.z - pos[2], secs, g_goto.t.placements, ok ? why : "refused");
     } else if (step == devrules::GotoStep::settled) {
-        Log("[dev] goto #%u: settled at (%.2f, %.2f, %.2f) after %.1f s (%d placement(s))%s", g_goto_serial, pos[0], pos[1], pos[2], secs, g_goto.t.placements,
-            g_goto.returning ? ", back where he started" : "");
+        // Round 35 S0 (run 20261129-110523: "settled" while she hung at the placement height over no ground, then fell 1000 m):
+        // the ground under him first. Hanging where PlaceOn put him with the ground far below: placed again on it; with no
+        // ground at all: back to his start. Standing on something the static ray does not see, or no ray: settled, noted.
+        // (Review fix: a marker teleport's goto, g_goto.ground false, settles as before round 35: no ray, no note.)
+        double gz = 0;
+        const int ray = g_goto.ground ? GroundRay(pos[0], pos[1], pos[2] + rescue::rules::kRayUpM, pos[2] - rescue::rules::kRayDownM, &gz) : 0;
+        const rescue::rules::Ground ground = g_goto.ground ? rescue::rules::SettleGround(ray, gz, pos[2], g_goto.placed_z) : rescue::rules::Ground::under;
+        if (ground == rescue::rules::Ground::below && !g_goto.returning && g_goto.t.placements < devrules::kGotoMaxPlacements) {
+            const double was = g_goto.t.z;
+            g_goto.t.z = gz, g_goto.t.snap = false;
+            ++g_goto.t.placements;
+            g_goto.t.last_place = now_ms;
+            g_goto.t.still_since = -1;
+            const bool ok = PlaceSam(g_goto, why, sizeof(why));
+            Log("[dev] goto #%u: no ground under (%.2f, %.2f) at z %.2f (Sam hangs where PlaceOn put him; target z %.2f): the ground is %.1f m below, "
+                "placed again on it (#%d): %s",
+                g_goto_serial, pos[0], pos[1], pos[2], was, pos[2] - gz, g_goto.t.placements, ok ? why : "refused");
+            return;
+        }
+        if (ground == rescue::rules::Ground::below || ground == rescue::rules::Ground::none) {
+            Log("[dev] goto #%u: no ground under (%.2f, %.2f): Sam hangs at z %.2f where PlaceOn put him after %.1f s (%s; %d placement(s))", g_goto_serial,
+                pos[0], pos[1], pos[2], secs,
+                ground == rescue::rules::Ground::none ? "the ray finds nothing within 300 m below" : "no placement left for the ground below",
+                g_goto.t.placements);
+            if (g_goto.returning) {
+                g_goto.on = false;
+                PublishGoto(GotoState::failed, "goto #%u: %s; and no ground under his start either", g_goto_serial, g_goto.fail);
+                return;
+            }
+            BeginReturn(now_ms, "no ground under %.2f %.2f", pos[0], pos[1]);
+            return;
+        }
+        const char* gnote = ground == rescue::rules::Ground::unchecked ? "; the ground unchecked (no ray)"
+                            : ground == rescue::rules::Ground::unseen  ? "; the static ray sees no ground under his feet (a structure?)"
+                                                                       : "";
+        Log("[dev] goto #%u: settled at (%.2f, %.2f, %.2f) after %.1f s (%d placement(s))%s%s", g_goto_serial, pos[0], pos[1], pos[2], secs, g_goto.t.placements,
+            g_goto.returning ? ", back where he started" : "", gnote);
         if (g_goto.returning) {
             g_goto.on = false;
             PublishGoto(GotoState::failed, "goto #%u: %s; Sam is back where he started", g_goto_serial, g_goto.fail);
@@ -1009,6 +1076,13 @@ void GotoTick(double now_ms) {
         }
         g_goto.on = false;
         PublishGoto(GotoState::settled, "goto #%u: settled at (%.2f, %.2f, %.2f) after %.1f s", g_goto_serial, pos[0], pos[1], pos[2], secs);
+        // round 35 S0: watched for a fall from here (WatchTick; a dev tool's goto only, never a marker teleport's)
+        g_watch = GotoWatch{};
+        g_watch.on = g_goto.ground;
+        g_watch.serial = g_goto_serial;
+        g_watch.settled_ms = now_ms;
+        g_watch.at[0] = pos[0], g_watch.at[1] = pos[1], g_watch.at[2] = pos[2];
+        rescue::rules::FallStep(g_watch.fall, pos[2], now_ms);
     } else if (step == devrules::GotoStep::timeout) {
         const bool fell = s.e && devrules::GotoFell(g_goto.t, pos);
         Log("[dev] goto #%u: NOT settled after %.1f s: Sam at (%.2f, %.2f, %.2f)%s%s%s", g_goto_serial, secs, pos[0], pos[1], pos[2], fell ? ", below the target" : "",
@@ -1032,6 +1106,75 @@ void GotoTick(double now_ms) {
         PublishGoto(GotoState::failed, "goto #%u: NOT settled after %.0f s (Sam at %.0f, %.0f, %.0f%s%s)", g_goto_serial, secs, pos[0], pos[1], pos[2],
                     reason[0] ? "; " : "", reason);
     }
+}
+
+// Round 35 S0: the fall watch after a goto settled (rescue::rules::GotoWatchStep, kGotoWatchMs): Sam falling (descending
+// steadily for 1 s and 8 m) from where it settled is put back at his start through the same tracker (BeginReturn; the goto's
+// state ends 'failed ... Sam is back where he started'). Ends at a newer goto, a load (no Sam) or the window's end.
+void WatchTick(double now_ms) {
+    if (!g_watch.on) return;
+    if (g_goto.on || g_watch.serial != g_goto_serial) {
+        g_watch.on = false;
+        return;
+    }
+    Sam s;
+    if (!ReadSam(&s)) {
+        g_watch.on = false;
+        return;
+    }
+    const double z = s.xf.pos.z;
+    const double fall_ms = rescue::rules::FallStep(g_watch.fall, z, now_ms);
+    const double drop = rescue::rules::FallDrop(g_watch.fall);
+    const rescue::rules::Watch w = rescue::rules::GotoWatchStep(g_watch.settled_ms, fall_ms, drop, now_ms);
+    if (w == rescue::rules::Watch::done) {
+        g_watch.on = false;
+        return;
+    }
+    if (w != rescue::rules::Watch::falling) return;
+    g_watch.on = false;
+    // review fix: never from a vehicle, carried, a ladder or a scene (the gate dev_goto's start has)
+    char gate[160] = {};
+    if (game::PlacementGate(gate, sizeof(gate)) != 0) {
+        Log("[dev] goto #%u: Sam is falling %.1f s after it settled at (%.2f, %.2f, %.2f), but not put back at his start: %s", g_watch.serial,
+            (now_ms - g_watch.settled_ms) / 1000.0, g_watch.at[0], g_watch.at[1], g_watch.at[2], gate);
+        return;
+    }
+    Log("[dev] goto #%u: Sam is falling %.1f s after it settled at (%.2f, %.2f, %.2f): %.1f m in %.1f s, now z %.2f; putting him back at his start",
+        g_watch.serial, (now_ms - g_watch.settled_ms) / 1000.0, g_watch.at[0], g_watch.at[1], g_watch.at[2], drop, fall_ms / 1000.0, z);
+    g_goto.on = true;
+    g_goto.pc.on = false;
+    if (!BeginReturn(now_ms, "Sam fell %.0f m after it settled", drop)) g_goto.on = false;
+}
+
+// Round 35 S0 (dev_drop): Sam straight up by `up` metres (5..300) from where he stands, through the same raw placement dev_goto
+// uses before its ground snap (TeleportMode::place), with no ground snap and no goto fall watch: he falls. The test of the
+// guest's fall rescue (scene_sync.cpp RescueTick). Refused while a goto runs, in a vehicle, or carried. Game thread.
+int g_drops = 0;
+bool Drop(double up, char* msg, std::size_t cap) {
+    if (!Gate(Tool::world, msg, cap)) return false;
+    if (!(up >= 5 && up <= 300)) return Put(msg, cap, "drop: metres 5..300"), false;
+    if (g_goto.on) return Put(msg, cap, "drop refused: a goto is running"), false;
+    Sam s;
+    if (const char* why = Playing(&s)) return Put(msg, cap, "drop refused: %s", why), false;
+    if (ride::Carried()) return Put(msg, cap, "drop refused: Sam is carried"), false;
+    char why[160] = {};
+    if (game::PlacementGate(why, sizeof(why)) != 0) return Put(msg, cap, "drop refused (on a vehicle? get off first): %s", why), false;
+    double gz = std::numeric_limits<double>::quiet_NaN();
+    const int ray = GroundRay(s.xf.pos.x, s.xf.pos.y, s.xf.pos.z + 2.0, s.xf.pos.z - 400.0, &gz);
+    char gs[32] = "unknown";
+    if (ray > 0 && std::isfinite(gz)) std::snprintf(gs, sizeof(gs), "%.1f", gz);
+    const double z = s.xf.pos.z + up;
+    // The fall a drop starts is the test: an earlier goto's fall watch must not take it back to the goto's start (run
+    // 20261129-134356-two-games-section-fall-vietnam: the watch caught drop #1 after 1 s, before the section rescue).
+    EndGotoWatch("a drop");
+    const bool ok = game::TeleportLocalPlayer(s.xf.pos.x, s.xf.pos.y, z, game::TeleportMode::place, why, sizeof(why));
+    ++g_drops;
+    if (!ok) {
+        Log("[dev] drop #%d: Sam NOT lifted %.0f m from (%.2f, %.2f, %.2f): %s", g_drops, up, s.xf.pos.x, s.xf.pos.y, s.xf.pos.z, why);
+        return Put(msg, cap, "drop #%d refused: %s", g_drops, why), false;
+    }
+    Log("[dev] drop #%d: Sam lifted %.0f m to (%.2f, %.2f, %.2f) (ground at %s): he falls", g_drops, up, s.xf.pos.x, s.xf.pos.y, z, gs);
+    return Put(msg, cap, "drop #%d: %.0f m up; he falls", g_drops, up), true;
 }
 
 // ---------------------------------------------------------------- places
@@ -1600,7 +1743,7 @@ bool MarkerGo(std::int64_t want, double now_ms, char* msg, std::size_t cap) {
     const double face[2] = {mk.pos[0] - s.xf.pos.x, mk.pos[1] - s.xf.pos.y};
     char tag[24], line[200] = {};
     Put(tag, sizeof(tag), "marker %s", name);
-    const bool ok = StartGoto(mk.pos[0], mk.pos[1], z, face, tag, nullptr, now_ms, line, sizeof(line));
+    const bool ok = StartGoto(mk.pos[0], mk.pos[1], z, face, tag, nullptr, now_ms, line, sizeof(line), false);  // no ground check, no watch
     Log("[dev] marker %s (id %llu, %s of %d, area %d): at (%.2f, %.2f, %.2f), %s: %s", name, static_cast<unsigned long long>(mk.id),
         want >= 0 ? "picked" : "the newest", n, mk.area, mk.pos[0], mk.pos[1], mk.pos[2],
         z == 0 ? "the terrain height not in yet: the topmost ground" : "its terrain height (placed again if Sam falls)", line);
@@ -1835,6 +1978,7 @@ void Tick(double now_ms) noexcept {
     vshare::DevTick(now_ms);
     story::Tick(now_ms, g_enabled, SessionNow());  // the story tools (story_state.cpp): the probe, the slots, a pending load
     GotoTick(now_ms);    // a goto runs only once one was asked (Teleport to map marker needs no dev tools)
+    WatchTick(now_ms);   // round 35 S0: the fall watch after a goto settled
     MarkerTick(now_ms);  // the map markers (any session): the view at 2 Hz while the menu shows it, else the area tags every 5 s
     if (g_enabled) BootsTick(now_ms);
     if (g_enabled) GiveTick(now_ms);  // dev_give: the requests a few a tick, then the arrival check
@@ -1909,6 +2053,7 @@ bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
         case Op::place: return GoPlace(static_cast<int>(v[0]), static_cast<int>(v[1]), static_cast<int>(v[2]), g_now_ms, msg, cap);
         case Op::items: return Items(static_cast<int>(v[0]), v[1], msg, cap);
         case Op::go_to: return Goto(v[0], v[1], v[2], g_now_ms, msg, cap);
+        case Op::drop: return Drop(v[0], msg, cap);
         case Op::boots: return BootsCmd(static_cast<int>(v[0]), v[1], msg, cap);
         case Op::marker_go: return MarkerGo(devrules::MarkerWant(v[0]), g_now_ms, msg, cap);
         case Op::marker_test: return MarkerTest(static_cast<int>(v[0]), v[1], v[2], msg, cap);
@@ -1940,5 +2085,26 @@ GotoState GetGotoState() noexcept {
 }
 
 std::uint32_t GotoSerial() noexcept { return GetGotoState().serial; }
+
+int GroundUnder(double x, double y, double top, double bottom, double* hit_z) noexcept { return GroundRay(x, y, top, bottom, hit_z); }
+
+void EndGotoWatch(const char* why) noexcept {
+    if (!g_watch.on) return;
+    g_watch.on = false;
+    Log("[dev] goto #%u: the fall watch ended (%s)", g_watch.serial, why ? why : "?");
+}
+
+bool GotoMoving() noexcept { return g_goto.on; }
+
+bool GotoFacing(double x, double y, double z, double fx, double fy, const char* tag, char* msg, std::size_t cap) noexcept {
+    try {
+        if (!Gate(Tool::world, msg, cap)) return RefuseGoto(msg);
+        if (!devrules::GotoTargetOk(x, y, z)) return Put(msg, cap, "%s: the target (%.2f, %.2f, %.2f) is off the map", tag, x, y, z), RefuseGoto(msg);
+        const double face[2] = {fx, fy};
+        return StartGoto(x, y, z, face, tag && *tag ? tag : "goto", nullptr, g_now_ms, msg, cap);
+    } catch (...) {
+        return Put(msg, cap, "goto failed (out of memory?)"), false;
+    }
+}
 
 }  // namespace st::dev

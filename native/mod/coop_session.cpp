@@ -26,6 +26,7 @@
 #include "overlay/overlay_input.hpp"
 #include "partner_source.hpp"
 #include "player_sync.hpp"
+#include "rescue_rules.hpp"
 #include "ride_together.hpp"
 #include "save_guard.hpp"
 #include "save_xfer.hpp"
@@ -286,6 +287,7 @@ struct StoryGuest {
     char reason[40] = {};         // the block logged last ("" = clean)
     bool waiting = false;         // the gate holds a received story-follow save (the banner)
     bool by_cap = false;          // the gate opened by the cap: the load call re-checks StoryCapBlock only (else StoryFollowBlock)
+    bool by_down = false;         // round 35 S0: opened while she is down in a section (the Seam alone does not hold it then)
     bool verify = false;         // after the load: compare our story with the host's STORY
     stx::Story want;
     double next_verify = 0, verify_until = 0;
@@ -295,6 +297,8 @@ struct StoryGuest {
     double lock_note_until = 0;
 };
 StoryGuest g_sg;
+// Round 35 S0 (scene_sync.cpp SetStoryDownForce): the guest down (KnotSpace / PlayerDied) in a section for 20 s. Game thread.
+bool g_story_down_force = false;
 
 // Worker-only
 stx::Sender g_sender;
@@ -1550,6 +1554,7 @@ void FirstTick() {
 struct StoryGs {
     const char* block = nullptr;  // rules::StoryFollowBlock: the clean gate's first reason
     const char* cap = nullptr;    // rules::StoryCapBlock: the never-cut-into set (the cap, the re-check after a cap)
+    const char* cap_rest = nullptr;  // round 35 S0 review fix: the same without KnotSpace (its first-bit reason masks the rest)
 };
 StoryGs ReadStoryGs() {
     std::uint64_t cur = 0, req = 0;
@@ -1561,6 +1566,7 @@ StoryGs ReadStoryGs() {
     StoryGs r;
     r.block = rules::StoryFollowBlock(gs, gs_ok, lo != nullptr, ride::Carried());
     r.cap = rules::StoryCapBlock(gs, gs_ok, lo != nullptr);
+    r.cap_rest = rules::StoryCapBlock(gs & ~(1ull << 9), gs_ok, lo != nullptr);  // KnotSpace (bit 9) masked out
     return r;
 }
 bool StoryGateOpen(double now, std::uint32_t counter) {
@@ -1593,12 +1599,26 @@ bool StoryGateOpen(double now, std::uint32_t counter) {
     }
     // The cap never cuts into a cutscene, a load or a state that ends in the game's own load (rules::StoryCapBlock); without
     // the game state (its byte check failed, or no read) nothing is known, so the cap never loads either.
+    // Round 35 S0: she is down in a section for 20 s (the Seam waits for an input and never loads a save of hers): the Seam
+    // alone no longer holds the host's save (rescue::rules::StoryLoadWhileDown); a cutscene, a load or an area change still do
+    // (review fix: tested with KnotSpace masked out, cap_rest, since the cap reason names only its first bit).
+    if (rescue::rules::StoryLoadWhileDown(g_story_down_force, st.cap, st.cap_rest)) {
+        Log("[coop] guest: story follow: loading the host's save #%u after %.1f s: she is down in a section (%s) for 20 s and the Seam never "
+            "loads a save of hers",
+            counter, (now - s.since) / 1000.0, st.cap);
+        s.waiting = false;
+        s.by_cap = true;
+        s.by_down = true;
+        g_ts.next_view_ms = 0;
+        return true;
+    }
     const rules::StoryGate g = rules::StoryFollowGate(now, s.since, s.clean_since, g_cfg.story_follow_wait_s * 1000.0, st.cap != nullptr, false);
     if (g == rules::StoryGate::wait) return false;
     Log("[coop] guest: story follow: loading the host's save #%u after %.1f s (%s%s)", counter, (now - s.since) / 1000.0,
         g == rules::StoryGate::load ? "clear for 3 s" : "the wait cap; still ", g == rules::StoryGate::load ? "" : (why ? why : "clear"));
     s.waiting = false;
     s.by_cap = g == rules::StoryGate::load_cap;
+    s.by_down = false;
     g_ts.next_view_ms = 0;
     return true;
 }
@@ -1609,6 +1629,7 @@ const char* StoryGateRecheck() {
     StoryGuest& s = g_sg;
     const StoryGs st = ReadStoryGs();
     const char* why = s.by_cap ? st.cap : st.block;
+    if (why && s.by_down && rescue::rules::StoryLoadWhileDown(g_story_down_force, why, st.cap_rest)) why = nullptr;  // round 35 S0: still down
     if (!why) return nullptr;
     Log("[coop] guest: story follow: the load of the host's save #%u waits again (%s came before the load call)", s.counter, why);
     std::snprintf(s.reason, sizeof(s.reason), "%s", why);
@@ -2472,6 +2493,13 @@ bool WorldReady(std::uint32_t* load_counter) noexcept {
 std::uint32_t LocalWorldSerial() noexcept {
     Lock l;
     return g_role == 1 ? g_world_counter : g_local_world;
+}
+
+void SetStoryDownForce(bool on) noexcept {
+    if (on != g_story_down_force && (on || g_sg.waiting))
+        Log("[coop] guest: story follow: %s", on ? "she is down in a section for 20 s: a story-follow save of the host's loads even in the Seam (KnotSpace)"
+                                                 : "she is up again (or out of the section): the Seam holds a story-follow save again");
+    g_story_down_force = on;
 }
 
 const char* HostSaveIncoming() noexcept {

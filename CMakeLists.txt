@@ -136,6 +136,7 @@ add_library(st_mod SHARED
   native/mod/boss_probe.cpp
   native/mod/boss_sync.cpp
   native/mod/boss_buff.cpp
+  native/mod/boss_share.cpp
   native/mod/boss_watch.cpp
   native/mod/body_table.cpp
   native/mod/body_choice.cpp
@@ -439,6 +440,18 @@ target_include_directories(st_boss_rules_tests PRIVATE native/mod)
 target_compile_options(st_boss_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_boss_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_boss_rules_tests COMMAND st_boss_rules_tests)
+add_executable(st_boss_share_rules_tests tests/boss_share_rules_tests.cpp)
+target_include_directories(st_boss_share_rules_tests PRIVATE native/mod)
+target_compile_options(st_boss_share_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_boss_share_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_boss_share_rules_tests COMMAND st_boss_share_rules_tests)
+
+# Round 35 S0: the guest's safety in the sections and dev_goto's ground check (native/mod/rescue_rules.hpp)
+add_executable(st_rescue_rules_tests tests/rescue_rules_tests.cpp)
+target_include_directories(st_rescue_rules_tests PRIVATE native/mod)
+target_compile_options(st_rescue_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_rescue_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_rescue_rules_tests COMMAND st_rescue_rules_tests)
 add_executable(st_vehicle_truck_rules_tests tests/vehicle_truck_rules_tests.cpp)
 target_include_directories(st_vehicle_truck_rules_tests PRIVATE native/mod)
 target_compile_options(st_vehicle_truck_rules_tests PRIVATE ${ST_WARNINGS})

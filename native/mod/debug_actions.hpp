@@ -120,6 +120,7 @@ enum class Action : std::uint8_t {
     story_movie,          // v[0] = movie row (tools/testenv/movies.txt, 0-based): play it
     // Hidden-test world tools (docs/dev-tools.md "Go anywhere", "Boots"; dev_tools.cpp)
     dev_goto,             // v[0] x, v[1] y, v[2] z (0 = the ground under x, y): Sam there, then the ground streams in (sandboxed saves only)
+    dev_drop,             // v[0] = 5..300 m: Sam straight up from where he stands, no ground snap: he falls (the fall rescue's test; sandboxed saves only)
     dev_boots,            // v[0] = 0 log the boots' life, 1 v[1] = percent: set it (sandboxed saves only), 2 v[1] = 0/1 a 1 s meter, 3 v[1] = boot type (SetShoesForcibly)
     // Shared structures (world_share.cpp; docs/world-sync.md, docs/debug-actions.md "World sync")
     world_dump,           // v[0] = category (-1 all), v[1] = n nearest (0 = 16): the census to the log (read only)
@@ -177,6 +178,13 @@ enum class Action : std::uint8_t {
                           // 2 [mode] open the cutscene pause, 3 close it, 4 skip (2..4 hidden runs or dev_tools)
     story_follow,         // round 32 D (coop_session.cpp; docs/coop-session.md "Story follow"): v[0] = 0 status; 9 hidden runs, host:
                           // a fake story change (the trigger arms; the next save is offered)
+    // Round 35 S1 (boss_share.hpp; docs/enemy-sync.md "Round 35 S1: shared Cliff"): hidden runs or dev_tools
+    boss_hit,             // v[0] = attack (0: the profile's, 0x47), v[1] = count, v[2] = class (0 any, 1 cliff, 2 higgs): credited hits on this
+                          // game's boss with the host's apply (the host or solo)
+    boss_hit_send,        // v[0] = attack (0: 0x47), v[1] = count: the guest's test hits at her frozen Cliff copy's chest, relayed as BHT1
+    boss_share,           // the shared Cliff's status line ("[boss] share: role ...")
+    // Round 35 S2 (story_jump.hpp): sandboxed saves only, never on the guest
+    story_order_id,       // v[0] = op, v[1] = mission id: 0 log, 5 go to its order point, 1 start (never complete / fail)
     count
 
 };

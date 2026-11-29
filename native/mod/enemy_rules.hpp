@@ -1455,10 +1455,12 @@ inline constexpr Guard FollowerGuard(double frame_age_ms, double bad_for_ms) noe
 
 // ---------------------------------------------------------------- the 8 enemy pose slots, shared by capture and apply
 // Apply (mirrors) first: an apply may take a capture's slot when none is free (the caller turns that capture off). Slot 7 is
-// the probe's while it runs.
+// the probe's while it runs. Round 35 S1: kBoss is boss_share's one borrowed slot (the host's capture of Cliff or the guest's apply
+// on her mirror): it takes a free slot only and gives it up to any MULE take that finds none free (before an apply steals a
+// capture), so the MULE slots never starve; boss_share sees At(k) != kBoss and forgets it (esync::BossSlotHeld).
 class PoseAlloc {
 public:
-    enum Use : std::uint8_t { kFree = 0, kApply = 1, kCapture = 2 };
+    enum Use : std::uint8_t { kFree = 0, kApply = 1, kCapture = 2, kBoss = 3 };
     void Reset() noexcept {
         for (unsigned k = 0; k < kPoseSlots; ++k) use_[k] = kFree;
     }
@@ -1470,6 +1472,9 @@ public:
         const unsigned n = probing_ ? kPoseSlots - 1 : kPoseSlots;
         for (unsigned k = 0; k < n; ++k)
             if (use_[k] == kFree) return use_[k] = u, static_cast<int>(k);
+        if (u == kBoss) return -1;
+        for (unsigned k = n; k-- > 0;)
+            if (use_[k] == kBoss) return use_[k] = u, static_cast<int>(k);  // the boss slot yields (never `stolen`: no capture lost)
         if (u == kApply)
             for (unsigned k = n; k-- > 0;)
                 if (use_[k] == kCapture) {

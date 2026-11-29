@@ -141,4 +141,44 @@ void Refreeze(std::uint32_t id, std::uintptr_t entity) noexcept;
 // world (coop::WorldReady) is still the take's.
 void TakeEnded(std::uint32_t id, bool given_back, bool world_gone = false) noexcept;
 
+
+// ---- Round 35 S1 (boss_share.cpp; docs/enemy-sync.md "Round 35 S1: shared Cliff"; game thread)
+// The guest's frozen Cliff copy: every hit on his entity (or a part within 4 parents) at OnHit is dropped (his life is the host's);
+// hers (our Sam, his weapon, our player id; a readable context, an attack a hit can carry) is captured for boss_share. (0, 0): none.
+// With no copy set the hit path is exactly the MULE path.
+void SetBossMirror(std::uint32_t id, std::uintptr_t entity) noexcept;
+std::uintptr_t BossMirrorEntity() noexcept;  // round 35 S2 (X9): her frozen boss copy's entity, 0 if none (any thread)
+bool BossCaptureReady() noexcept;  // the OnHit detour in, its byte checks passed, hits not stopped
+bool BossApplyReady() noexcept;    // the apply group's byte checks passed, not stopped, not the guest
+struct BossHit {
+    std::uint32_t id = 0;
+    std::uint16_t attack = 0;
+    std::uint8_t kind = 0, b12E = 0, b180 = 0;
+    bool lethal = false, on_part = false, have_point = false;
+    std::uint32_t serial = 0, v130 = 0, v184 = 0, v188 = 0, part = 0xFFFFFFFFu;
+    float amount = 0, mult = 1, a20 = 1;
+    double point[3] = {};  // world
+    float normal[3] = {}, impulse[3] = {};
+};
+bool PopBossHit(BossHit& out) noexcept;  // oldest first, 16 kept
+void BossHitCounts(unsigned* seen, unsigned* captured, unsigned* dropped, unsigned* over) noexcept;
+// The host: one credited hit on Cliff's entity with the HIT apply's direct path (the context owned by the partner body, else 0;
+// P+0x20 the player's attacker id so his handler takes it; a fresh serial 0x5B000000 | n). 1 delivered, 0 refused (`why`), -1 a
+// fault (the boss apply stops; MULE hits untouched).
+struct BossApplyIn {
+    std::uintptr_t entity = 0;
+    std::uint16_t attack = 0;
+    std::uint8_t b12E = 0, b180 = 0;
+    std::uint32_t v130 = 0, v184 = 0x3F800000u, v188 = 0, part = 0xFFFFFFFFu;
+    float amount = 0, mult = 1, a20 = 1;
+    double point[3] = {};  // world
+    float normal[3] = {1, 0, 0}, impulse[3] = {};
+};
+struct BossApplyOut {
+    std::uintptr_t ctx = 0;
+    std::uint32_t serial = 0, p20_before = 0, p20_after = 0;
+    bool owner_fell_back = false;
+    int step = 0;
+};
+int BossApply(const BossApplyIn& in, BossApplyOut* out, char* why, std::size_t cap) noexcept;
 }  // namespace st::ecombat

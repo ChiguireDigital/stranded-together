@@ -2355,3 +2355,142 @@ All four scenarios are new, `covers: bt-extra`. The two-game ones use `launcheri
   * the mean colour of 02 / 05 moves by more than 10 in some channel against 01 / 04 (more than the 00 -> 01 drift with no
     write), and returns in 03 / 06 or at the latest in 03b / 06b (10 s after the stop).
 * Pass: bt_sky goes to 1 and kSkyRealSaveOk to true. Fail: SKY is DROPPED.
+
+## Round 35 P: Cliff in WW1 (fight, boss lever; [enemy-sync.md](enemy-sync.md) section 30)
+
+Both are solo, `# select: probe`, from the story pack (`pwsh -File tools\testenv\Story-Library.ps1 -Pack` once), story point 13,
+about 5 min each:
+
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-fight-ww1 -SeedSaves story-pack -Id r35-boss-fight
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-freeze-ww1 -SeedSaves story-pack -Id r35-boss-freeze
+
+Both start with a 1.5 s walk (`pad none 1500 ly=32761`) to wake the pad: in run b35b (20261129-082923) every `pad` step read
+0 times (`device=1`), so the wheel never opened and no round fired.
+
+- `boss-fight-ww1` (`boss_probe=1`, `boss_buff=0`, `shots_sync=1`): gear in area 100 (`dev_give 1`, `dev_give 5`, `dev_ammo
+  1`), order 39 (id 320) started, `story_area 500` with the intro skipped (scene 2, scene 4), the shield (`enemy_probe 5 1`) and
+  `dev_god 2`, the weapon wheel's upper-left slot (`pad dpad_right ...`) and `shots 0`, `dev_goto -4.9 -65.9 87.4` (the
+  arrival marker) then `dev_goto 11.6 -80.77 86.9` (18 m short of Cliff at 24.97 -92.82 86.44), `anim_census -13 351` (his
+  skeleton), `enemy_look -13 18 1.4`, three `shots 4 2 2`. Required: the wheel's `pad dpad_right` step read by the game
+  (`-> ok: ... the game read the pad [1-9]`, before the bursts), a new `[shots] enqueue: ... => ours (1)` and his life
+  (+0x160) below 14000 in a new `[boss] vitals DSCliffGameActor ... life <l>/...` or `[boss] census (solo): cliff:<id>:<l>/...`
+  line. If the pad read fails, the pad is the problem; if `=> ours (1)` is missing, the weapon is (the wheel screenshot
+  `00-wheel` and `shots 0` show it), not the aim.
+- `boss-freeze-ww1`: the same reach and one burst, then (optional) Cliff alerted, `waitworld 30`, the control `enemy_probe 20
+  4 15`, then `enemy_probe 20 1 15`, `20 2 15`, `20 3 15`. Required: `byte checks: 7/7 ok`, each lever's `on for 15 s`, 1 Hz
+  `drift` (`from his start` for 1 and 4, `since the last set` for 2 and 3) and `released:` lines, and each of 1-3's `after
+  release: moved` line. Optional: `lever 2 ... released: max drift 0.[0-4]x m`. nolog: the lever's byte check FAILED, its
+  FAULT, ABANDONED, released early and refused lines.
+- The order sweep has no scenario: b35b logged every order (16 -> 20130 area 1100, 46 -> 20430 area 1200, 54 -> 500 area 510,
+  64 -> 20610 area 1400, 65 -> 615 area 600, 67 -> 630 area 520, 68 -> 20640 area 100, 69 -> 650 area 600).
+- `boss-buff-ww1` takes the same gear, reach and bursts as optional steps, so its optional scaled-hit lines can pass.
+
+## Round 35 S2: the profile table and the shared Higgs ([enemy-sync.md](enemy-sync.md) section 32)
+
+Both are `# select: probe` (they answer questions; neither is a gate), from the story pack's story point 14 (postgame-ep15, the
+only pack point past the Beach fight), by the post-game Higgs mission's id (route C, `story_order_id`, never a complete or a
+fail):
+
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-probe-higgs-order-id -SeedSaves story-pack -Id r35-higgs-order-id
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-share-higgs -SeedSaves story-pack -GuestSeed profile-only -Id r35-boss-share-higgs
+
+- `boss-probe-higgs-order-id` (solo; `dev_tools=1`, `boss_probe=1`): a baseline census (tag 140), `story_order_id 0 20615`
+  (required: `[story] order id 20615: `, the line that says whether it is in the Order list, its info and its start gate), then
+  optional: the gate free, `story_order_id 5 20615` (its order point, when in this area), `story_order_id 1 20615` with `start
+  requested` and `started: attempt 4`, and after the censuses at 5 / 15 / 30 s (tags 141-143) a `[boss] vitals DSHiggsGameActor`
+  line and gs `HiggsFight 1`. nolog: any boss / census / story byte check FAILED, a probe FAULT, a story FAULTED.
+- `two-games-boss-share-higgs` (two games, the launcher's Local test files plus `boss_shared_classes=higgs` and `shots_sync=1` on
+  both, `section_intro_link=0` on the guest): required on both `[boss] share Higgs byte checks: 15/15 ok` and `[boss] share on
+  (<role>): higgs is in boss_shared_classes, byte checks ok, his applier detour in`; the host's `story_order_id 0 20615` line;
+  Higgs in both censuses; `[boss] share higgs <id>: on` on both, the host's `mode shared ... higgs` and `share: host sending
+  higgs`, the guest's `share: her Higgs <id> frozen` and `SBS1 received from the host (higgs`; the host's `boss_hit 0 3 2`
+  (`hit test #1 higgs <id> attack 0x104: applied (life` or `refused (immune`); the guest's `boss_hit_send 0x104 3` (`sent
+  (BHT1`, the host's `applied (life` or `refused (`, her `applied|refused on the host`). Optional: the order start and its intro
+  skip, her pose slot, her copy's life lines, `her local damage on the mirror not applied` (X8), the hidden follow's lines, the
+  host's sender stopping after the guest quits. nolog (both): `NOT frozen`, `FAULT in the boss apply`, `share: .*FAULTED`, `share
+  Higgs byte check FAILED`, a bad SBS1 / BHT1 / BST1, `[enemy] boss fallback:`, the census byte check, and on the guest `not an
+  attack Higgs takes`.
+
+## Round 35 S1: the shared Cliff ([enemy-sync.md](enemy-sync.md) "Round 35 S1: shared Cliff")
+
+Both are `# select: probe` until they pass once, from the story pack, story point 13, WW1 (order 39, `story_area 500`, the
+intro skipped):
+
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-hit-ww1 -SeedSaves story-pack -Id r35-boss-hit
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-share-ww1 -SeedSaves story-pack -GuestSeed profile-only -Id r35-boss-share
+
+- `boss-hit-ww1` (solo; `enemy_hits=1`, `boss_buff_when=2`, `boss_buff_test_partner=1`, `dev_tools=1`): near Cliff
+  (`dev_goto -4.9 -65.9 87.4`, optional `enemy_look -13 18 1.4`), then `boss_hit 0 3`. Required: `[boss] hit test #1 cliff
+  <id> attack 0x47: applied (life a -> b)` or `refused (<why>)` (the solo credit id and his waking are unproven: the reason is the
+  answer). Optional (`waitlog`: these lines can be written before the step starts): an applied line, the buff's `boss scale id`
+  line, a census life below max. nolog: `[boss] FAULT in the boss
+  apply`, the buff's FAULT / OFF lines.
+- `two-games-boss-share-ww1` (two games, the launcher's Local test files with `boss_shared_classes` at its default `cliff`, `shots_sync=1` on
+  both, `section_intro_link=0` on the guest): the host goes near Cliff; required on both `[boss] share on (<role>): cliff is in
+  boss_shared_classes, byte checks ok` and `[boss] share cliff <id>: on`; the host's `mode shared` and `share: host sending
+  cliff`; the guest's `share: her Cliff <id> frozen` and `SBS1 received from the host`; the host's `boss_hit 0 3` with
+  `hit test #1 ... applied (life` and the guest's `her copy's life a -> b`; the guest's `boss_hit_send 0x47 3` with her `sent
+  (BHT1`, the host's `her hit #n on cliff ...: applied (life` and her `applied on the host`; back (`story_area -1`): her `her
+  Cliff <id> released (` and the host's `host stopped sending cliff`. Optional: her pose slot's `applies the host's pose`
+  (logged at the freeze when a pose slot was free). Her Cliff is frozen only while neither Cliff is hidden or asleep and her
+  +0x1F8 has no Occupied of the game's own (else `her Cliff <id>: none (<why>)` and the pair stays local).
+  nolog (both): `NOT frozen`, `FAULT in the boss apply`, `share: .*FAULTED`, `gauge byte check FAILED`, a bad SBS1 / BHT1 /
+  BST1, `[enemy] boss fallback:` and the census byte check. Guest screenshots `00-guest-copy`, `01-guest-after-hits`,
+  `02-guest-back`.
+- `two-games-boss-share-ww2` / `two-games-boss-share-vietnam` (round 35 S1b copies of `-ww1` for WW2 and Vietnam; probe-selected):
+  round 35 S0 puts the guest's goto at the host's own spot (`?@guest action enemy_look -13 18 1.4`, then `?@guest waitworld 45
+  goto`); her old 25 m spot left her hanging over no ground in run `20261129-110523` (below). WW2 plays no intro cutscene
+  (`20261129-110200`: its two optional intro waits were the run's only failures), so `-ww2` has no intro skip steps. The
+  Vietnam guest's way back is optional and waits up to 150 s for either her area change (`[story] area jump: in area <not 520>
+  after`) or the host's story-follow save of his return (`[coop] guest: in the world after ... the host's save #n`, n >= 2).
+
+## Round 35 S0: the guest down in a section, dev_goto's ground ([coop-session.md](coop-session.md) "The guest down in a section")
+
+Run `20261129-110523-two-games-boss-share-vietnam`: the guest's `enemy_look -13 25` goto put her at Cliff's z (144.52) with no
+ground under her. PlaceOn's +-2 m probe hit nothing, so she hung at exactly z + 0.5 (dz 0.00), and the tracker called that
+`settled` after 1.5 s of hanging still. She then fell about 1000 m in 8 s and went down (gs bit 42 PlayerDied, then KnotSpace;
+dev_god 2 does not stop that state). Her section follow then waited forever (`Sam is not free: game state: KnotSpace|bit42`), and
+so did the host's story-follow save (`[coop] guest: story follow waits (KnotSpace)`). The new lines:
+
+* dev_goto (any game; docs/debug-actions.md "dev_goto"): before `settled`, one static-layer ray under Sam (2 m above his feet to
+  300 m below):
+  * `[dev] goto #n: no ground under (x, y) at z Z (Sam hangs where PlaceOn put him; target z T): the ground is D m below,
+    placed again on it (#k): <teleport text>`
+  * `[dev] goto #n: no ground under (x, y): Sam hangs at z Z where PlaceOn put him after S s (the ray finds nothing within 300 m
+    below|no placement left for the ground below; k placement(s))`, then the return to his start. The goto reports failed:
+    `no ground under x y`, or `...; and no ground under his start either`.
+  * A `settled` line may end in `; the ground unchecked (no ray)` (the ray's byte checks or no physics world) or `; the static
+    ray sees no ground under his feet (a structure?)` (he stands off the placement height on something the static layer does
+    not hold). Both still count as settled.
+  * The fall watch, 10 s after `settled`: `[dev] goto #n: Sam is falling S s after it settled at (x, y, z): D m in F s, now z Z;
+    putting him back at his start`, then the usual return lines. The goto then reports failed (`Sam fell D m after it settled`).
+* `enemy_look -13`: the target's z is the ground under the target spot (a ray from 20 m above the slope's z to 200 m below it).
+  The look line's Sam part ends with `the ground there`, `the ground unchecked (ray r): the slope's z` or `no ground found
+  there: the slope's z`.
+* The guest (a host_save=1 guest with section follow, `section_rescue=1` by default): `[config] section_rescue=N`; `[scene]
+  section rescue on: a fall out of a section is caught, and 20 s down there moves her game on (section_rescue=1)` / `... off:
+  host_save=0|section follow is off (...)` / `... off (...)`.
+  * `[rescue] fall rescue #n: she fell D m in S s in <section> (from (x, y), now z Z, the host at z H[, no ground under her]):
+    placed at the host's position (x, y, z): <teleport text>`; with no fresh host position on foot in her area: `... placed at
+    the game's safe position: <unstuck text>`. Refused: `[rescue] fall rescue to the host|to the safe position refused: <why>`,
+    once per reason.
+  * `[rescue] death guard on: she falls in <section> (a lethal health write is dropped)` / `[rescue] death guard off` /
+    `[rescue] death guard unavailable: the health setter hook is off (ride_together=0 or its byte check)`; a dropped write:
+    `[rescue] death guard: her health kept at H (the game set V, called from ds.exe+0x...)` (the first 8), then `[rescue] death
+    guard: N lethal writes dropped so far` every 8 more.
+  * `[rescue] down: she is down (KnotSpace|bit42) in <section> for 20 s: her game is moved on (the host's save, else the forced
+    follow)`, and `[rescue] down: she is up again (or out of the section)` when that ends.
+  * With a story-follow save of the host's here or arriving: `[rescue] down: she is down in <section> for S s: the host's
+    story-follow save loads in the Seam`, and from coop `[coop] guest: story follow: she is down in a section for 20 s: a
+    story-follow save of the host's loads even in the Seam (KnotSpace)`, then `[coop] guest: story follow: loading the host's
+    save #n after S s: she is down in a section (KnotSpace) for 20 s and the Seam never loads a save of hers`. When it ends with
+    a save waiting: `[coop] guest: story follow: she is up again (or out of the section): the Seam holds a story-follow save again`.
+  * With the host fresh in another area she can follow into: `[rescue] down: she is down (KnotSpace|bit42) in <section> for S
+    s: forcing the follow to <area> (area N, the host's position|the area's arrival point, try k): <story jump text>`, or
+    `...: REFUSED: <why>`; tried again every 10 s while she stays down.
+  * With the host in her own section and no save on its way: `[rescue] down: she is down in <section> for S s and the host is
+    in her section: nothing to follow (she waits for his next save or her own input)`, once.
+* Unproven (no hidden run yet): that an area change or a save load started from the Seam completes; that `game::Unstuck`'s safe
+  position is good in a section; that the static layer holds every section's ground (a structure there reads `unseen`, which
+  still counts as settled). A fall that kills her outside the health setter (the 0x1428FD570 death state takes no god check)
+  is not stopped by the death guard; the fall rescue is the fix for it.

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "automation.hpp"
+#include "enemy_census.hpp"
 #include "game_actions.hpp"
 #include "game_api.hpp"
 #include "log.hpp"
@@ -840,6 +841,16 @@ DWORD WINAPI PoseScanThread(void* p) {
 
 // ---------------------------------------------------------------- public
 bool StartAnimCensus(double radius_m, int tag, int scan, char* msg, std::size_t cap) noexcept {
+    if (radius_m == -13) {  // round 35: anim_census -13 <tag>: the nearest boss's body (Cliff's joints and layout)
+        game::Entity* se = nullptr;
+        game::WorldTransform sx{};
+        double at[3] = {};
+        if (LocalPlayer(&se, &sx)) at[0] = sx.pos.x, at[1] = sx.pos.y, at[2] = sx.pos.z;
+        enemy::BossActor b;
+        double d = 0;
+        if (!enemy::NearestBoss(at, 0, &b, &d)) return BossBody(0, 0, nullptr, 0, tag, msg, cap);
+        return BossBody(b.entity, b.actor & 0x1FFFFFu, b.cls == 1 ? "cliff" : "higgs", d, tag, msg, cap);
+    }
     auto say = [&](const char* fmt, auto... args) {
         if (msg && cap) std::snprintf(msg, cap, fmt, args...);
     };
@@ -942,6 +953,22 @@ bool StartAnimCensus(double radius_m, int tag, int scan, char* msg, std::size_t 
     }
     CloseHandle(h);
     say("census tag %d: %d bodies, %d with AnimationManager; memory scan running", tag, bodies, with_am);
+    return true;
+}
+
+bool BossBody(std::uintptr_t entity, std::uint32_t id, const char* cls, double dist, int tag, char* msg, std::size_t cap) noexcept {
+    if (!entity) {
+        if (msg && cap) std::snprintf(msg, cap, "no boss entity");
+        Log("[census] boss tag=%d: no boss known (the boss census has none)", tag);
+        return false;
+    }
+    game::Entity* sam = nullptr;
+    game::WorldTransform swt{};
+    const SkelInfo sam_skel = LocalPlayer(&sam, &swt) ? ArtSkeleton(reinterpret_cast<std::uintptr_t>(sam)) : SkelInfo{};
+    Log("[census] boss tag=%d: id %05X %s entity %p at %.1f m", tag, id, cls ? cls : "?", reinterpret_cast<void*>(entity), dist);
+    LogBody(0, entity, dist, sam_skel, AkukanResource(), false);
+    Log("[census] done tag=%d (boss)", tag);
+    if (msg && cap) std::snprintf(msg, cap, "boss census tag %d: id %05X %s", tag, id, cls ? cls : "?");
     return true;
 }
 

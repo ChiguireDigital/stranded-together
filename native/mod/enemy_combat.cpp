@@ -169,7 +169,13 @@ struct Cap {
     double point[3] = {};
     float normal[3] = {}, impulse[3] = {};
     std::uintptr_t entity = 0, attacker = 0;
+    bool boss = false;  // round 35 S1: a hit on the shared Cliff's mirror (boss_share's queue, never GuestCapture)
 };
+// Round 35 S1 (boss_share.cpp): the guest's shared Cliff copy (his entity; 0 none) and his id; set and cleared on the game thread,
+// read by the OnHit detour. Zero: the hit path is exactly the MULE path.
+std::atomic<std::uintptr_t> g_boss_entity{0};
+std::atomic<std::uint32_t> g_boss_id{0};
+std::atomic<unsigned> g_bh_seen{0}, g_bh_capt{0}, g_bh_drop{0}, g_bh_logged{0};
 // A bounded multi-producer ring, one consumer (the game thread; Vyukov's bounded queue).
 constexpr unsigned kRing = 64;
 struct Cell {
@@ -393,24 +399,59 @@ void LogWatch(const char* where, std::uintptr_t entity, const Cap& c, int depth,
              comp ? static_cast<double>(F32(comp + kCompStamina)) : -1.0);
 }
 
+// Round 35 S1: a hit on the guest's frozen Cliff copy. Every hit on it is dropped here (his life is the host's); hers (our Sam,
+// his weapon or part, our vehicle, our player id in the context) with a readable context and an attack a hit can carry is also
+// captured for boss_share (BHT1). Any thread; no objects with destructors (under HitGuarded's SEH).
+bool BossHitBody(Cap& c, std::uintptr_t e, int depth, std::uint8_t kind) noexcept {
+    g_bh_seen.fetch_add(1, std::memory_order_relaxed);
+    const std::uintptr_t sam = g_sam.load(std::memory_order_relaxed);
+    const std::uint32_t pid = g_player_id.load(std::memory_order_relaxed);
+    const bool pid_ok = g_player_ok.load(std::memory_order_relaxed);
+    if (sam && c.attacker && NearKey(c.attacker, sam)) c.flags |= ewire::kHitAttackerSam;
+    else if (sam && (OwnedBySam(c.attacker, sam) || PartOfSam(c.attacker, sam))) c.flags |= ewire::kHitOurWeapon;
+    else if (OurVehicle(c.attacker, sam)) c.flags |= ewire::kHitOurVehicle;
+    const bool ours = (c.flags & (ewire::kHitAttackerSam | ewire::kHitOurWeapon | ewire::kHitOurVehicle)) != 0 || (pid_ok && c.attacker_id == pid);
+    const bool take = ours && c.ctx_ok && erules::AttackOk(c.attack);
+    if (take) {
+        c.key = g_boss_id.load(std::memory_order_relaxed);
+        c.depth = static_cast<std::uint8_t>(depth);
+        c.kind = kind ? kind : (t_bullet ? ewire::kKindBullet : ewire::kKindJob);
+        if (depth > 0) c.flags |= ewire::kHitOnPart;
+        if (c.lethal) c.flags |= ewire::kHitLethal;
+        c.entity = e;
+        c.boss = true;
+        if (RingPush(c)) g_bh_capt.fetch_add(1, std::memory_order_relaxed);
+        else g_ring_full.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        g_bh_drop.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (g_bh_logged.load(std::memory_order_relaxed) < 4 && g_bh_logged.fetch_add(1, std::memory_order_relaxed) < 4)
+        LogLater("[boss] a hit on the Cliff mirror %05X (depth %d, %s): attack 0x%X serial 0x%X, ours %d, ctx %s: %s", g_boss_id.load(std::memory_order_relaxed),
+                 depth, kind == ewire::kKindDirect ? "direct" : t_bullet ? "a bullet at OnHit" : "OnHit", c.attack, c.serial, ours ? 1 : 0,
+                 c.ctx_ok ? "ok" : "unreadable", take ? "dropped here, captured (BHT1)" : "dropped here");
+    return true;
+}
 // A hit on an entity (OnHit: the receiver; the MULE handler: its entity). True: a mirror's (dropped).
 bool HitBody(std::uintptr_t receiver, std::uintptr_t di, std::uintptr_t entity, std::uint8_t kind) noexcept {
     const std::uintptr_t e = entity ? entity : ReceiverEntity(receiver);
     if (!e) return false;
     std::uint32_t id = 0;
-    int depth = -1, wdepth = -1;
+    int depth = -1, wdepth = -1, bdepth = -1;
     const std::uintptr_t w = g_watch.load(std::memory_order_relaxed);
+    const std::uintptr_t be = g_boss_entity.load(std::memory_order_relaxed);  // round 35 S1: 0 unless her Cliff copy is frozen
     std::uintptr_t p = e;
     for (int d = 0; p && d < 5; ++d, p = mem::Q(p + kEParent)) {
         if (depth < 0 && esync::MirrorIdOf(p, &id)) depth = d;
         if (wdepth < 0 && w && NearKey(p, w)) wdepth = d;
+        if (bdepth < 0 && be && NearKey(p, be)) bdepth = d;
         if (depth >= 0 && (wdepth >= 0 || !w)) break;
     }
-    if (depth < 0 && wdepth < 0) return false;
+    if (depth < 0 && wdepth < 0 && bdepth < 0) return false;
     Cap c;
     ReadHit(di, c);
     if (wdepth >= 0 && erules::AttackOk(c.attack)) g_watch_attack.store(c.attack, std::memory_order_relaxed);
     if (wdepth >= 0) LogWatch(kind == ewire::kKindDirect ? "at the MULE handler" : "at OnHit", w, c, wdepth, receiver);
+    if (depth < 0 && bdepth >= 0) return BossHitBody(c, e, bdepth, kind);  // round 35 S1: the shared Cliff's copy
     if (depth < 0) return false;  // watched only: the hit passes
     // a frozen mirror: never the game's here (the host decides)
     const std::uintptr_t sam = g_sam.load(std::memory_order_relaxed);
@@ -470,7 +511,8 @@ void DetourFault(const char* where) noexcept {
 }
 void H_OnHit(std::uintptr_t receiver, std::uintptr_t di) {
     if (!t_applying) etarget::NoteOnHit(receiver, di);  // round 27 M3 (H3): our Sam's hits on a MULE (atomics only; off unless the pick is on)
-    if (!t_applying && !g_stop.load(std::memory_order_relaxed) && (esync::AnyFrozen() || g_watch.load(std::memory_order_relaxed))) {
+    if (!t_applying && !g_stop.load(std::memory_order_relaxed) &&
+        (esync::AnyFrozen() || g_watch.load(std::memory_order_relaxed) || g_boss_entity.load(std::memory_order_relaxed))) {
         const int r = HitGuarded(receiver, di, 0, 0);
         if (r > 0) return;  // a mirror's: dropped (captured when hers)
         if (r < 0) DetourFault("the OnHit detour");
@@ -499,6 +541,17 @@ bool g_world_ready = false;
 bool g_resync_due = false;
 std::uint32_t g_credit_id = 0, g_reg_id = 0;
 bool g_ids_done = false, g_credit_ok = false;
+// Round 35 S1: the captured hits on the Cliff mirror (game thread; boss_share pops them), and the boss apply's serials and stop
+constexpr unsigned kBossQ = 16;
+Cap g_bq[kBossQ];
+unsigned g_bq_head = 0, g_bq_n = 0, g_bq_over = 0;
+std::uint32_t g_boss_serial = 0;
+bool g_boss_apply_stop = false;
+void BossQueuePush(const Cap& c) noexcept {
+    if (g_bq_n == kBossQ) g_bq_head = (g_bq_head + 1) % kBossQ, --g_bq_n, ++g_bq_over;
+    g_bq[(g_bq_head + g_bq_n) % kBossQ] = c;
+    ++g_bq_n;
+}
 std::uint32_t g_last_hit_id = 0;
 std::uint32_t g_scb_seq = 0, g_hit_seq = 0;
 game::Entity* g_body = nullptr;
@@ -1868,6 +1921,15 @@ void TickBody(const TickIn& in, double now) {
     unsigned took = 0;
     while (took < 64 && RingPop(c)) {
         ++took;
+        if (c.boss) {  // round 35 S1: boss_share's (never a MULE HIT)
+            // review fix: a capture pushed before the copy's release (or for another copy) is dropped, never relayed later
+            if (!g_boss_entity.load(std::memory_order_relaxed) || c.key != g_boss_id.load(std::memory_order_relaxed)) {
+                g_bh_drop.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            BossQueuePush(c);
+            continue;
+        }
         if (g_role == 2 || relay) GuestCapture(c, on);
     }
     TestTick();
@@ -4617,4 +4679,86 @@ int WorldRay(const double (&from)[3], const double (&to)[3], double trim_m, doub
     return r == -2000 ? -2 : r < 0 ? -4 : r;
 }
 
+
+// ---------------------------------------------------------------- round 35 S1: the shared Cliff (boss_share.cpp; game thread)
+void SetBossMirror(std::uint32_t id, std::uintptr_t entity) noexcept {
+    g_boss_id.store(entity ? id & 0x1FFFFFu : 0, std::memory_order_relaxed);
+    g_boss_entity.store(entity, std::memory_order_release);
+    if (!entity) g_bq_n = 0, g_bq_head = 0;
+}
+std::uintptr_t BossMirrorEntity() noexcept { return g_boss_entity.load(std::memory_order_acquire); }
+bool BossCaptureReady() noexcept {
+    return g_installed && (g_groups & kGOnHit) && g_g2.load(std::memory_order_relaxed) && !g_stop.load(std::memory_order_relaxed);
+}
+bool BossApplyReady() noexcept { return g_installed && (g_groups & kGApply) && !g_stop.load() && !g_boss_apply_stop && g_role != 2; }
+bool PopBossHit(BossHit& out) noexcept {
+    if (!g_bq_n) return false;
+    const Cap& c = g_bq[g_bq_head];
+    out = BossHit{};
+    out.id = c.key, out.attack = c.attack, out.kind = c.kind, out.lethal = c.lethal, out.on_part = (c.flags & ewire::kHitOnPart) != 0;
+    out.b12E = c.b12E, out.b180 = c.b180, out.serial = c.serial, out.v130 = c.v130, out.v184 = c.v184, out.v188 = c.v188, out.part = c.part;
+    out.amount = c.amount, out.mult = c.mult, out.a20 = c.a20, out.have_point = c.have_point;
+    for (int k = 0; k < 3; ++k) out.point[k] = c.point[k], out.normal[k] = c.normal[k], out.impulse[k] = c.impulse[k];
+    g_bq_head = (g_bq_head + 1) % kBossQ;
+    --g_bq_n;
+    return true;
+}
+void BossHitCounts(unsigned* seen, unsigned* captured, unsigned* dropped, unsigned* over) noexcept {
+    if (seen) *seen = g_bh_seen.load(std::memory_order_relaxed);
+    if (captured) *captured = g_bh_capt.load(std::memory_order_relaxed);
+    if (dropped) *dropped = g_bh_drop.load(std::memory_order_relaxed);
+    if (over) *over = g_bq_over;
+}
+int BossApply(const BossApplyIn& in, BossApplyOut* out, char* why, std::size_t cap) noexcept {
+    BossApplyOut o0;
+    BossApplyOut& o = out ? *out : o0;
+    o = BossApplyOut{};
+    if (why && cap) why[0] = 0;
+    if (!BossApplyReady()) {
+        if (why) std::snprintf(why, cap, "the apply path is off (enemy hits' byte checks, a stop, or the guest)");
+        return 0;
+    }
+    const std::uintptr_t recv = in.entity + kReceiverOfEntity;
+    std::uint8_t ent = 0;
+    if (!in.entity || !mem::Rd(recv + 8, ent) || !ent || mem::Q(mem::Q(recv) + 0x10) != A(kOnHit)) {
+        if (why) std::snprintf(why, cap, "his receiver is not an entity receiver with OnHit");
+        return 0;
+    }
+    CreditIds();
+    if (!g_credit_ok) {
+        if (why) std::snprintf(why, cap, "no player attacker id (his handler drops a hit without it)");
+        return 0;
+    }
+    ApplyArgs a;
+    a.recv = recv, a.entity = in.entity;
+    bool fell_back = false;
+    a.owner = OwnerFor(0, &fell_back);
+    a.filter = a.owner;
+    a.attack = in.attack, a.b12E = in.b12E, a.b180 = in.b180;
+    // a fresh serial per hit (his handler remembers the serials it saw): 0x5B prefix, never a MULE HIT's 0x5C / 0x5D
+    g_boss_serial = (g_boss_serial + 1) & 0x00FFFFFFu;
+    if (!g_boss_serial) g_boss_serial = 1;
+    a.serial = 0x5B000000u | g_boss_serial;
+    a.v130 = in.v130, a.v184 = in.v184, a.v188 = in.v188;
+    a.credit_id = g_credit_id, a.stamp_credit = true;
+    a.amount = in.amount, a.mult = in.mult, a.a20 = in.a20, a.part = in.part;
+    std::memcpy(a.point, in.point, sizeof(a.point));
+    for (int k = 0; k < 3; ++k) a.normal[k] = in.normal[k], a.impulse[k] = in.impulse[k];
+    a.normal[3] = 0;
+    a.path = 0;
+    ApplyOut ao;
+    const int r = ApplyCall(a, ao);
+    o.ctx = ao.ctx, o.serial = a.serial, o.p20_before = ao.p20_before, o.p20_after = ao.p20_after, o.owner_fell_back = fell_back, o.step = ao.step;
+    if (r < 0) {
+        g_boss_apply_stop = true;  // the boss apply only: the MULE hits are untouched
+        Log("[boss] FAULT in the boss apply (step %d: %s): the boss apply stopped", ao.step, StepText(ao.step, 0));
+        if (why) std::snprintf(why, cap, "a fault in the apply (%s)", StepText(ao.step, 0));
+        return -1;
+    }
+    if (r == 0) {
+        if (why) std::snprintf(why, cap, "not delivered: %s", StepText(ao.step, 0));
+        return 0;
+    }
+    return 1;
+}
 }  // namespace st::ecombat

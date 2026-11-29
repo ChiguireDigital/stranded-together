@@ -54,6 +54,8 @@ enum class Op : std::uint8_t {
     items,           // v0 = 1 new boots, 2 chiral crystals +v1 (0 = 100)
     go_to,           // v0 x, v1 y, v2 z (0 = the topmost ground under x, y): Sam there, then waits for the ground (sandboxed saves
                      // only: a place anywhere in the world); "[dev] goto #n: settled ..." / "NOT settled" (GetGotoState)
+    drop,            // v0 = 5..300 m: Sam straight up from where he stands (the raw placement dev_goto uses before its ground snap),
+                     // no ground snap, no goto fall watch: he falls (round 35: tests the guest's fall rescue; sandboxed saves only)
     boots,           // v0 = 0 log the boots' life; 1 v1 = percent: set it (the game's SetShoesLifeByRate; sandboxed saves only);
                      // 2 v1 = 0/1: a 1 s "[dev] boots meter" line (hidden tests: the passenger's boots)
     marker_go,       // v0 = the map marker's id + 1 (0 = the newest on this map; ids start at 0): Teleport to map marker (the Player
@@ -130,5 +132,17 @@ struct GotoState {
 };
 GotoState GetGotoState() noexcept;
 std::uint32_t GotoSerial() noexcept;
+// Round 35 (enemy_look -13): a dev_goto to (x, y, z) with Sam facing (fx, fy) (the same gate, placement at a known z and tracker
+// as Op::go_to; "[dev] goto #n (<tag>): ..."; 'waitworld <s> goto' waits on it). Game thread. False (msg) when refused.
+bool GotoFacing(double x, double y, double z, double fx, double fy, const char* tag, char* msg, std::size_t cap) noexcept;
+// Round 35 S0: the ground at (x, y) between `top` and `bottom` (one world ray straight down on the static layer 0x2F, the first
+// hit = the topmost surface; ecombat::WorldRay). The hit count (0 none, < 0 the ray not cast: its byte checks, no physics world,
+// a fault) and the hit's z (NaN without one). Game thread.
+int GroundUnder(double x, double y, double top, double bottom, double* hit_z) noexcept;
+// Round 35 S0 review fix: the fall watch after a goto settled ends now (scene_sync's fall rescue placed her: the watch must not
+// send her back to the goto's start after it). Logged once when a watch was on. Game thread.
+void EndGotoWatch(const char* why) noexcept;
+// A goto (dev_goto, dev_place, a map marker teleport) is placing Sam now: its own tracker owns his falls. Game thread.
+bool GotoMoving() noexcept;
 
 }  // namespace st::dev

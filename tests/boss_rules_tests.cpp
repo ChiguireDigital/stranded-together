@@ -703,7 +703,8 @@ void TestBst() {
     CHECK(mut(4, 3) == false);
     CHECK(mut(5, 9) == false);                  // n over (and the size)
     CHECK(mut(5, 7) == false);                  // n under the size
-    CHECK(mut(6, 2) == false);                  // unknown flag
+    CHECK(mut(6, 8) == false);                  // unknown flag (round 35: 2 and 4 are the share flags)
+    CHECK(mut(6, 2) == true && mut(6, 4) == true && mut(6, 7) == true);
     CHECK(mut(7, 1) == false);                  // reserved
     CHECK(mut(18, 1) == false);                 // reserved
     CHECK(mut(16, 0x58) == true);               // any area
@@ -737,8 +738,37 @@ void TestBst() {
     CHECK(!enc([](Status& s) { s.max = std::numeric_limits<float>::infinity(); }));
     CHECK(enc([](Status& s) { s.max = -1.0f, s.health = -1.0f; }));
     StatusMsg fl = one;
-    fl.flags = 2;
+    fl.flags = 8;
     CHECK(EncodeStatus(fl, buf, sizeof(buf)) == 0);
+    fl.flags = kBstFromGuest | kBstShareReady | kBstShareHost;  // round 35 S1: the share capability bits encode and decode
+    {
+        const std::size_t sf = EncodeStatus(fl, buf, sizeof(buf));
+        StatusMsg df;
+        CHECK(sf == s1 && DecodeStatus(buf, sf, df) && df.flags == 7);
+        buf[6] = 0x0F;
+        CHECK(!DecodeStatus(buf, sf, df));
+    }
+    // round 35 S2: byte 7, the share mask (bit n = boss::Class n), only with a share flag, only the known classes
+    CHECK(ShareMaskOk(0, 0) && ShareMaskOk(kBstShareHost, 0x06) && ShareMaskOk(kBstShareReady, 0x02) && ShareMaskOk(kBstShareHost, 0x3E));
+    CHECK(!ShareMaskOk(kBstFromGuest, 0x02) && !ShareMaskOk(0, 0x04));         // a mask without a share flag
+    CHECK(!ShareMaskOk(kBstShareHost, 0x01) && !ShareMaskOk(kBstShareHost, 0x40) && !ShareMaskOk(kBstShareHost, 0x80));  // none, warrior, beyond
+    {
+        StatusMsg sm = one;
+        sm.flags = kBstFromGuest | kBstShareReady, sm.share_mask = 0x06;
+        const std::size_t sz = EncodeStatus(sm, buf, sizeof(buf));
+        StatusMsg dm;
+        CHECK(sz == s1 && buf[7] == 0x06 && DecodeStatus(buf, sz, dm) && dm.share_mask == 0x06 && dm.flags == (kBstFromGuest | kBstShareReady));
+        buf[7] = 0x41;
+        CHECK(!DecodeStatus(buf, sz, dm));
+        buf[7] = 0x02, buf[6] = kBstFromGuest;  // the flag gone, the mask left
+        CHECK(!DecodeStatus(buf, sz, dm));
+        sm.flags = kBstFromGuest;  // the encoder refuses the same
+        CHECK(EncodeStatus(sm, buf, sizeof(buf)) == 0);
+        sm.flags = kBstShareHost, sm.share_mask = 0x40;
+        CHECK(EncodeStatus(sm, buf, sizeof(buf)) == 0);
+        sm.share_mask = 0;
+        CHECK(EncodeStatus(sm, buf, sizeof(buf)) == s1 && DecodeStatus(buf, s1, dm) && dm.share_mask == 0);
+    }
     // a NaN health on the wire refused by the decoder
     EncodeStatus(one, buf, sizeof(buf));
     const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -747,7 +777,7 @@ void TestBst() {
     // the game state bits
     CHECK(GsBitsOf(0) == 0);
     CHECK(GsBitsOf(1ull << 15) == kGsBossBattle && GsBitsOf(1ull << 16) == kGsBeatBoss && GsBitsOf(1ull << 32) == kGsWW1);
-    CHECK(GsBitsOf(1ull << 34) == kGsHiggsFight && GsBitsOf(1ull << 42) == kGsCatcherNoDamage);
+    CHECK(GsBitsOf(1ull << 34) == kGsHiggsFight && GsBitsOf(1ull << 42) == kGsPlayerDied);
     CHECK(GsBitsOf(~0ull) == kGsKnown);
     CHECK(GsBitsOf(~((1ull << 15) | (1ull << 16) | (1ull << 32) | (1ull << 34) | (1ull << 42))) == 0);
 }
@@ -860,6 +890,34 @@ void TestBanner() {
     b.Reset();
     CHECK(b.Step(90001, 0));
 }
+
+void TestLife() {
+    float seen = -1.0f;
+    Life l = LifeOf(14000.0f, true, 14000.0f, seen);  // Cliff, config read
+    CHECK(l.health == 14000.0f && l.max == 14000.0f && seen == 14000.0f);
+    l = LifeOf(9000.0f, true, 14000.0f, seen);
+    CHECK(l.health == 9000.0f && l.max == 14000.0f && seen == 14000.0f);
+    CHECK(HealthPct(l.health, l.max) == 64);
+    float s2 = -1.0f;  // no config (Higgs, or Cliff's unreadable): the highest seen
+    l = LifeOf(800.0f, true, -1.0f, s2);
+    CHECK(l.health == 800.0f && l.max == 800.0f && s2 == 800.0f);
+    l = LifeOf(400.0f, true, 0.0f, s2);
+    CHECK(l.health == 400.0f && l.max == 800.0f && s2 == 800.0f);
+    l = LifeOf(900.0f, true, -1.0f, s2);
+    CHECK(l.max == 900.0f && s2 == 900.0f);
+    l = LifeOf(15000.0f, true, 14000.0f, seen);  // never below the life
+    CHECK(l.max == 15000.0f);
+    float s3 = -1.0f;
+    l = LifeOf(500.0f, false, 14000.0f, s3);  // unreadable
+    CHECK(l.health < 0.0f && l.max < 0.0f && s3 < 0.0f);
+    l = LifeOf(-1.0f, true, 14000.0f, s3);
+    CHECK(l.health < 0.0f && l.max < 0.0f);
+    l = LifeOf(std::numeric_limits<float>::quiet_NaN(), true, 14000.0f, s3);
+    CHECK(l.health < 0.0f);
+    l = LifeOf(0.0f, true, -1.0f, s3);  // dead with nothing seen: max unknown
+    CHECK(l.health == 0.0f && l.max < 0.0f && HealthPct(l.health, l.max) == -1);
+    static_assert(kLifeMeter == 0, "the life is the first meter");
+}
 }  // namespace
 
 int main() {
@@ -882,6 +940,7 @@ int main() {
     TestPairing();
     TestPartner();
     TestBanner();
+    TestLife();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

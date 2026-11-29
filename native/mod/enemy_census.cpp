@@ -369,8 +369,26 @@ void Fb(char (&b)[24], std::uintptr_t a) {
     else std::snprintf(b, sizeof(b), "bad");
 }
 
+// Cliff's MaxLife (round 35): the DSCliffConfig at actor+0xB8 (ForceReset 0x142FF25D0 copies its +0x20 into +0x160), its +0x20,
+// when that object's RTTI is DSCliffConfig (0x144CAE510, by its name too); else -1. Read only.
+constexpr std::uintptr_t kCliffCfgRtti = 0x144CAE510;
+std::uintptr_t g_cliff_cfg = 0;  // the last config proven a DSCliffConfig
+float CliffMaxLife(std::uintptr_t actor) {
+    const std::uintptr_t cfg = Q(actor + 0xB8);
+    if (!cfg) return -1.0f;
+    if (cfg != g_cliff_cfg) {
+        const std::uintptr_t rt = mem::RttiOf(cfg);
+        const char* n = rt ? mem::RttiName(rt) : nullptr;
+        if (rt != A(kCliffCfgRtti) || !n || std::strcmp(n, "DSCliffConfig") != 0) return -1.0f;
+        g_cliff_cfg = cfg;
+    }
+    float v = 0;
+    return mem::Rd(cfg + 0x20, v) && std::isfinite(v) && v > 0.0f && v < 1e7f ? v : -1.0f;
+}
+
 // The vitals of one object of class `cls` (an actor or a component): false for a class without vitals.
-//   DSCliffGameActor: the three meters +0x160 / +0x164 / +0x168 (which one is the life gauge is open), +0x1F4, +0x1F8 (flags), +0x1FC
+//   DSCliffGameActor: life +0x160 / its max (DSCliffConfig +0x20, round 35), then the three meters +0x160 life / +0x164 stamina /
+//   +0x168 endurance (kept as m160/m164/m168 for older patterns), +0x1F4 state, +0x1F8 (flags), +0x1FC battle phase
 //   DSHiggsGameActor: +0x154 phase, +0x158 health, +0x174
 //   DSCatcherBaseComponent: health +0x13C, max +0x138
 //   DSCatcherTitanDamageComponent: [+0x880] +0x50 health / +0x54 max (the object is unproven), +0x8E0 scale, +0x8E4 cap, +0x50 queue
@@ -378,10 +396,15 @@ void Fb(char (&b)[24], std::uintptr_t a) {
 bool VitalsOf(int cls, std::uintptr_t o, char* out, std::size_t cap) {
     char a[24], b[24], c[24], d[24], e[24], f[24];
     switch (cls) {
-        case kBcCliffActor:
+        case kBcCliffActor: {
             Ff(a, o + 0x160), Ff(b, o + 0x164), Ff(c, o + 0x168), Fi(d, o + 0x1F4), Fx(e, o + 0x1F8), Fi(f, o + 0x1FC);
-            std::snprintf(out, cap, "m160 %s m164 %s m168 %s s1F4 %s f1F8 %s s1FC %s", a, b, c, d, e, f);
+            char mx[24];
+            const float max_life = CliffMaxLife(o);
+            if (max_life > 0.0f) std::snprintf(mx, sizeof(mx), "%.0f", static_cast<double>(max_life));
+            else std::snprintf(mx, sizeof(mx), "?");
+            std::snprintf(out, cap, "life %s/%s m160 %s m164 %s m168 %s s1F4 %s f1F8 %s s1FC %s", a, mx, a, b, c, d, e, f);
             return true;
+        }
         case kBcHiggsActor:
             Fi(a, o + 0x154), Ff(b, o + 0x158), Fb(c, o + 0x174);
             std::snprintf(out, cap, "phase154 %s health158 %s b174 %s", a, b, c);
@@ -1013,6 +1036,10 @@ static int BossActorsImpl(bool full, BossActor* out, int max) {
             f(o + 0x160, 0), f(o + 0x164, 1), f(o + 0x168, 2);
             std::int32_t s = 0;
             if (mem::Rd(o + 0x1F4, s)) b.phase = s;
+            b.life_max = CliffMaxLife(o);
+            std::uint32_t fl = 0;
+            std::int32_t s2 = 0;
+            if (mem::Rd(o + 0x1F8, fl) && mem::Rd(o + 0x1FC, s2)) b.flags_ok = true, b.f1F8 = fl, b.s1FC = s2;
         } else {
             f(o + 0x158, 0);
             std::uint8_t ph = 0;
@@ -1051,6 +1078,23 @@ int BossActors(bool full, BossActor* out, int max) noexcept {
     } catch (...) {
         return 0;
     }
+}
+
+bool NearestBoss(const double (&at)[3], int cls, BossActor* out, double* dist_m) noexcept {
+    BossActor a[8];
+    const int n = BossActors(true, a, 8);
+    int best = -1;
+    double bd = 1e18;
+    for (int i = 0; i < n; ++i) {
+        if ((cls && a[i].cls != cls) || !a[i].entity || !a[i].have_pos) continue;
+        const double dx = a[i].pos[0] - at[0], dy = a[i].pos[1] - at[1], dz = a[i].pos[2] - at[2];
+        const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (d < bd) bd = d, best = i;
+    }
+    if (best < 0) return false;
+    if (out) *out = a[best];
+    if (dist_m) *dist_m = bd;
+    return true;
 }
 
 bool Census(int tag, double radius_m, int flags, char* msg, std::size_t cap) noexcept {
