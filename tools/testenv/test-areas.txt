@@ -223,6 +223,9 @@ native/mod/boss_probe.*                enemies
 native/mod/boss_rules.*                enemies
 native/mod/boss_sync.*                 enemies
 native/mod/boss_buff.*                 enemies
+native/mod/boss_share.*                enemies
+native/mod/boss_share_rules.hpp        enemies
+native/mod/rescue_rules.hpp            section-follow
 native/mod/boss_watch.*                enemy-section
 native/mod/enemy_sync.*                enemy-mirror
 native/mod/enemy_rules.hpp             enemy-mirror
