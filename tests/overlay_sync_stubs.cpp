@@ -441,6 +441,7 @@ bool Look(const double (&)[3], char* msg, std::size_t cap) noexcept { return std
 bool ShotTest(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "enemy shot test (stub)"), true; }
 bool Own(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "enemy own (stub)"), true; }
 bool Camp(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "enemy camp (stub)"), true; }
+bool StallTest(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "enemy stall test (stub)"), true; }
 }  // namespace st::esync
 namespace st::ecombat {
 bool Dump(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "enemy dump (stub)"), true; }

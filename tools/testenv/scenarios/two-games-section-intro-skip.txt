@@ -1,0 +1,80 @@
+# Round 34 (docs/coop-session.md "The section intro"): the host's skip of a section's intro ends the guest's copy, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-section-intro-skip -SeedSaves story-pack -GuestSeed profile-only -Id r34-section-intro
+# The launcher's Local test files (host_save=1, dev_tools=1), section_intro_link=1 (the default). The host loads story point
+# 13; the guest gets it from the host. The host alone logs and starts the WW1 order (story_order 0 / 1 39: an order start
+# only; the guest is never sent a story_order) and jumps into WW1 (story_area 500); the guest follows by section follow.
+# WW1's intro plays in both games (no CUTPLAN, root GUID 0; hers begins about 8-14 s after the host's, runs 20261128-211912
+# and -212618). ONLY the host skips its intro (scene 2, scene 4); its SKIP reaches the guest while she still loads: kept
+# for her copy, then applied 3 s into it through the skip mirror (the pause, OnSkip, the skip path's seek-all from
+# 0x143574EA5). The guest's own skip is never used. (The live "linked (section intro" line needs the host's CUT still on
+# when her copy begins, after the host's own skip: not waited for.) Her section follow line comes out of her load. Back
+# (story_area -1): the guest follows out.
+# covers: section-intro section-follow cutscene host-save
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 10 \[config\] section_intro_link=1
+@guest waitlog 10 \[scene\] section intro link on: the host's skip of a section's intro also ends this game's copy
+@guest waitplayer 60
+wait 3000
+# ---- the host: the WW1 order logged (must be id 320), then started once its gate is free
+action story_order 0 39
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 39: id 320 .* ep [0-9]+
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+log HOST: ORDER 39 START
+?action story_order 1 39
+?waitlog 10 \[story\] order 39 start requested
+?waitlog 40 \[story\] order 39 started: attempt 4 after
+wait 5000
+screenshot 00-host-order
+@guest screenshot 00-guest-order
+# ---- the host into WW1; the guest follows
+log HOST: AREA JUMP TO 500 (WW1)
+action story_area 500
+waitlog 10 \[story\] area jump [0-9]+ -> 500 requested
+@guest waitlog 20 \[scene\] section intro: the host arrived in WW1 \(section #[0-9]+\)
+# ---- the host's intro: skipped by the host alone (the pause, then Skip)
+waitnew 40 \[self\] cutscene \(state
+log HOST: SCENE 2 + SCENE 4 (THE HOST SKIPS ITS INTRO)
+wait 2500
+action scene 2
+wait 1500
+action scene 4
+waitlog 10 \[scene\] host skip \(cut #[0-9]+, guid [0-9a-f-]+.*\): SKIP sent
+# ---- the guest: the SKIP kept while she loads, her arrival out of her load, her copy linked and skipped 3 s in
+@guest waitlog 30 \[scene\] section intro: the host skipped its intro \(cut #[0-9]+, WW1, .*\): kept for this game's copy
+@guest waitlog 90 \[scene\] section intro: this game arrived in WW1 \(area 500, out of its load\)
+@guest waitlog 30 \[scene\] section intro: the host's skip \(cut #[0-9]+\) applies to this game's copy \(cut #[0-9]+, [3-9]\.[0-9] s in
+@guest waitlog 10 \[scene\] host skipped: OnSkip called here
+@guest waitlog 10 \[scene\] hook seek-all #[0-9]+ \(seq 0x[0-9A-F]+ frame [0-9]+\) from 0x143574EA5
+@guest waitlog 10 \[scene\] host skipped: skipped here too
+@guest waitlog 30 \[scene\] section follow: in area 500 with the host after [0-9.]+ s
+waitlog 120 \[story\] area jump: in area 500 after
+wait 5000
+screenshot 01-host-ww1
+@guest screenshot 01-guest-ww1
+# ---- back: the host by story_area -1; the guest follows
+log HOST: BACK FROM WW1
+action story_area -1
+waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
+?@guest waitnew 90 \[story\] area jump: in area (?!500 )[0-9]+ after
+wait 5000
+screenshot 02-host-back
+@guest screenshot 02-guest-back
+@guest nolog \[scene\] guest skip allowed
+@guest nolog \[scene\] section intro: the host's skip .*(dropped|NOT applied)
+@guest nolog \[scene\] host skipped: NOT skipped here
+@guest nolog \[scene\] host skip \(
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest quit
+wait 3000
+quit

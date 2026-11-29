@@ -231,7 +231,10 @@ wait 1000
 @guest action dev_goto 1226.28 1318.63 183.88
 wait 8000
 @guest action enemy_sync 0
-@guest waitnew 10 \[enemy\] sync: .*mirrors n=0 frozen=0
+# (round 28 T1, erules::SeatedV3: a mirror seated in the host's V3 truck is kept beyond her radius, seated beats range; run
+# 20261128-225014 failed here with MULE 0202E in truck 0x02000F left: 'mirrors n=1 frozen=1 posed=0/6'; run 20261128-233419's
+# enemy_look 0 picked that one, now skipped: every mirror given back, or every one left seated in a V3 truck)
+@guest waitnew 10 \[enemy\] sync: .*mirrors n=(0 frozen=0|[1-9][0-9]* frozen=[1-9][0-9]* posed=[0-9]+/[0-9]+ \(all [1-9][0-9]* seated in a V3 truck\))
 @guest action enemy_sync 2
 @guest waitlog 5 \[enemy\] sync off
 nolog \[enemy\] FAULT

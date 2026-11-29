@@ -1061,6 +1061,8 @@ void SandboxRules() {
           "scenario: launcherini takes the textures / tint test switches", err);
     Check(!te::ScenarioIniKeyAllowed("textures_dir") && !te::LauncherIniOverrideAllowed("textures_dir") && !te::LauncherIniOverrideAllowed("host_save"),
           "scenario: textures_dir is the supervisor's alone");
+    Check(te::ScenarioIniKeyAllowed("section_intro_link") && te::LauncherIniOverrideAllowed("section_intro_link"),
+          "scenario ini: section_intro_link can be pinned (also on top of launcherini)");
     {
         te::SessionOptions so2;
         so2.role = "host";

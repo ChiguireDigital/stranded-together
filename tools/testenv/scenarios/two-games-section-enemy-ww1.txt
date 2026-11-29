@@ -1,0 +1,110 @@
+# Round 34 E (docs/enemy-sync.md "Sections (round 34)"): enemies in a linear section (WW1) on two games, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-section-enemy-ww1 -SeedSaves story-pack -GuestSeed profile-only -Id r34-section-enemy
+# The launcher's Local test files (host_save=1, dev_tools=1), enemy_hits_lethal_section=1 on both (its default since this
+# scenario passed with it on, v0.48.0), the defaults boss_watch=1, boss_fallback=1. The host loads story point 13, logs and starts the WW1 order (story_order 0 / 1 39: an order start only, never
+# the complete or the fail; the guest is never sent a story_order) and jumps into WW1 (story_area 500); the guest follows by
+# section follow; each game skips its intro cutscene once (scene 2, then scene 4). In WW1: the section line on both and >= 3
+# mirrors; the guest's fire loop (enemy_look -12) with stamina test HITs (0x47) until a HITRES applied, then with lethal test HITs
+# (0x01: lethal is allowed in a section) until the host's OUTCOME dead, the dead mirror hidden 3 s later ("mirror dead: id ..
+# hidden"); never a refusal of world or lethal, no F2 / F3. Back (story_area -1): every mirror released, the section left.
+# covers: enemy-section
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini enemy_hits_lethal_section=1
+# Each game skips its own intro here: the section intro link (the host's skip ends hers; her own skip refused) off
+@guest ini section_intro_link=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 10 \[config\] enemy_hits_lethal_section=1 boss_watch=1 boss_fallback=1
+@guest waitlog 10 \[config\] enemy_hits_lethal_section=1 boss_watch=1 boss_fallback=1
+waitlog 10 \[enemy\] boss watch: installed \(boss_watch=1 boss_fallback=1
+@guest waitlog 10 \[enemy\] boss watch: installed \(boss_watch=1 boss_fallback=1
+@guest waitplayer 60
+wait 3000
+# ---- the host: the WW1 order logged (must be id 320), then started once its gate is free
+action story_order 0 39
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 39: id 320 .* ep [0-9]+
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+log HOST: ORDER 39 START
+action story_order 1 39
+waitlog 10 \[story\] order 39 start requested
+waitlog 40 \[story\] order 39 started: attempt 4 after
+wait 5000
+screenshot 00-host-order
+@guest screenshot 00-guest-order
+# ---- the host into WW1; the guest follows
+log HOST: AREA JUMP TO 500 (WW1)
+action story_area 500
+waitlog 10 \[story\] area jump [0-9]+ -> 500 requested
+# The mission's intro cutscene plays in each game (run 20261128-212618: the host's about 6 s after the request, hers about 8 s
+# after the host's; no CUTPLAN, each plays its own): each skipped once the way the player does (the pause, then Skip). The later
+# pauses of that run's template found no cutscene.
+waitnew 40 \[self\] cutscene \(state
+wait 2500
+action scene 2
+wait 1500
+action scene 4
+@guest waitlog 60 \[self\] cutscene(: Sam shown)? \(state
+wait 2500
+@guest action scene 2
+wait 1500
+@guest action scene 4
+waitlog 120 \[story\] area jump: in area 500 after
+@guest waitlog 150 \[story\] area jump: in area 500 after
+wait 3000
+# ---- in WW1: the section line on both, enemy sync on, >= 3 mirrors
+waitlog 60 \[enemy\] section: in WW1 \(area 500\): enemy sync on
+@guest waitlog 90 \[enemy\] section: in WW1 \(area 500\): enemy sync on
+@guest waitnew 60 \[enemy\] mirrors: n=([3-9]|[1-9][0-9]+) frozen=
+screenshot 01-host-ww1
+@guest screenshot 01-guest-ww1
+# ---- fire: stamina test HITs at the nearest live mirror until one is applied
+log GUEST: FIRE LOOP 0x47
+@guest action enemy_look -12 60 0x47
+@guest waitnew 10 \[enemy\] fire loop on: test HITs
+@guest waitnew 60 \[enemy\] HITRES #[0-9]+ id=[0-9A-F]{5} applied \(owner .*\(section WW1\)
+waitlog 10 \[enemy\] HIT applied #[0-9]+ id=[0-9A-F]{5} .*\(section WW1\)
+@guest action enemy_look -12 -1
+wait 3000
+# ---- lethal: test HITs of 0x01 until the host's OUTCOME dead; the dead mirror hidden 3 s later
+log GUEST: FIRE LOOP 0x01 (LETHAL)
+@guest action enemy_look -12 120 0x01
+@guest waitnew 10 \[enemy\] fire loop on: test HITs
+# (waitnew and "cause guest HIT": the soldiers also kill each other in WW1, so an earlier natural death never passes these)
+waitnew 130 \[enemy\] OUTCOME id=[0-9A-F]{5} [a-z]+ -> dead \(state [0-9]+, bits 0x[0-9A-F]+; cause guest HIT #[0-9]+.*\(section WW1\)
+@guest waitnew 10 \[enemy\] OUTCOME id=[0-9A-F]{5} [a-z]+ -> dead ver [0-9]+ \(cause guest;
+@guest waitnew 10 \[enemy\] mirror id=[0-9A-F]{5} dead on the host \(section WW1\): it lies dead with the host's frames, released in 3 s
+@guest waitnew 20 \[enemy\] mirror dead: id [0-9A-F]{5} hidden \(released dead
+@guest waitlog 10 \[enemy\] fire loop: id [0-9A-F]{5} dead \(the host's OUTCOME\)
+wait 2000
+screenshot 02-host-dead
+@guest screenshot 02-guest-dead
+@guest action enemy_look -12 -1
+# ---- back: the host by story_area -1; the guest follows
+log HOST: BACK FROM WW1
+action story_area -1
+waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
+@guest waitnew 120 \[enemy\] (every mirror released|mirrors: n=0 frozen)
+@guest waitlog 60 \[enemy\] section: out of WW1
+wait 3000
+screenshot 03-host-back
+@guest screenshot 03-guest-back
+nolog \[enemy\] .*FAULT
+@guest nolog \[enemy\] .*FAULT
+@guest nolog \[enemy\] HITRES #[0-9]+ id=[0-9A-F]{5} refused: (world|lethal)
+@guest nolog \[enemy\] mirror dead: id [0-9A-F]{5} NOT hidden
+nolog \[enemy\] hits: byte check FAILED
+@guest nolog \[enemy\] hits: byte check FAILED
+nolog \[enemy\] census byte check FAILED
+@guest nolog \[enemy\] census byte check FAILED
+@guest nolog \[enemy\] boss fallback: (section local AI|sync off)
+@guest quit
+wait 3000
+quit

@@ -491,7 +491,11 @@ and every log line: docs/real-partner-body.md section 46.
   area and not a vehicle's; else at the area's arrival point (WW1, WW2, Vietnam, the Beach); else, on the way back, at this
   game's pose before its last follow; else it waits. `[scene] section follow: the host is in the Beach (area 600): this game
   follows by the same area change (area 200 -> 600, at the host's position): ...`, then `[scene] section follow: in area 600
-  with the host after 9.4 s`. Refused (the world gate: a cutscene, a load, a menu; no pose to land at) it is retried every 3 s
+  with the host after 9.4 s` once this game is in that area and out of its load (round 34: not loading, `game::LoadOrSetup`
+  off and none of the game-state bits Loading 22, Setup 26, AreaChanging 29, WaitCloseLoadingScreen 41 (the Accept wait);
+  before, the line came at the area's first read, mid-load, so its
+  time said nothing about the arrival; the guest's `section: this game is in area N with the host` line waits for the same).
+  Refused (the world gate: a cutscene, a load, a menu; no pose to land at) it is retried every 3 s
   (`[scene] section follow: the area change to <area> (area N) waits: <why>`, once per reason). A refusal for this game's own
   Sam (the world gate's `Sam is not free: ...`: on a vehicle, in a menu, asleep, a ground snap; `storyjump::FollowRefusedOnSam`)
   waits without a hold (review fix: the hold's input block would keep the player from clearing it). Never within 10 s of this
@@ -572,6 +576,51 @@ banner, the round 32 hold). Details, the wire and every log line: docs/real-part
   message. **host_save=0**: off.
 * Tests: `two-games-cutscene-follow` (story point 13: the host's `story_cut 5 16` then `story_cut 1 16` with the guest
   teleported to it; the guest starts the same network by its play fact; linked; the host's skip ends both; `story_cut 3`).
+
+### The section intro (round 34)
+
+A section's intro (WW1's on arrival) plays in both games, each its own copy: it has no CUTPLAN and its root GUID reads 0, so
+the GUID link above and the skip mirror's `RemoteSkipApplies` refuse it, and the host's one-shot SKIP comes while the guest is
+still loading (runs 20261128-211912 / -212618: hers begins about 8-14 s after the host's). `section_intro_link=1` (default;
+the guest's side only, needs `host_save=1` and `section_follow=1`; `0`: the round 33 behaviour) links them:
+
+* **The anchors** (`scenerules::StepIntroTrack`, each tick on the guest): the host's arrival is its SCN1 AREA naming a section
+  the guest saw it enter live (a fresh AREA without that section number before; a stale or a first AREA is no arrival); this
+  game's arrival is its first tick in that area out of its load (as the section follow line above) after it was elsewhere or
+  loading. `[scene] section intro: the host arrived in WW1 (section #N)`, `[scene] section intro: this game arrived in WW1
+  (area 500, out of its load) 8.3 s after the host`.
+* **The link** (`scenerules::IntroLinked`): the same section; each game's cutscene began within 3 s before / 10 s after its own
+  arrival; the two begins at most 60 s apart; the host's GUID 0 matches only a 0 here (a bound story cutscene at her arrival
+  is never the copy), a non-zero one an equal GUID or a 0 (the intro binds later: the host's about 4.5 s in, run 212618). The
+  guest then counts the pair
+  linked like the GUID link (its own skip refused: the skip stays the host's; only the guest computes this link, so the host's
+  side of the pause mirror for it is unproven): `[scene] linked (section intro, WW1,
+  begins 1.2 s apart: the host's cut #N, ours #M; host guid G, ours G)`. A cutscene that is not part of a section arrival is
+  never linked this way.
+* **The host's SKIP kept** (`scenerules::IntroSkipKeep`): a SKIP the GUID rule refuses, for the host's current cutscene, that
+  is its section intro, while this game follows into that section (the follow waits or runs) or is in it: kept, at most 60 s:
+  `[scene] section intro: the host skipped its intro (cut #N, WW1, section #S; its cutscene began 2.0 s after its arrival):
+  kept for this game's copy (this game's copy has not begun|this game's arrival is not seen yet|this game's copy plays)`.
+  Else the plain refusal with the reason: `[scene] host skipped (cut #N, guid G): ignored here (<why>; ours kind K guid G;
+  section intro: <why>)`.
+* **Applied** (`scenerules::IntroSkipDue`, each tick): it waits for this game's arrival, then for its copy, then 3 s into it
+  (the pause must be able to open), never in a load or over a skip already under way (`[scene] section intro: the host's skip
+  (cut #N) waits (<why>)`, once per reason); then the skip mirror's path (open the pause, OnSkip 300 ms later, the 3 s check):
+  `[scene] section intro: the host's skip (cut #N) applies to this game's copy (cut #M, 3.0 s in, 12.4 s after the SKIP):
+  skipping here too (opening the pause first)`. Dropped: no copy within 60 s (or `60 s passed before it could run (this
+  game's cutscene had begun)`), a copy that is not linked to the host's intro,
+  the host left its section, a new link session (`[scene] section intro: the host's skip (cut #N) dropped (<why>)`); the pause
+  failed: `... NOT applied here (<why>; this game's cut #M, 3.0 s in)`; replaced by a newer SKIP: `... replaced by its newer one`.
+* **The 3 s check**: a skip that worked leaves the cutscene state on for about 34 s (run 212618), so the check also counts the
+  skip path's own seek-all (`0x1424AE820` called from `0x143574EA5`, about 140 ms after OnSkip; the seek-all detour is the
+  probes': hidden runs and `dev_tools=1` only): `[scene] host skipped: skipped here too (the skip path's seek-all ran; the
+  cutscene state is still on: ...)`, and for the other watches `...: the cutscene still plays here after 3 s (...), but the
+  skip ran (the skip path's seek-all)`.
+* `[config] section_intro_link=N`; on the guest `[scene] section intro link on: the host's skip of a section's intro also ends
+  this game's copy (section_intro_link=1)` / `... off: host_save=0|section follow is off (...)` / `... off (...)`.
+* Unproven: that both copies are the same sequence (no root GUID is read for it); that 3 s into the copy is always enough for
+  the pause to open; the 3 s check's seek-all proof outside hidden runs. Test: `two-games-section-intro-skip` (story point 13,
+  WW1; only the host skips its intro).
 
 ## 6. Byte checks (coop_session.cpp `kSites`)
 

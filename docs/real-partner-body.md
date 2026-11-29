@@ -8258,6 +8258,13 @@ Either player pauses a shared cutscene, and both games stop; only the host skips
 - **The guest on SKIP** with the same root GUID: its pause opened (or already open), OnSkip called (the original, past the
   refusal), and 3 s later whether its cutscene ended (another cut number, another GUID or none). A different GUID, no
   cutscene (a held guest: its hold ends with the host's cutscene) or `host_save=0`: ignored, with the reason.
+- **Round 34, a section's intro** (`section_intro_link`, default 1; docs/coop-session.md "The section intro"): the intro has
+  no root GUID (0) and the host's SKIP reaches the guest while it still loads, so the GUID rule above refuses it. The guest
+  keeps that SKIP (at most 60 s) when it is the host's section intro and this game follows into that section, and applies it
+  through this same path (the pause, OnSkip 300 ms later, the 3 s check) 3 s into this game's copy, once that copy is linked
+  to the host's intro (`scenerules::IntroLinked`). The 3 s check also counts the skip path's own seek-all (from
+  `0x143574EA5`, about 140 ms after OnSkip; probes only) as the skip having run: a skipped intro leaves the cutscene state on
+  for about 34 s (run 20261128-212618).
 
 ### 45.4 Wire (SCN1, scene_rules.hpp: a wire file, so a new build id)
 

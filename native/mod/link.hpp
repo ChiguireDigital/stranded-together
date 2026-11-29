@@ -177,6 +177,11 @@ void BtMessageCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
 inline constexpr std::size_t kSceneMax = 64;
 bool PopScene(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
 void SceneCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
+// Round 34 F (boss_sync.cpp): BST1 messages on channel 6 (the boss status, boss_rules.hpp), split out the same way; 8 deep (the
+// oldest dropped), at most kBossMax bytes (a larger one is dropped on receipt, counted); a new link session clears them.
+inline constexpr std::size_t kBossMax = 404;
+bool PopBoss(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+void BossCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
 // The combat frames, unreliable: SEH1 (the beacon, 24 B), SEN1 (enemy states), SEP1 (enemy poses), SFX1 (shots), SPV1 (the
 // player's own visibility, 32 B; round 27 M2), each one FRAME
 // message in a datagram of its own; received ones as raw bytes per kind (the magic and the size checked here; the strict

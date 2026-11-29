@@ -73,6 +73,7 @@ area enemy-restrain       : round 23 A: the tie-up relay (a strand / bola / knoc
 area enemy-down           : round 23 C: a player down (death, limbo): the partner holds its copies, no ownership change until back (enemy_sync 9 test trigger; gates two-games-enemy-tie, two-games-enemy-tie-host)
 area enemy-target          : round 27 M2-M4: MULEs target both players (partner stimulus, pick, redirects, destroy guard; gates two-games-enemy-target-defaults, two-games-enemy-target)
 area enemy-melee           : round 28 E2: MULE melee hurts her (the PHIT relay, redirect bit 64; gate two-games-enemy-attacks)
+area enemy-section         : round 34 E / H: enemies in the linear sections (section awareness, lethal hits in a section, far entries, the dead mirror hidden, the fire loop) and the boss watchdog (boss_watch: B1-B5, F1-F3, enemy_stall_test; gates two-games-section-enemy-ww1, two-games-boss-watch-forced)
 area odradek-gear          : round 28 O1: the partner's Odradek as cinematic props (odradek_gear, kGearOdraCap; gate two-games-odradek)
 area odradek-scan          : round 28 O3: the partner's Odradek scan on both screens (odradek_scan_sync, SOD1; gate two-games-odradek-scan)
 area odradek-pose          : round 29 O2: the partner's Odradek animates (odradek_pose, kGearOdraPoseCap, STK1 kGearPoseOdra, the body on the arm tip; gate two-games-odradek-pose)
@@ -90,6 +91,7 @@ area cutscene              : round 32 B / C: the cutscene presence (SCN1, the "<
 area story-follow          : round 32 D: story follow (reason 6 story_follow, STX1 STORY kind 9, the host's trigger, the guest's gate, the verify and the teleport), the host_save=0 STORYTAG warning, story_guest_lock (gates two-games-story-follow, two-games-story-follow-gate)
 area section-follow        : round 32 E: the linear sections (the host's area tracker, SCN1 AREA, a section start / end arming story follow at once, the guest's section hold and banner, the Game Over / Knot Space / staff roll holds; gates two-games-section-follow); round 33 S2: the guest follows every section and open region by its own area change (FollowDecide, FollowAreaAt at the host's position / the arrival point, held only while the follow waits; gates two-games-section-follow-beach, two-games-region-follow)
 area cut-follow            : round 33 S3: the guest plays the host's cutscenes (the host's network start detours, SCN1 CUTPLAN, storyjump::FollowCutscene's play fact / idle start, the 30 s linked window, the catch-up seek; gates two-games-cutscene-follow)
+area section-intro         : round 34: the guest's section intro link (IntroTrack's arrivals out of the load, IntroLinked, the host's SKIP kept for her copy and applied by the skip mirror, the skip path's seek-all in the 3 s check; gates two-games-section-intro-skip)
 area dev-tools             : dev tools: spawn, goto, weather, refill, god mode
 area quickstart            : the hidden runs' quickstart (start line)
 
@@ -217,6 +219,11 @@ native/mod/enemy_phit*                 enemy-melee
 native/mod/truck_v3*                   research
 native/mod/enemy_combat.*              enemy-hits
 native/mod/enemy_census.*              enemies
+native/mod/boss_probe.*                enemies
+native/mod/boss_rules.*                enemies
+native/mod/boss_sync.*                 enemies
+native/mod/boss_buff.*                 enemies
+native/mod/boss_watch.*                enemy-section
 native/mod/enemy_sync.*                enemy-mirror
 native/mod/enemy_rules.hpp             enemy-mirror
 native/mod/enemy_wire.*                enemy-mirror
@@ -308,6 +315,7 @@ native/mod/debug_actions.*  ~shots_|[Ss]hots                                    
 native/mod/real_body.*      ~[Ee]nemy                                                         enemy-mirror
 native/mod/real_body.*      ~rmhook|etarget::                                                 enemy-target
 native/mod/debug_actions.*  ~enemy_tgt                                                        enemy-target
+native/mod/debug_actions.*  ~enemy_stall|StallTest                                               enemy-section
 native/mod/enemy_combat.*   ~WorldRay|SehRay|kRayLayer|LayerNamed                             enemy-target
 native/mod/enemy_combat.*   ~Phit                                                              enemy-melee
 native/mod/enemy_wire.*     ~Phit                                                              enemy-melee
@@ -346,6 +354,9 @@ native/mod/scene_sync.*     ~CutPlan|cutfollow|CutSync|SeekAll|cut_follow|g_seek
 native/mod/scene_rules.hpp  ~CutPlan|CutFollow|CatchUp|HostFrameNow|PlanStart|PlanKind|kFollowLinkWindowMs|kSeqFramesPerMs|Linked\(  cut-follow
 native/mod/story_jump.*     ~FollowCutscene|CutStart|FactSet|NoteFactStart|CheckNow|cutfollow|\.follow  cut-follow
 native/mod/config.*         ~cut_follow                                                       cut-follow
+native/mod/scene_sync.*     ~Intro|intro_link|g_intro|LocalLoading|watch_seek|g_skip_seek_n|StartSkipMirror  section-intro
+native/mod/scene_rules.hpp  ~Intro|KeptSkip|NearArrival|local_loading                          section-intro
+native/mod/config.*         ~section_intro_link                                               section-intro
 native/mod/dllmain.cpp      ~cutfollow|cut_follow                                             cut-follow
 native/mod/game_actions.*   ~ReadGameState|ReadArea                                           cutscene
 native/mod/debug_actions.*  ~DoOdra|odradek_scan_sync|odra\s                                    odradek-scan
@@ -358,6 +369,11 @@ native/mod/enemy_sync.*     ~[Oo]wn[A-Z_]|own_|g_hown|g_gown|OWN|HostBack|HostTa
 native/mod/enemy_rules.hpp  ~Hit|Outcome|Defeat|Lethal|Attack|RateLimit|HostSerial|ApplyGate     enemy-hits
 native/mod/enemy_rules.hpp  ~Own|HostDecide|TakeBlock|Calm|Camp|Phase|Epoch|GenNewer|BackPlace   enemy-own
 native/mod/enemy_rules.hpp  ~TakeFirst                                                        enemy-target
+native/mod/enemy_rules.hpp  ~SectionFarEntry|SectionDeadRelease|kSection|LethalAllowed          enemy-section
+native/mod/enemy_sync.*     ~[Ss]ection|g_sec_|g_far_entr|g_dead_due|FireTick|g_fire|[Ss]tall|MirrorAges|ReleaseMirrorId|SamPlace|PartnerPlace  enemy-section
+native/mod/enemy_combat.*   ~SectionTag|InSectionNow|LethalAllowed|HitEvent|NoEffect|no\seffect|kWarriorDmgVt|DmgVtOk  enemy-section
+native/mod/player_sync.*    ~bosswatch::                                                      enemy-section
+native/mod/dllmain.cpp      ~bosswatch::                                                      enemy-section
 native/mod/enemy_sync.*     ~TakeFirst|take_first|close_since|OwnOn                           enemy-target
 native/mod/enemy_wire.*     ~Hit|Outcome|Resync|Scb                                           enemy-hits
 native/mod/enemy_wire.*     ~Own                                                              enemy-own
@@ -425,6 +441,7 @@ native/mod/config.*         ~("|bool\s+)shots_                                  
 native/mod/config.*         ~("|bool\s+|int\s+|double\s+)enemy_(?!hit|owner)                enemy-mirror
 native/mod/config.*         ~("|bool\s+|int\s+)enemy_hit                                    enemy-hits enemy-compat
 native/mod/config.*         ~("|bool\s+)enemy_owner                                         enemy-own
+native/mod/config.*         ~enemy_hits_lethal_section|boss_watch|boss_fallback                enemy-section
 native/mod/config.*         ~("|bool\s+|int\s+)enemy_(partner_|target_)                      enemy-target
 native/mod/config.*         ~("|bool\s+)enemy_(restrain|replay_flush)                        enemy-restrain
 native/mod/config.*         ~("|bool\s+|int\s+|double\s+|float\s+)enemy_down_hold          enemy-down

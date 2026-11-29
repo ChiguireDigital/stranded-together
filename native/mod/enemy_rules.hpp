@@ -593,7 +593,8 @@ struct Print {
     std::uint16_t count = 0;
     std::uint32_t ids = 0, guids = 0;
 };
-enum class FpGate : std::uint8_t { on, not_ours, no_peer, stale, not_theirs, unready, differ };
+// no_map (round 34 D): only SectionGate returns it; FingerprintGate (the open world) never does.
+enum class FpGate : std::uint8_t { on, not_ours, no_peer, stale, not_theirs, unready, differ, no_map };
 inline constexpr double kPeerFreshMs = 20000.0;
 inline FpGate FingerprintGate(const Print& ours, const Print& theirs, bool have_peer, double peer_age_ms) noexcept {
     if (!(ours.parts & shotw::kPartMirror)) return FpGate::not_ours;
@@ -613,9 +614,170 @@ inline const char* FpGateText(FpGate g) noexcept {
         case FpGate::not_theirs: return "off on the partner";
         case FpGate::unready: return "fingerprints not ready";
         case FpGate::differ: return "fingerprints differ";
+        case FpGate::no_map: return "the actor id map is not complete";
     }
     return "?";
 }
+
+// ---------------------------------------------------------------- round 34 D: sections (the section print and the id map)
+// The scripted sections (WW1 500, WW2 510, VW 520, the Beach fight 600: scene_sync's SectionLabel != "?"). Nightmares
+// (1100 / 1200 / 1400) and 700 stay out until probed. The open world keeps FingerprintGate, unchanged.
+inline constexpr bool InSection(std::uint32_t area) noexcept { return area == 500 || area == 510 || area == 520 || area == 600; }
+// enemy_hits_lethal_section (round 34 E3): in a section its own key decides, in the open world enemy_hits_lethal (as before).
+// Feeds both the guest's refusal (LethalRefused) and ApplyGate's lethal_allowed.
+inline constexpr bool LethalAllowed(bool lethal_cfg, bool section_cfg, bool in_section) noexcept { return in_section ? section_cfg : lethal_cfg; }
+// Round 34 E (probe34: about 1 in 4 of WW1's wave soldiers entered 20..60 m from the host's place: their ids differ between the
+// worlds): in a section an entry error above 25 m is logged once per id and counted ("far entries"); the mirror still takes the
+// host's place (the probe's err p95 stayed 0.05..0.11 m after it). The open world: no such line (MirrorFirstFull as before).
+inline constexpr double kSectionFarEntryM = 25.0;
+inline constexpr bool SectionFarEntry(bool in_section, double err_m) noexcept { return in_section && err_m > kSectionFarEntryM; }
+// Round 34 E: in a section the mirror of a soldier the host's OUTCOME made dead lies dead with the host's frames for 3 s, then it
+// is released (PostRelease: hidden and asleep here, never given back alive). The open world keeps the release at lease end.
+inline constexpr double kSectionDeadReleaseMs = 3000.0;
+inline constexpr bool SectionDeadReleaseDue(bool in_section, bool dead, double since_ms) noexcept {
+    return in_section && dead && since_ms >= kSectionDeadReleaseMs;
+}
+
+// A section's print: the actor ids are not compared (the two worlds number a section's actors differently; the id map
+// translates them). guids: GuidSetPrint (enemy_census.hpp) of the type-1 actors' GUIDs; classes: ClassSetPrint of their Decima
+// type-name hashes. The FNV seed is an empty set.
+inline constexpr std::uint32_t kPrintSeed = 0x811C9DC5u;
+struct SectionPrint {
+    std::uint16_t count = 0;
+    std::uint32_t guids = 0, classes = 0;
+};
+// FNV-1a over the sorted hashes (4 bytes each, little-endian): order-free. Sorts `h` in place. n 0: the seed.
+inline std::uint32_t ClassSetPrint(std::uint32_t* h, unsigned n) noexcept {
+    std::uint32_t p = kPrintSeed;
+    if (!h) return p;
+    std::sort(h, h + n);
+    for (unsigned i = 0; i < n; ++i)
+        for (int k = 0; k < 4; ++k) {
+            p ^= static_cast<std::uint8_t>(h[i] >> (8 * k));
+            p *= 16777619u;
+        }
+    return p;
+}
+// In order: no_peer and stale exactly as FingerprintGate; unready when either GUID set is empty (the seed, run 151244) or not
+// computed (0); differ when the count, the GUIDs or the classes differ; no_map when the prints agree but the id map is not
+// complete; else on. (The caller checks the beacon parts first, as FingerprintGate's not_ours / not_theirs.)
+inline FpGate SectionGate(const SectionPrint& ours, const SectionPrint& theirs, bool have_peer, double peer_age_ms, bool idmap_complete) noexcept {
+    if (!have_peer) return FpGate::no_peer;
+    if (!(peer_age_ms <= kPeerFreshMs)) return FpGate::stale;
+    if (ours.guids == kPrintSeed || theirs.guids == kPrintSeed || !ours.guids || !theirs.guids) return FpGate::unready;
+    if (ours.count != theirs.count || ours.guids != theirs.guids || ours.classes != theirs.classes) return FpGate::differ;
+    if (!idmap_complete) return FpGate::no_map;
+    return FpGate::on;
+}
+
+// The id map (the host is the key authority): the host's {id, GUID} pairs (IDMP) against hers (her census by GUID) give
+// host id -> her id. Lookup answers 0 for "not mapped" (the frame is dropped). A host id 0 or >= 0x1FFFFF (none) is refused.
+inline constexpr std::uint32_t kIdNone = 0x1FFFFF;
+inline constexpr bool IdOk(std::uint32_t id) noexcept { return id != 0 && id < kIdNone; }
+struct IdMapStats {
+    unsigned mapped = 0;   // host pairs with exactly one of hers by GUID
+    unsigned missing = 0;  // host pairs with none of hers (a zero GUID: missing)
+    unsigned dup = 0;      // host pairs whose GUID or id is twice in the host's list, or whose GUID she has twice
+    unsigned refused = 0;  // host pairs with an id 0 or >= 0x1FFFFF
+    unsigned host = 0;     // the host's pairs (all of them)
+    bool complete = false; // mapped == host and dup == 0
+};
+class IdMap {
+public:
+    static constexpr unsigned kMax = 512;
+    // P, Q: any pair type with `std::uint32_t id` and `std::uint8_t guid[16]` (ewire::IdmpPair, the census's). At most kMax of
+    // each are read (the rest count as host pairs not mapped). Replaces the map.
+    template <class P, class Q>
+    IdMapStats Build(const P* host, unsigned nh, const Q* her, unsigned nher) noexcept {
+        IdMapStats s;
+        n_ = 0;
+        s.host = nh;
+        if (!host) nh = 0;
+        if (!her) nher = 0;
+        const unsigned h = nh < kMax ? nh : kMax;
+        const unsigned g = nher < kMax ? nher : kMax;
+        unsigned ng = 0;
+        for (unsigned i = 0; i < g; ++i) {
+            if (!IdOk(her[i].id) || Zero(her[i].guid)) continue;
+            std::memcpy(her_[ng].guid, her[i].guid, 16);
+            her_[ng++].id = her[i].id;
+        }
+        std::sort(her_, her_ + ng, [](const E& a, const E& b) { return std::memcmp(a.guid, b.guid, 16) < 0; });
+        unsigned nk = 0;
+        for (unsigned i = 0; i < h; ++i) {
+            if (!IdOk(host[i].id)) continue;
+            std::memcpy(key_[nk].guid, host[i].guid, 16);
+            key_[nk++].id = host[i].id;
+        }
+        std::sort(key_, key_ + nk, [](const E& a, const E& b) { return std::memcmp(a.guid, b.guid, 16) < 0; });
+        for (unsigned i = 0; i < h; ++i) {
+            const std::uint32_t id = host[i].id;
+            if (!IdOk(id)) {
+                ++s.refused;
+                continue;
+            }
+            if (Zero(host[i].guid)) {
+                ++s.missing;
+                continue;
+            }
+            unsigned same_id = 0;
+            for (unsigned j = 0; j < h; ++j) same_id += host[j].id == id;
+            if (same_id > 1 || Count(key_, nk, host[i].guid) > 1) {
+                ++s.dup;
+                continue;
+            }
+            const unsigned c = Count(her_, ng, host[i].guid);
+            if (c == 0) {
+                ++s.missing;
+                continue;
+            }
+            if (c > 1) {
+                ++s.dup;
+                continue;
+            }
+            map_[n_++] = M{id, Find(her_, ng, host[i].guid)};
+            ++s.mapped;
+        }
+        std::sort(map_, map_ + n_, [](const M& a, const M& b) { return a.host < b.host; });
+        s.complete = s.mapped == s.host && s.dup == 0;
+        return s;
+    }
+    // Her id for a host id; 0: not mapped (or a host id 0 / >= 0x1FFFFF).
+    std::uint32_t Lookup(std::uint32_t host_id) const noexcept {
+        if (!IdOk(host_id)) return 0;
+        const M* e = std::lower_bound(map_, map_ + n_, host_id, [](const M& a, std::uint32_t v) { return a.host < v; });
+        return e != map_ + n_ && e->host == host_id ? e->her : 0;
+    }
+    unsigned Size() const noexcept { return n_; }
+    void Clear() noexcept { n_ = 0; }
+
+private:
+    struct E {
+        std::uint8_t guid[16];
+        std::uint32_t id;
+    };
+    struct M {
+        std::uint32_t host, her;
+    };
+    static bool Zero(const std::uint8_t* g) noexcept {
+        for (int k = 0; k < 16; ++k)
+            if (g[k]) return false;
+        return true;
+    }
+    static unsigned Count(const E* v, unsigned n, const std::uint8_t* g) noexcept {
+        const E* lo = std::lower_bound(v, v + n, g, [](const E& a, const std::uint8_t* x) { return std::memcmp(a.guid, x, 16) < 0; });
+        unsigned c = 0;
+        for (; lo != v + n && std::memcmp(lo->guid, g, 16) == 0; ++lo) ++c;
+        return c;
+    }
+    static std::uint32_t Find(const E* v, unsigned n, const std::uint8_t* g) noexcept {
+        const E* lo = std::lower_bound(v, v + n, g, [](const E& a, const std::uint8_t* x) { return std::memcmp(a.guid, x, 16) < 0; });
+        return lo != v + n && std::memcmp(lo->guid, g, 16) == 0 ? lo->id : 0;
+    }
+    E her_[kMax] = {}, key_[kMax] = {};
+    M map_[kMax] = {};
+    unsigned n_ = 0;
+};
 
 // ==================================================================================================================== P2
 // ---------------------------------------------------------------- attacks

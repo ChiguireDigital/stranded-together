@@ -968,6 +968,9 @@ struct FollowIn {
     std::uint16_t local_area = kNoArea;
     bool running = false;       // this game's own area change runs (storyjump::FollowBusy)
     bool incoming = false;      // a host save is on its way to this game or loading (coop::HostSaveIncoming)
+    // Round 34: this game is in a load or its setup (game::LoadOrSetup, or DSGameState Loading | Setup: the host's kSecIn test).
+    // The area manager names the target area during the load and the loading screen's Accept wait, so the landing waits for it.
+    bool local_loading = false;
     double now = 0;
 };
 struct FollowState {
@@ -998,7 +1001,8 @@ inline FollowOut FollowDecide(FollowState& s, const FollowIn& in) {
         s.local = in.local_area;
     }
     const AreaMsg& p = in.host;
-    if (s.awaiting && in.fresh && in.local_ok && in.local_area == s.target && p.area == s.target) {
+    // Landed once this game is in the target area out of its load (round 34: not at the request, while the load still runs).
+    if (s.awaiting && in.fresh && in.local_ok && !in.local_loading && in.local_area == s.target && p.area == s.target) {
         s.awaiting = false;
         o.landed = true;
         o.landed_after_ms = in.now - s.first_ms;
@@ -1059,6 +1063,138 @@ inline void FollowRefused(FollowState& s, double now, bool local = false) {
     s.next_ms = now + kFollowRetryMs;
 }
 inline FollowStage RefusedStage(bool local) { return local ? FollowStage::waiting_local : FollowStage::waiting; }
+
+// ---------------------------------------------------------------- Round 34: the section intro link (the guest's side only)
+// A linear section's mission intro (WW1 after order 39, runs 20261128-211912 / -212618) starts on each game at the end of its
+// own load into the area: the mission starts it (no catalogued network start: no CUTPLAN), it is not bound to Sam (root GUID
+// 0), and the guest's copy begins 8-14 s after the host's (her request delay, her load, the loading screen's Accept). So the
+// GUID link (Linked) never matches it and the host's one-shot SKIP reaches her during her load. The rule: the guest's
+// cutscene is a copy of the host's when both games are in the same linear section and each cutscene began at that game's own
+// arrival there (the host's: its AREA's first kSecIn for a section start seen live; hers: her first tick in the area out of
+// any load, after a load or another area since that start), at most 60 s apart, and the GUIDs agree (IntroLinked). The host's
+// SKIP is kept up to 60 s for her copy and run through the skip mirror 3 s into it (a pause opened in a load does not take).
+// session.ini section_intro_link (default 1).
+inline constexpr double kIntroLeadMs = 3000;       // a cutscene may begin up to 3 s before its game's arrival is seen
+inline constexpr double kIntroBeginMs = 10000;     // ... and up to 10 s after it (measured: host -16 ms, guest 0 ms)
+inline constexpr double kIntroApartMs = 60000;     // the two begins at most 60 s apart (measured 7.9 s and 13.9 s)
+inline constexpr double kIntroSkipKeepMs = 60000;  // the host's SKIP waits this long for this game's copy
+inline constexpr double kIntroSkipDelayMs = 3000;  // ... and runs 3 s into the copy
+
+// The anchors, from the host's AREA and this game's own reads (scene_sync.cpp GuestSectionTick, every tick).
+struct IntroTrack {
+    bool seen = false;              // a fresh AREA last tick (a stale gap: the next start is not seen live)
+    std::uint32_t seen_no = 0;      // ... its section_no while in a section (0: the open world)
+    std::uint32_t live_no = 0;      // the host's section whose start this game saw live (0 none)
+    std::uint16_t section = 0;      // ... its area
+    double host_in_ms = 0;          // local clock: the host's AREA first said kSecIn for it (0 not yet)
+    bool moved = false;             // this game was in a load or another area since that start
+    double local_in_ms = 0;         // local clock: then its first tick in the section out of any load (0 not yet)
+};
+struct IntroTrackIn {
+    double now = 0;
+    bool fresh = false;             // the host's AREA arrived within kAreaStaleMs
+    AreaMsg host;
+    bool local_ok = false;
+    std::uint16_t local_area = kNoArea;
+    bool local_loading = false;     // FollowIn::local_loading
+};
+struct IntroTrackOut {
+    bool host_in = false;           // host_in_ms set this tick
+    bool local_in = false;          // local_in_ms set this tick
+};
+inline IntroTrackOut StepIntroTrack(IntroTrack& t, const IntroTrackIn& in) {
+    IntroTrackOut o;
+    if (!in.fresh) {
+        t.seen = false;
+        return o;
+    }
+    const AreaMsg& p = in.host;
+    const bool p_in = p.phase != kSecOpen && LinearArea(p.section);
+    const std::uint32_t no = p_in ? p.section_no : 0;
+    if (no != t.live_no) {  // the host left its section, or a new one began
+        const bool live = no != 0 && t.seen && t.seen_no != no;
+        const bool seen = t.seen;
+        const std::uint32_t seen_no = t.seen_no;
+        t = IntroTrack{};
+        t.seen = seen, t.seen_no = seen_no;
+        if (live) t.live_no = no, t.section = p.section;
+    }
+    t.seen = true;
+    t.seen_no = no;
+    if (!t.live_no) return o;
+    if (t.host_in_ms <= 0 && p.phase == kSecIn) {
+        t.host_in_ms = in.now;
+        o.host_in = true;
+    }
+    const bool here = in.local_ok && in.local_area == t.section && !in.local_loading;
+    if (!here) {
+        if (in.local_loading || (in.local_ok && in.local_area != t.section)) t.moved = true;
+        return o;
+    }
+    if (t.moved && t.local_in_ms <= 0) {
+        t.local_in_ms = in.now;
+        o.local_in = true;
+    }
+    return o;
+}
+
+struct IntroIn {
+    bool local_guest = false, host_save = false;
+    std::uint16_t host_section = 0;   // IntroTrack::section (0 none)
+    double host_in_ms = 0;            // IntroTrack::host_in_ms
+    double host_cut_ms = 0;           // local clock: the host's cutscene began (its CUT's arrival - kind_ms; 0 none)
+    std::uint8_t host_guid[16] = {};
+    std::uint16_t local_area = kNoArea;
+    double local_in_ms = 0;           // IntroTrack::local_in_ms
+    double local_cut_ms = 0;          // local clock: this game's cutscene began (0 none)
+    std::uint8_t local_guid[16] = {};
+};
+// A cutscene that began close to its game's arrival: from kIntroLeadMs before it to kIntroBeginMs after it.
+inline bool NearArrival(double in_ms, double cut_ms) {
+    if (in_ms <= 0 || cut_ms <= 0) return false;
+    const double d = cut_ms - in_ms;
+    return d >= -kIntroLeadMs && d <= kIntroBeginMs;
+}
+inline bool HostIntro(const IntroIn& in) { return LinearArea(in.host_section) && NearArrival(in.host_in_ms, in.host_cut_ms); }
+// This game's cutscene is its copy of the host's section intro.
+inline bool IntroLinked(const IntroIn& in) {
+    if (!in.local_guest || !in.host_save || !HostIntro(in) || in.local_area != in.host_section) return false;
+    if (!NearArrival(in.local_in_ms, in.local_cut_ms)) return false;
+    const double d = in.local_cut_ms - in.host_cut_ms;
+    if (d > kIntroApartMs || d < -kIntroApartMs) return false;
+    // A host GUID of 0 (the intro before it binds) matches only a 0 here: a bound story cutscene is never the copy (review
+    // fix). A non-zero host GUID matches an equal one or a 0 (her copy binds later: the host's about 4.5 s in, run 212618).
+    if (GuidZero(in.host_guid)) return GuidZero(in.local_guid);
+    return GuidZero(in.local_guid) || GuidEq(in.host_guid, in.local_guid);
+}
+// The host's SKIP that RemoteSkipApplies refused: keep it for this game's copy of the host's section intro? `following`:
+// this game's area follow runs (or settles) into the host's section; `host_cut_no`: the host's current cut number (its CUT).
+// While this game's arrival is not seen (its load, or a cutscene of its own before the follow could run) the SKIP is kept:
+// a cutscene that begins before the arrival's tick may still be the copy (review fix: never dropped on that race).
+inline Decision IntroSkipKeep(const IntroIn& in, bool following, std::uint32_t skip_cut_no, std::uint32_t host_cut_no) {
+    if (!in.local_guest) return {false, "not a guest"};
+    if (!in.host_save) return {false, "host_save=0"};
+    if (skip_cut_no != host_cut_no) return {false, "not the host's current cutscene"};
+    if (!HostIntro(in)) return {false, "not the host's section intro"};
+    if (in.local_area != in.host_section && !following) return {false, "this game does not follow into the section"};
+    if (in.local_cut_ms > 0 && in.local_in_ms > 0) {
+        if (!IntroLinked(in)) return {false, "this game plays another cutscene"};
+        return {true, "this game's copy plays"};
+    }
+    return {true, in.local_in_ms > 0 ? "this game's copy has not begun" : "this game's arrival is not seen yet"};
+}
+enum class KeptSkip : std::uint8_t { wait, run, drop };
+// Each tick while a kept SKIP waits (the host's fields are the ones kept with the SKIP, not the live CUT).
+inline KeptSkip IntroSkipDue(const IntroIn& in, double kept_ms, double now, const char** why) {
+    if (now - kept_ms > kIntroSkipKeepMs)
+        return *why = in.local_cut_ms > 0 ? "60 s passed before it could run (this game's cutscene had begun)" : "no copy began within 60 s", KeptSkip::drop;
+    if (in.local_in_ms <= 0) return *why = "this game's arrival is not seen yet", KeptSkip::wait;
+    if (in.local_cut_ms <= 0) return *why = "this game's copy has not begun", KeptSkip::wait;
+    if (!IntroLinked(in)) return *why = "this game's cutscene is not the host's intro", KeptSkip::drop;
+    if (now - in.local_cut_ms < kIntroSkipDelayMs) return *why = "3 s into the copy", KeptSkip::wait;
+    return *why = "the host's section intro", KeptSkip::run;
+}
+inline const char* KeptSkipName(KeptSkip k) { return k == KeptSkip::run ? "run" : k == KeptSkip::drop ? "drop" : "wait"; }
 
 // Where the follow lands: the host's own position when it is fresh and in the target area (not a vehicle's: a seat is no
 // floor), else the area's arrival point (storyrules::ArrivalPoint), else this game's pose before its last follow when that is

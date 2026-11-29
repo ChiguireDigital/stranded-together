@@ -160,6 +160,7 @@ struct Cfg {
     bool section_hold = true;   // session.ini section_hold
     bool follow_area = true;    // round 33 S2: session.ini section_follow_area (0: the flashbacks only)
     bool cut_follow = false;    // round 33 S3: cut_follow=1 for a host or guest of a host_save=1 session with cutscene_sync=1 (CUTPLAN)
+    bool intro_link = false;    // round 34: section_intro_link=1 for a guest of a host_save=1 session with section follow on
 } g_cfg;
 bool g_installed = false;
 bool g_detect_ok = false;  // the sequence reads
@@ -171,6 +172,7 @@ char g_detect_off[160] = {}, g_pause_off[160] = {};
 bool g_pending_ok = false;  // Stage E: the area manager's pending area +0x4C (RequestSwitchArea's store, the global)
 // Stage C (section 45): the detours that are in, and what they make possible.
 bool g_hook_open = false, g_hook_close = false, g_hook_skip = false;
+bool g_hook_seek = false;   // the seek-all detour (the probes' alone: hidden runs, dev_tools)
 bool g_mirror_ok = false;   // the pause mirror: Stage C, cutscene_pause_sync=1, OnOpen / OnClose hooked, the open and OnContinue verified
 bool g_skipctl_ok = false;  // the skip control: Stage C, OnSkip hooked
 // Written by the game thread's tick, read by the detours (whatever thread the UI runs them on).
@@ -370,6 +372,7 @@ struct Mirror {
     const char* watch_who = "";
     std::uint32_t watch_cut_no = 0;
     std::uint8_t watch_guid[16] = {};
+    long watch_seek = 0;         // round 34: the skip path's seek-all count at the skip (a later one: the skip ran)
     std::uint64_t tx_pause = 0, tx_resume = 0, tx_skip = 0, rx_pause = 0, rx_resume = 0, rx_skip = 0;
 } g_mx;
 volatile LONG g_refused_n = 0;
@@ -415,8 +418,24 @@ struct GuestSection {
 struct AreaFollow {
     R::FollowState st;
     R::FollowStage stage = R::FollowStage::off;  // this tick's (SectionHold reads it)
+    std::uint16_t target = R::kNoArea;           // ... and its target (round 34: the intro link's "following")
     char last[200] = {};          // the last wait reason logged
 } g_af;
+// Round 34: the section intro link (the guest's; R::IntroTrack / IntroLinked / IntroSkipKeep / IntroSkipDue): the anchors, and
+// the host's SKIP kept for this game's copy of the host's section intro (game thread).
+struct Intro {
+    R::IntroTrack t;
+    std::uint16_t area = R::kNoArea;   // this game's last readable area
+    bool loading = false;              // this tick: a load or its setup here
+    bool kept = false;
+    double kept_ms = 0;                // local clock: the SKIP's arrival
+    std::uint32_t kept_cut_no = 0;     // the host's cut number
+    std::uint32_t kept_no = 0;         // the host's section_no
+    std::uint16_t kept_section = 0;
+    double kept_host_in = 0, kept_host_cut = 0;
+    std::uint8_t kept_guid[16] = {};
+    const char* wait_why = nullptr;    // the last wait reason logged
+} g_intro;
 
 const char* RoleText(int r) { return r == 1 ? "host" : r == 2 ? "guest" : "solo"; }
 
@@ -497,6 +516,11 @@ void NewGeneration(std::uint32_t gen) {
     g_pa.have = false;
     g_pa.since_area = R::kNoArea;  // round 33 S2: the new link's host names its area afresh
     g_pa.area_since = 0;
+    // round 34: the section intro's anchors are the old link's (its first AREA is not a start seen live); a kept SKIP goes
+    if (g_intro.kept) Log("[scene] section intro: the host's skip (cut #%u) dropped (a new link session)", g_intro.kept_cut_no);
+    g_intro.t = R::IntroTrack{};
+    g_intro.kept = false;
+    g_intro.wait_why = nullptr;
 }
 
 // Stage C, defined with the pause calls below: the partner's PAUSE / RESUME / SKIP (game thread, from Drain).
@@ -668,6 +692,27 @@ void PeerName(char* out, std::size_t cap) {
     if (!link::PeerName(out, cap, &gen, &from_host)) out[0] = 0;
 }
 
+// Round 34: the section intro rule's inputs. This game's side: its last readable area, its arrival, its cutscene's start and GUID.
+void IntroLocal(R::IntroIn& in) {
+    in.local_guest = g_cfg.role == 2;
+    in.host_save = g_cfg.host_save;
+    in.local_area = g_intro.area;
+    in.local_in_ms = g_intro.t.local_in_ms;
+    in.local_cut_ms = g_lc.kind ? g_lc.kind_since : 0;
+    std::memcpy(in.local_guid, g_lc.guid, 16);
+}
+// ... and the host's, live: its section start seen live, its fresh CUT.
+R::IntroIn IntroNow(double now) {
+    R::IntroIn in;
+    IntroLocal(in);
+    in.host_section = g_intro.t.section;
+    in.host_in_ms = g_intro.t.host_in_ms;
+    const bool cut = g_pc.have && g_pc.cut.kind != 0 && now - g_pc.rx_ms <= R::kPartnerStaleMs;
+    in.host_cut_ms = cut ? g_pc.since : 0;
+    if (cut) std::memcpy(in.host_guid, g_pc.cut.guid, 16);
+    return in;
+}
+
 void Presence(double now) {
     const bool partner_cut = g_cfg.sync && g_ln.up && g_ln.peer_hello && g_pc.have && g_pc.cut.kind != 0 && now - g_pc.rx_ms <= R::kPartnerStaleMs;
     if (g_ep.on && !partner_cut && !g_ln.end_reason)
@@ -679,9 +724,12 @@ void Presence(double now) {
     std::memcpy(in.guid, g_pc.cut.guid, 16);
     in.partner_since = g_pc.since;
     // round 33 S3: a cutscene the cut follow started on both (cutfollow::LinkWindowMs) links within 30 s
-    in.linked = partner_cut && g_lc.kind != 0 &&
-                (g_ep.linked ||
-                 R::Linked(g_lc.guid, g_lc.guid_since, g_pc.cut.guid, g_pc.guid_first, cutfollow::LinkWindowMs(g_lc.cut_no, g_pc.cut.cut_no)));
+    const bool both = partner_cut && g_lc.kind != 0;
+    const bool guid_linked =
+        both && !g_ep.linked && R::Linked(g_lc.guid, g_lc.guid_since, g_pc.cut.guid, g_pc.guid_first, cutfollow::LinkWindowMs(g_lc.cut_no, g_pc.cut.cut_no));
+    // round 34: the guest's copy of the host's section intro (no root GUID, no CUTPLAN: each game's own begins at its arrival)
+    const bool intro_linked = both && !g_ep.linked && !guid_linked && g_cfg.intro_link && R::IntroLinked(IntroNow(now));
+    in.linked = both && (g_ep.linked || guid_linked || intro_linked);
     in.h.sync_on = g_cfg.sync;
     in.h.hold_on = g_cfg.hold;
     in.h.local_guest = g_cfg.role == 2;
@@ -705,7 +753,14 @@ void Presence(double now) {
     } else if (o.guid_changed) {
         Log("[scene] %s cutscene now kind %d (guid %s)%s", who, in.kind, gt, nm);
     }
-    if (o.linked) Log("[scene] linked (guid %s)%s", gt, nm);
+    if (o.linked && intro_linked) {
+        char gl[40];
+        R::GuidText(g_lc.guid, gl, sizeof(gl));
+        Log("[scene] linked (section intro, %s, begins %.1f s apart: the host's cut #%u, ours #%u; host guid %s, ours %s)", R::SectionName(g_intro.t.section),
+            (g_lc.kind_since - g_pc.since) / 1000.0, g_pc.cut.cut_no, g_lc.cut_no, gt, gl);
+    } else if (o.linked) {
+        Log("[scene] linked (guid %s)%s", gt, nm);
+    }
     if (o.linked) g_link_ms = now;
     if (!g_ep.linked) g_link_ms = 0;
     if (o.hold_on && !o.begin) Log("[scene] host cutscene kind %d (guid %s): guest held%s", in.kind, gt, nm);
@@ -956,6 +1011,7 @@ FnThis o_open = nullptr, o_close = nullptr;
 FnVoid o_skip = nullptr;
 FnSeek o_seek = nullptr;
 volatile LONG g_seek_n = 0;
+volatile LONG g_skip_seek_n = 0;  // round 34: seek-alls from the menu skip path 0x143574EA5 (a skip that ran)
 
 const char* VtNote(std::uintptr_t self) { return mem::Q(self) == A(kDemoPauseVt) ? "" : ", NOT the DemoPause vtable"; }
 
@@ -986,6 +1042,7 @@ enum class EvType : std::uint8_t { open, close, skip };
 struct HookEv {
     EvType type = EvType::open;
     int kind = 0, b29 = 0, b630 = 0;
+    long seek = 0;  // skip: the skip path's seek-all count before OnSkip ran (round 34: WatchTick)
 };
 SRWLOCK g_ev_lock = SRWLOCK_INIT;
 HookEv g_ev[16];
@@ -1063,6 +1120,7 @@ void H_skip() {
     }
     const std::uintptr_t ss0 = SkipState();
     const int before = B(ss0 ? ss0 + 0x20 : 0);
+    const long seek = g_skip_seek_n;
     o_skip();
     if (g_cfg.probes) {
         char t[300];
@@ -1071,12 +1129,14 @@ void H_skip() {
     }
     HookEv e;
     e.type = EvType::skip;
+    e.seek = seek;
     PushEv(e);
 }
 void H_seek(std::uintptr_t seq, std::uint32_t frame) {
     const unsigned long long from = Va(_ReturnAddress());
     o_seek(seq, frame);
     const LONG n = InterlockedIncrement(&g_seek_n);
+    if (from == 0x143574EA5ull) InterlockedIncrement(&g_skip_seek_n);  // the menu skip's own path (the scene 4 / Skip item)
     // the SkipSequence event's two skip paths are always logged: 0x143574EA5 (menu, 630A) and 0x1435750B0 (hold release)
     if (n <= 40 || n % 200 == 0 || from == 0x143574EA5ull || from == 0x1435750B0ull) {
         const std::uintptr_t dp = DemoPause();
@@ -1182,6 +1242,7 @@ void InstallHooks() {
         Log("[scene] hook seek-all off: %s (0x%llX) byte check failed", kSeekSite.name, static_cast<unsigned long long>(kSeekSite.va));
     } else if (Hook(kSeekAll, reinterpret_cast<void*>(&H_seek), reinterpret_cast<void**>(&o_seek), "seek-all")) {
         state[3] = "on";
+        g_hook_seek = true;
     }
     Log("[scene] %s hooks: OnOpen %s, OnClose %s, OnSkip %s, seek-all %s", what, state[0], state[1], state[2], state[3]);
 }
@@ -1294,12 +1355,14 @@ std::uintptr_t PauseTarget(const char** why) {
     return dp;
 }
 
-void StartWatch(double now, const char* who) {
+// `seek`: the skip path's seek-all count before OnSkip ran (a later one says the skip ran: round 34, WatchTick).
+void StartWatch(double now, const char* who, long seek) {
     g_mx.watch = true;
     g_mx.watch_at = now + R::kSkipCheckMs;
     g_mx.watch_who = who;
     g_mx.watch_cut_no = g_lc.cut_no;
     std::memcpy(g_mx.watch_guid, g_lc.guid, 16);
+    g_mx.watch_seek = seek;
 }
 
 void OnRemotePause(const R::PauseMsg& m, double now) {
@@ -1340,6 +1403,69 @@ void OnRemoteResume(const R::ResumeMsg& m, double now) {
     Log("[scene] partner RESUME (cut #%u%s; %s): closing the pause (OnContinue)%s", m.cut_no, held, d.why, ok ? "" : ": FAULTED");
 }
 
+// The guest's skip mirror of the host's skip (proven: runs 144915 / 145212): our pause first (kind 3, an echo with no "Paused
+// by" banner), then OnSkip past our refusal 300 ms after it opened and the 3 s check (SkipMirrorTick, WatchTick). The caller
+// checked g_skipctl_ok and that no skip is under way. nullptr: started (`*open`: the pause was already open); else why not.
+const char* StartSkipMirror(double now, bool* open) {
+    g_mx.skip_cut_no = g_lc.cut_no;
+    std::memcpy(g_mx.skip_guid, g_lc.guid, 16);
+    *open = g_pause_open.load();
+    if (*open) {
+        g_mx.skip_phase = 2;
+        g_mx.skip_t = g_mx.open_since;
+        return nullptr;
+    }
+    const char* why = "";
+    const std::uintptr_t dp = PauseTarget(&why);
+    if (!dp) return why;
+    g_mx.echo_open_until = now + R::kEchoMs;
+    g_mx.echo_for_skip = true;
+    if (!CallOpen(dp, 3)) {
+        g_mx.echo_open_until = 0;
+        return "the pause open FAULTED";
+    }
+    g_mx.skip_phase = 1;
+    g_mx.skip_t = now;
+    return nullptr;
+}
+
+// Round 34: is this game following into the host's section (its area follow awaits / runs / settles for it)?
+bool IntroFollowing(std::uint16_t section) {
+    if (!section) return false;
+    if (g_af.st.awaiting && g_af.st.target == section) return true;
+    return (g_af.stage == R::FollowStage::settling || g_af.stage == R::FollowStage::running) && g_af.target == section;
+}
+
+// Round 34: the host's SKIP that RemoteSkipApplies refused (the section intro has no root GUID): kept for this game's copy
+// of the host's section intro (R::IntroSkipKeep)? false: not this rule's (the caller logs the plain refusal).
+bool IntroKeep(const R::SkipMsg& m, double now, const char* why, const char* gt, const char* gl, const char* nm) {
+    if (!g_cfg.intro_link) return false;
+    const R::IntroIn in = IntroNow(now);
+    const R::Decision k = R::IntroSkipKeep(in, IntroFollowing(in.host_section), m.cut_no, g_pc.cut.cut_no);
+    if (!k.act) {
+        Log("[scene] host skipped (cut #%u, guid %s%s): ignored here (%s; ours kind %d guid %s; section intro: %s)", m.cut_no, gt, nm, why, g_lc.kind, gl, k.why);
+        return true;
+    }
+    if (!g_skipctl_ok) {
+        Log("[scene] host skipped (guid %s%s): NOT skipped here (the OnSkip detour is off)", gt, nm);
+        return true;
+    }
+    if (g_intro.kept) Log("[scene] section intro: the host's skip (cut #%u) replaced by its newer one", g_intro.kept_cut_no);
+    g_intro.kept = true;
+    g_intro.kept_ms = now;
+    g_intro.kept_cut_no = m.cut_no;
+    g_intro.kept_no = g_intro.t.live_no;
+    g_intro.kept_section = in.host_section;
+    g_intro.kept_host_in = in.host_in_ms;
+    g_intro.kept_host_cut = in.host_cut_ms;
+    std::memcpy(g_intro.kept_guid, in.host_guid, 16);
+    g_intro.wait_why = nullptr;
+    Log("[scene] section intro: the host skipped its intro (cut #%u, %s, section #%u; its cutscene began %.1f s after its arrival): kept for this "
+        "game's copy (%s)",
+        m.cut_no, R::SectionName(in.host_section), g_intro.kept_no, (in.host_cut_ms - in.host_in_ms) / 1000.0, k.why);
+    return true;
+}
+
 void OnRemoteSkip(const R::SkipMsg& m, double now) {
     ++g_mx.rx_skip;
     char gt[40], gl[40], nm[64];
@@ -1347,30 +1473,49 @@ void OnRemoteSkip(const R::SkipMsg& m, double now) {
     R::GuidText(g_lc.guid, gl, sizeof(gl));
     CutTag(m.guid, nm, sizeof(nm));
     const R::Decision d = R::RemoteSkipApplies(g_cfg.role == 2, g_cfg.host_save, g_lc.kind != 0, g_lc.guid, m);
-    if (!d.act) return Log("[scene] host skipped (cut #%u, guid %s%s): ignored here (%s; ours kind %d guid %s)", m.cut_no, gt, nm, d.why, g_lc.kind, gl);
+    if (!d.act) {
+        if (g_cfg.role == 2 && g_cfg.host_save && IntroKeep(m, now, d.why, gt, gl, nm)) return;
+        return Log("[scene] host skipped (cut #%u, guid %s%s): ignored here (%s; ours kind %d guid %s)", m.cut_no, gt, nm, d.why, g_lc.kind, gl);
+    }
     if (!g_skipctl_ok) return Log("[scene] host skipped (guid %s%s): NOT skipped here (the OnSkip detour is off)", gt, nm);
     if (g_mx.skip_phase) return Log("[scene] host skipped (guid %s%s): a skip is already under way here", gt, nm);
-    g_mx.skip_cut_no = g_lc.cut_no;
-    std::memcpy(g_mx.skip_guid, g_lc.guid, 16);
-    if (g_pause_open.load()) {
-        g_mx.skip_phase = 2;
-        g_mx.skip_t = g_mx.open_since;
-        Log("[scene] host skipped (cut #%u, guid %s%s): skipping here too (the pause is open)", m.cut_no, gt, nm);
+    bool open = false;
+    if (const char* why = StartSkipMirror(now, &open)) return Log("[scene] host skipped (guid %s%s): NOT skipped here (%s)", gt, nm, why);
+    Log("[scene] host skipped (cut #%u, guid %s%s): skipping here too (%s)", m.cut_no, gt, nm, open ? "the pause is open" : "opening the pause first");
+}
+
+// Round 34: the kept SKIP, each tick (R::IntroSkipDue on the kept host fields: it still runs after the host's CUT ended).
+void IntroSkipTick(double now) {
+    if (!g_intro.kept) return;
+    if (g_intro.t.live_no != g_intro.kept_no) {
+        g_intro.kept = false;
+        return Log("[scene] section intro: the host's skip (cut #%u) dropped (the host left its section #%u)", g_intro.kept_cut_no, g_intro.kept_no);
+    }
+    R::IntroIn in;
+    IntroLocal(in);
+    in.host_section = g_intro.kept_section;
+    in.host_in_ms = g_intro.kept_host_in;
+    in.host_cut_ms = g_intro.kept_host_cut;
+    std::memcpy(in.host_guid, g_intro.kept_guid, 16);
+    const char* why = "";
+    R::KeptSkip k = R::IntroSkipDue(in, g_intro.kept_ms, now, &why);
+    // never into a load, nor over another skip under way here
+    if (k == R::KeptSkip::run && g_intro.loading) k = R::KeptSkip::wait, why = "a load runs here";
+    if (k == R::KeptSkip::run && g_mx.skip_phase) k = R::KeptSkip::wait, why = "a skip is already under way here";
+    if (k == R::KeptSkip::wait) {
+        if (why != g_intro.wait_why) Log("[scene] section intro: the host's skip (cut #%u) waits (%s)", g_intro.kept_cut_no, why);
+        g_intro.wait_why = why;
         return;
     }
-    const char* why = "";
-    const std::uintptr_t dp = PauseTarget(&why);
-    if (!dp) return Log("[scene] host skipped (guid %s%s): NOT skipped here (%s)", gt, nm, why);
-    g_mx.echo_open_until = now + R::kEchoMs;
-    g_mx.echo_for_skip = true;
-    const bool ok = CallOpen(dp, 3);
-    if (!ok) {
-        g_mx.echo_open_until = 0;
-        return Log("[scene] host skipped (guid %s%s): NOT skipped here (the pause open FAULTED)", gt, nm);
-    }
-    g_mx.skip_phase = 1;
-    g_mx.skip_t = now;
-    Log("[scene] host skipped (cut #%u, guid %s%s): skipping here too (opening the pause first)", m.cut_no, gt, nm);
+    g_intro.kept = false;
+    if (k == R::KeptSkip::drop) return Log("[scene] section intro: the host's skip (cut #%u) dropped (%s)", g_intro.kept_cut_no, why);
+    const double in_s = (now - g_lc.kind_since) / 1000.0, after_s = (now - g_intro.kept_ms) / 1000.0;
+    bool open = false;
+    if (const char* fail = StartSkipMirror(now, &open))
+        return Log("[scene] section intro: the host's skip (cut #%u) NOT applied here (%s; this game's cut #%u, %.1f s in)", g_intro.kept_cut_no, fail, g_lc.cut_no,
+                   in_s);
+    Log("[scene] section intro: the host's skip (cut #%u) applies to this game's copy (cut #%u, %.1f s in, %.1f s after the SKIP): skipping here too (%s)",
+        g_intro.kept_cut_no, g_lc.cut_no, in_s, after_s, open ? "the pause is open" : "opening the pause first");
 }
 
 // The detours' events: our pause opened / closed, our skip ran.
@@ -1431,11 +1576,11 @@ void OnHookEvents(double now) {
             } else {
                 Log("[scene] host skip (cut #%u, guid %s%s): not sent (%s)", g_lc.cut_no, gt, nm, why);
             }
-            if (g_lc.kind) StartWatch(now, "host skip");
+            if (g_lc.kind) StartWatch(now, "host skip", e.seek);
         } else if (g_cfg.role == 2 && g_skipctl_ok) {
             const R::Decision d = R::MaySkip(static_cast<R::GuestSkip>(g_cfg.guest_skip), true, g_cfg.host_save, g_ep.linked && g_lc.kind != 0);
             Log("[scene] guest skip allowed (%s)", d.why);
-            if (g_lc.kind) StartWatch(now, "guest skip");
+            if (g_lc.kind) StartWatch(now, "guest skip", e.seek);
         }
     }
 }
@@ -1478,6 +1623,7 @@ void SkipMirrorTick(double now) {
     if (g_mx.skip_phase == 2 && now - g_mx.skip_t >= R::kSkipSettleMs) {
         g_mx.skip_phase = 0;
         if (!g_pause_open.load()) Log("[scene] host skipped: the pause closed before OnSkip (guid %s): OnSkip not called", gt);
+        const long seek = g_skip_seek_n;
         const bool ok = g_pause_open.load() && CallSkipOriginal();
         if (ok) {
             Log("[scene] host skipped: OnSkip called here (guid %s)", gt);
@@ -1488,6 +1634,7 @@ void SkipMirrorTick(double now) {
         g_mx.watch_who = "host skipped";
         g_mx.watch_cut_no = g_mx.skip_cut_no;
         std::memcpy(g_mx.watch_guid, g_mx.skip_guid, 16);
+        g_mx.watch_seek = seek;
     }
 }
 
@@ -1498,11 +1645,21 @@ void WatchTick(double now) {
     R::GuidText(g_mx.watch_guid, gt, sizeof(gt));
     CutTag(g_mx.watch_guid, nm, sizeof(nm));
     const bool landed = R::SkipLanded(g_mx.watch_cut_no, g_mx.watch_guid, g_lc.kind, g_lc.cut_no, g_lc.guid);
+    // Round 34 (run 20261128-212618): a skip that worked leaves the cutscene state on for ~34 s (the scene's remainder, then a
+    // bound tail), so "still plays after 3 s" is no proof of a failure. The skip's own seek-all (the menu skip path
+    // 0x143574EA5, ~140 ms after OnSkip; the probes' detour) is: counted as the skip having run.
+    const bool seeked = g_hook_seek && g_skip_seek_n != g_mx.watch_seek;
     if (std::strcmp(g_mx.watch_who, "host skipped") == 0) {
         if (landed) Log("[scene] host skipped: skipped here too (guid %s%s; now kind %d, cut #%u)", gt, nm, g_lc.kind, g_lc.cut_no);
+        else if (seeked)
+            Log("[scene] host skipped: skipped here too (the skip path's seek-all ran; the cutscene state is still on: guid %s%s, kind %d, cut #%u)", gt, nm,
+                g_lc.kind, g_lc.cut_no);
         else Log("[scene] host skipped: NOT skipped here after 3 s (guid %s%s; frame %u / %u)", gt, nm, g_lc.frame, g_lc.stop);
     } else {
         if (landed) Log("[scene] %s: the cutscene ended here within 3 s (guid %s%s; now kind %d, cut #%u)", g_mx.watch_who, gt, nm, g_lc.kind, g_lc.cut_no);
+        else if (seeked)
+            Log("[scene] %s: the cutscene still plays here after 3 s (guid %s%s; frame %u / %u), but the skip ran (the skip path's seek-all)", g_mx.watch_who,
+                gt, nm, g_lc.frame, g_lc.stop);
         else Log("[scene] %s: the cutscene still plays here after 3 s (guid %s%s; frame %u / %u)", g_mx.watch_who, gt, nm, g_lc.frame, g_lc.stop);
     }
 }
@@ -1519,6 +1676,7 @@ void MirrorTick(double now) {
         Log("[scene] partner RESUME: no OnClose within 2 s (the pause stays open)");
     }
     HeldPressTick(now);
+    IntroSkipTick(now);  // round 34: the host's SKIP kept for this game's copy of its section intro
     SkipMirrorTick(now);
     WatchTick(now);
 }
@@ -1541,6 +1699,16 @@ void FollowTick(double now) {
 
 // ---------------------------------------------------------------- Stage E: linear sections (design section 7, section 46)
 int Ar(std::uint16_t a) { return a == R::kNoArea ? -1 : static_cast<int>(a); }
+
+// Round 34: this game is in a load or its setup: the host's kSecIn test (HostSectionTick), for the guest's arrival (the area
+// manager already names the target area during the load and the loading screen's Accept wait; coop::WorldReady is "the
+// player entity stable 5 s", not "the load is over": run 20261128-211912, true 6.5 s before the Accept). Review fix: also the
+// switch itself (AreaChanging bit 29; the pending area is read only under it) and the loading screen's Accept wait
+// (WaitCloseLoadingScreen bit 41, cleared by OnPressAccept; story_jump.cpp's Accept test sees Loading clear then).
+bool LocalLoading(const Local& l) {
+    constexpr std::uint64_t kLoadBits = (1ull << 22) | (1ull << 26) | R::kGsAreaChanging | (1ull << 41);  // Loading, Setup, AreaChanging, WaitCloseLs
+    return !l.gs_ok || game::LoadOrSetup(nullptr, nullptr) != nullptr || ((l.cur | l.req) & kLoadBits) != 0;
+}
 
 // The area manager's pending area (RequestSwitchArea's store): kNoArea when none or its check failed.
 std::uint16_t ReadPending() {
@@ -1650,7 +1818,7 @@ void AreaSendTick(double now) {
 // (story follow: that load lands it there), within 10 s of its last area change, or into a load or a cutscene (the world
 // gate); a refused try again after 3 s, each distinct reason logged once. An area entered this way has no mission on the
 // guest: the host's next save there (story follow; for the flashbacks the exit save) brings the mission state.
-void AreaFollowTick(double now, const Local& l, const R::AreaMsg& p, bool fresh) {
+void AreaFollowTick(double now, const Local& l, const R::AreaMsg& p, bool fresh, bool loading) {
     storyjump::FollowTick(now);
     if (g_cfg.role != 2) return;
     const char* incoming = coop::HostSaveIncoming();
@@ -1663,9 +1831,11 @@ void AreaFollowTick(double now, const Local& l, const R::AreaMsg& p, bool fresh)
     in.local_area = l.area;
     in.running = storyjump::FollowBusy();
     in.incoming = incoming != nullptr;
+    in.local_loading = loading;  // round 34: landed when out of the load, not at the request
     in.now = now;
     const R::FollowOut o = R::FollowDecide(g_af.st, in);
     g_af.stage = o.stage;
+    g_af.target = o.target;
     if (o.landed)
         Log("[scene] section follow: in area %d with the host after %.1f s", static_cast<int>(l.area), o.landed_after_ms / 1000.0);
     if (o.stage == R::FollowStage::off && o.act == R::FollowAct::none) g_af.last[0] = 0;  // nothing to follow: a new wait logs again
@@ -1719,13 +1889,38 @@ void AreaFollowTick(double now, const Local& l, const R::AreaMsg& p, bool fresh)
         cur, to, R::FollowPoseText(pose), m);
 }
 
+// Round 34: the section intro's anchors (R::StepIntroTrack): the host's section start seen live, then this game's arrival
+// in it out of its load. A guest of a host_save=1 session with section_intro_link=1.
+void IntroTrackTick(double now, const Local& l, const R::AreaMsg& p, bool fresh, bool loading) {
+    if (!g_cfg.intro_link) return;
+    if (l.area_ok) g_intro.area = l.area;
+    g_intro.loading = loading;
+    R::IntroTrackIn in;
+    in.now = now;
+    in.fresh = fresh;
+    in.host = p;
+    in.local_ok = l.area_ok;
+    in.local_area = l.area;
+    in.local_loading = loading;
+    const R::IntroTrackOut o = R::StepIntroTrack(g_intro.t, in);
+    if (o.host_in) Log("[scene] section intro: the host arrived in %s (section #%u)", R::SectionName(g_intro.t.section), g_intro.t.live_no);
+    if (o.local_in && g_intro.t.host_in_ms > 0)
+        Log("[scene] section intro: this game arrived in %s (area %d, out of its load) %.1f s after the host", R::SectionName(g_intro.t.section),
+            static_cast<int>(l.area), (now - g_intro.t.host_in_ms) / 1000.0);
+    else if (o.local_in)
+        Log("[scene] section intro: this game arrived in %s (area %d, out of its load) before the host's arrival was seen", R::SectionName(g_intro.t.section),
+            static_cast<int>(l.area));
+}
+
 // The guest: the host's section / moment, this game's own area, the hold and the banner.
 void GuestSectionTick(double now, const Local& l) {
     if (g_cfg.role != 2 || !g_cfg.section) return;
     const R::SectionHoldOut prev = g_gx.out;
     const bool fresh = g_pa.have && now - g_pa.rx_ms <= R::kAreaStaleMs;
     const R::AreaMsg& p = g_pa.msg;
-    AreaFollowTick(now, l, p, fresh);
+    const bool loading = LocalLoading(l);
+    AreaFollowTick(now, l, p, fresh, loading);
+    IntroTrackTick(now, l, p, fresh, loading);
     // The host's section end first (review fix): this tick's SectionHold already sees it, so a hold through the section goes
     // on into the countdown without a free tick between. An entry that did not come (entering, then open) holds nothing.
     const bool sec_end = g_gx.p_in && fresh && p.phase == R::kSecOpen;
@@ -1782,8 +1977,8 @@ void GuestSectionTick(double now, const Local& l) {
         Log("[scene] host area %d -> %d: section over (%s): %s", Ar(p.prev), Ar(p.area), R::SectionName(g_gx.p_section), what);
         told = true;
     }
-    // this game in the host's section (by the host's save there)
-    if (p_in && !g_gx.followed && l.area_ok && l.area == p.section) {
+    // this game in the host's section (by the host's save there, or its own area change), out of its load (round 34)
+    if (p_in && !g_gx.followed && l.area_ok && !loading && l.area == p.section) {
         g_gx.followed = true;
         if (prev.what == R::Hold::hold)
             Log("[scene] section: this game is in area %d with the host (%s): released after %.1f s", static_cast<int>(l.area),
@@ -1851,6 +2046,7 @@ void Install(const Config& cfg) noexcept {
     g_cfg.section_hold = cfg.section_hold;
     g_cfg.follow_area = cfg.section_follow_area;
     g_cfg.cut_follow = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.host_save && g_cfg.sync && cfg.cut_follow;
+    g_cfg.intro_link = g_cfg.role == 2 && g_cfg.host_save && g_cfg.section && cfg.section_intro_link;
     InstallChecks();
     if (g_cfg.probes || g_cfg.stage_c) InstallHooks();
     Log("[scene] cutscene presence %s (role %s, cutscene_hold=%d, host_save=%d)", g_cfg.sync ? "on" : "off (cutscene_sync=0)", RoleText(g_cfg.role),
@@ -1883,6 +2079,14 @@ void Install(const Config& cfg) noexcept {
             : g_cfg.follow_area    ? "on: every section and open region"
                                    : "on: the flashbacks only",
             g_cfg.follow_area ? 1 : 0);
+    // Round 34: the guest's section intro link (IntroLinked, the kept SKIP).
+    if (g_cfg.role == 2)
+        Log("[scene] section intro link %s (section_intro_link=%d)",
+            g_cfg.intro_link          ? "on: the host's skip of a section's intro also ends this game's copy"
+            : !g_cfg.host_save        ? "off: host_save=0"
+            : !g_cfg.section          ? "off: section follow is off"
+                                      : "off",
+            cfg.section_intro_link ? 1 : 0);
 }
 
 void Tick(double now_ms, game::Entity* local) noexcept {

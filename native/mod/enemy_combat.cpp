@@ -57,6 +57,12 @@ constexpr std::uintptr_t kG16 = 0x147BC3B80;           // BulletDamageA's 16 byt
 constexpr std::uintptr_t kAttackReg = 0x147BEB0F8;     // the attack registry (+0x60 count, +0x68 list; entry +0x20 u16 attack)
 constexpr std::uintptr_t kCtxType = 0x144EC8160;       // the context's type id (u16) and range (u16 at +2)
 constexpr std::uintptr_t kMuleDmgVt = 0x143DB9D28;     // DSMuleDamageComponent's vtable
+// Round 34 E (probe34: WW1's soldiers are DSMuleGameActor with this component and no DSMuleDamageComponent): DSWarriorDamageComponent's
+// vtable (vt[0] 0x142B80A00, vt+0x158 0x142B7CC50 the warrior builder; byte-checked in Checks). Accepted for READS only (the vitals
+// at the MULE component's offsets, [I]: its handler calls the MULE handler 0x142B020F0); every write keeps kMuleDmgVt alone.
+constexpr std::uintptr_t kWarriorDmgVt = 0x143DC4988;
+std::atomic<bool> g_warrior_vt_ok{false};
+bool DmgVtOk(std::uintptr_t vt) noexcept;  // (below: kMuleDmgVt, or the warrior's once its check passed)
 constexpr std::uintptr_t kRegGlobal = 0x147BBB8C0;     // the game actor registry (vt+0x40: the local player's actor id)
 constexpr std::uintptr_t kMuleVt = 0x143DB7078;        // DSMuleGameActor
 
@@ -292,7 +298,7 @@ std::uintptr_t CachedComponent(std::uintptr_t entity) noexcept {
     if (!entity) return 0;
     const auto it = g_comp_cache.find(entity);
     if (it != g_comp_cache.end()) {
-        if (mem::Q(it->second) == A(kMuleDmgVt) && mem::Q(it->second + 0x48) == entity) return it->second;
+        if (DmgVtOk(mem::Q(it->second)) && mem::Q(it->second + 0x48) == entity) return it->second;
         g_comp_cache.erase(it);
     }
     const std::uintptr_t c = DamageComponent(entity);
@@ -310,8 +316,14 @@ std::uintptr_t DamageComponent(std::uintptr_t entity) noexcept {
         const std::uintptr_t c = mem::Q(list + 8ull * static_cast<unsigned>(i));
         if (c && mem::Q(c) == A(kMuleDmgVt)) return c;
     }
+    // round 34 E: a WW1 soldier's warrior component (reads only), when no MULE component is there
+    for (std::int32_t i = 0; list && g_warrior_vt_ok.load(std::memory_order_relaxed) && i < n; ++i) {
+        const std::uintptr_t c = mem::Q(list + 8ull * static_cast<unsigned>(i));
+        if (c && mem::Q(c) == A(kWarriorDmgVt)) return c;
+    }
     return 0;
 }
+bool DmgVtOk(std::uintptr_t vt) noexcept { return vt && (vt == A(kMuleDmgVt) || (g_warrior_vt_ok.load(std::memory_order_relaxed) && vt == A(kWarriorDmgVt))); }
 
 // Reads a DamageInfo and its context into a capture (fault-free).
 void ReadHit(std::uintptr_t di, Cap& c) noexcept {
@@ -502,6 +514,15 @@ constexpr std::size_t kOutCap = 64;          // her HITs waiting for the link (t
 constexpr std::uint32_t kHitMaxAgeMs = 1000;  // a HIT older than this when the link takes it is dropped (never a late burst)
 unsigned g_res_by[erules::kHitResults] = {};
 bool g_lethal_notice = false;
+// round 34 H: the HIT events for the watchdog (DrainHitEvents; bounded) and the "applied, no effect" count (EffectsTick)
+std::vector<HitEv> g_hit_events;
+unsigned g_no_effect = 0;
+void HitEvent(std::uint32_t id, std::uint8_t kind, std::uint8_t result) noexcept {
+    if (g_hit_events.size() >= 512) g_hit_events.erase(g_hit_events.begin(), g_hit_events.begin() + 256);
+    HitEv e;
+    e.id = id, e.ms = g_now, e.kind = kind, e.result = result;
+    g_hit_events.push_back(e);
+}
 struct GuestRec {
     erules::OutcomeRec rec;
     std::uint8_t state = 0, downbits = 0, cause = 0;
@@ -984,6 +1005,15 @@ void EffectsTick() {
             ++i;
             continue;
         }
+        // round 34 E: applied, and nothing changed after 10 ticks: the game swallowed it (a warrior particle hit from the player's
+        // credit id is one such case, probe34 / design E4): logged and counted, never a fault
+        if (ok && !changed) {
+            ++g_no_effect;
+            if (LogNth(g_no_effect))
+                Log("[enemy] HITRES applied, no effect id=%05X (#%u): health %.1f stamina %.1f state %u unchanged after 10 ticks (the game swallowed it, e.g. a "
+                    "warrior particle hit; not a fault; %u in all)%s",
+                    e.id, e.seq, m.vals[0], m.vals[1], m.ea0, g_no_effect, esync::SectionTag());
+        }
         static unsigned logged = 0;
         if (LogNth(++logged))
             Log("[enemy] HIT effect id=%05X (#%u): health %.1f -> %.1f, stamina %.1f -> %.1f, sleep %.1f -> %.1f, restraint %.1f -> %.1f, state %u -> %u (bits 0x%X -> "
@@ -1058,7 +1088,8 @@ erules::HitResult HostHit(const ewire::Hit& h, std::uint32_t msg_guids, const es
         const std::uintptr_t res = AttackEntry(h.attack);
         in.lethal = (h.flags & ewire::kHitLethal) != 0 || (res && F32(res + 0x24) > 0.0f);
     }
-    in.lethal_allowed = g_cfg.enemy_hits_lethal;
+    // round 34 E: in a story section enemy_hits_lethal_section decides (this game's own area: both must be in the section)
+    in.lethal_allowed = erules::LethalAllowed(g_cfg.enemy_hits_lethal, g_cfg.enemy_hits_lethal_section, esync::InSectionNow());
     in.found = found;
     in.realized = found && m.realized && m.have_xf;
     in.state = found ? m.ea0 : 0;
@@ -1082,18 +1113,18 @@ erules::HitResult HostHit(const ewire::Hit& h, std::uint32_t msg_guids, const es
         ++g_applied;
         if (LogNth(g_applied))
             Log("[enemy] HIT applied #%u id=%05X attack 0x%X kind %u part %d owner %s%s (ctx %p, serial 0x%08X, attacker id 0x%X -> 0x%X%s), local (%.2f, %.2f, %.2f) "
-                "world (%.2f, %.2f, %.2f), %s delivered",
+                "world (%.2f, %.2f, %.2f), %s delivered%s",
                 h.hit_seq, h.key, h.attack, h.kind, static_cast<int>(h.part), cfgval::HitOwnerName(g_cfg.enemy_hit_owner), ar.owner_fell_back ? " (no body: owner 0)" : "",
                 reinterpret_cast<void*>(ar.out.ctx), hs, ar.out.p20_before, ar.out.p20_after, ar.out.res_stamped ? ", resource stamped" : "", local[0], local[1],
-                local[2], ar.world_pt[0], ar.world_pt[1], ar.world_pt[2], g_cfg.enemy_hit_path ? "query" : "direct");
+                local[2], ar.world_pt[0], ar.world_pt[1], ar.world_pt[2], g_cfg.enemy_hit_path ? "query" : "direct", esync::SectionTag());
     } else {
         ++g_refused_by[static_cast<unsigned>(r) < erules::kHitResults ? static_cast<unsigned>(r) : static_cast<unsigned>(erules::HitResult::fault)];
         if (LogNth(g_rx - g_applied))
             Log("[enemy] HIT refused #%u id=%05X attack 0x%X kind %u: %s (state %u, realized %d, a88 0x%X, ea4 0x%X, point %.2f m; amount %.2f mult %.2f a20 %.2f "
-                "part %d; lethal %d, enemy_hits_lethal %d)",
+                "part %d; lethal %d, enemy_hits_lethal %d, section key %d)%s",
                 h.hit_seq, h.key, h.attack, h.kind, erules::HitResultText(static_cast<std::uint8_t>(r)), in.state, in.realized ? 1 : 0, found ? m.a88 : 0,
                 found ? m.ea4 : 0, in.point_m, static_cast<double>(h.amount), static_cast<double>(h.mult), static_cast<double>(h.a20), static_cast<int>(h.part),
-                in.lethal ? 1 : 0, g_cfg.enemy_hits_lethal ? 1 : 0);
+                in.lethal ? 1 : 0, g_cfg.enemy_hits_lethal ? 1 : 0, g_cfg.enemy_hits_lethal_section ? 1 : 0, esync::SectionTag());
     }
     ewire::HitRes hr;
     hr.key = h.key, hr.hit_seq = h.hit_seq, hr.result = static_cast<std::uint8_t>(r), hr.owner = static_cast<std::uint8_t>(g_cfg.enemy_hit_owner);
@@ -1139,9 +1170,10 @@ void HostOutcomes(bool send) {
                                                                                                                                 : erules::Cause::world);
         static unsigned logged = 0;
         if (LogNth(++logged) || guest)
-            Log("[enemy] OUTCOME id=%05X %s -> %s (state %u, bits 0x%X; cause %s%s) ver %u; health %.1f stamina %.1f", ids[i], first ? "none" : erules::DefeatText(was),
+            Log("[enemy] OUTCOME id=%05X %s -> %s (state %u, bits 0x%X; cause %s%s) ver %u; health %.1f stamina %.1f%s", ids[i], first ? "none" : erules::DefeatText(was),
                 erules::DefeatText(d), m.ea0, m.ea4, erules::CauseText(cause),
-                guest ? (" HIT #" + std::to_string(r.last_seq) + (rwhat ? std::string(", ") + rwhat : std::string())).c_str() : "", r.ver, r.health, r.stamina);
+                guest ? (" HIT #" + std::to_string(r.last_seq) + (rwhat ? std::string(", ") + rwhat : std::string())).c_str() : "", r.ver, r.health, r.stamina,
+                esync::SectionTag());
         if (send) g_oc_out.push_back(OutcomeMsg(ids[i], r, cause));
     }
 }
@@ -1429,9 +1461,13 @@ void GuestCapture(const Cap& c, bool hits_on) {
         ++g_deduped;
         return;
     }
-    if (erules::LethalRefused(c.lethal, g_cfg.enemy_hits_lethal)) {
+    // round 34 E: in a story section enemy_hits_lethal_section decides (her own area)
+    const bool in_section = esync::InSectionNow();
+    if (erules::LethalRefused(c.lethal, erules::LethalAllowed(g_cfg.enemy_hits_lethal, g_cfg.enemy_hits_lethal_section, in_section))) {
         ++g_lethal_refused;
-        if (!g_lethal_notice) g_lethal_notice = true, Log("[enemy] hits: her lethal rounds are refused here (enemy_hits_lethal=0; attack 0x%X does damage)", c.attack);
+        if (!g_lethal_notice)
+            g_lethal_notice = true, Log("[enemy] hits: her lethal rounds are refused here (%s; attack 0x%X does damage)%s",
+                                        in_section ? "enemy_hits_lethal_section=0" : "enemy_hits_lethal=0", c.attack, esync::SectionTag());
         return;
     }
     // the mirror's frame now (yaw only)
@@ -1482,9 +1518,9 @@ void GuestCapture(const Cap& c, bool hits_on) {
     g_last_hit_id = c.key;
     static const char* const kKind[5] = {"?", "bullet", "sphere/job", "direct", "test"};
     if (LogNth(g_sent))
-        Log("[enemy] HIT sent #%u id=%05X attack 0x%X kind %s part %d amount %.1f serial 0x%X%s local (%.2f, %.2f, %.2f) m, her distance %.1f m", h.hit_seq, h.key,
+        Log("[enemy] HIT sent #%u id=%05X attack 0x%X kind %s part %d amount %.1f serial 0x%X%s local (%.2f, %.2f, %.2f) m, her distance %.1f m%s", h.hit_seq, h.key,
             h.attack, kKind[h.kind < 5 ? h.kind : 0], static_cast<int>(h.part), static_cast<double>(h.amount), h.serial, (h.flags & ewire::kHitLethal) ? " lethal" : "",
-            pl[0], pl[1], pl[2], dist);
+            pl[0], pl[1], pl[2], dist, esync::SectionTag());
 }
 void FlushHits(std::uint32_t guids) {
     std::uint8_t buf[ewire::kScbMaxSize];
@@ -1509,6 +1545,8 @@ void FlushHits(std::uint32_t guids) {
         }
         if (!link::SendCombat(buf, size)) break;
         ++g_scb_seq;
+        for (unsigned i = 0; i < n; ++i)  // round 34 H: the watchdog's B3 input (only a HIT the link took; a restrain's HITRES is RestrainAnswer's)
+            if (g_out[i].kind != ewire::kKindRestrain) HitEvent(g_out[i].key, 0, 0);
         g_out.erase(g_out.begin(), g_out.begin() + n);
     }
 }
@@ -1531,9 +1569,11 @@ void GuestOutcome(const ewire::Outcome& o) {
     const char* what = o.defeat == 0 ? "the mirror gets up with the host's frames"
                        : o.defeat == static_cast<std::uint8_t>(erules::Defeat::dead) ? "the mirror lies dead with the host's frames (hidden and asleep here when it is released)"
                                                                                        : "the mirror lies with the host's frames";
-    Log("[enemy] OUTCOME id=%05X %s -> %s ver %u (cause %s; state %u bits 0x%X, health %.1f stamina %.1f, last HIT #%u): %s", o.key, erules::DefeatText(was),
+    Log("[enemy] OUTCOME id=%05X %s -> %s ver %u (cause %s; state %u bits 0x%X, health %.1f stamina %.1f, last HIT #%u): %s%s", o.key, erules::DefeatText(was),
         erules::DefeatText(o.defeat), o.ver, erules::CauseText(o.cause), o.state, o.downbits, static_cast<double>(o.health), static_cast<double>(o.stamina), o.last_seq,
-        what);
+        what, esync::SectionTag());
+    // round 34 E: in a section the dead mirror is released 3 s later (hidden and asleep here: esync's PostRelease / HideDead)
+    if (o.defeat == static_cast<std::uint8_t>(erules::Defeat::dead)) esync::NoteDeadOutcome(o.key);
     // round 23: the owner's down outcome ends a tie-up hold on the copy, and the shooter's queued replays go
     if (erules::DownDefeat(o.defeat)) {
         if (esync::Holding(o.key)) esync::ReleaseHold(o.key, "the host's OUTCOME");
@@ -1656,12 +1696,13 @@ void DrainCombat(const esync::GateView& gv) {
                 if (RestrainAnswer(res[i])) continue;
                 ++g_res_rx;
                 ++g_res_by[res[i].result < erules::kHitResults ? res[i].result : 7];
+                HitEvent(res[i].key, res[i].result == 0 ? 1 : 2, res[i].result);  // round 34 H: the watchdog's B3 input
                 if (LogNth(g_res_rx)) {
                     if (res[i].result == 0)
-                        Log("[enemy] HITRES #%u id=%05X applied (owner %s; its defeat now %s)", res[i].hit_seq, res[i].key, cfgval::HitOwnerName(res[i].owner),
-                            erules::DefeatText(res[i].defeat));
+                        Log("[enemy] HITRES #%u id=%05X applied (owner %s; its defeat now %s)%s", res[i].hit_seq, res[i].key, cfgval::HitOwnerName(res[i].owner),
+                            erules::DefeatText(res[i].defeat), esync::SectionTag());
                     else
-                        Log("[enemy] HITRES #%u id=%05X refused: %s", res[i].hit_seq, res[i].key, erules::HitResultText(res[i].result));
+                        Log("[enemy] HITRES #%u id=%05X refused: %s%s", res[i].hit_seq, res[i].key, erules::HitResultText(res[i].result), esync::SectionTag());
                 }
             }
         } else if (h.type == ewire::kScbOutcome) {
@@ -1897,6 +1938,11 @@ bool Checks() {
         (bad & kGMule) ? "FAILED" : "ok", (bad & kGStamps) ? "FAILED" : "ok", (bad & kGApply) ? "FAILED" : "ok", (bad & kGOutcome) ? "FAILED" : "ok",
         (bad & kGEntry) ? "FAILED" : "ok");
     Log("[enemy] hits: outcome carry checks %s (P1c)", (bad & kGCarry) ? "FAILED: her downs keep a camp hers" : "ok");
+    // round 34 E: the warrior component (WW1's soldiers), reads only; a mismatch leaves their vitals unread (not fatal)
+    const bool wok = mem::Q(A(kWarriorDmgVt)) == A(0x142B80A00) && mem::Q(A(kWarriorDmgVt) + 0x158) == A(0x142B7CC50);
+    g_warrior_vt_ok.store(wok, std::memory_order_relaxed);
+    if (wok) Log("[enemy] hits: the warrior damage component's vtable ok (its vitals read like a MULE's; reads only)");
+    else Log("[enemy] hits: byte check FAILED: DSWarriorDamageComponent's vtable (the warrior vitals stay unread; not fatal)");
     // the MULE handler (G3) is a backstop: its own failure leaves it out; the carry (P1c) only turns itself off; every other group
     // is needed
     return !(bad & ~static_cast<unsigned>(kGMule | kGCarry));
@@ -2044,6 +2090,13 @@ void NoteSenDefeat(std::uint32_t id, std::uint8_t defeat) noexcept {
 }
 std::uint32_t LastHitId() noexcept { return g_last_hit_id; }
 bool DrainsCombat() noexcept { return g_installed && !g_stop.load(std::memory_order_relaxed); }
+unsigned DrainHitEvents(HitEv* out, unsigned cap) noexcept {
+    const unsigned n = static_cast<unsigned>(g_hit_events.size() < cap ? g_hit_events.size() : cap);
+    for (unsigned i = 0; i < n; ++i) out[i] = g_hit_events[i];
+    g_hit_events.erase(g_hit_events.begin(), g_hit_events.begin() + n);
+    return n;
+}
+unsigned NoEffectCount() noexcept { return g_no_effect; }
 bool PhitApplyReady() noexcept { return DrainsCombat() && (g_groups & kGApply) != 0; }
 bool Vitals(std::uintptr_t entity, float* health, float* stamina) noexcept {
     const std::uintptr_t comp = DamageComponent(entity);
@@ -2294,6 +2347,7 @@ bool Restrain(const double (&v)[3], char* msg, std::size_t cap) noexcept {
             const unsigned n = esync::FrozenCopies(ids, actors, ents, 64);
             double bd = 1e18;
             for (unsigned i = 0; i < n; ++i) {
+                if (esync::SeatedCopy(ids[i])) continue;  // never one seated in a V3 truck (round 28 T1)
                 WorldTransform x{};
                 if (!ReadXf(ents[i], x)) continue;
                 const double dx = x.pos.x - sx.pos.x, dy = x.pos.y - sx.pos.y, dz = x.pos.z - sx.pos.z;
@@ -3226,9 +3280,11 @@ std::uint32_t ProbeId(double v, bool frozen_first) noexcept {
     if (v > 0) return static_cast<std::uint32_t>(v);
     if (const std::uint32_t l = esync::LookId()) return l;
     if (frozen_first) {
-        std::uint32_t ids[4];
-        std::uintptr_t as[4], es[4];
-        if (esync::FrozenCopies(ids, as, es, 4)) return ids[0];
+        std::uint32_t ids[64];
+        std::uintptr_t as[64], es[64];
+        const unsigned n = esync::FrozenCopies(ids, as, es, 64);
+        for (unsigned i = 0; i < n; ++i)
+            if (!esync::SeatedCopy(ids[i])) return ids[i];  // never one seated in a V3 truck (round 28 T1)
     }
     return Target(0);
 }

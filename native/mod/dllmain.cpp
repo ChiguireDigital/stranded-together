@@ -50,6 +50,9 @@
 #include "sandbox.hpp"
 #include "scene_sync.hpp"
 #include "cut_follow.hpp"
+#include "boss_probe.hpp"
+#include "boss_sync.hpp"
+#include "boss_watch.hpp"
 #include "seh_guard.hpp"
 #include "steam_owner.hpp"
 #include "vehicle_sync.hpp"
@@ -336,6 +339,9 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::odra::Install(cfg);    // round 28 P4 / O3 (odradek_probe=1 or odradek_scan_sync=1): byte checks, the scan state machine detour (FUN_14282B530)
     st::scene::Install(cfg);   // round 32 B (cutscene_sync): byte checks; the pause / skip / seek logging detours in hidden runs or with dev_tools
     st::cutfollow::Install(cfg);  // round 33 S3 (cut_follow, host_save=1): the host's network start detours (story_jump's checks first)
+    st::bosssync::Install(cfg);   // round 34 F / G (boss_sync=1, host or guest or a hidden run): the boss buff's byte checks and applier detours
+    st::bossprobe::Install(cfg);  // round 34 P0a (boss_probe=1 with dev tools): the read-only amount / stun detours, byte-checked
+    st::bosswatch::Install(cfg);  // round 34 H (boss_watch=1): the watchdog's keys (no game address, nothing hooked)
     // Real partner body (docs/real-partner-body.md): the pose hook goes in at start-up, never
     // mid-game (enabling a hook suspends every thread while job threads may be inside it).
     if (cfg.partner_body == st::PartnerBody::real || cfg.pose_hook) st::realbody::InstallHook();

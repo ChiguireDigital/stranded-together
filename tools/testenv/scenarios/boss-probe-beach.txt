@@ -1,0 +1,72 @@
+# Round 34 P0b (docs/enemy-sync.md "Round 34 probes", design Q5): the Beach boss probe (Higgs), solo, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-probe-beach -SeedSaves story-pack -Id r34-boss-beach
+# Story point 13 (Episode 2, area 100). boss_probe=1. A baseline census (tag 100, flags 13); story_order 0 65 must name the Higgs
+# order (id 615; anything else stops the run); the order is started (story_order 1 65: an order start only, never the complete
+# or the fail); story_area 600 enters the Beach; the census is repeated 5, 15 and 30 s after the arrival (tags 601-603: is a
+# DSHiggsGameActor there without the mission, which damage components it carries, its phase and health); story_area -1 goes back.
+# Tolerant: every step whose outcome is a question is optional (a failed optional step still marks the run failed; read the log).
+# covers: enemies story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+ini boss_probe=1
+start story 13
+waitworld 120
+waitlog 10 \[config\] boss_probe=1
+waitlog 30 \[boss\] probe on: byte checks 2/2 ok; amount detour in, stun detour in
+?waitlog 10 \[boss\] gs bits now BossBattle
+wait 3000
+# ---- baseline (area 100)
+log BASELINE CENSUS
+action enemy_census 100 0 13
+waitlog 30 \[enemy\] census done tag=100
+?waitlog 5 \[enemy\] census boss classes: [0-9]+/[0-9]+ byte checks ok
+# ---- the Higgs order: logged (must be id 615), then started once its gate is free
+action story_order 0 65
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 65: id 615 .* ep [0-9]+
+until 90 5000 \[story\] order 65: id 615 .*; start gate free => action story_order 0 65
+log ORDER 65 START
+?action story_order 1 65
+?waitlog 10 \[story\] order 65 start requested
+?waitlog 40 \[story\] order 65 started: attempt 4 after
+wait 5000
+?action story_order 0 65
+screenshot 00-order-started
+# ---- onto the Beach
+log AREA JUMP TO 600 (BEACH)
+action story_area 600
+waitlog 10 \[story\] area jump [0-9]+ -> 600 requested
+waitlog 90 \[story\] area jump: in area 600 after
+wait 5000
+log CENSUS +5 S
+action enemy_census 601 0 13
+waitlog 30 \[enemy\] census done tag=601
+screenshot 01-beach-5s
+wait 10000
+log CENSUS +15 S
+action enemy_census 602 0 13
+waitlog 30 \[enemy\] census done tag=602
+screenshot 02-beach-15s
+wait 15000
+log CENSUS +30 S
+action enemy_census 603 0 13
+waitlog 30 \[enemy\] census done tag=603
+?waitnew 5 \[boss\] vitals DS[A-Za-z]+ actor [0-9A-F]{5}:
+?waitlog 5 \[boss\] gs bits now .*HiggsFight 1
+screenshot 03-beach-30s
+wait 11000
+# ---- back
+log BACK FROM THE BEACH
+action story_area -1
+waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
+wait 3000
+screenshot 04-back
+nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe FAULT
+nolog \[enemy\] census byte check FAILED
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+quit

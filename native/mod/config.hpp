@@ -182,6 +182,12 @@ struct Config {
     // farther than 40 m), within 3 s, else it is held as before. Both then play it linked: the host alone skips, either one
     // pauses both, and a guest more than 30 frames behind is seeked forward. 0: the guest is held through the host's cutscenes.
     bool cut_follow = true;
+    // Round 34 (docs/coop-session.md "Cutscenes together"; a host_save=1 guest with section_follow=1): section_intro_link=1
+    // (default): a linear section's mission intro, which each game plays at the end of its own load into the section (the
+    // mission starts it: no CUTPLAN, no root GUID), counts as the same cutscene on both games when each began at its own
+    // game's arrival there: the host alone skips it, and the host's skip (kept up to 60 s while the guest still loads) ends
+    // the guest's copy 3 s into it. 0: each game's intro is its own (the guest may skip hers; the host's skip is not kept).
+    bool section_intro_link = true;
     // Round 6 (docs/real-partner-body.md section 31): what is in a player's hand on the other screen. held_items (0 off: only
     // the cutscene-prop weapons of v0.9; 1 the ladder, PCC and climbing anchor; 2, the default, every weapon / tool without a
     // cutscene prop) is drawn as a plain entity made from the item's own resource ("held clone").
@@ -313,6 +319,11 @@ struct Config {
     int enemy_hit_owner = 0;
     int enemy_hit_path = 0;
     bool enemy_hits_lethal = false;
+    // enemy_hits_lethal_section=1 (round 34 E; default 1 since two-games-section-enemy-ww1 passed with it on, run 20261128-224229): her lethal
+    // rounds in a story section (WW1/WW2/WW3/Beach: erules::InSection), where the kill is mission content, not a takedown in the
+    // host's open-world save: erules::LethalAllowed picks this key over enemy_hits_lethal when the local area is a section (the host
+    // decides with its area, the guest refuses with hers: both in one)
+    bool enemy_hits_lethal_section = true;
     int enemy_hit_rate = 30;
     // Enemy sync P1b (round 17, docs/enemy-sync.md 10; enemy_sync.hpp): ownership by proximity. An enemy near the guest and far
     // from the host is handed to her game (her copy unfrozen: it notices, targets and shoots at her Sam, takes her hits natively;
@@ -446,6 +457,16 @@ struct Config {
     // odradek_probe=1 (round 28 P4; default 0): the Odradek probe (odradek_sync.hpp): the FUN_14282B530 detour, the "[odra]" lines,
     // the debug actions odra / odra_replay (scan and replay in hidden runs or with dev_tools only)
     bool odradek_probe = false;
+    // boss_probe=1 (round 34 P0a; default 0; an effect only with dev_tools=1 or in a hidden run): the boss probe (boss_probe.hpp):
+    // read-only, pass-through detours on the damage amount 0x14298C710 and stun 0x14298C3D0 (each call site logged once, a 10 s
+    // summary per site), the boss vitals at 1 Hz within 300 m and the DSGameState boss bits on change ("[boss]" lines)
+    bool boss_probe = false;
+    // boss_watch=1 (round 34 H; default 1): the boss / section enemy watchdog (boss_watch.hpp): 1 Hz on the game thread, both games,
+    // the verdicts B1..B5 ("[enemy] boss watch: ..." lines; suppressed in a cutscene and its 2 s tail). boss_fallback=1 (default 1):
+    // let it act: F1 release a statue mirror, F2 that boss / id local, F3 enemy sync off for the section with a banner (until the
+    // next section edge). boss_fallback=0 keeps the verdicts and F1 only
+    bool boss_watch = true;
+    bool boss_fallback = true;
     // odradek_gear=1 (round 28 O1; default 1 since round 29, runs 20261127-080823 / -081130 two-games-odradek-pose PASS and seen on both
     // screens; the launcher writes none): the partner's Odradek on the partner body (partner_gear.cpp, gear_odra.hpp): ours sent as
     // two STC1 odradek items while the partner's frames carry kGearOdraCap, the partner's drawn as cinematic props (never a DSOdradek copy)
@@ -631,6 +652,30 @@ struct Config {
     // bursts of that mean length), through the transport's lab impairment (udp_transport.hpp). Both games set: the round
     // trip is twice the latency plus the jitter. Ignored outside a hidden run (automation=1) and on the Steam transport.
     unsigned test_net_latency_ms = 0, test_net_jitter_ms = 0, test_net_loss_permille = 0, test_net_burst = 0;
+
+    // ---- Round 34 F / G: boss sync and the boss buff (boss_sync.hpp, boss_buff.hpp; docs/enemy-sync.md "Bosses (round 34)")
+    // boss_sync=1 (default 1; read only): the 1 Hz Cliff / Higgs census on both games, the BST1 status both ways (channel 6), the
+    // mode per boss (shared / host_only / local / none) and the guest's banner of the host's boss health. 0: none of it (and the
+    // buff, which needs the modes, scales nothing).
+    bool boss_sync = true;
+    // boss_shared_classes=<classes> (default empty): the classes whose boss, present in both worlds, is one shared boss (the host's).
+    // Empty this round: no freeze lever on a boss is proven, so Cliff (in both worlds in WW1, run 20261128-212618) is "local".
+    std::uint32_t boss_shared_classes = 0;
+    // boss_status_banner=1 (default 1): the guest sees the host's boss health ("<host>'s Cliff: 80%") through the co-op banner while
+    // that boss is local or host_only, at most every 20 s and on big changes. 0: logs only.
+    bool boss_status_banner = true;
+    // boss_hits_lethal=0 (default 0): reserved for shared mode's relayed boss hits (none this round); logged only.
+    bool boss_hits_lethal = false;
+    // boss_buff=1 (default 1): the Cliff / Higgs damage appliers detoured (byte-checked; host or guest, or a hidden run) and the
+    // damage scaled by 1 / boss_health_mult on the authoritative copy while a partner is present (boss_buff_when).
+    bool boss_buff = true;
+    double boss_health_mult = 1.25;  // boss_health_mult=<1.0..2.0> (clamped): 1.25 = 0.8 x the damage
+    std::uint32_t boss_buff_classes = 0x6;  // boss_buff_classes=<classes> (default cliff,higgs; boss::ParseClasses)
+    // boss_buff_when=1 (default): only where both players' damage reaches one boss (mode shared); 2: whenever a partner is present.
+    int boss_buff_when = 1;
+    // boss_buff_test_partner=1 (dev only: dev_tools=1 or a hidden run, and boss_buff_when=2): a partner counts as present, so a solo
+    // hidden run can prove the scale. Default 0.
+    bool boss_buff_test_partner = false;
 };
 
 // Loads <dir>\session.ini. Never throws; unknown keys are logged and ignored.

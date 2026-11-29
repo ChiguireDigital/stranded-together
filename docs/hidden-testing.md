@@ -421,7 +421,12 @@ ini <key>=<value>            an extra session.ini line, for every game of the ru
                              section_hold (round 32 E), section_follow_area (round 33 S2), cut_follow (round 33 S3),
                              guest_save_refuse (round 33 S1: 0 lets a host-save guest's game save into
                              its scratch copy again; the save guard's guest scenarios set @guest ini
-                             guest_save_refuse=0)
+                             guest_save_refuse=0), the boss probe key boss_probe (round 34 P0a: needs
+                             dev_tools=1 or a hidden run; read only), the boss sync / buff keys boss_sync,
+                             boss_shared_classes, boss_status_banner, boss_buff, boss_health_mult,
+                             boss_buff_classes, boss_buff_when, boss_buff_test_partner (round 34 F / G;
+                             boss_buff_test_partner=1 with boss_buff_when=2 counts a partner as present for
+                             the buff, dev_tools=1 or a hidden run only)
                              (bt_test_real_save=1, usually as @guest ini: a hidden-run guest counts as on
                              her own real save for the BT sync, the host_save=0 legs' stand-in)
                              (testenv_core ScenarioIniKeyAllowed; a scenario

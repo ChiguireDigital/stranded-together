@@ -133,16 +133,19 @@ std::int16_t X100(float v) noexcept {
 std::size_t PerEntry(std::uint8_t type) noexcept {
     return type == kScbHit ? kHitSize : type == kScbHitRes ? kHitResSize : type == kScbOutcome ? kOutcomeSize : type == kScbResync ? 0
          : type == kScbOwn || type == kScbOwnAck ? kOwnSize : type == kScbOwnReset ? kOwnResetSize : type == kScbPlace ? kPlaceSize
-         : type == kScbPhit ? kPhitSize : SIZE_MAX;
+         : type == kScbPhit ? kPhitSize : type == kScbIdMap ? kIdmpPairSize : SIZE_MAX;
 }
+// The bytes before the entries, after the header (round 34: IDMP's fixed part).
+std::size_t FixedOf(std::uint8_t type) noexcept { return type == kScbIdMap ? kIdmpFixed : 0; }
 unsigned MaxOf(std::uint8_t type) noexcept {
     return type == kScbHit ? kHitMax : type == kScbHitRes ? kHitResMax : type == kScbOutcome ? kOutcomeMax : type == kScbOwn || type == kScbOwnAck ? kOwnMax
-         : type == kScbOwnReset || type == kScbPlace || type == kScbPhit ? 1 : 0;
+         : type == kScbOwnReset || type == kScbPlace || type == kScbPhit ? 1 : type == kScbIdMap ? kIdmpMax : 0;
 }
-bool CountOk(std::uint8_t type, unsigned n) noexcept { return type == kScbResync ? n == 0 : n >= 1 && n <= MaxOf(type); }
+// (IDMP: n 0 is an empty map; its fixed part says so, DecodeIdmp checks it)
+bool CountOk(std::uint8_t type, unsigned n) noexcept { return type == kScbResync ? n == 0 : type == kScbIdMap ? n <= kIdmpMax : n >= 1 && n <= MaxOf(type); }
 std::size_t Header(const ScbHeader& h, std::uint8_t type, unsigned n, std::uint8_t* out, std::size_t cap) noexcept {
     if (!out || !CountOk(type, n)) return 0;
-    const std::size_t size = kScbHeader + PerEntry(type) * n;
+    const std::size_t size = kScbHeader + FixedOf(type) + PerEntry(type) * n;
     if (cap < size) return 0;
     std::memset(out, 0, size);
     out[0] = 'S', out[1] = 'C', out[2] = 'B', out[3] = '1';
@@ -237,7 +240,7 @@ bool DecodeScbHeader(const std::uint8_t* d, std::size_t n, ScbHeader& h) noexcep
     if (!d || n < kScbHeader || d[0] != 'S' || d[1] != 'C' || d[2] != 'B' || d[3] != '1' || d[5] != kScbVersion || d[7] != 0) return false;
     const std::uint8_t type = d[4];
     const std::size_t per = PerEntry(type);
-    if (per == SIZE_MAX || !CountOk(type, d[6]) || n != kScbHeader + per * d[6]) return false;
+    if (per == SIZE_MAX || !CountOk(type, d[6]) || n != kScbHeader + FixedOf(type) + per * d[6]) return false;
     h.type = type, h.n = d[6];
     h.guids_fp = Get32(d + 8);
     h.seq = Get32(d + 12);
@@ -482,6 +485,80 @@ bool DecodePhit(const std::uint8_t* d, std::size_t n, ScbHeader& h, Phit& out) n
     if (!PhitOk(p)) return false;
     out = p;
     h = hh;
+    return true;
+}
+
+// ---------------------------------------------------------------- SCB1 IDMP (round 34 D)
+namespace {
+bool IdmpPairOk(const IdmpPair& x) noexcept {
+    if (x.id == 0 || x.id >= 0x1FFFFFu) return false;
+    for (int k = 0; k < 16; ++k)
+        if (x.guid[k]) return true;
+    return false;  // a zero GUID names no NPC record: never in the map
+}
+bool IdmpPartOk(const IdmpPart& p) noexcept {
+    if (p.total > kIdmpTotalMax || p.packets != IdmpPackets(p.total) || p.index >= p.packets || p.n != IdmpPairsIn(p.total, p.index)) return false;
+    for (unsigned i = 0; i < p.n; ++i)
+        if (!IdmpPairOk(p.pair[i])) return false;
+    return true;
+}
+}  // namespace
+
+std::size_t EncodeIdmp(const ScbHeader& h, const IdmpPart& p, std::uint8_t* out, std::size_t cap) noexcept {
+    if (!IdmpPartOk(p)) return 0;
+    const std::size_t size = Header(h, kScbIdMap, p.n, out, cap);
+    if (!size) return 0;
+    std::uint8_t* q = out + kScbHeader;
+    Put16(q + 0, p.total);
+    q[2] = p.index, q[3] = p.packets;
+    Put16(q + 4, p.count);
+    Put16(q + 6, p.map_seq);
+    Put32(q + 8, p.guids);
+    Put32(q + 12, p.classes);
+    for (unsigned i = 0; i < p.n; ++i) {
+        std::uint8_t* e = q + kIdmpFixed + kIdmpPairSize * i;
+        Put32(e, p.pair[i].id);
+        std::memcpy(e + 4, p.pair[i].guid, 16);
+    }
+    return size;
+}
+
+bool DecodeIdmp(const std::uint8_t* d, std::size_t n, ScbHeader& h, IdmpPart& out) noexcept {
+    ScbHeader hh;
+    if (!DecodeScbHeader(d, n, hh) || hh.type != kScbIdMap) return false;
+    const std::uint8_t* q = d + kScbHeader;
+    static thread_local IdmpPart p;
+    p = IdmpPart{};
+    p.total = Get16(q + 0);
+    p.index = q[2], p.packets = q[3];
+    p.count = Get16(q + 4);
+    p.map_seq = Get16(q + 6);
+    p.guids = Get32(q + 8);
+    p.classes = Get32(q + 12);
+    p.n = hh.n;
+    for (unsigned i = 0; i < p.n; ++i) {
+        const std::uint8_t* e = q + kIdmpFixed + kIdmpPairSize * i;
+        p.pair[i].id = Get32(e);
+        std::memcpy(p.pair[i].guid, e + 4, 16);
+    }
+    if (!IdmpPartOk(p)) return false;
+    out = p;
+    h = hh;
+    return true;
+}
+
+bool IdmpCollect::Add(const IdmpPart& p) noexcept {
+    if (!IdmpPartOk(p)) return false;
+    if (!have_ || p.map_seq != seq_ || p.total != total_ || p.count != count_ || p.guids != guids_ || p.classes != classes_) {
+        have_ = true, got_ = 0, mask_ = 0;
+        want_ = p.packets, total_ = p.total;
+        seq_ = p.map_seq, count_ = p.count, guids_ = p.guids, classes_ = p.classes;
+    }
+    const std::uint64_t bit = std::uint64_t{1} << p.index;
+    if (mask_ & bit) return true;  // seen
+    mask_ |= bit;
+    ++got_;
+    for (unsigned i = 0; i < p.n; ++i) pair_[p.index * kIdmpMax + i] = p.pair[i];
     return true;
 }
 

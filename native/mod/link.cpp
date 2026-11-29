@@ -237,6 +237,18 @@ SRWLOCK g_scn_lock = SRWLOCK_INIT;
 RxScn g_scn_q[kScnQueue];
 unsigned g_scn_head = 0, g_scn_count = 0;
 volatile LONG64 g_rx_scn = 0, g_rx_scn_dropped = 0;
+// Received BST1 (round 34 F, boss_sync.cpp): split out the same way, 8 deep, at most kBossMax bytes. Under g_bst_lock (taken inside
+// the channel 6 queue's lock).
+constexpr unsigned kBstQueue = 8;
+struct RxBst {
+    std::uint8_t bytes[kBossMax];
+    std::uint16_t size;
+    std::uint32_t generation;
+};
+SRWLOCK g_bst_lock = SRWLOCK_INIT;
+RxBst g_bst_q[kBstQueue];
+unsigned g_bst_head = 0, g_bst_count = 0;
+volatile LONG64 g_rx_bst = 0, g_rx_bst_dropped = 0;
 // The combat frames (SEH1 the beacon, SEN1 enemy states, SEP1 enemy poses, SFX1 shots; docs/enemy-sync.md): raw bytes per kind
 // (the magic and the size bound checked here, the strict decoders run on the game thread), oldest first; when full the oldest
 // goes (counted). Queues of 2 / 8 / 16 / 32 / 4 (SEH1, SEN1, SEP1, SFX1, SPV1). Under g_rx.
@@ -365,6 +377,26 @@ void DrainCombatLocked(std::uint64_t now, std::uint32_t generation) noexcept {
             ++g_bt_count;
             ReleaseSRWLockExclusive(&g_bt_lock);
             InterlockedIncrement64(&g_rx_bt);
+            continue;
+        }
+        if (got >= 4 && std::memcmp(slot.bytes, "BST1", 4) == 0) {  // round 34 F: the boss status
+            if (got > kBossMax) {
+                InterlockedIncrement64(&g_rx_bst_dropped);
+                continue;
+            }
+            AcquireSRWLockExclusive(&g_bst_lock);
+            if (g_bst_count == kBstQueue) {
+                g_bst_head = (g_bst_head + 1) % kBstQueue;
+                --g_bst_count;
+                InterlockedIncrement64(&g_rx_bst_dropped);
+            }
+            RxBst& s = g_bst_q[(g_bst_head + g_bst_count) % kBstQueue];
+            std::memcpy(s.bytes, slot.bytes, got);
+            s.size = static_cast<std::uint16_t>(got);
+            s.generation = generation;
+            ++g_bst_count;
+            ReleaseSRWLockExclusive(&g_bst_lock);
+            InterlockedIncrement64(&g_rx_bst);
             continue;
         }
         if (got >= 4 && std::memcmp(slot.bytes, "SCN1", 4) == 0) {  // round 32 B: the scene presence
@@ -665,6 +697,10 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
             g_scn_count = 0;
             g_scn_head = 0;
             ReleaseSRWLockExclusive(&g_scn_lock);
+            AcquireSRWLockExclusive(&g_bst_lock);  // round 34 F: BST1
+            g_bst_count = 0;
+            g_bst_head = 0;
+            ReleaseSRWLockExclusive(&g_bst_lock);
             ReleaseSRWLockExclusive(&g_combat_lock);
         }
         DrainCombatLocked(now, g_generation + (new_session ? 1u : 0u));
@@ -1582,6 +1618,32 @@ bool PopScene(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32
 void SceneCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
     if (received) *received = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_scn, 0, 0));
     if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_scn_dropped, 0, 0));
+}
+
+bool PopBoss(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_bst_lock);
+    while (g_bst_count && out && g_bst_q[g_bst_head].size > cap) {  // never left to block the queue
+        g_bst_head = (g_bst_head + 1) % kBstQueue;
+        --g_bst_count;
+        InterlockedIncrement64(&g_rx_bst_dropped);
+    }
+    if (g_bst_count && out) {
+        const RxBst& s = g_bst_q[g_bst_head];
+        std::memcpy(out, s.bytes, s.size);
+        size = s.size;
+        generation = s.generation;
+        g_bst_head = (g_bst_head + 1) % kBstQueue;
+        --g_bst_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_bst_lock);
+    return ok;
+}
+
+void BossCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
+    if (received) *received = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_bst, 0, 0));
+    if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_bst_dropped, 0, 0));
 }
 
 bool SendCombatFrame(const std::uint8_t* bytes, std::size_t size) noexcept {

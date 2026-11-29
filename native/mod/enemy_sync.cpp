@@ -29,6 +29,7 @@
 #include "real_body.hpp"
 #include "sam_damage.hpp"
 #include "save_guard.hpp"
+#include "scene_sync.hpp"
 #include "shot_sync.hpp"
 #include "enemy_l1_probe.hpp"
 #include "enemy_target.hpp"
@@ -663,6 +664,31 @@ std::uint16_t g_count = 0;
 std::uint32_t g_ids = 0, g_guids = 0;
 std::atomic<bool> g_mirroring{false};  // also read by the damage observer (worker threads)
 std::atomic<int> g_role{0};
+// ---- round 34 E / H: sections (docs/enemy-sync.md "Sections (round 34)"; game thread)
+std::uint16_t g_area = 0xFFFF;              // game::ReadArea's last valid read (kept while an area change runs)
+std::uint32_t g_area_changes = 0;
+bool g_in_section = false;
+char g_sec_tag[48] = "";                    // " (section WW1)" while in one
+bool g_sec_logged = false;                  // the "section: in" line stands (an "out of" line once we leave)
+std::uint16_t g_sec_logged_area = 0xFFFF;
+int g_sec_logged_state = -1;
+bool g_section_off = false;                 // F3 (the watchdog): the gate reads off until SectionRestore
+std::set<std::uint32_t> g_sec_local;        // F2: ids never entered again until SectionRestore
+std::set<std::uint32_t> g_far_entry_ids;    // logged once per id ("mirror entry far in section")
+unsigned g_far_entries = 0;
+std::map<std::uint32_t, double> g_dead_due;  // the host's OUTCOME dead (ms): released 3 s later in a section
+unsigned g_dead_section_released = 0;
+double g_stall_until = 0;                   // enemy_stall_test: the host sends no SEN1, the guest holds the silence release
+bool g_stall_logged_end = true;
+// enemy_look -12 (hidden runs, the guest): fire at the nearest mirror until the host's OUTCOME dead or the timeout
+struct FireLoop {
+    bool on = false;
+    double t0 = 0, until = 0, next = 0;
+    int attack = 0;  // 0 her own rifle (enemy_look + shots 4 2 2), else test HITs of that attack (enemy_hit_send)
+    std::uint32_t id = 0;
+    unsigned bursts = 0;
+    std::set<std::uint32_t> fired;
+} g_fire;
 erules::FpGate g_last_gate = erules::FpGate::not_ours;
 bool g_differ_logged = false, g_gate_logged = false;
 double g_next_fp_try = 0, g_fp_retry = 0;
@@ -1077,7 +1103,9 @@ void HostTick(const TickIn& in, double now) {
     for (unsigned i = 0; i < g_host.size(); ++i)
         if (!HostSkips(g_host[i].id)) cand.push_back(erules::Cand{g_host[i].id, g_host[i].dist}), cidx.push_back(i);
     unsigned pick[erules::Schedule::kPerTick];
-    const unsigned np = g_sched.Pick(cand.data(), static_cast<unsigned>(cand.size()), now, g_ecfg.enemy_mirror_radius, pick, erules::Schedule::kPerTick);
+    // round 34 H (enemy_stall_test, hidden runs): no SEN1 while the stall runs (the guest's mirrors go silent: the watchdog's B1)
+    const unsigned np = now < g_stall_until ? 0u
+                                            : g_sched.Pick(cand.data(), static_cast<unsigned>(cand.size()), now, g_ecfg.enemy_mirror_radius, pick, erules::Schedule::kPerTick);
     static ewire::EnemyFrame f;
     unsigned at = 0;
     while (at < np) {
@@ -1145,6 +1173,7 @@ struct Mirror {
     // round 28 T1 (vehicle_mule_v3): since when its host copy is in a vehicle with no truck of hers near (0: not), the truck
     double v3_unseated_since = 0;
     std::uint32_t v3_truck = 0;
+    bool seated_v = false;  // its newest lease verdict was `seated` (or it entered seated): the status line's "all seated" counts only these
 };
 std::map<std::uint32_t, erules::Track> g_tracks;
 std::map<std::uint32_t, PoseRx> g_prx;
@@ -1247,11 +1276,32 @@ void PublishMirrors() {
 // P2: the mirrors hidden and put to sleep here because the host's copy is dead (PostRelease). Restored (unhidden
 // and woken, only while it is still the same in-use MULE with those a88 bits) when the host's is alive again (a revive, a new
 // host epoch), and on link loss, the gate off, a reset or a fault (review rv-safety 7: what we write is restored).
-std::map<std::uint32_t, std::uintptr_t> g_dead_hidden;
+// Round 34 review: the a88 bits this game set (set_bits), so UnhideDead clears only those (never a hide or sleep the game set itself).
+struct DeadHid {
+    std::uintptr_t actor = 0;
+    std::uint32_t set_bits = 0;
+};
+std::map<std::uint32_t, DeadHid> g_dead_hidden;
+// Round 34 E: checked first (still the same in-use MULE with that id: never a call on another actor), only the bits not already set
+// are set, each call SEH-guarded (ActorBool), the a88 bits read back. One line: "[enemy] mirror dead: id %05X hidden (...)", or
+// "NOT hidden" with the reason (a failed call says FAULTED: the scenarios' nolog FAULT catches it).
 void HideDead(std::uint32_t id, std::uintptr_t actor, const char* why) {
-    const bool hid = ActorBool(actor, kVtHidden, 1), slept = ActorBool(actor, kVtSleep, 1);
-    g_dead_hidden[id] = actor;
-    Log("[enemy] mirror id=%05X %s: hidden and asleep here (the host's is dead; a88 0x%X%s)", id, why, U32(actor + kActFlags88), hid && slept ? "" : ", a call FAULTED");
+    ActorNow a;
+    if (!ReadActor(actor, id, a)) {
+        Log("[enemy] mirror dead: id %05X NOT hidden (%s: the actor is no longer that in-use MULE: nothing called)", id, why);
+        return;
+    }
+    const std::uint32_t before = a.a88;
+    bool ok = true;
+    if (!(before & 1u)) ok = ActorBool(actor, kVtHidden, 1) && ok;
+    if (!(before & 2u)) ok = ActorBool(actor, kVtSleep, 1) && ok;
+    const std::uint32_t after = U32(actor + kActFlags88);
+    DeadHid& d = g_dead_hidden[id];
+    if (d.actor != actor) d = DeadHid{actor, 0};
+    d.set_bits |= ~before & 3u;
+    const bool both = (after & 3u) == 3u;
+    Log("[enemy] mirror dead: id %05X %s (%s; the host's is dead; a88 0x%X -> 0x%X%s%s)", id, both ? "hidden" : "NOT hidden", why, before, after,
+        ok ? "" : ", a call FAULTED", both ? ", asleep" : ", the bits did not take");
 }
 void UnhideDead(bool all, const char* why) {
     for (auto it = g_dead_hidden.begin(); it != g_dead_hidden.end();) {
@@ -1260,11 +1310,12 @@ void UnhideDead(bool all, const char* why) {
             continue;
         }
         ActorNow a;
-        if (ReadActor(it->second, it->first, a) && (a.a88 & 3u)) {
+        const std::uint32_t ours = it->second.set_bits & 3u;  // only the bits HideDead set (review: never the game's own hide or sleep)
+        if (ours && ReadActor(it->second.actor, it->first, a) && (a.a88 & ours)) {
             bool ok = true;
-            if (a.a88 & 1u) ok = ActorBool(it->second, kVtHidden, 0) && ok;
-            if (a.a88 & 2u) ok = ActorBool(it->second, kVtSleep, 0) && ok;
-            Log("[enemy] mirror id=%05X shown and woken again (%s; a88 0x%X -> 0x%X%s)", it->first, why, a.a88, U32(it->second + kActFlags88), ok ? "" : ", a call FAULTED");
+            if (a.a88 & ours & 1u) ok = ActorBool(it->second.actor, kVtHidden, 0) && ok;
+            if (a.a88 & ours & 2u) ok = ActorBool(it->second.actor, kVtSleep, 0) && ok;
+            Log("[enemy] mirror id=%05X shown and woken again (%s; a88 0x%X -> 0x%X%s)", it->first, why, a.a88, U32(it->second.actor + kActFlags88), ok ? "" : ", a call FAULTED");
         }
         it = g_dead_hidden.erase(it);
     }
@@ -1730,6 +1781,7 @@ void GuestReset() {
     SeatShowAll("reset", 0);  // round 28 T1
     g_nothold_n.clear();
     g_over20.clear();
+    g_far_entry_ids.clear(), g_dead_due.clear();  // round 34 E
     ReleaseAll("reset");
     RestoreFar("reset");
     g_tracks.clear();
@@ -1870,6 +1922,7 @@ void TryEnter(std::uint32_t id, const erules::Track& tr, double now, const doubl
     const erules::Sample* z = tr.Newest();
     if (!z || g_mirrors.size() >= kMaxMirrors) return;
     if (Dist3(z->pos, sam) > g_ecfg.enemy_mirror_radius) return;
+    if (g_sec_local.count(id)) return RefuseOnce(id, "section local AI (the boss watch's F2, until the next section edge)");
     const std::uintptr_t actor = LocalActor(id);
     if (!actor) return;
     ActorNow a;
@@ -1946,9 +1999,16 @@ void TryEnter(std::uint32_t id, const erules::Track& tr, double now, const doubl
         if (!e.v3_seat && ActorXf(actor, kActorTeleport, xf)) m.last_tp = now, ++g_gs.teleports;  // (round 28 T1: seated: not placed)
     }
     m.v3_truck = v3_truck;
+    m.seated_v = e.v3_seat;
     g_mirrors.push_back(m);
     PublishMirrors();
     ++g_gs.on;
+    // round 34 E: a wave soldier whose id differs between the worlds (placed at the host's: today's rule, kept)
+    if (erules::SectionFarEntry(g_in_section, err) && g_far_entry_ids.insert(id).second) {
+        ++g_far_entries;
+        Log("[enemy] mirror entry far in section %s: id %05X err %.1f m (a wave soldier that differs between worlds: placed at the host's)",
+            scene::SectionLabel(g_area), id, err);
+    }
     if (e.v3_seat) ++g_seat_entries;
     Log("[enemy] mirror on id=%05X (dist %.1f m, err at entry %.2f m, ea4 0x%X)%s", id, Dist3(z->pos, sam), err, ea4,
         e.v3_seat ? " (seated in a V3 truck on the host: not placed, hidden here)" : "");
@@ -2110,10 +2170,16 @@ void MirrorLine(double now) {
     }
     if (!g_mirrors.empty() || !g_err_win.empty() || g_gs.far_placed) {
         Log("[enemy] mirrors: n=%zu frozen=%u err p50 %.2f p95 %.2f max %.2f m (%zu samples); set %.0f/s teleports %u; poses n=%u (%.1f applies/s each, no pose %u, "
-            "no frame %u); far placed %u (back-drift p50 %.2f p95 %.2f m, %zu checked); tracks %zu",
+            "no frame %u); far placed %u (back-drift p50 %.2f p95 %.2f m, %zu checked); tracks %zu%s",
             g_mirrors.size(), frozen, Pct(g_err_win, 0.5), Pct(g_err_win, 0.95), g_err_win.empty() ? 0.0 : *std::max_element(g_err_win.begin(), g_err_win.end()),
             g_err_win.size(), g_sets_win / 5.0, g_tp_win, posed, posed ? applies / 5.0 / posed : 0.0, g_gs.no_pose, nof, g_gs.far_placed, Pct(g_drift, 0.5),
-            Pct(g_drift, 0.95), g_drift.size(), g_tracks.size());
+            Pct(g_drift, 0.95), g_drift.size(), g_tracks.size(), [] {
+                // round 34 E: in a section, the wave soldiers entered over 25 m from the host's place (ids that differ between the worlds)
+                static char s[96];
+                s[0] = 0;
+                if (g_in_section) std::snprintf(s, sizeof(s), "; far entries %u, dead released %u", g_far_entries, g_dead_section_released);
+                return static_cast<const char*>(s);
+            }());
     }
     // round 23 B: the worst mirror while the window's p95 is above 5 m (log only)
     if (!g_err_win.empty() && erules::MirrorWorstDue(Pct(g_err_win, 0.95))) {
@@ -2327,6 +2393,19 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
     bool changed = false;
     for (Mirror& m : g_mirrors) {
         if (!m.frozen) continue;
+        // round 34 E: in a section, the host's OUTCOME dead: the mirror lies dead with the host's frames for 3 s, then it is released
+        // (PostRelease: hidden and asleep here, "[enemy] mirror dead: ...")
+        if (const auto dd = g_dead_due.find(m.id); dd != g_dead_due.end()) {
+            const bool dead = ecombat::GuestDefeat(m.id) == static_cast<std::uint8_t>(erules::Defeat::dead);
+            if (!dead || !g_in_section) {
+                g_dead_due.erase(dd);  // revived, or out of the section: the lease's own rules (as in the open world)
+            } else if (erules::SectionDeadReleaseDue(g_in_section, dead, now - dd->second)) {
+                g_dead_due.erase(dd);
+                ++g_dead_section_released;
+                ReleaseMirror(m, "dead in a section (3 s after the host's OUTCOME)");
+                continue;
+            }
+        }
         const auto it = g_tracks.find(m.id);
         ActorNow a;
         const bool same = ReadActor(m.actor, m.id, a);
@@ -2345,6 +2424,8 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
         }
         // (P1b: a mirror frozen again on an OWN back has no host frame yet: its silence clock starts at the freeze)
         l.frame_age_ms = now - (std::max)(it != g_tracks.end() ? it->second.rx_ms : -1e18, m.t_frozen);
+        // round 34 H (enemy_stall_test, hidden runs): the silence release held, so the stall leaves a statue for the watchdog (B1, F1)
+        if (now < g_stall_until) l.frame_age_ms = 0;
         double pos[3] = {};
         float yaw = 0;
         const bool have_target = it != g_tracks.end() && it->second.At(render, pos, &yaw);
@@ -2379,6 +2460,7 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
             }
         }
         const erules::LeaseVerdict v = erules::Lease(l);
+        m.seated_v = v == erules::LeaseVerdict::seated;
         if (v == erules::LeaseVerdict::forget_taken) {
             ++g_gs.taken;
             m.frozen = false;
@@ -4227,7 +4309,8 @@ void AttackLine(const char* why) {
 }
 
 std::uint8_t OurParts() {
-    if (!g_want || !g_p1_ok || !g_switch || g_stopped) return 0;
+    // round 34 review: F3 drops the parts too, so the partner reads "off on the partner" and both games go off together
+    if (!g_want || !g_p1_ok || !g_switch || g_stopped || g_section_off) return 0;
     std::uint8_t p = shotw::kPartMirror;
     // P1b: ownership (enemy_owner, its byte checks, enemy_sync 8; the host also needs the save reads: no save captures a copy it froze)
     if (g_own_want && g_own_ok && g_own_switch && (g_role != 1 || saveguard::ReadsOk())) p |= shotw::kPartCamp;  // (P1c: per camp. Never kPartOwn: a v0.33 host would run P1b against us; review rv-correctness R1)
@@ -4386,6 +4469,107 @@ void DownTick(double now, bool have_peer, const shotw::Beacon& peer) {
     g_down_announce = true;  // logged after this tick's pass (DownAnnounce)
 }
 
+// ---- round 34 E (docs/enemy-sync.md "Sections (round 34)"): the local area each tick, the section line on each change
+const char* SyncStateText(bool on) noexcept { return on ? "on" : (g_section_off || !g_switch || g_stopped) ? "off" : "waiting"; }
+void SectionTick(bool on) {
+    std::uint16_t a = 0;
+    if (game::ReadArea(&a)) {  // false while an area change runs: the last one kept
+        if (a != g_area) ++g_area_changes;
+        g_area = a;
+    }
+    g_in_section = g_area != 0xFFFF && erules::InSection(g_area);
+    if (g_in_section) std::snprintf(g_sec_tag, sizeof(g_sec_tag), " (section %s)", scene::SectionLabel(g_area));
+    else g_sec_tag[0] = 0;
+    const int st = on ? 1 : (g_section_off || !g_switch || g_stopped) ? 0 : 2;
+    if (g_in_section) {
+        if (!g_sec_logged || g_area != g_sec_logged_area || st != g_sec_logged_state) {
+            Log("[enemy] section: in %s (area %d): enemy sync %s%s", scene::SectionLabel(g_area), static_cast<int>(g_area), SyncStateText(on),
+                g_section_off ? " (the boss watch turned it off for this section)" : "");
+            g_sec_logged = true, g_sec_logged_area = g_area, g_sec_logged_state = st;
+        }
+    } else if (g_sec_logged) {
+        Log("[enemy] section: out of %s (now area %d): enemy sync %s", scene::SectionLabel(g_sec_logged_area), g_area == 0xFFFF ? -1 : static_cast<int>(g_area),
+            SyncStateText(on));
+        g_sec_logged = false, g_sec_logged_state = -1;
+        g_dead_due.clear();
+    }
+    if (!g_stall_logged_end && g_tnow >= g_stall_until) {
+        g_stall_logged_end = true;
+        Log("[enemy] stall test: ended (%s)", g_role == 1 ? "SEN1 sent again" : "the silence release back");
+    }
+}
+bool MirrorOfLive(std::uint32_t id) {
+    for (const Mirror& m : g_mirrors)
+        if (m.id == id && m.frozen) return ecombat::GuestDefeat(id) != static_cast<std::uint8_t>(erules::Defeat::dead);
+    return false;
+}
+// enemy_look -12: one step (P1Tick, the guest): stop on the host's OUTCOME dead for any id fired at, or the timeout; else every
+// 4.5 s (her rifle: enemy_look <id> 5 1.0, then shots 4 2 2) or 1.5 s (test HITs: enemy_hit_send <attack> 4 <id>) at the
+// current target while it is a live frozen mirror, else at the nearest one (never one seated in a V3 truck)
+void FireTick(double now) {
+    if (g_role != 2) {
+        g_fire.on = false;
+        Log("[enemy] fire loop: stopped (not the guest)");
+        return;
+    }
+    for (std::uint32_t id : g_fire.fired)
+        if (ecombat::GuestDefeat(id) == static_cast<std::uint8_t>(erules::Defeat::dead)) {
+            g_fire.on = false;
+            Log("[enemy] fire loop: id %05X dead (the host's OUTCOME) after %.1f s, %u bursts%s", id, (now - g_fire.t0) / 1000.0, g_fire.bursts, g_sec_tag);
+            return;
+        }
+    if (now >= g_fire.until) {
+        g_fire.on = false;
+        Log("[enemy] fire loop: timeout after %.0f s (%u bursts, last id %05X)%s", (now - g_fire.t0) / 1000.0, g_fire.bursts, g_fire.id, g_sec_tag);
+        return;
+    }
+    if (now < g_fire.next) return;
+    std::uint32_t id = g_fire.id && MirrorOfLive(g_fire.id) && !g_seat_hid.count(g_fire.id) ? g_fire.id : 0;
+    if (!id) {
+        double sp[3] = {};
+        const std::uintptr_t sam = g_our_sam.load(std::memory_order_relaxed);
+        WorldTransform sx{};
+        const bool have = sam && ReadXf(sam, sx);
+        if (have) sp[0] = sx.pos.x, sp[1] = sx.pos.y, sp[2] = sx.pos.z;
+        double best = 1e18;
+        for (const Mirror& m : g_mirrors) {
+            if (!m.frozen || !MirrorOfLive(m.id)) continue;
+            if (g_seat_hid.count(m.id)) continue;  // never one seated in a V3 truck (round 28 T1: her rounds never reach it)
+            ActorNow a;
+            if (!ReadActor(m.actor, m.id, a) || !a.realized || a.dead || !a.have_xf) continue;
+            const double d = have ? Dist3(a.pos, sp) : 0;
+            if (d < best) best = d, id = m.id;
+        }
+    }
+    if (!id) {
+        g_fire.next = now + 1000;  // none now: looked for again in 1 s
+        return;
+    }
+    if (id != g_fire.id) Log("[enemy] fire loop: target id %05X (%s)", id, g_fire.id ? "the last one is no live mirror now" : "the nearest live mirror");
+    g_fire.id = id;
+    g_fire.fired.insert(id);
+    ++g_fire.bursts;
+    char msg[192] = {};
+    bool ok = false;
+    if (g_fire.attack == 0) {
+        const double lv[3] = {static_cast<double>(id), 5.0, 1.0};
+        ok = Look(lv, msg, sizeof(msg));
+        if (ok) {
+            const double sv[3] = {4, 2, 2};
+            char m2[128] = {};
+            ok = shots::Command(4, sv, m2, sizeof(m2));
+            if (!ok) std::snprintf(msg, sizeof(msg), "shots 4 2 2: %s", m2);
+        }
+        g_fire.next = now + 4500;
+    } else {
+        const double hv[3] = {static_cast<double>(g_fire.attack), 4, static_cast<double>(id)};
+        ok = ecombat::HitSend(hv, msg, sizeof(msg));
+        g_fire.next = now + 1500;
+    }
+    if (g_fire.bursts <= 3 || g_fire.bursts % 5 == 0 || !ok)
+        Log("[enemy] fire loop: burst %u at id %05X (%s): %s%s", g_fire.bursts, id, g_fire.attack ? "test HITs" : "her rifle", ok ? "" : "refused: ", msg);
+}
+
 void P1Tick(const TickIn& in, double now) {
     g_tnow = now;
     g_body = in.body;
@@ -4457,7 +4641,8 @@ void P1Tick(const TickIn& in, double now) {
     const erules::Print theirs{peer.parts, peer.enemy_count, peer.ids_fp, peer.guids_fp};
     const erules::FpGate gate = in.net && g_ready && (g_role == 1 || g_role == 2) ? erules::FingerprintGate(ours, theirs, have_peer, age) : erules::FpGate::not_ours;
     DownTick(now, have_peer, peer);  // round 23 C: ours told, the partner's read (before this tick's pass)
-    const bool on = gate == erules::FpGate::on;
+    // round 34 H: F3 (the watchdog) turns this game's sync off for the section, until the next section edge (SectionRestore)
+    const bool on = gate == erules::FpGate::on && !g_section_off;
     if (gate == erules::FpGate::differ && !g_differ_logged) {
         g_differ_logged = true;
         Log("[enemy] fingerprints differ (ids ours %08X theirs %08X, guids ours %08X theirs %08X, count %u/%u): enemy sync off until they match (ours "
@@ -4482,14 +4667,14 @@ void P1Tick(const TickIn& in, double now) {
             Log("[enemy] sync on (%s): count %u, fp ids %08X guids %08X (equal: key = actor id); freeze occupied, poses %d, radius %.0f m, shots %d", g_role == 1 ? "host" : "guest",
                 g_count, g_ids, g_guids, g_ecfg.enemy_pose_count, g_ecfg.enemy_mirror_radius, g_ecfg.enemy_shots ? 1 : 0);
         else
-            Log("[enemy] sync off: %s", erules::FpGateText(gate));
+            Log("[enemy] sync off: %s", g_section_off ? "off for this section (the boss watch's F3)" : erules::FpGateText(gate));
         if (!on) {
             // round 23 review: not while the host's Sam is down on the guest (GuestTick keeps them frozen: DownKeep)
             if (erules::DownKeepsOff(g_ecfg.enemy_down_hold, g_peer_down, g_role == 2)) DownKeep(erules::FpGateText(gate));
             else ReleaseAll("off");
             HostReset();
         }
-    } else if (!on && gate != g_last_gate && g_ready && in.net) {
+    } else if (!on && !g_section_off && gate != g_last_gate && g_ready && in.net) {
         Log("[enemy] sync waiting: %s", erules::FpGateText(gate));
     }
     g_last_gate = gate;
@@ -4519,6 +4704,7 @@ void P1Tick(const TickIn& in, double now) {
         GuestTick(in, now, !on, gate == erules::FpGate::differ ? "world" : "off");
     }
     if (g_down_announce) DownAnnounce();  // round 23 C (after this tick's pass)
+    if (g_fire.on) FireTick(now);  // round 34 E (enemy_look -12, hidden runs)
     if (in.net) OwnFlush();
     OwnLine(now, false);
     if ((g_any_frozen.load() || g_att_drop.load() || g_tgt_drop.load() || shots::MirrorBulletDrops()) && now >= g_att_next) {
@@ -4665,6 +4851,8 @@ void Tick(const TickIn& in, double now) noexcept {
     LogFlushLater();  // the guards' lines (worker threads only format them)
     ProbeTick(in.local, in.local_ok, now);
     if (!g_want || !g_p1_ok) return;
+    g_tnow = now;
+    SectionTick(g_mirroring.load());  // round 34 E: the local area, the section line on each change (any state)
     // the cutscene hold and the releases it held (also after a fault-stop)
     if (!HoldGuarded(now)) {
         if (!g_stopped) Stop("the cutscene hold");
@@ -4730,6 +4918,7 @@ unsigned FrozenCopies(std::uint32_t* ids, std::uintptr_t* actors, std::uintptr_t
         if (m.frozen && n < cap) ids[n] = m.id, actors[n] = m.actor, entities[n] = m.entity, ++n;
     return n;
 }
+bool SeatedCopy(std::uint32_t id) noexcept { return g_seat_hid.count(id) != 0; }
 bool GuardOn() noexcept { return g_guard.load(std::memory_order_relaxed); }
 std::uintptr_t MirrorEntity(std::uint32_t actor_id) noexcept {
     for (const Mirror& m : g_mirrors)
@@ -4782,11 +4971,92 @@ bool RenderClock(double* render_ms) noexcept {
     return true;
 }
 
+// ---- round 34 E / H (docs/enemy-sync.md "Sections (round 34)")
+bool InSectionNow() noexcept { return g_in_section; }
+std::uint16_t AreaNow() noexcept { return g_area; }
+std::uint32_t AreaChanges() noexcept { return g_area_changes; }
+const char* SectionTag() noexcept { return g_sec_tag; }
+void NoteDeadOutcome(std::uint32_t id) noexcept {
+    if (g_role != 2 || !g_in_section || !MirrorOf(id, nullptr, nullptr)) return;
+    if (g_dead_due.emplace(id, g_tnow).second)
+        Log("[enemy] mirror id=%05X dead on the host%s: it lies dead with the host's frames, released in %.0f s (hidden and asleep here)", id, g_sec_tag,
+            erules::kSectionDeadReleaseMs / 1000.0);
+}
+bool StallTest(const double (&v)[3], char* msg, std::size_t cap) noexcept {
+    if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
+    const int role = g_role.load();
+    if (role != 1 && role != 2) return std::snprintf(msg, cap, "no co-op role"), false;
+    const double s = v[0];
+    if (!(s >= 0 && s <= 120)) return std::snprintf(msg, cap, "enemy_stall_test <s 0..120> (0 ends it)"), false;
+    g_stall_until = s > 0 ? g_tnow + s * 1000.0 : 0;
+    g_stall_logged_end = s <= 0;
+    if (role == 1) Log("[enemy] stall test: SEN1 not sent for %.0f s (hidden runs)", s);
+    else Log("[enemy] stall test: the mirrors' silence release held for %.0f s (hidden runs; a statue for the boss watch's B1)", s);
+    return std::snprintf(msg, cap, "%s for %.0f s", role == 1 ? "no SEN1" : "silence release held", s), true;
+}
+unsigned MirrorAges(std::uint32_t* ids, double* age_ms, unsigned cap) noexcept {
+    unsigned n = 0;
+    if (g_down_kept) return 0;  // round 34 review: the round-23 down keep holds them without frames on purpose (never a B1 statue)
+    for (const Mirror& m : g_mirrors) {
+        if (!m.frozen || n >= cap) continue;
+        if (g_down_held.count(m.id) || g_down_hid.count(m.id) || g_seat_hid.count(m.id)) continue;  // held on purpose (down hold, V3 seat)
+        const auto it = g_tracks.find(m.id);
+        ids[n] = m.id;
+        age_ms[n] = g_tnow - (std::max)(it != g_tracks.end() ? it->second.rx_ms : -1e18, m.t_frozen);
+        ++n;
+    }
+    return n;
+}
+bool ReleaseMirrorId(std::uint32_t id, const char* why) noexcept {
+    for (Mirror& m : g_mirrors)
+        if (m.id == id && m.frozen) {
+            ReleaseMirror(m, why ? why : "the boss watch");
+            g_mirrors.erase(std::remove_if(g_mirrors.begin(), g_mirrors.end(), [](const Mirror& x) { return !x.frozen; }), g_mirrors.end());
+            return true;
+        }
+    return false;
+}
+void SectionLocal(std::uint32_t id, const char* why) noexcept {
+    if (!g_sec_local.insert(id).second) return;
+    const bool was = ReleaseMirrorId(id, why);
+    Log("[enemy] section local: id %05X never entered again until the next section edge (%s%s)", id, why ? why : "?", was ? "; its mirror released" : "");
+}
+void SectionSyncOff(const char* why) noexcept {
+    if (g_section_off) return;
+    g_section_off = true;
+    Log("[enemy] section sync off: %s (until the next section edge)", why ? why : "?");
+}
+bool SectionSyncIsOff() noexcept { return g_section_off; }
+bool IsSectionLocal(std::uint32_t id) noexcept { return g_sec_local.count(id) != 0; }
+bool SamPlace(double (&p)[3]) noexcept {
+    const std::uintptr_t sam = g_our_sam.load(std::memory_order_relaxed);
+    WorldTransform x{};
+    if (!sam || !ReadXf(sam, x)) return false;
+    p[0] = x.pos.x, p[1] = x.pos.y, p[2] = x.pos.z;
+    return true;
+}
+bool PartnerPlace(double (&p)[3]) noexcept { return g_body && LocalPlace(g_body, p); }
+void SectionRestore(const char* why) noexcept {
+    if (!g_section_off && g_sec_local.empty()) return;
+    Log("[enemy] section sync restored: %s (%zu local id(s) cleared%s)", why ? why : "?", g_sec_local.size(), g_section_off ? ", sync back on the gate" : "");
+    g_section_off = false;
+    g_sec_local.clear();
+}
+
 bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
     switch (op) {
         case 0: {
-            unsigned frozen = 0, posed = 0;
-            for (const Mirror& m : g_mirrors) frozen += m.frozen ? 1 : 0, posed += m.slot >= 0 ? 1 : 0;
+            unsigned frozen = 0, posed = 0, seated = 0;
+            for (const Mirror& m : g_mirrors) {
+                frozen += m.frozen ? 1 : 0, posed += m.slot >= 0 ? 1 : 0;
+                // seated now: its newest verdict `seated` and this actor's seat entry (never one the down hold keeps, its verdict gone)
+                const auto sh = g_seat_hid.find(m.id);
+                seated += m.seated_v && sh != g_seat_hid.end() && sh->second.actor == m.actor ? 1 : 0;
+            }
+            // round 28 T1: a mirror seated in a V3 truck is kept beyond her radius (seated beats range): said plainly when every
+            // remaining mirror is one (hidden runs wait on "mirrors n=0 frozen=0" or this after her long goto)
+            char all_seated[48] = {};
+            if (!g_mirrors.empty() && seated == g_mirrors.size()) std::snprintf(all_seated, sizeof(all_seated), " (all %u seated in a V3 truck)", seated);
             shotw::Beacon peer;
             double age = 0;
             const bool hp = shots::PeerBeacon(&peer, &age);
@@ -4794,12 +5064,12 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             shots::EnemyShotStatus(es, sizeof(es));
             unsigned seen = 0, dropped = 0;
             shots::MirrorShotCounts(&seen, &dropped);
-            Log("[enemy] sync: role %s, %s, parts ours 0x%02X theirs 0x%02X%s, fp ids %08X guids %08X count %u (%s), mirrors n=%zu frozen=%u posed=%u/%d, SEN1 rx %u (bad %u) "
+            Log("[enemy] sync: role %s, %s, parts ours 0x%02X theirs 0x%02X%s, fp ids %08X guids %08X count %u (%s), mirrors n=%zu frozen=%u posed=%u/%d%s, SEN1 rx %u (bad %u) "
                 "SEP1 rx %u, sent: SEN1 %u SEP1 %u; %s; guards: attacker drops %u, target drops %u, shot drops %u",
                 g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo", !g_want ? "off (enemy_sync=0)" : g_stopped ? "STOPPED" : !g_switch ? "off (enemy_sync 2)" : g_mirroring ? "on" : "waiting",
                 OurParts(), hp ? peer.parts : 0, hp ? "" : " (no beacon)", g_ids, g_guids, g_count,
                 hp && peer.ids_fp == g_ids && peer.guids_fp == g_guids && peer.enemy_count == g_count && g_count ? "equal" : "differ", g_mirrors.size(), frozen, posed,
-                g_ecfg.enemy_pose_count, g_gs.rx_sen, g_gs.rx_bad, g_gs.rx_sep, g_ss.sen, g_ss.sep, es, g_att_drop.load(), g_tgt_drop.load(), dropped);
+                g_ecfg.enemy_pose_count, all_seated, g_gs.rx_sen, g_gs.rx_bad, g_gs.rx_sep, g_ss.sen, g_ss.sep, es, g_att_drop.load(), g_tgt_drop.load(), dropped);
             Log("[enemy] host guard (M0): %s, entries refused %u (host unrealized / hidden / far), mirrors released %u (host unrealized / hidden / far), "
                 "hidden here for the host now %u; entry err max %.0f m, host far %.0f m",
                 g_ecfg.enemy_host_guard ? "on" : "off (enemy_host_guard=0)", g_gs.host_refused, g_gs.host_released, g_gs.host_hidden_now, g_ecfg.enemy_entry_err_max,
@@ -4964,6 +5234,23 @@ bool PlaceLocalOffLine(std::uint32_t id, double dist, double deg, int mode, char
 
 bool Look(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
+    if (v[0] == -12) {
+        // round 34 E: the fire loop (the guest): <-12> <timeout s, 0 = 90; -1 stops it> <attack: 0 her rifle, else test HITs of it>
+        if (g_role != 2) return std::snprintf(msg, cap, "the guest's"), false;
+        if (v[1] < 0) {
+            g_fire.on = false;
+            Log("[enemy] fire loop: stopped (enemy_look -12 -1; %u bursts)", g_fire.bursts);
+            return std::snprintf(msg, cap, "stopped"), true;
+        }
+        const double secs = v[1] > 0 && v[1] <= 600 ? v[1] : 90.0;
+        const int attack = v[2] > 0 && v[2] < 0x18C ? static_cast<int>(v[2]) : 0;
+        g_fire = FireLoop{};
+        g_fire.on = true, g_fire.t0 = g_tnow, g_fire.until = g_tnow + secs * 1000.0, g_fire.next = 0, g_fire.attack = attack;
+        Log("[enemy] fire loop on: %s, up to %.0f s (the nearest live mirror until the host's OUTCOME dead)%s",
+            attack ? "test HITs (enemy_hit_send)" : "her rifle (enemy_look, shots 4 2 2)", secs, g_sec_tag);
+        if (attack) Log("[enemy] fire loop: attack 0x%X", attack);
+        return std::snprintf(msg, cap, "fire loop on (%.0f s, %s)", secs, attack ? "test HITs" : "her rifle"), true;
+    }
     if (v[0] == -11) {
         // run 3 (round 27, TB): our Sam v[1] m from the last enemy_look's enemy, v[2] deg (default 25) off its line to her, on its
         // facing's side, facing it (both players in its view, apart)
@@ -5050,6 +5337,9 @@ bool Look(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         if (!ReadActor(e.actor, e.id, a) || !a.realized || (a.dead && !newest_hit) || !a.have_xf) continue;
         if (want && e.id != want) continue;
         if (!want && g_role == 2 && !g_mset.Find(a.entity)) continue;  // the guest: frozen mirrors only
+        // ... never one seated in a V3 truck (round 28 T1: kept hidden or posed at its seat, its capsule out of the world: her rounds
+        // never reach it; seated beats range, runs 20261128-233419 / -225014 of two-games-enemy-mirror)
+        if (!want && g_role == 2 && g_seat_hid.count(e.id)) continue;
         double score = Dist3(a.pos, sp);
         if (faced) {
             const double dx = a.pos[0] - face_from[0], dy = a.pos[1] - face_from[1];
@@ -5062,13 +5352,13 @@ bool Look(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         }
         if (score < best) best = score, best_id = e.id, bent = a.entity, std::memcpy(bpos, a.pos, sizeof(bpos)), fxf = a.xf, have_fxf = true;
     }
-    how = front40 ? "in front of it, 40 deg off its facing" : front ? (v[1] < 0 ? "behind it, along its facing" : "in front of it, along its facing") : owned ? (g_role == 1 ? "the nearest the guest owns (its copy here)" : "the nearest she owns") : newest_hit ? (g_role == 1 ? "the newest applied HIT's enemy" : "the newest sent HIT's enemy") : side ? "beside the newest replayed shooter's line to the partner" : behind ? "behind the newest replayed shooter, toward the partner" : v[0] == -2 ? (g_role == 1 ? "the newest sent shooter" : "the newest replayed shooter") : want ? "by id" : faced ? "the one the partner faces" : g_role == 2 ? "the nearest frozen mirror" : "the nearest realized";
+    how = front40 ? "in front of it, 40 deg off its facing" : front ? (v[1] < 0 ? "behind it, along its facing" : "in front of it, along its facing") : owned ? (g_role == 1 ? "the nearest the guest owns (its copy here)" : "the nearest she owns") : newest_hit ? (g_role == 1 ? "the newest applied HIT's enemy" : "the newest sent HIT's enemy") : side ? "beside the newest replayed shooter's line to the partner" : behind ? "behind the newest replayed shooter, toward the partner" : v[0] == -2 ? (g_role == 1 ? "the newest sent shooter" : "the newest replayed shooter") : want ? "by id" : faced ? "the one the partner faces" : g_role == 2 ? "the nearest frozen mirror not seated in a V3 truck" : "the nearest realized";
     if (!best_id && faced) {
         // none within 25 deg of her heading: the one nearest the partner body
         for (const LocalEnemy& e : all) {
             ActorNow a;
             if (!ReadActor(e.actor, e.id, a) || !a.realized || a.dead || !a.have_xf) continue;
-            if (g_role == 2 && !g_mset.Find(a.entity)) continue;
+            if (g_role == 2 && (!g_mset.Find(a.entity) || g_seat_hid.count(e.id))) continue;  // (never a seated V3 one)
             const double d = Dist3(a.pos, face_from);
             if (d < best) best = d, best_id = e.id, bent = a.entity, std::memcpy(bpos, a.pos, sizeof(bpos));
         }

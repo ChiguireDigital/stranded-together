@@ -2703,6 +2703,12 @@ Guest enemy sync (`erules::SeatedV3`, `LeaseVerdict::seated`):
   pattern, only the a88 bits we set), its pose slot freed, nothing written. It is shown again when the verdict changes, on a
   release, forget_taken, reset, a fault or off; a world change forgets the table without touching the actors.
 * Entry: `Eligible` accepts a host-in-vehicle copy with `v3_seat`; it is taken hidden and never placed.
+* Hidden runs: the seated verdict beats range, so after her long goto a seated mirror stays (run 20261128-225014 of
+  two-games-enemy-mirror: `mirrors n=1 frozen=1 posed=0/6`), and a seated one is never a target. The guest's `enemy_sync 0` line
+  says ` (all N seated in a V3 truck)` after `posed=../..` when every remaining mirror is seated, and the scenarios that wait for
+  `mirrors n=0 frozen=0` after her goto accept that marker too (two-games-enemy-mirror, -hit, -camp, -own). `enemy_look 0`, -1
+  (and its fallback) and `-12`'s nearest live mirror skip the seated ones (run 20261128-233419: `enemy_look 0 5 1.0` took 0202E
+  in truck 0x02000F, so her rounds never hit a mirror). The lease rule is unchanged.
 
 Open risks: seated mirrors stay (asleep) at the boarding spot; her own unmirrored MULEs could board her copy before the follower
 attaches (refused line, "owner guest (MULE"); silence gives a seated mirror back alive; stream-out past 300 m ends the follow;
@@ -5187,3 +5193,308 @@ With every key 0 it reads `extra: off (bt_kill_look=0 bt_respawn=0 bt_sky=0)`.
 * `bt_respawn=0`. It goes to 1 after two-games-bt-kill-respawn passes and one natural respawn is logged on the host.
 * `bt_sky=0`. It goes to 1, together with kSkyRealSaveOk = true, only if bt-sky-sun passes. Otherwise SKY is DROPPED and its
   code is removed.
+
+## 27. Round 34 probes (P0a / P0b: bosses, read only)
+
+Before any boss is synced or buffed, round 34 asks where each boss's damage comes from and what its meters do. Nothing here
+writes to the game or calls a game function; everything is on only with the dev tools (`dev_tools=1` or a hidden run).
+
+* `enemy_census` flags 4 (each listed actor's entity components: RTTI name, vtable, known damage-class getter) and 8 (boss
+  vitals: the Cliff and Higgs actors' meters, the catcher's and the Titan's health), docs/debug-actions.md "Enemy census".
+* `boss_probe=1` (session.ini, default 0): the damage amount FUN_14298C710 and stun amount FUN_14298C3D0 pass-through
+  detours log each call site once and a 10 s summary per site; the boss vitals at 1 Hz within 300 m; the DSGameState bits
+  15 / 16 / 32 / 34 / 42 on change. docs/debug-actions.md "Boss probe" has the exact lines.
+* Probe scenarios (hidden, `# select: probe`): `boss-probe-ww1` (point 13, the WW1 order 39 / id 320 started, story_area 500,
+  censuses 5 / 15 / 30 s after the arrival, a few rounds, story_area -1), `boss-probe-beach` (order 65 / id 615, story_area
+  600), `boss-probe-catcher` (complete-100, a catcher brought by `bt_probe 33 0`, not `bt_sync 10`, which spawns nothing),
+  `two-games-boss-probe-ww1` (the host as boss-probe-ww1, the guest follows by section follow, censuses on both).
+* Not yet seen in a run: the vitals offsets (from the decompile), the Titan's +0x880 pointer, whether WW1's soldiers are
+  type-1 (MULE-like) actors, the name of game state bit 42.
+
+## 28. Bosses (round 34)
+
+Round 34 F (boss sync) and G (the boss buff), adapted to what the probes showed (section 27; runs 20261128-21xxxx): in WW1
+(area 500) both worlds run the mission and each has its own DSCliffGameActor (actor 2E000); enemy sync already turns on
+there; lethal hits are refused; Cliff never came within 300 m of the player in the probes. So no boss is shared this round
+(`boss_shared_classes` is empty by default): each world keeps its own Cliff ("local"), the guest sees the host's Cliff's
+health in the co-op banner, and the buff stays at 1.0 unless a dev key asks for it.
+
+Nothing here writes boss state to either world, calls a game function or a game server, starts an order or a mission on the
+guest, or relays NotifyBeatBoss 0x1433CA050 / NotifyBossBattle 0x1433CA0C0 or game state bits 15 / 16 into the guest's
+world. BST1 carries the sender's bits 15 / 16 / 32 / 34 / 42 for the logs only.
+
+Files: `native/mod/boss_sync.cpp/.hpp` (census, BST1, modes, banner, snapshot), `native/mod/boss_buff.cpp/.hpp` (the two
+applier detours), `native/mod/boss_rules.hpp` (pure: modes, pairing, the partner rule, the scale, the banner gate, the BST1
+codec; `tests/boss_rules_tests.cpp`), `enemy::BossActors` (enemy_census.cpp: the Cliff / Higgs actors from the census's
+byte-checked registry walk), link.cpp (BST1 split out of channel 6 into its own queue, `link::PopBoss`).
+
+### Keys (session.ini)
+
+| key | default | meaning |
+|---|---|---|
+| `boss_sync` | 1 | the census, BST1, the modes, the banner and the buff (0: none of it) |
+| `boss_shared_classes` | (empty) | the classes that may be shared (`cliff,higgs,...`); empty: no boss is shared |
+| `boss_status_banner` | 1 | the guest: the host's boss health in the co-op banner while the boss is local or host_only |
+| `boss_hits_lethal` | 0 | reserved: lethal hits on a boss stay refused (no relayed boss hits exist this round) |
+| `boss_buff` | 1 | the buff's applier detours |
+| `boss_health_mult` | 1.25 | x health = x 1/mult damage on the authoritative copy (clamped 1.0 to 2.0) |
+| `boss_buff_classes` | cliff,higgs | the classes detoured and buffed (Titan and Warrior: no hooks this round) |
+| `boss_buff_when` | 1 | 1: shared mode only (both players' damage reaches one boss); 2: whenever a partner is present |
+| `boss_buff_test_partner` | 0 | dev: with `boss_buff_when=2`, a partner counts as present (needs dev_tools=1 or a hidden run) |
+
+All are in the scenario ini allow-list (testenv_core ScenarioIniKeyAllowed). The `[config]` lines:
+`[config] boss_sync=%d boss_shared_classes=%s boss_status_banner=%d boss_hits_lethal=%d` and
+`[config] boss_buff=%d boss_health_mult=%.2f boss_buff_classes=%s boss_buff_when=%d boss_buff_test_partner=%d`.
+
+Installed for role host or guest, and for role solo in a hidden run (no BST1 then); nothing for role none or echo.
+
+### Census (both games, game thread, 1 Hz)
+
+`enemy::BossActors(full, ...)`: a full registry walk every 5 s in a linear section, while a boss was seen in the last 60 s or
+while the partner reports one, else every 30 s; in between the kept actor objects are read again. The first full walk logs its
+cost (`[boss] census: a full registry walk took %.1f ms (%d actors, %d Cliff / Higgs)`). Cliff's life is +0x168 (the applier
+takes max(entry+0, entry+8) off it), Higgs' +0x158; the max is the highest value seen per actor id in this area. On a change
+of the bosses, their whole life or phase:
+
+    [boss] census (host|guest|solo): cliff:2E000:1000/1000 (m160 %.0f m164 %.0f m168 %.0f s1F4 %d)
+    [boss] census (host|guest|solo): higgs:XXXXX:h/max (m158 %.0f s154 %d)
+    [boss] census (host|guest|solo): none
+
+### BST1 (channel 6)
+
+Version 2: a 20 B header (`'BST1' | u8 version 2 | u8 n 0..8 | u8 flags (1: from the guest) | u8 0 | u32 seq | u32
+sender_ms | u16 area | u16 0`) and n 48 B entries (class, phase, gs bits, actor id, guid (zero this round), position in mm,
+health, max). Sent once the partner's SEH1 beacon proves channel 6 and this game's world is ready: every 1 s while it sees a
+boss, else the header alone (n 0: its area) every 5 s, and at once after an area change. An entry that would not encode (e.g.
+an actor id of 0) is left out, never the whole message. A message from the wrong side (both games the host, or both the guest)
+is dropped. The lines:
+
+    [boss] status from host|guest: %s id %05X health %.0f/%.0f phase %d     (per boss, on a change or every 10 s)
+    [boss] status from host|guest: no boss (area %u)                        (on a change)
+    [boss] status from %s dropped: both games are the %s (check the roles)  (once)
+    [boss] status: waiting for the partner's SEH1 beacon (it proves channel 6) before BST1
+    [boss] a bad BST1 message (%zu B, version %u) dropped (%llu so far)
+    [boss] status: a BST1 not sent (%s; %llu so far)
+
+### Modes
+
+Per boss, the same rule on both games over the two censuses (the peer's is its newest BST1 under 12 s old): `boss::HostMode`
+/ `GuestMode` (Decide: none, the host has none; host_only, the guest has none; shared, the pair has the same id (or is the
+only one of its class on both sides), she has one of its class and the class is in `boss_shared_classes`; else local).
+`bosssync::ForceLocal(id)` pins a boss to local until this game's area changes.
+
+    [boss] mode %s id %05X %s (host %s, guest %s)                 (on a change; the ids, or none)
+    [boss] mode none id %05X (gone: host none, guest none)
+    [boss] mode forced local: id %05X until the next section edge
+
+`bosssync::Snapshot` (both worlds' bosses, `host_side` per entry) and `bosssync::ModeName(id)` serve the boss watch.
+
+### The guest's banner
+
+`boss_status_banner=1`, the guest: the host's first boss whose mode is local or host_only, as `<host>'s Cliff: 80%` (the
+host's STN1 name, else "Host") through `coop::SetVehicleNotice` (info, 6 s): the first value at once, then a change of 20
+points or more (or 0) after 3 s, any other change after 20 s (`boss::BannerGate`); never while the watchdog's F3 banner is up
+(`bosswatch::BannerUntil`: one notice slot). `[boss] banner shown: %s`.
+
+### The buff (design G)
+
+Two MinHook detours, byte-checked at start-up (a mismatch: that class off):
+
+* Cliff, the applier 0x142FB6FB0 (`48 89 5C 24 20 56 48 81 EC 80 00 00 00 0F B7 42 0C 48 8B D9 B9 06 01 00 00`): entry
+  floats +0 / +4 / +8 scaled before the original; the boss is the actor at comp+0x60 (its id at +8); the attack at entry+0xC.
+* Higgs, the applier 0x142FEA2E0 (`48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 30 48 8B 59 48 48 8B E9`): entry
+  +0x40 scaled; the boss id at [comp+0x48]+0x314; the attack at entry+0x5C.
+
+The scale per boss is `boss::Scale(cfg, class, authoritative, partner, mode)`: 1 / `boss_health_mult` when the buff is on,
+the class is in `boss_buff_classes`, this game's copy is authoritative (shared / host_only: the host's; local: each its own),
+a partner is present (the link up, the partner's BST1 fresh, the same area, its SEH1 beacon under 20 s old) or the test
+partner counts, and (`boss_buff_when=2` or the mode is shared); else 1.0. boss_sync hands the scales to the hooks every
+second (a lock-free table: a read torn by an update gives 1.0). Only finite values with 0 < v < 9999 are scaled (the kill
+sentinels stay), once per applier call (`boss::Reentry`). A fault inside the hook's work is caught (SEH) and stops the buff
+(the detours pass through). The lines:
+
+    [enemy] boss buff: byte checks %u/%u ok (%s); scale %.2f with a partner, classes %s, when %s
+    [enemy] boss buff OFF for %s: byte check FAILED: %s
+    [enemy] boss buff: the %s detour not hooked (%s)
+    [enemy] boss buff off (boss_buff=0): no detours
+    [enemy] boss buff: scale %.2f for %s id %05X: mode %s, authoritative %d, partner %d%s      (on a change; " (the test partner)")
+    [enemy] boss buff: scale 1.00 for %s: mode %s (the buff applies where both players' damage reaches one boss)   (once)
+    [enemy] boss scale id %05X %s attack 0x%X: damage %.1f -> %.1f, stun %.1f -> %.1f          (the first 20 scaled hits)
+    [enemy] boss scale summary: %u hits, damage %.1f -> %.1f in %.0f s                         (every 10 s with hits)
+    [enemy] boss buff FAULT in %s: the buff stopped (the detours pass through)
+    [enemy] boss buff stopped after a fault: %llu hits were scaled before it
+
+And boss_sync's own: `[boss] sync on (%s): census at 1 Hz, BST1 %s, shared classes %s, banner %d, buff %d%s (read only: no
+boss state is written to either world)`, `[boss] sync off (boss_sync=0): ...`, `[boss] census off: the enemy census is off
+(its byte checks)`, `[boss] boss_buff_test_partner=1 ignored: it needs boss_buff_when=2 and dev_tools=1 (or a hidden run)`.
+
+### Proof in a hidden run
+
+`boss-buff-ww1` (solo, `# select: probe`): `boss_buff_when=2`, `boss_buff_test_partner=1`, dev_tools=1; the WW1 order and
+story_area 500 as boss-probe-ww1. Required: the install line with 2/2 checks, `[boss] census (solo): cliff:...`, the mode
+host_only line and `[enemy] boss buff: scale 0.80 for cliff id ...: mode host_only, authoritative 1, partner 1 (the test
+partner)`. Optional (Cliff stayed out of reach in the probes): a `[enemy] boss scale id ... cliff ...: damage A -> 0.8 A`
+line, and the census line's m168 falling by 0.8 x max(+0, +8) of that hit.
+
+### Not proven yet
+
+* That Cliff can be reached and hit in a hidden run (he stayed beyond 300 m), so the scaled-hit lines are unseen.
+* Which thread runs the appliers (the hooks need no particular one; their lines go through LogLater).
+* Higgs: never spawned in a probe (Q5); his detour and offsets come from the decompile only.
+* Shared mode: no freeze lever for the guest's copy exists yet, so `boss_shared_classes` should stay empty.
+* `boss_hits_lethal` changes nothing this round (no boss hits are relayed).
+
+## 29. Sections (round 34)
+
+Round 34 E and H, adapted to the probes (section 27; runs 20261128-21xxxx). In WW1 (area 500) both worlds run the mission, the
+enemy gate goes on with equal ids, and the soldiers come in waves (about 100-110 DSMuleGameActor, each with the warrior damage
+component DSWarriorDamageComponent, vtable 0x143DC4988, and no DSMuleDamageComponent). About 1 in 4 wave soldiers enters with
+an error above 20 m (up to 60 m): a wave soldier that differs between the worlds. Each world has its own Cliff (section 28).
+
+Nothing here writes to a save, calls a game server, starts an order or a mission on the guest, or relays NotifyBeatBoss /
+NotifyBossBattle or game state bits 15 / 16 into the guest's world. No fallback ever touches the host's mission, a save or a
+game state bit: each one only reduces sync.
+
+Files: `native/mod/enemy_sync.cpp/.hpp` (section awareness, far entries, the dead mirror in a section, the fire loop, the
+stall test, the watchdog's accessors), `native/mod/enemy_combat.cpp/.hpp` (the section key at both lethal sites, the section
+tag, the HIT events, "no effect", the warrior component's vtable), `native/mod/enemy_rules.hpp` (`SectionFarEntry`,
+`SectionDeadReleaseDue`; `tests/enemy_rules_tests.cpp`), `native/mod/boss_watch.cpp/.hpp` (the watchdog), `native/mod/boss_rules.hpp`
+(`boss::Watch`, `boss::Escalation`; `tests/boss_rules_tests.cpp`).
+
+### Keys (session.ini)
+
+| key | default | meaning |
+|---|---|---|
+| `enemy_hits_lethal_section` | 1 | her lethal rounds count in a linear section (erules::LethalAllowed with `enemy_hits_lethal`): the host's ApplyGate and the guest's refusal each use their own key. Design E3: 0 until `two-games-section-enemy-ww1` passed with it on (run 20261128-224229: the guest's lethal test HITs killed soldier 0200C, `cause guest HIT`), then 1 (v0.48.0) |
+| `boss_watch` | 1 | the watchdog: the verdicts B1-B5 in the log and F1 (release a statue mirror) |
+| `boss_fallback` | 1 | F2 (section local AI for an id) and F3 (enemy sync off for the section, the banner); 0: the verdicts and F1 only |
+
+`[config] enemy_hits_lethal_section=1 boss_watch=1 boss_fallback=1` at start-up (the defaults).
+
+### Section awareness (both games)
+
+The enemy tick reads the area (game::ReadArea) every tick; a linear section is any area SectionLabel names. On each entry or
+exit:
+
+* `[enemy] section: in WW1 (area 500): enemy sync on|waiting|off` (` (the boss watch turned it off for this section)` after F3)
+* `[enemy] section: out of WW1 (now area 100): enemy sync on|waiting|off`
+
+In a section the HIT / HITRES / OUTCOME lines end in ` (section WW1)`; the 5 s mirrors line adds `; far entries N, dead
+released N`.
+
+### Lethal hits in a section
+
+`erules::LethalAllowed(enemy_hits_lethal, enemy_hits_lethal_section, in_section)` at both sites. The host refuses as before
+(`HIT refused ... : lethal (...; lethal %d, enemy_hits_lethal %d, section key %d) (section WW1)`); the guest's notice says which
+key: `[enemy] hits: her lethal rounds are refused here (enemy_hits_lethal_section=0|enemy_hits_lethal=0; attack 0x.. does
+damage)`.
+
+The guest's mirror of a soldier the host's OUTCOME says is dead, in a section:
+
+* `[enemy] mirror id=XXXXX dead on the host (section WW1): it lies dead with the host's frames, released in 3 s (hidden and asleep here)`
+* 3 s later (`erules::SectionDeadReleaseDue`) it is released through the usual path, which hides it and puts it to sleep:
+  `[enemy] mirror dead: id XXXXX hidden (released dead; the host's is dead; a88 0x.. -> 0x..)`. The hide now checks that the
+  actor is still that in-use MULE first (`... NOT hidden (...: the actor is no longer that in-use MULE: nothing called)`), sets
+  only the bits not set yet, and reads a88 back (`NOT hidden (...; ..., a call FAULTED | the bits did not take)`). It keeps
+  the bits it set: the show and wake later (a revive, sync off, F3, a link or world change, a reset, a fault) clears only
+  those, never a hide or sleep the game set itself.
+
+A HIT applied whose target shows no change after 10 ticks (health, stamina and state the same; the game swallowed it, e.g. a
+warrior particle hit) is no fault: `[enemy] HITRES applied, no effect id=XXXXX (#n): health h stamina s state u unchanged after
+10 ticks (...; n in all)`.
+
+The warrior damage component: its vtable is byte-checked at install (`[enemy] hits: the warrior damage component's vtable ok
+(...)`, or `[enemy] hits: byte check FAILED: DSWarriorDamageComponent's vtable (the warrior vitals stay unread; not fatal)`).
+It is used for reads only; the outcome setter keeps the MULE component check.
+
+### Far entries
+
+A mirror that enters more than 25 m from her copy in a section (`erules::SectionFarEntry`) is still placed at the host's place;
+logged once per id: `[enemy] mirror entry far in section WW1: id XXXXX err E m (a wave soldier that differs between worlds:
+placed at the host's)`.
+
+### The fire loop (hidden runs, the guest)
+
+`enemy_look -12 <s, 0 = 90; -1 stops it> [attack]` fires at the nearest live mirror until the host's OUTCOME dead for one of
+them or the timeout. attack 0: her rifle (`enemy_look <id> 5 1.0`, then `shots 4 2 2`, every 4.5 s); else test HITs of that
+attack (`enemy_hit_send <attack> 4 <id>`, every 1.5 s). Lines: `[enemy] fire loop on: test HITs (enemy_hit_send)|her rifle
+(enemy_look, shots 4 2 2), up to N s (...)`, `[enemy] fire loop: target id XXXXX (...)`, `[enemy] fire loop: burst n at id
+XXXXX (...): ...`, `[enemy] fire loop: id XXXXX dead (the host's OUTCOME) after T s, n bursts`, `[enemy] fire loop: timeout
+after T s (...)`, `[enemy] fire loop: stopped (...)`.
+
+### The watchdog (boss_watch, design H)
+
+`native/mod/boss_watch.cpp`: 1 Hz on the game thread of both games (role host or guest), only while this game is in a section
+or a boss is known (bosssync::Snapshot); otherwise every watch starts again. One `boss::Watch` per mirror (B1, B3) and per
+boss class (B2, B4, B5). A cutscene here or on the partner (esync::CutsceneNow, scene::GetCutSync), its 2 s tail and a world
+not ready on either game suppress all of it (`bosssync::BothWorldsReady`: this game's world, and the partner's newest BST1
+under 12 s old, or its SEH1 beacon under 20 s old before any BST1). B1 never sees the mirrors held without frames on purpose
+(the round-23 down hold and keep, a V3 seat).
+
+| verdict | severity | condition | fallback |
+|---|---|---|---|
+| B1 statue | BROKEN | a mirror whose newest frame is older than 3 s, for 5 s | F1 |
+| B2 two bosses | BROKEN in shared mode, a note in local | the same class in both worlds, not mirrored, for 5 s | F2 (BROKEN only) |
+| B3 hits lost | BROKEN | >= 5 HITs sent (the link took them) in 10 s with no HITRES at all and none applied, or a refusal of values, of lethal while the partner's BST1 area is ours, or of world twice in 10 s (any other refusal answers its HIT) | F2 |
+| B4 host stall | warning | the host's boss moved < 0.2 m, no damage, no phase change for 30 s with a player within 40 m | none |
+| B5 divergence | warning | in local mode, her boss more than 30 m from the host's for 10 s | none |
+
+* F1: that mirror released now through the usual release path.
+* F2: that id local until the next section edge (bosssync::ForceLocal for a boss; esync::SectionLocal: released and never
+  entered again). Its HIT events are skipped from then on, and a verdict on an id already local takes nothing more: one
+  target never makes F3 alone. When B1's F1 and a BROKEN B3 / B2 rise in one step, both are taken.
+* F3 (F2 on two ids in one section, or a watchdog FAULT): enemy sync off on this game for the section (the gate reads off,
+  every mirror released, and the SEH1 beacon carries no enemy parts, so the partner's gate reads off too: both games run
+  their own enemies) and the banner "Enemy sync off for this fight: each game runs its own enemies" (warn, 8 s).
+* The next section edge (GetSectionEvents' edges, which move on the host only, plus this game's own area changes: on the
+  guest her own area changes alone) ends F2 and F3; it clears the notice only while F3's own banner is still up. After a
+  watchdog FAULT only this edge check still runs, so the fault's F3 ends there too (a fault in the edge check itself
+  restores sync at once: `[enemy] boss watch FAULT: the section edge check stopped too (any F3 ended now)`).
+
+Lines:
+
+* `[enemy] boss watch: installed (boss_watch=1 boss_fallback=1; ...)` / `[enemy] boss watch: off (boss_watch=0)`
+* `[enemy] boss watch on: id XXXXX cliff at (x, y, z), authority local, partner D m` (once per boss)
+* `[enemy] boss watch: BROKEN|warning|note B1 statue|B2 two bosses|B3 hits lost|B4 host stall|B5 divergence id XXXXX (evidence)`;
+  the evidence: B1 `frame age A s for F s; a mirror`, B2 `a cliff in both worlds, not mirrored, mode M for F s`, B3 `N HITs sent
+  in 10 s, none|some applied[, a refusal of lethal / values / world]`, B4 `moved D m, no damage, no phase change for F s, a
+  player within 40 m`, B5 `her cliff D m from the host's for F s`
+* `[enemy] boss fallback: release mirror|section local AI|sync off for [class ]id XXXXX (B.. ...)`
+* `[enemy] boss fallback: <F> for id XXXXX not taken (boss_fallback=0)`
+* `[enemy] section local: id XXXXX never entered again until the next section edge (boss watch F2: ...)`
+* `[enemy] section sync off: F2 twice (until the next section edge)`, then `[enemy] sync off in section WW1: F2 twice (banner shown)`
+* `[enemy] boss fallback ended: a section edge, WW1 -> ? (area 500 -> 100)` and `[enemy] section sync restored: a section edge,
+  ... (n local id(s) cleared, sync back on the gate)`
+* `[enemy] boss watch FAULT: the watch stopped (F3: enemy sync off for this section | boss_fallback=0: nothing else changed)`
+
+### The stall test (hidden runs)
+
+The lease gives a silent mirror back after 1.5 s (near) or 3 s (far), before B1 could ever hold, so `enemy_stall_test <s>` (0
+ends it, at most 120) does both halves: on the host no SEN1 for s seconds (`[enemy] stall test: SEN1 not sent for S s (hidden
+runs)`), on the guest the mirrors' silence release held for s seconds (`[enemy] stall test: the mirrors' silence release held
+for S s (hidden runs; a statue for the boss watch's B1)`); `[enemy] stall test: ended (...)` when it runs out. B1 needs about
+8-9 s, so the scenario uses 12 s on both games.
+
+### Proof in hidden runs
+
+* `two-games-section-enemy-ww1`: `enemy_hits_lethal_section=1` on both; the WW1 order started (required: the soldiers come
+  with the mission) and the WW1 entry of `two-games-boss-probe-ww1` (each game skips its intro once); the section line on both
+  with enemy sync on, >= 3 mirrors; the fire loop with 0x47 until a HITRES applied, then 0x01 until the host's OUTCOME dead
+  caused by her HIT (`cause guest HIT #n`, waitnew: the soldiers also kill each other), her OUTCOME, the dead-on-host line and
+  the dead mirror hidden; story_area -1: every mirror released, the section left. nolog: FAULT, a refusal of world or lethal,
+  NOT hidden, an F2 / F3.
+* `two-games-boss-watch-forced`: the host with `enemy_hits_lethal_section=0`, the guest with 1. The stall test (B1, F1, the
+  lease release, the mirrors back), the fire loop with 0x01 (the host refuses lethal: B3, F2, then B3 on the next mirror: F3
+  with the banner); story_area -1: the fallback ended and sync restored.
+
+### Not proven yet
+
+* None of round 34 E / H has run in a hidden run: every line above is from the code.
+* That a lethal test HIT (0x01) kills a WW1 soldier through its warrior component (the swallowed-particle case would log "no
+  effect"), and the dead-mirror hide in a section.
+* Her rifle in WW1 (the fire loop's attack 0): Sam may hold no weapon there.
+* F2 / F3 and the banner (boss_sync's own banner waits while F3's is up).
+* On the guest GetSectionEvents does not move (scene_sync counts edges on the host only): her fallbacks end at her own area
+  change. The host leaving a section first is no B3 for its lethal refusals once its BST1 (sent at once on its area change)
+  says another area; the second or so before that BST1 arrives is not covered.
+* "Her local hits on non-mirrored boss-class entities" (design H's inputs) are not counted: B3 sees only the relayed HITs.

@@ -1,0 +1,120 @@
+# Round 34 H (docs/enemy-sync.md "Sections (round 34)"): the boss watchdog's verdicts and fallbacks forced in WW1, two games, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-watch-forced -SeedSaves story-pack -GuestSeed profile-only -Id r34-boss-watch
+# The launcher's Local test files; the host with enemy_hits_lethal_section=0 (it refuses lethal HITs in a section; the default is 1 since v0.48.0),
+# the guest with 1 (she sends them). The same WW1 entry as two-games-section-enemy-ww1. Then:
+#   B1 / F1: enemy_stall_test 12 on both (the guest's silence release held, the host's SEN1 stopped; B1 needs a frame older than
+#            3 s for 5 s): the guest's mirrors stand as statues; "boss watch: BROKEN B1 statue", "boss fallback: release mirror"
+#            and the lease release; after the stall the mirrors come back.
+#   B3 / F2: the guest's fire loop with lethal test HITs (0x01): the host refuses them (lethal), "BROKEN B3 hits lost", "section
+#            local AI" for that id; the loop moves to the next mirror: B3 again, F2 twice, so F3 "sync off in section WW1 ...
+#            (banner shown)".
+#   back:    story_area -1: "boss fallback ended" and "section sync restored" on the guest.
+# Lines one tick writes together are waited for with waitlog (each is unique in this run): waitnew sees only the lines written
+# since the previous step started.
+# covers: enemy-section
+role host
+graphics low
+timeout 360
+launcherini local-test
+@host ini enemy_hits_lethal_section=0
+@guest ini enemy_hits_lethal_section=1
+# Each game skips its own intro here: the section intro link (the host's skip ends hers; her own skip refused) off
+@guest ini section_intro_link=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 10 \[config\] enemy_hits_lethal_section=0 boss_watch=1 boss_fallback=1
+@guest waitlog 10 \[config\] enemy_hits_lethal_section=1 boss_watch=1 boss_fallback=1
+waitlog 10 \[enemy\] boss watch: installed \(boss_watch=1 boss_fallback=1
+@guest waitlog 10 \[enemy\] boss watch: installed \(boss_watch=1 boss_fallback=1
+@guest waitplayer 60
+wait 3000
+# ---- the host: the WW1 order logged (must be id 320), then started once its gate is free
+action story_order 0 39
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 39: id 320 .* ep [0-9]+
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+log HOST: ORDER 39 START
+action story_order 1 39
+waitlog 10 \[story\] order 39 start requested
+waitlog 40 \[story\] order 39 started: attempt 4 after
+wait 5000
+screenshot 00-host-order
+@guest screenshot 00-guest-order
+# ---- the host into WW1; the guest follows
+log HOST: AREA JUMP TO 500 (WW1)
+action story_area 500
+waitlog 10 \[story\] area jump [0-9]+ -> 500 requested
+# The mission's intro cutscene plays in each game (run 20261128-212618: the host's about 6 s after the request, hers about 8 s
+# after the host's; no CUTPLAN, each plays its own): each skipped once the way the player does (the pause, then Skip). The later
+# pauses of that run's template found no cutscene.
+waitnew 40 \[self\] cutscene \(state
+wait 2500
+action scene 2
+wait 1500
+action scene 4
+@guest waitlog 60 \[self\] cutscene(: Sam shown)? \(state
+wait 2500
+@guest action scene 2
+wait 1500
+@guest action scene 4
+waitlog 120 \[story\] area jump: in area 500 after
+@guest waitlog 150 \[story\] area jump: in area 500 after
+wait 3000
+# ---- in WW1: the section line on both, enemy sync on, >= 3 mirrors
+waitlog 60 \[enemy\] section: in WW1 \(area 500\): enemy sync on
+@guest waitlog 90 \[enemy\] section: in WW1 \(area 500\): enemy sync on
+@guest waitnew 60 \[enemy\] mirrors: n=([3-9]|[1-9][0-9]+) frozen=
+screenshot 01-host-ww1
+@guest screenshot 01-guest-ww1
+# ---- B1 / F1: the statue
+log BOTH: STALL TEST 12 S
+@guest action enemy_stall_test 12
+action enemy_stall_test 12
+@guest waitlog 5 \[enemy\] stall test: the mirrors' silence release held for 12 s
+waitlog 5 \[enemy\] stall test: SEN1 not sent for 12 s
+@guest waitnew 20 \[enemy\] boss watch: BROKEN B1 statue id [0-9A-F]{5} \(frame age
+@guest waitlog 5 \[enemy\] boss fallback: release mirror for id [0-9A-F]{5} \(B1 statue\)
+@guest waitlog 5 \[enemy\] lease released id=[0-9A-F]{5}: boss watch F1: B1 statue
+@guest screenshot 02-guest-statue-released
+@guest waitlog 20 \[enemy\] stall test: ended
+@guest waitnew 60 \[enemy\] mirror on id=
+@guest waitnew 30 \[enemy\] mirrors: n=([2-9]|[1-9][0-9]+) frozen=
+wait 3000
+# ---- B3 / F2 twice / F3: lethal test HITs the host refuses
+log GUEST: FIRE LOOP 0x01 (THE HOST REFUSES LETHAL)
+@guest action enemy_look -12 90 0x01
+@guest waitnew 10 \[enemy\] fire loop on: test HITs
+waitlog 30 \[enemy\] HIT refused #[0-9]+ id=[0-9A-F]{5} attack 0x1 kind 4: lethal
+@guest waitlog 30 \[enemy\] boss watch: BROKEN B3 hits lost id [0-9A-F]{5} \(
+@guest waitlog 5 \[enemy\] boss fallback: section local AI for id [0-9A-F]{5} \(B3 hits lost
+@guest waitlog 5 \[enemy\] section local: id [0-9A-F]{5} never entered again until the next section edge
+@guest waitlog 60 \[enemy\] boss fallback: sync off for id [0-9A-F]{5} \(B3 hits lost; F2 twice in this section\)
+@guest waitlog 5 \[enemy\] sync off in section WW1: F2 twice \(banner shown\)
+@guest waitlog 5 \[enemy\] section sync off: F2 twice \(until the next section edge\)
+wait 1500
+@guest screenshot 03-guest-banner
+@guest action enemy_look -12 -1
+@guest waitlog 20 \[enemy\] (every mirror released|sync off: off for this section)
+wait 3000
+# ---- back: the host by story_area -1; the guest follows
+log HOST: BACK FROM WW1
+action story_area -1
+waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
+@guest waitlog 120 \[enemy\] boss fallback ended: a section edge, WW1 -> .* \(area 500 -> [0-9]+\)
+@guest waitlog 10 \[enemy\] section sync restored: a section edge
+wait 3000
+screenshot 04-host-back
+@guest screenshot 04-guest-back
+nolog \[enemy\] .*FAULT
+@guest nolog \[enemy\] .*FAULT
+nolog \[enemy\] hits: byte check FAILED
+@guest nolog \[enemy\] hits: byte check FAILED
+nolog \[enemy\] census byte check FAILED
+@guest nolog \[enemy\] census byte check FAILED
+@guest quit
+wait 3000
+quit

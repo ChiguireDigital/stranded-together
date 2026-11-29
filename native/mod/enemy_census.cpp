@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "dev_tools.hpp"
 #include "game_api.hpp"
 #include "log.hpp"
 #include "partner_source.hpp"
@@ -252,6 +253,248 @@ void Describe(Actor& a, unsigned groups) {
 
 const double* PosOf(const Actor& a) { return a.has_xf ? a.pos : a.has_ent_pos ? a.ent_pos : nullptr; }
 
+// ---------------------------------------------------------------- round 34 P0a: components and boss vitals (flags 4 / 8, BossScan)
+// The damage classes (docs/enemy-sync.md "Round 34 probes"; design round 34 A): the vtable, its vt[0] GetRTTI getter
+// (`48 8D 05 rel32 C3`) and the RTTI it returns (0: its name only). Checked once: the getter's bytes, vtable[0] == the getter,
+// the RTTI's address where known, the RTTI's name. A class that fails is never matched (logged once).
+constexpr std::uintptr_t kEComps = 0x90;  // an entity: +0x90 component count (i32), +0x98 the list (enemy_combat.cpp DamageComponent)
+struct BossClass {
+    const char* name;
+    std::uintptr_t vt, getter, rtti;
+    const char* tag;
+    bool boss;  // a boss class (BossScan, the census's boss-first order)
+};
+enum : int { kBcCliffComp, kBcHiggsComp, kBcTitanComp, kBcQuadComp, kBcWarriorComp, kBcMuleComp, kBcCatcherComp, kBcCliffActor, kBcHiggsActor, kBcCount };
+// clang-format off
+constexpr BossClass kBossClasses[kBcCount] = {
+    {"DSCliffDamageComponent",        0x143E2C8E0, 0x142FBF080, 0x144CADF30, "cliff",        true},
+    {"DSHiggsDamageComponent",        0x143E291F0, 0x142FAE240, 0x144CACCD0, "higgs",        true},
+    {"DSCatcherTitanDamageComponent", 0x143DAC080, 0x1429EB3B0, 0x144C03350, "titan",        true},
+    {"DSCatcherQuadDamageComponent",  0x143DAE3B0, 0x1429EA190, 0x144C02120, "quad",         true},
+    {"DSWarriorDamageComponent",      0x143DC4988, 0x142B80A00, 0x144C1D6E0, "warrior",      false},
+    {"DSMuleDamageComponent",         0x143DB9D28, 0x142AFB290, 0,           "mule",         false},
+    {"DSCatcherBaseComponent",        0x143DAF340, 0x142A0C2C0, 0,           "catcher base", true},
+    {"DSCliffGameActor",              0x143E2C958, 0x142FBF0A0, 0,           "cliff actor",  true},
+    {"DSHiggsGameActor",              0x143E2B738, 0x142FBF150, 0,           "higgs actor",  true},
+};
+// clang-format on
+bool g_bc_checked = false;
+unsigned g_bc_ok = 0;
+
+unsigned BossClassesOk() {
+    if (g_bc_checked) return g_bc_ok;
+    g_bc_checked = true;
+    if (!mem::Base()) return g_bc_ok = 0;
+    int ok = 0;
+    for (int i = 0; i < kBcCount; ++i) {
+        const BossClass& b = kBossClasses[i];
+        const std::uintptr_t rt = mem::CodeMatches(A(b.getter), "48 8D 05 ?? ?? ?? ?? C3") ? mem::RipTarget(A(b.getter), 3, 7) : 0;
+        const char* n = rt ? mem::RttiName(rt) : nullptr;
+        const bool good = rt && Q(A(b.vt)) == A(b.getter) && (!b.rtti || rt == A(b.rtti)) && n && std::strcmp(n, b.name) == 0;
+        if (good) {
+            g_bc_ok |= 1u << i;
+            ++ok;
+            continue;
+        }
+        Log("[enemy] census byte check FAILED: %s (vtable 0x%llX, getter 0x%llX%s)", b.name, static_cast<unsigned long long>(b.vt),
+            static_cast<unsigned long long>(b.getter), !rt ? ": not a GetRTTI getter" : n ? ", another RTTI or vtable" : ", no RTTI name");
+    }
+    Log("[enemy] census boss classes: %d/%d byte checks ok", ok, static_cast<int>(kBcCount));
+    return g_bc_ok;
+}
+
+// The checked class whose vtable this is, else -1.
+int ClassOfVt(std::uintptr_t vt, unsigned ok) {
+    if (!vt) return -1;
+    for (int i = 0; i < kBcCount; ++i)
+        if ((ok & (1u << i)) && vt == A(kBossClasses[i].vt)) return i;
+    return -1;
+}
+// The class whose GetRTTI getter vt[0] is (by address only, checked or not), else -1.
+int ClassOfGetter(std::uintptr_t getter) {
+    if (!getter) return -1;
+    for (int i = 0; i < kBcCount; ++i)
+        if (getter == A(kBossClasses[i].getter)) return i;
+    return -1;
+}
+// ds.exe addresses at the preferred base (as Ghidra shows them); others as they are.
+unsigned long long Va(std::uintptr_t a) { return static_cast<unsigned long long>(a && mem::InImage(a) ? a - mem::Base() + kImage : a); }
+
+struct Comp {
+    std::uintptr_t obj = 0, vt = 0;
+    int cls = -1;     // ClassOfVt
+    int getter = -1;  // ClassOfGetter(vt[0])
+};
+// The entity's components (+0x90 count, +0x98 list). False when unreadable or implausible (count shown in *n).
+bool ReadComps(std::uintptr_t entity, unsigned ok, std::vector<Comp>& out, std::int32_t* n_out) {
+    out.clear();
+    std::int32_t n = 0;
+    if (n_out) *n_out = 0;
+    if (!entity || !mem::Rd(entity + kEComps, n)) return false;
+    if (n_out) *n_out = n;
+    if (n <= 0 || n > 256) return n == 0;
+    const std::uintptr_t list = Q(entity + kEComps + 8);
+    std::vector<std::uintptr_t> ptrs(static_cast<std::size_t>(n));
+    if (!list || !mem::Read(list, ptrs.data(), ptrs.size() * 8)) return false;
+    for (const std::uintptr_t p : ptrs) {
+        Comp c;
+        c.obj = p;
+        c.vt = p ? Q(p) : 0;
+        c.cls = ClassOfVt(c.vt, ok);
+        c.getter = c.vt ? ClassOfGetter(Q(c.vt)) : -1;
+        out.push_back(c);
+    }
+    return true;
+}
+
+// One value as text: "bad" when unreadable or not finite.
+void Ff(char (&b)[24], std::uintptr_t a) {
+    float f = 0;
+    if (mem::Rd(a, f) && std::isfinite(f)) std::snprintf(b, sizeof(b), "%.2f", static_cast<double>(f));
+    else std::snprintf(b, sizeof(b), "bad");
+}
+void Fi(char (&b)[24], std::uintptr_t a) {
+    std::int32_t v = 0;
+    if (mem::Rd(a, v)) std::snprintf(b, sizeof(b), "%d", v);
+    else std::snprintf(b, sizeof(b), "bad");
+}
+void Fx(char (&b)[24], std::uintptr_t a) {
+    std::uint32_t v = 0;
+    if (mem::Rd(a, v)) std::snprintf(b, sizeof(b), "0x%08X", v);
+    else std::snprintf(b, sizeof(b), "bad");
+}
+void Fb(char (&b)[24], std::uintptr_t a) {
+    std::uint8_t v = 0;
+    if (mem::Rd(a, v)) std::snprintf(b, sizeof(b), "%u", static_cast<unsigned>(v));
+    else std::snprintf(b, sizeof(b), "bad");
+}
+
+// The vitals of one object of class `cls` (an actor or a component): false for a class without vitals.
+//   DSCliffGameActor: the three meters +0x160 / +0x164 / +0x168 (which one is the life gauge is open), +0x1F4, +0x1F8 (flags), +0x1FC
+//   DSHiggsGameActor: +0x154 phase, +0x158 health, +0x174
+//   DSCatcherBaseComponent: health +0x13C, max +0x138
+//   DSCatcherTitanDamageComponent: [+0x880] +0x50 health / +0x54 max (the object is unproven), +0x8E0 scale, +0x8E4 cap, +0x50 queue
+//   DSCliffDamageComponent: +0xA8 queue count, +0x60 its actor; DSHiggsDamageComponent: +0xB0 queue count; the Quad's: present
+bool VitalsOf(int cls, std::uintptr_t o, char* out, std::size_t cap) {
+    char a[24], b[24], c[24], d[24], e[24], f[24];
+    switch (cls) {
+        case kBcCliffActor:
+            Ff(a, o + 0x160), Ff(b, o + 0x164), Ff(c, o + 0x168), Fi(d, o + 0x1F4), Fx(e, o + 0x1F8), Fi(f, o + 0x1FC);
+            std::snprintf(out, cap, "m160 %s m164 %s m168 %s s1F4 %s f1F8 %s s1FC %s", a, b, c, d, e, f);
+            return true;
+        case kBcHiggsActor:
+            Fi(a, o + 0x154), Ff(b, o + 0x158), Fb(c, o + 0x174);
+            std::snprintf(out, cap, "phase154 %s health158 %s b174 %s", a, b, c);
+            return true;
+        case kBcCatcherComp:
+            Ff(a, o + 0x13C), Ff(b, o + 0x138);
+            std::snprintf(out, cap, "health13C %s max138 %s", a, b);
+            return true;
+        case kBcTitanComp: {
+            const std::uintptr_t p = Q(o + 0x880);
+            if (p) Ff(a, p + 0x50), Ff(b, p + 0x54);
+            else std::snprintf(a, sizeof(a), "bad"), std::snprintf(b, sizeof(b), "bad");
+            Ff(c, o + 0x8E0), Ff(d, o + 0x8E4), Fi(e, o + 0x50);
+            std::snprintf(out, cap, "p880 %s %s health %s max %s scale8E0 %s cap8E4 %s queue50 %s", p ? "set" : "null",
+                          p ? TypeOf(p) : "-", a, b, c, d, e);
+            return true;
+        }
+        case kBcCliffComp: {
+            Fi(a, o + 0xA8);
+            const std::uintptr_t act = Q(o + 0x60);
+            std::snprintf(out, cap, "queueA8 %s actor60 %s", a, act ? TypeOf(act) : "null");
+            return true;
+        }
+        case kBcHiggsComp:
+            Fi(a, o + 0xB0);
+            std::snprintf(out, cap, "queueB0 %s", a);
+            return true;
+        case kBcQuadComp: std::snprintf(out, cap, "present (no vitals known)"); return true;
+        default: return false;
+    }
+}
+
+bool BossName(const char* type) {
+    return type && (std::strstr(type, "Cliff") || std::strstr(type, "Higgs") || std::strstr(type, "Catcher") || std::strstr(type, "Titan"));
+}
+
+// Census flags 4 / 8: the components and vitals of up to 40 listed actors (boss classes first, then nearest).
+void ComponentLines(int tag, double radius_m, int flags, const std::vector<Actor>& enemies, const std::vector<Actor>& others) {
+    const unsigned ok = BossClassesOk();
+    struct Cand {
+        const Actor* a;
+        bool boss;
+    };
+    std::vector<Cand> cands;
+    auto add = [&](const Actor& a) {
+        const int acls = ClassOfVt(Q(a.obj), ok);
+        const bool boss = (acls >= 0 && kBossClasses[acls].boss) || BossName(a.type);
+        if (!a.entity && acls < 0) return;
+        if (radius_m > 0 && !(a.dist >= 0 && a.dist <= radius_m) && !boss) return;
+        cands.push_back({&a, boss});
+    };
+    for (const Actor& a : enemies) add(a);
+    for (const Actor& a : others) add(a);
+    std::sort(cands.begin(), cands.end(), [](const Cand& x, const Cand& y) {
+        if (x.boss != y.boss) return x.boss;
+        const double dx = x.a->dist < 0 ? 1e12 : x.a->dist, dy = y.a->dist < 0 ? 1e12 : y.a->dist;
+        return dx != dy ? dx < dy : x.a->id < y.a->id;
+    });
+    int shown = 0, with_boss = 0;
+    std::vector<Comp> comps;
+    for (const Cand& cd : cands) {
+        if (shown >= 40) break;
+        const Actor& a = *cd.a;
+        ++shown;
+        std::int32_t n = 0;
+        const bool read = ReadComps(a.entity, ok, comps, &n);
+        bool boss_here = false;
+        if (flags & 4) {
+            std::string list;
+            if (!a.entity) list = "no entity";
+            else if (!read) list = "unreadable";
+            std::vector<std::string> parts;
+            for (const Comp& c : comps) {
+                char b[160];
+                std::snprintf(b, sizeof(b), "%s 0x%llX%s%s%s", c.obj ? TypeOf(c.obj) : "null", Va(c.vt), c.getter >= 0 ? " [getter " : "",
+                              c.getter >= 0 ? kBossClasses[c.getter].tag : "", c.getter >= 0 ? "]" : "");
+                parts.push_back(b);
+            }
+            // the log's line is 2 KB: the list goes on in "(more)" lines
+            std::size_t i = 0;
+            bool first = true;
+            do {
+                std::string chunk = first ? list : std::string();
+                for (; i < parts.size(); ++i) {
+                    if (!chunk.empty() && chunk.size() + parts[i].size() > 1500) break;
+                    if (!chunk.empty()) chunk += ", ";
+                    chunk += parts[i];
+                }
+                if (first)
+                    Log("[enemy] census tag=%d: actor %05X %s entity %p comps %u: %s", tag, a.id, a.type, reinterpret_cast<void*>(a.entity),
+                        static_cast<unsigned>(n < 0 ? 0 : n), chunk.c_str());
+                else Log("[enemy] census tag=%d: actor %05X comps (more): %s", tag, a.id, chunk.c_str());
+                first = false;
+            } while (i < parts.size());
+        }
+        const int acls = ClassOfVt(Q(a.obj), ok);
+        char text[224];
+        if ((flags & 8) && acls >= 0 && kBossClasses[acls].boss && VitalsOf(acls, a.obj, text, sizeof(text))) {
+            Log("[enemy] census tag=%d: vitals %s actor %05X: %s", tag, kBossClasses[acls].name, a.id, text);
+            boss_here = true;
+        }
+        for (const Comp& c : comps) {
+            if (c.cls < 0 || !kBossClasses[c.cls].boss) continue;
+            boss_here = true;
+            if ((flags & 8) && VitalsOf(c.cls, c.obj, text, sizeof(text)))
+                Log("[enemy] census tag=%d: vitals %s actor %05X: %s", tag, kBossClasses[c.cls].name, a.id, text);
+        }
+        if (boss_here) ++with_boss;
+    }
+    Log("[enemy] census tag=%d: components of %d actors (%d candidates, %d with a boss class; flags %d)", tag, shown,
+        static_cast<int>(cands.size()), with_boss, flags);
+}
+
 }  // namespace
 
 static bool CensusImpl(int tag, double radius_m, int flags, char* msg, std::size_t cap) {
@@ -410,6 +653,9 @@ static bool CensusImpl(int tag, double radius_m, int flags, char* msg, std::size
     for (Actor& a : enemies)
         if (const double* p = PosOf(a); p && have_sam)
             a.dist = std::sqrt((p[0] - sam[0]) * (p[0] - sam[0]) + (p[1] - sam[1]) * (p[1] - sam[1]) + (p[2] - sam[2]) * (p[2] - sam[2]));
+    for (Actor& a : others)  // round 34: flags 4 / 8 order them too
+        if (const double* p = PosOf(a); p && have_sam)
+            a.dist = std::sqrt((p[0] - sam[0]) * (p[0] - sam[0]) + (p[1] - sam[1]) * (p[1] - sam[1]) + (p[2] - sam[2]) * (p[2] - sam[2]));
     std::vector<Guid16> guids;
     std::uint32_t idprint = kFnvSeed;
     std::vector<std::uint32_t> ids;
@@ -511,6 +757,11 @@ static bool CensusImpl(int tag, double radius_m, int flags, char* msg, std::size
         char tm[256];
         vshare::TruckCensus(tag, radius_m, tm, sizeof(tm));
     }
+    // round 34 P0a: flags 4 (components) and 8 (boss vitals), dev tools only
+    if (flags & 12) {
+        if (!dev::Enabled()) Log("[enemy] census tag=%d: flags 4 / 8 need dev_tools=1 (or a hidden run): left out", tag);
+        else ComponentLines(tag, radius_m, flags, enemies, others);
+    }
     const double ms = static_cast<double>(GetTickCount64()) - t0;
     Log("[enemy] census done tag=%d (%d listed, %d other, %.0f ms)", tag, listed, static_cast<int>(others.size()), ms);
     Put(msg, cap, "enemy census tag %d: %d enemies (%d in the world, %d with a GUID), %d listed; ids %08X guids %08X", tag,
@@ -606,6 +857,199 @@ bool Fingerprint(std::uint32_t* ids_fp, std::uint32_t* guids_fp, std::uint16_t* 
         return FingerprintImpl(ids_fp, guids_fp, count);
     } catch (...) {
         return false;
+    }
+}
+
+// Every actor object of the registry (its groups' arrays), in order: f(obj) -> true stops the walk. The objects walked.
+template <class F>
+static int ForEachActor(std::uintptr_t reg, F&& f) {
+    std::int32_t ngroups = 0;
+    RI32(reg + kRegGroupCount, ngroups);
+    if (ngroups <= 0 || ngroups > 512) return 0;
+    const std::uintptr_t garr = Q(reg + kRegGroups);
+    int walked = 0;
+    std::vector<std::uintptr_t> objs;
+    for (std::int32_t gi = 0; gi < ngroups; ++gi) {
+        const std::uintptr_t g = Q(garr + 8u * static_cast<std::uintptr_t>(gi));
+        std::int32_t cnt = 0;
+        if (!g || !RI32(g + kGrpCount, cnt) || cnt <= 0 || cnt > 8192) continue;
+        const std::uintptr_t arr = Q(g + kGrpActors);
+        if (!arr) continue;
+        objs.resize(static_cast<std::size_t>(cnt));
+        if (!mem::Read(arr, objs.data(), objs.size() * 8)) continue;
+        for (const std::uintptr_t o : objs) {
+            if (!o) continue;
+            ++walked;
+            if (f(o)) return walked;
+        }
+    }
+    return walked;
+}
+
+// BossScan's cache (game thread; review fix: a full registry walk is about 2,900 actors at a few reads each, too much at 1 Hz):
+// the whole registry every 5 s; the calls between read again only the actors that showed a boss class on the last full walk.
+static std::vector<std::uintptr_t> g_boss_objs;
+static ULONGLONG g_boss_full_ms = 0;
+static bool g_boss_cost_logged = false;
+constexpr ULONGLONG kBossFullEveryMs = 5000;
+
+static int BossScanImpl(const double (&at)[3], double radius_m, BossVital* out, int max) {
+    const unsigned groups = Check();
+    if (!(groups & kCore)) return -1;
+    const unsigned ok = BossClassesOk();
+    const std::uintptr_t reg = Q(A(kRegGlobal));
+    if (!reg || !out || max <= 0) return 0;
+    const ULONGLONG now = GetTickCount64();
+    const bool full = !g_boss_full_ms || now - g_boss_full_ms >= kBossFullEveryMs;
+    LARGE_INTEGER q0{}, q1{}, qf{};
+    if (full && !g_boss_cost_logged) QueryPerformanceCounter(&q0);
+    int n = 0;
+    std::vector<Comp> comps;
+    auto put = [&](std::uint32_t id, double dist, int cls, std::uintptr_t obj) {
+        if (n >= max) return;
+        BossVital& v = out[n];
+        v = BossVital{};
+        if (!VitalsOf(cls, obj, v.text, sizeof(v.text))) return;
+        v.actor = id;
+        v.dist = dist;
+        std::snprintf(v.cls, sizeof(v.cls), "%s", kBossClasses[cls].name);
+        ++n;
+    };
+    // One actor; true when it showed a boss class (its own or a component's), whether or not its vitals were read.
+    auto one = [&](std::uintptr_t o) -> bool {
+        std::uint8_t head[0x70] = {};
+        if (!mem::Read(o, head, sizeof(head)) || !head[kActInUse]) return false;
+        std::uint32_t id = kActorNone;
+        std::uintptr_t ref = 0;
+        std::memcpy(&id, head + kActId, 4);
+        std::memcpy(&ref, head + kActEntRef, 8);
+        const std::uintptr_t entity = ref ? ref - 0x20 : 0;
+        const std::uintptr_t vt = Q(o);
+        const int acls = ClassOfVt(vt, ok);
+        const bool boss_actor = acls >= 0 && kBossClasses[acls].boss;
+        if (!entity && !boss_actor) return false;
+        double p[3] = {};
+        bool have = entity && ReadPos(entity + kEntPos, p);
+        if (!have && (groups & kXf) && vt && Q(vt + 0x18) == A(kActorXf)) have = ReadPos(o + kActXf, p);
+        const double dist = have ? std::sqrt((p[0] - at[0]) * (p[0] - at[0]) + (p[1] - at[1]) * (p[1] - at[1]) + (p[2] - at[2]) * (p[2] - at[2])) : -1;
+        if (have ? dist > radius_m : !boss_actor) return false;  // a boss actor with no place still counts
+        bool hit = boss_actor;
+        if (boss_actor) put(id, dist, acls, o);
+        if (!entity || !ReadComps(entity, ok, comps, nullptr)) return hit;
+        for (const Comp& c : comps)
+            if (c.cls >= 0 && kBossClasses[c.cls].boss) put(id, dist, c.cls, c.obj), hit = true;
+        return hit;
+    };
+    if (!full) {
+        for (const std::uintptr_t o : g_boss_objs)
+            if (n < max) one(o);
+        return n;
+    }
+    std::vector<std::uintptr_t> found;
+    const int walked = ForEachActor(reg, [&](std::uintptr_t o) {
+        if (n >= max) return true;
+        if (one(o)) found.push_back(o);
+        return false;
+    });
+    g_boss_objs.swap(found);
+    g_boss_full_ms = now;
+    if (!g_boss_cost_logged) {
+        g_boss_cost_logged = true;
+        QueryPerformanceCounter(&q1);
+        QueryPerformanceFrequency(&qf);
+        const double ms = qf.QuadPart > 0 ? static_cast<double>(q1.QuadPart - q0.QuadPart) * 1000.0 / static_cast<double>(qf.QuadPart) : -1;
+        Log("[enemy] boss scan: a full registry walk took %.1f ms (%d actors, %d with a boss class); every %llu s, the boss-class "
+            "actors alone between",
+            ms, walked, static_cast<int>(g_boss_objs.size()), static_cast<unsigned long long>(kBossFullEveryMs / 1000));
+    }
+    return n;
+}
+
+int BossScan(const double (&at)[3], double radius_m, BossVital* out, int max) noexcept {
+    try {
+        return BossScanImpl(at, radius_m, out, max);
+    } catch (...) {
+        return 0;
+    }
+}
+
+// BossActors' own cache (boss_sync.cpp, 1 Hz): the Cliff / Higgs actor objects the last full walk found.
+static std::vector<std::uintptr_t> g_ba_objs;
+static bool g_ba_cost_logged = false;
+
+static int BossActorsImpl(bool full, BossActor* out, int max) {
+    const unsigned groups = Check();
+    if (!(groups & kCore)) return -1;
+    const unsigned ok = BossClassesOk();
+    if (!(ok & ((1u << kBcCliffActor) | (1u << kBcHiggsActor)))) return -1;
+    const std::uintptr_t reg = Q(A(kRegGlobal));
+    if (!reg || !out || max <= 0) {
+        g_ba_objs.clear();
+        return 0;
+    }
+    int n = 0;
+    // One object: a Cliff or Higgs actor in use (its own vtable, the census's byte-checked classes); its vitals and place.
+    auto one = [&](std::uintptr_t o) -> bool {
+        const int acls = ClassOfVt(Q(o), ok);
+        if (acls != kBcCliffActor && acls != kBcHiggsActor) return false;
+        std::uint8_t head[0x70] = {};
+        if (!mem::Read(o, head, sizeof(head)) || !head[kActInUse]) return false;
+        if (n >= max) return true;
+        BossActor& b = out[n];
+        b = BossActor{};
+        std::memcpy(&b.actor, head + kActId, 4);
+        std::uintptr_t ref = 0;
+        std::memcpy(&ref, head + kActEntRef, 8);
+        b.obj = o;
+        b.entity = ref ? ref - 0x20 : 0;
+        b.cls = acls == kBcCliffActor ? 1 : 2;
+        b.have_pos = b.entity && ReadPos(b.entity + kEntPos, b.pos);  // the entity's transform (enemy_combat ReadXf's +0xC8)
+        if (!b.have_pos && (groups & kXf) && Q(Q(o) + 0x18) == A(kActorXf)) b.have_pos = ReadPos(o + kActXf, b.pos);
+        auto f = [&](std::uintptr_t at, int k) {
+            float v = 0;
+            if (mem::Rd(at, v) && std::isfinite(v) && std::fabs(v) < 1e7f) b.m[k] = v, b.m_ok[k] = true;
+        };
+        if (b.cls == 1) {
+            f(o + 0x160, 0), f(o + 0x164, 1), f(o + 0x168, 2);
+            std::int32_t s = 0;
+            if (mem::Rd(o + 0x1F4, s)) b.phase = s;
+        } else {
+            f(o + 0x158, 0);
+            std::uint8_t ph = 0;
+            if (mem::Rd(o + 0x154, ph)) b.phase = ph;
+        }
+        ++n;
+        return true;
+    };
+    if (!full) {
+        for (const std::uintptr_t o : g_ba_objs)
+            if (n < max) one(o);
+        return n;
+    }
+    LARGE_INTEGER q0{}, q1{}, qf{};
+    if (!g_ba_cost_logged) QueryPerformanceCounter(&q0);
+    std::vector<std::uintptr_t> found;
+    const int walked = ForEachActor(reg, [&](std::uintptr_t o) {
+        if (n >= max) return true;
+        if (one(o)) found.push_back(o);
+        return false;
+    });
+    g_ba_objs.swap(found);
+    if (!g_ba_cost_logged) {
+        g_ba_cost_logged = true;
+        QueryPerformanceCounter(&q1);
+        QueryPerformanceFrequency(&qf);
+        const double ms = qf.QuadPart > 0 ? static_cast<double>(q1.QuadPart - q0.QuadPart) * 1000.0 / static_cast<double>(qf.QuadPart) : -1;
+        Log("[boss] census: a full registry walk took %.1f ms (%d actors, %d Cliff / Higgs)", ms, walked, n);
+    }
+    return n;
+}
+
+int BossActors(bool full, BossActor* out, int max) noexcept {
+    try {
+        return BossActorsImpl(full, out, max);
+    } catch (...) {
+        return 0;
     }
 }
 

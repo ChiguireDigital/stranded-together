@@ -1129,6 +1129,13 @@ void TestFollowDecide() {
     in.local_ok = false;  // loading
     in.now = 110000;
     CHECK(FollowDecide(s, in).stage == FollowStage::running);
+    // round 34: the area reads the target during the load and the Accept wait: not landed until this game is out of it
+    in = FollowBase(600, 600, 111000);
+    in.on = false;  // coop::WorldReady is not "the load is over" (run 211912: true 6.5 s before the Accept)
+    in.running = true;
+    in.local_loading = true;
+    o = FollowDecide(s, in);
+    CHECK(!o.landed && s.awaiting && o.stage == FollowStage::running);
     // landed: the line once, then the same area
     in = FollowBase(600, 600, 114000);
     o = FollowDecide(s, in);
@@ -1215,6 +1222,198 @@ void TestFollowDecide() {
     CHECK(FollowableArea(0) && FollowableArea(400) && FollowableArea(1400) && !FollowableArea(300) && !FollowableArea(1300));
     CHECK(std::strcmp(FollowStageName(FollowStage::waiting), "waiting") == 0);
     CHECK(std::strcmp(FollowStageName(FollowStage::waiting_local), "waiting for this game's Sam") == 0);
+}
+
+// ---------------------------------------------------------------- round 34: the section intro link
+// Run 20261128-212618 on the guest's clock (ms): the host's AREA said in at 37282 (its CUT began 37266), her load was over and
+// her intro began at 45157; the host's SKIP reached her at 42063, during her load.
+IntroIn IntroBase() {
+    IntroIn in;
+    in.local_guest = true;
+    in.host_save = true;
+    in.host_section = 500;
+    in.host_in_ms = 37282;
+    in.host_cut_ms = 37266;
+    in.local_area = 500;
+    in.local_in_ms = 45157;
+    in.local_cut_ms = 45157;
+    return in;
+}
+IntroTrackIn TrackIn(double now, std::uint16_t host_area, std::uint8_t phase, std::uint32_t no, std::uint16_t local, bool loading) {
+    IntroTrackIn in;
+    in.now = now;
+    in.fresh = true;
+    in.host.area = host_area;
+    in.host.phase = phase;
+    in.host.section = phase == kSecOpen ? 0 : 500;
+    in.host.section_no = no;
+    in.local_ok = true;
+    in.local_area = local;
+    in.local_loading = loading;
+    return in;
+}
+
+void TestSectionIntro() {
+    // the anchors
+    IntroTrack t;
+    IntroTrackOut o = StepIntroTrack(t, TrackIn(30000, 100, kSecOpen, 0, 100, false));
+    CHECK(!o.host_in && !t.live_no);
+    o = StepIntroTrack(t, TrackIn(37282, 500, kSecIn, 1, 100, false));  // the host's start, seen live
+    CHECK(o.host_in && t.live_no == 1 && t.section == 500 && t.host_in_ms == 37282 && t.moved && t.local_in_ms == 0);
+    o = StepIntroTrack(t, TrackIn(39735, 500, kSecIn, 1, 500, true));  // her area reads 500 in the load
+    CHECK(!o.local_in && t.local_in_ms == 0 && t.host_in_ms == 37282);
+    o = StepIntroTrack(t, TrackIn(44016, 500, kSecIn, 1, 500, true));  // the Accept wait (Setup)
+    CHECK(!o.local_in);
+    o = StepIntroTrack(t, TrackIn(45157, 500, kSecIn, 1, 500, false));  // out of the load
+    CHECK(o.local_in && t.local_in_ms == 45157);
+    o = StepIntroTrack(t, TrackIn(46000, 500, kSecIn, 1, 500, true));  // a later load blip: the anchor stays
+    o = StepIntroTrack(t, TrackIn(47000, 500, kSecIn, 1, 500, false));
+    CHECK(!o.local_in && t.local_in_ms == 45157);
+    IntroTrackIn st = TrackIn(48000, 500, kSecIn, 1, 500, false);  // a stale AREA: nothing changes
+    st.fresh = false;
+    StepIntroTrack(t, st);
+    CHECK(!t.seen && t.live_no == 1 && t.local_in_ms == 45157);
+    o = StepIntroTrack(t, TrackIn(60000, 100, kSecOpen, 0, 500, false));  // the host left: reset
+    CHECK(!t.live_no && t.host_in_ms == 0 && t.local_in_ms == 0);
+    // entering first, then in: the start at entering, host_in at kSecIn
+    o = StepIntroTrack(t, TrackIn(70000, 100, kSecEntering, 2, 100, false));
+    CHECK(t.live_no == 2 && t.host_in_ms == 0 && !o.host_in);
+    o = StepIntroTrack(t, TrackIn(75000, 500, kSecIn, 2, 100, false));
+    CHECK(o.host_in && t.host_in_ms == 75000);
+    // the first AREA after a stale gap (a link that came up mid-section): not seen live, no anchors
+    IntroTrack t2;
+    o = StepIntroTrack(t2, TrackIn(1000, 500, kSecIn, 3, 100, false));
+    CHECK(!t2.live_no && !o.host_in);
+    o = StepIntroTrack(t2, TrackIn(2000, 500, kSecIn, 3, 100, false));
+    CHECK(!t2.live_no);
+    // already in the section at its start (no load nor another area since): no arrival
+    IntroTrack t3;
+    StepIntroTrack(t3, TrackIn(1000, 100, kSecOpen, 0, 500, false));
+    StepIntroTrack(t3, TrackIn(2000, 500, kSecIn, 1, 500, false));
+    o = StepIntroTrack(t3, TrackIn(3000, 500, kSecIn, 1, 500, false));
+    CHECK(t3.live_no == 1 && !t3.moved && t3.local_in_ms == 0 && !o.local_in);
+
+    // IntroLinked
+    IntroIn in = IntroBase();
+    CHECK(HostIntro(in) && IntroLinked(in));
+    in.host_guid[0] = 0xD2;  // the host's GUID seen later (d28a86f5...), hers zero
+    CHECK(IntroLinked(in));
+    in.local_guid[0] = 0xD3;  // both non-zero, different
+    CHECK(!IntroLinked(in));
+    in.local_guid[0] = 0xD2;  // both non-zero, equal
+    CHECK(IntroLinked(in));
+    in = IntroBase();
+    in.local_guid[0] = 0xD2;  // review fix: the host's GUID 0, hers bound (a story cutscene at her arrival): not the copy
+    CHECK(!IntroLinked(in));
+    in = IntroBase();
+    in.local_guest = false;
+    CHECK(!IntroLinked(in));
+    in = IntroBase();
+    in.host_save = false;
+    CHECK(!IntroLinked(in));
+    in = IntroBase();
+    in.local_area = 100;
+    CHECK(!IntroLinked(in));
+    in = IntroBase();
+    in.host_section = 100;  // the open world
+    CHECK(!IntroLinked(in) && !HostIntro(in));
+    in = IntroBase();
+    in.host_in_ms = 20000;  // the host's cutscene 17 s into its section: a mid-section scene
+    CHECK(!HostIntro(in) && !IntroLinked(in));
+    in = IntroBase();
+    in.local_in_ms = 30000;  // her cutscene 15 s after her arrival
+    CHECK(!IntroLinked(in));
+    in = IntroBase();
+    in.local_in_ms = 0;  // her arrival not seen
+    CHECK(!IntroLinked(in));
+    CHECK(NearArrival(1016, 1000) && NearArrival(4000, 1000) && !NearArrival(4001, 1000) && NearArrival(1000, 11000) &&
+          !NearArrival(1000, 11001) && !NearArrival(0, 1000) && !NearArrival(1000, 0));
+    in = IntroBase();
+    in.local_cut_ms = in.host_cut_ms + 60001;
+    in.local_in_ms = in.local_cut_ms;
+    CHECK(!IntroLinked(in));
+    in.local_cut_ms = in.host_cut_ms + 60000;
+    in.local_in_ms = in.local_cut_ms;
+    CHECK(IntroLinked(in));
+    in = IntroBase();  // run 211912: 13.9 s apart, her intro 1.1 s after her load's end
+    in.local_in_ms = in.host_cut_ms + 12800;
+    in.local_cut_ms = in.host_cut_ms + 13900;
+    CHECK(IntroLinked(in));
+
+    // IntroSkipKeep at the SKIP (rx 42063: her load runs, no arrival, no cutscene)
+    in = IntroBase();
+    in.local_in_ms = 0;
+    in.local_cut_ms = 0;
+    Decision d = IntroSkipKeep(in, true, 1, 1);
+    CHECK(d.act && std::strcmp(d.why, "this game's arrival is not seen yet") == 0);
+    in.local_area = 100;
+    CHECK(IntroSkipKeep(in, true, 1, 1).act);
+    d = IntroSkipKeep(in, false, 1, 1);
+    CHECK(!d.act && std::strcmp(d.why, "this game does not follow into the section") == 0);
+    in.local_area = 500;
+    CHECK(IntroSkipKeep(in, false, 1, 1).act);  // in the section (her load): no follow needed
+    CHECK(!IntroSkipKeep(in, true, 2, 1).act);
+    in.host_section = 100;
+    d = IntroSkipKeep(in, true, 1, 1);
+    CHECK(!d.act && std::strcmp(d.why, "not the host's section intro") == 0);
+    in = IntroBase();
+    in.local_in_ms = 0;
+    in.local_cut_ms = 0;
+    in.local_guest = false;
+    CHECK(!IntroSkipKeep(in, true, 1, 1).act);
+    in.local_guest = true;
+    in.host_save = false;
+    CHECK(!IntroSkipKeep(in, true, 1, 1).act);
+    // her copy already plays (the host skipped after her intro began)
+    in = IntroBase();
+    d = IntroSkipKeep(in, false, 1, 1);
+    CHECK(d.act && std::strcmp(d.why, "this game's copy plays") == 0);
+    in.local_cut_ms = 60000;  // a cutscene 15 s after her arrival: another one
+    d = IntroSkipKeep(in, false, 1, 1);
+    CHECK(!d.act && std::strcmp(d.why, "this game plays another cutscene") == 0);
+    in = IntroBase();  // review fix (b): her cutscene began before her arrival's tick: kept, never dropped on that race
+    in.local_in_ms = 0;
+    d = IntroSkipKeep(in, false, 1, 1);
+    CHECK(d.act);
+    in = IntroBase();  // arrived, no cutscene yet
+    in.local_cut_ms = 0;
+    d = IntroSkipKeep(in, false, 1, 1);
+    CHECK(d.act && std::strcmp(d.why, "this game's copy has not begun") == 0);
+
+    // IntroSkipDue (kept at 42063)
+    const char* why = "";
+    in = IntroBase();
+    in.local_in_ms = 0;
+    in.local_cut_ms = 0;
+    CHECK(IntroSkipDue(in, 42063, 45000, &why) == KeptSkip::wait && std::strcmp(why, "this game's arrival is not seen yet") == 0);
+    in.local_cut_ms = 45157;  // the cutscene's tick before the arrival's: waits (review fix b)
+    CHECK(IntroSkipDue(in, 42063, 45157, &why) == KeptSkip::wait);
+    in = IntroBase();
+    in.local_cut_ms = 0;
+    CHECK(IntroSkipDue(in, 42063, 45157, &why) == KeptSkip::wait && std::strcmp(why, "this game's copy has not begun") == 0);
+    in = IntroBase();
+    CHECK(IntroSkipDue(in, 42063, 45157, &why) == KeptSkip::wait && std::strcmp(why, "3 s into the copy") == 0);
+    CHECK(IntroSkipDue(in, 42063, 48156, &why) == KeptSkip::wait);
+    CHECK(IntroSkipDue(in, 42063, 48157, &why) == KeptSkip::run && std::strcmp(why, "the host's section intro") == 0);
+    // review fix: a copy that began but had not reached 3 s when the 60 s ran out is not "no copy"
+    CHECK(IntroSkipDue(in, 42063, 102064, &why) == KeptSkip::drop &&
+          std::strcmp(why, "60 s passed before it could run (this game's cutscene had begun)") == 0);
+    in.local_cut_ms = 0;
+    CHECK(IntroSkipDue(in, 42063, 102064, &why) == KeptSkip::drop && std::strcmp(why, "no copy began within 60 s") == 0);
+    in = IntroBase();
+    in.local_guid[0] = 0xD2;  // review fix: the kept host GUID 0, a bound cutscene here: dropped
+    CHECK(IntroSkipDue(in, 42063, 48157, &why) == KeptSkip::drop && std::strcmp(why, "this game's cutscene is not the host's intro") == 0);
+    in = IntroBase();
+    in.local_area = 510;  // she is somewhere else when her cutscene plays
+    CHECK(IntroSkipDue(in, 42063, 48157, &why) == KeptSkip::drop && std::strcmp(why, "this game's cutscene is not the host's intro") == 0);
+    in = IntroBase();
+    in.local_cut_ms = 41000;  // a cutscene from before her arrival (3 s lead passed)
+    CHECK(IntroSkipDue(in, 42063, 46000, &why) == KeptSkip::drop);
+    CHECK(std::strcmp(KeptSkipName(KeptSkip::run), "run") == 0 && std::strcmp(KeptSkipName(KeptSkip::drop), "drop") == 0);
+
+    // unchanged: the linked guest's own skip is refused
+    const Decision m = MaySkip(GuestSkip::solo, true, true, true);
+    CHECK(!m.act && std::strcmp(m.why, "linked to the host's cutscene") == 0);
 }
 
 void TestFollowPose() {
@@ -1340,6 +1539,7 @@ int main() {
     TestSectionHold();
     TestSectionText();
     TestFollowDecide();
+    TestSectionIntro();
     TestFollowPose();
     TestSectionHoldFollow();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);

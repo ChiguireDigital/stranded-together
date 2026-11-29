@@ -6,6 +6,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "boss_rules.hpp"
 #include "bt_rules.hpp"
 #include "config_values.hpp"
 #include "give_rules.hpp"
@@ -85,8 +86,45 @@ Config LoadConfig(const std::wstring& dir) {
             c.story_lab = ParseBool(v);
             continue;
         }
+        if (k == "boss_probe") {  // round 34 P0a (boss_probe.hpp)
+            c.boss_probe = ParseBool(v);
+            continue;
+        }
+        if (k == "enemy_hits_lethal_section") {  // round 34 E (erules::LethalAllowed)
+            c.enemy_hits_lethal_section = ParseBool(v);
+            continue;
+        }
+        if (k == "boss_watch") {  // round 34 H (boss_watch.hpp)
+            c.boss_watch = ParseBool(v);
+            continue;
+        }
+        if (k == "boss_fallback") {  // round 34 H (boss_watch.hpp)
+            c.boss_fallback = ParseBool(v);
+            continue;
+        }
         if (k == "story_movie") {
             c.story_movie = ParseBool(v);
+            continue;
+        }
+        // Round 34 F / G keys (boss_sync.hpp, boss_buff.hpp), outside the else-if chain (C1061)
+        if (k == "boss_sync" || k == "boss_status_banner" || k == "boss_hits_lethal" || k == "boss_buff" || k == "boss_buff_test_partner") {
+            bool& f = k == "boss_sync" ? c.boss_sync : k == "boss_status_banner" ? c.boss_status_banner : k == "boss_hits_lethal" ? c.boss_hits_lethal
+                    : k == "boss_buff" ? c.boss_buff : c.boss_buff_test_partner;
+            f = ParseBool(v);
+            continue;
+        }
+        if (k == "boss_shared_classes" || k == "boss_buff_classes") {
+            unsigned bad = 0;
+            (k == "boss_shared_classes" ? c.boss_shared_classes : c.boss_buff_classes) = boss::ParseClasses(v.c_str(), &bad);
+            if (bad) Log("[config] %s: %u unknown class name(s) ignored", k.c_str(), bad);
+            continue;
+        }
+        if (k == "boss_health_mult") {
+            c.boss_health_mult = boss::ClampMult(std::atof(v.c_str()));
+            continue;
+        }
+        if (k == "boss_buff_when") {
+            c.boss_buff_when = std::atoi(v.c_str()) == 2 ? 2 : 1;
             continue;
         }
         if (k == "fragile_logo") {
@@ -148,6 +186,10 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "section_follow_area") {  // round 33 S2
             c.section_follow_area = ParseBool(v);
+            continue;
+        }
+        if (k == "section_intro_link") {  // round 34: scene_sync.cpp (the guest's section intro link)
+            c.section_intro_link = ParseBool(v);
             continue;
         }
         if (k == "cutscene_pause_sync") {  // round 32 C (section 45)
@@ -671,6 +713,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] section_follow=%d section_hold=%d section_follow_area=%d", c.section_follow ? 1 : 0, c.section_hold ? 1 : 0,
         c.section_follow_area ? 1 : 0);
     Log("[config] cut_follow=%d", c.cut_follow ? 1 : 0);
+    Log("[config] section_intro_link=%d", c.section_intro_link ? 1 : 0);
     Log("[config] held_items=%d (%s)", c.held_items,
         c.held_items == 2 ? "every item in a hand drawn on the other screen" : c.held_items == 1 ? "ladder, PCC, climbing anchor" : "off: cutscene-prop weapons only");
     Log("[config] waist_cargo=%d cargo_cases_any_slot=%d", c.waist_cargo ? 1 : 0, c.cargo_cases_any_slot ? 1 : 0);
@@ -697,6 +740,18 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] enemy_phit_probe=%d", c.enemy_phit_probe ? 1 : 0);
     Log("[config] enemy_partner_melee=%d enemy_melee_face=%d", c.enemy_partner_melee, c.enemy_melee_face ? 1 : 0);
     Log("[config] odradek_probe=%d", c.odradek_probe ? 1 : 0);
+    Log("[config] boss_probe=%d", c.boss_probe ? 1 : 0);
+    {
+        char sh[64], bc[64];
+        boss::ClassesText(c.boss_shared_classes, sh, sizeof(sh));
+        boss::ClassesText(c.boss_buff_classes, bc, sizeof(bc));
+        Log("[config] boss_sync=%d boss_shared_classes=%s boss_status_banner=%d boss_hits_lethal=%d", c.boss_sync ? 1 : 0,
+            c.boss_shared_classes ? sh : "(none)", c.boss_status_banner ? 1 : 0, c.boss_hits_lethal ? 1 : 0);
+        Log("[config] boss_buff=%d boss_health_mult=%.2f boss_buff_classes=%s boss_buff_when=%d boss_buff_test_partner=%d", c.boss_buff ? 1 : 0,
+            c.boss_health_mult, bc, c.boss_buff_when, c.boss_buff_test_partner ? 1 : 0);
+    }
+    Log("[config] enemy_hits_lethal_section=%d boss_watch=%d boss_fallback=%d", c.enemy_hits_lethal_section ? 1 : 0, c.boss_watch ? 1 : 0,
+        c.boss_fallback ? 1 : 0);
     Log("[config] odradek_gear=%d", c.odradek_gear ? 1 : 0);
     Log("[config] odradek_pose=%d", c.odradek_pose ? 1 : 0);
     Log("[config] odradek_scan_sync=%d", c.odradek_scan_sync ? 1 : 0);

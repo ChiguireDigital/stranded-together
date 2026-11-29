@@ -9,7 +9,10 @@
 //     tag       a number the lines carry (compare the same tag on both games)
 //     radius_m  detail lines only for enemies within this distance of our Sam (0 = all, the default)
 //     flags     bit 1: also one line per actor of every other type (gazers, catchers, ...); bit 2: the MULE manager's
-//               killed records, raw
+//               killed records, raw; round 34 P0a (dev_tools=1 or a hidden run): value 4 "components" (each listed actor's
+//               entity components: Decima RTTI name, vtable, whether vt[0] is a known damage class's GetRTTI getter; at most
+//               40 actors, boss classes first), value 8 "boss vitals" (the Cliff / Higgs actors' meters, the catcher and
+//               Titan health; BossScan below)
 //
 // The pure part below (actor ids, the game's GUID hash-map entries, the cross-world comparison) is unit-tested in
 // tests/enemy_census_tests.cpp.
@@ -185,5 +188,41 @@ bool Census(int tag, double radius_m, int flags, char* msg, std::size_t cap) noe
 // NPC maps, the same byte-checked sites, no lines but the byte checks' once). Game thread, once per world: it takes milliseconds.
 // False when the census is off or there is no world.
 bool Fingerprint(std::uint32_t* ids_fp, std::uint32_t* guids_fp, std::uint16_t* count) noexcept;
+
+// Round 34 P0a (boss_probe.hpp, docs/enemy-sync.md "Round 34 probes"): the boss-class actors within radius_m of `at`, read only (the
+// registry walked as the census does, ReadProcessMemory only). A boss: a DSCliffGameActor or DSHiggsGameActor (by vtable), or an
+// actor whose entity has a DSCliffDamageComponent, DSHiggsDamageComponent, DSCatcherTitanDamageComponent,
+// DSCatcherQuadDamageComponent or DSCatcherBaseComponent. One entry per class with vitals (the Cliff actor's meters, the Higgs
+// actor's phase and health, the catcher's health, the Titan's health and scale). Every class is byte-checked first (its vtable's
+// GetRTTI getter, the RTTI's name): a class that fails is left out, logged once. Boss actors with no place are included.
+// The whole registry is walked every 5 s (its cost logged once: `[enemy] boss scan: a full registry walk took N ms ...`); the
+// calls between read only the actors that showed a boss class on the last full walk (a new boss shows within 5 s).
+// Game thread. Returns the count (up to max), -1 when the census is off.
+struct BossVital {
+    std::uint32_t actor = kActorNone;
+    double dist = -1;      // m from `at`, -1 when the actor has no place
+    char cls[40] = {};     // the class whose vitals these are
+    char text[224] = {};   // the vitals ("bad" for an unreadable or non-finite value)
+};
+int BossScan(const double (&at)[3], double radius_m, BossVital* out, int max) noexcept;
+
+// Round 34 F (boss_sync.cpp, docs/enemy-sync.md "Bosses (round 34)"): the Cliff and Higgs actors anywhere in this world, read only
+// (the same registry walk and byte-checked classes as BossScan, by the actor's own vtable: no component reads). `full`: walk the
+// whole registry (about 4 ms for 11,000 actors; its cost logged once: `[boss] census: a full registry walk took ...`) and keep the
+// boss actors found; else read those kept again. Vitals: Cliff m[0..2] = +0x160 / +0x164 / +0x168 (the applier 0x142FB6FB0
+// takes max(entry+0, entry+8) off +0x168, the life [D], and entry+8 off +0x164), phase = the i32 at +0x1F4 (its state [I]);
+// Higgs m[0] = +0x158 health, phase = the u8 at +0x154 (the applier 0x142FEA2E0 [D]). Game thread. The count (up to max), -1
+// when the census or both classes are off (their byte checks).
+struct BossActor {
+    std::uint32_t actor = kActorNone;
+    int cls = 0;  // 1 Cliff, 2 Higgs (boss::Class)
+    std::uintptr_t obj = 0, entity = 0;
+    bool have_pos = false;
+    double pos[3] = {};
+    float m[3] = {};
+    bool m_ok[3] = {};
+    int phase = -1;
+};
+int BossActors(bool full, BossActor* out, int max) noexcept;
 
 }  // namespace st::enemy

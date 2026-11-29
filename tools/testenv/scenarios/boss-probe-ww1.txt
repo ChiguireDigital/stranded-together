@@ -1,0 +1,104 @@
+# Round 34 P0b (docs/enemy-sync.md "Round 34 probes", design Q1-Q4): the WW1 boss probe, solo, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-probe-ww1 -SeedSaves story-pack -Id r34-boss-ww1
+# Story point 13 (Episode 2, area 100). boss_probe=1 (the read-only damage amount / stun detours, the 1 Hz boss vitals, the game
+# state bits). A baseline census (tag 100, flags 13 = every other type + components + boss vitals) before anything; story_order 0 39
+# must name the WW1 order (id 320; anything else stops the run); the order is started (story_order 1 39: an order start only, never
+# the complete or the fail); story_area 500 enters WW1; the census is repeated 5, 15 and 30 s after the arrival (tags 501-503:
+# when do the soldiers and Cliff stream in, which components they carry); a few rounds at the nearest enemy (optional: whether
+# WW1's soldiers are MULE-type actors and whether Sam has a gun here is unproven); story_area -1 goes back.
+# Tolerant: every step whose outcome is a question is optional (a failed optional step still marks the run failed; read the log).
+# covers: enemies story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+ini boss_probe=1
+ini shots_sync=1
+start story 13
+waitworld 120
+waitlog 10 \[config\] boss_probe=1
+waitlog 30 \[boss\] probe on: byte checks 2/2 ok; amount detour in, stun detour in
+?waitlog 10 \[boss\] gs bits now BossBattle
+wait 3000
+# ---- baseline (area 100)
+log BASELINE CENSUS
+action enemy_census 100 0 13
+waitlog 30 \[enemy\] census done tag=100
+?waitlog 5 \[enemy\] census boss classes: [0-9]+/[0-9]+ byte checks ok
+?waitlog 5 \[enemy\] census tag=100: components of [0-9]+ actors
+# ---- the WW1 order: logged (must be id 320), then started once its gate is free
+action story_order 0 39
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 39: id 320 .* ep [0-9]+
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+log ORDER 39 START
+?action story_order 1 39
+?waitlog 10 \[story\] order 39 start requested
+?waitlog 40 \[story\] order 39 started: attempt 4 after
+wait 5000
+?action story_order 0 39
+screenshot 00-order-started
+# ---- into WW1
+log AREA JUMP TO 500 (WW1)
+action story_area 500
+waitlog 10 \[story\] area jump [0-9]+ -> 500 requested
+# The mission's own intro cutscene plays on arrival (run 20261128-211503: the order running, a cutscene at the load's end);
+# skip it once the way the player does: the pause, then Skip (runs 20261128-212216 / 212618: only that one plays; a second
+# wait only timed out and its pause opened in gameplay). Optional: none may play.
+?waitnew 40 \[self\] cutscene \(state
+wait 2500
+?action scene 2
+wait 1500
+?action scene 4
+wait 4000
+waitlog 120 \[story\] area jump: in area 500 after
+?waitlog 10 \[boss\] gs bits now .*WW1 1
+wait 5000
+log CENSUS +5 S
+action enemy_census 501 0 13
+waitlog 30 \[enemy\] census done tag=501
+screenshot 01-ww1-5s
+wait 10000
+log CENSUS +15 S
+action enemy_census 502 0 13
+waitlog 30 \[enemy\] census done tag=502
+screenshot 02-ww1-15s
+wait 15000
+log CENSUS +30 S
+action enemy_census 503 0 13
+waitlog 30 \[enemy\] census done tag=503
+?waitnew 5 \[boss\] vitals DS[A-Za-z]+ actor [0-9A-F]{5}:
+screenshot 03-ww1-30s
+# ---- a few rounds at the nearest enemy (the damage sites; optional: unproven here)
+log SHOTS
+?action dev_god 2
+?action enemy_look 0 8 1.0
+wait 1500
+pad dpad_right 600 keep
+pad dpad_right 900 lx=-23170 ly=23170 rx=-23170 ry=23170 keep
+pad dpad_right 400 keep
+pad none 0
+wait 1000
+?action shots 4 2 2
+?waitnew 30 \[shots\] camera aimed #[0-9]+ .*firing 2 s
+?waitnew 15 \[boss\] amount site 0x[0-9A-F]+: [0-9]+ calls
+pad none 1000 ry=32767 lt=255 rt=255 keep
+pad none 0
+wait 3000
+screenshot 04-shots
+wait 11000
+action enemy_census 504 0 13
+waitlog 30 \[enemy\] census done tag=504
+# ---- back
+log BACK FROM WW1
+action story_area -1
+waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
+wait 3000
+screenshot 05-back
+nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe FAULT
+nolog \[enemy\] census byte check FAILED
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+quit

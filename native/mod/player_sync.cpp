@@ -9,6 +9,9 @@
 #include <initializer_list>
 
 #include "audio_probe.hpp"
+#include "boss_probe.hpp"
+#include "boss_sync.hpp"
+#include "boss_watch.hpp"
 #include "body_choice.hpp"
 #include "coop_session.hpp"
 #include "scene_rules.hpp"
@@ -1755,6 +1758,9 @@ void Tick() noexcept {
     PublishStatus(now);
     audioprobe::Tick(g_local, now);  // audio_probe=1 only: drains the probe rings (docs/audio-research.md section 9)
     odra::Tick(g_local, now);        // odradek_probe=1 only: the local inventory, the request timeouts, the "[odra]" lines
+    bosssync::Tick(now);             // round 34 F / G: the boss census, BST1, the modes, the guest's banner, the buff's scales
+    bossprobe::Tick(now, g_local);   // round 34 P0a, boss_probe=1 only: the site summaries, the boss vitals, the gs bits ("[boss]" lines)
+    bosswatch::Tick(now);            // round 34 H (boss_watch=1): the 1 Hz watchdog in a section or with a boss known, its fallbacks
     selfvoice::Tick(g_local, now);   // self_voice muting only: publishes the local player and the menu figure, logs counts
     coop::Tick(now);     // host_save=1 only: the host-held save session (docs/coop-session.md)
     scene::Tick(now, g_local);  // round 32 B, every mode: the cutscene presence, the guest's hold, the "scene" probe (scene_sync.hpp)

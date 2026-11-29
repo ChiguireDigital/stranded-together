@@ -817,6 +817,162 @@ void TestScbPhit() {
     const std::size_t ps = ewire::EncodePlace(hd, pp, buf, sizeof(buf));
     CHECK(ps && !ewire::DecodePhit(buf, ps, g, o));
 }
+// ---------------------------------------------------------------- round 34 D: IDMP (the section's actor id map)
+ewire::IdmpPair MakeIdmpPair(unsigned i) {
+    ewire::IdmpPair p;
+    p.id = 0x2000u | (i + 1);
+    for (unsigned k = 0; k < 16; ++k) p.guid[k] = static_cast<std::uint8_t>(i * 13u + k + 1u);
+    p.guid[15] = static_cast<std::uint8_t>(i), p.guid[14] = static_cast<std::uint8_t>(i >> 8);
+    return p;
+}
+// Packet `index` of a map of `total` pairs (pair i = MakeIdmpPair(i)).
+ewire::IdmpPart MakeIdmpPart(unsigned total, unsigned index, std::uint16_t seq = 3) {
+    ewire::IdmpPart p;
+    p.total = static_cast<std::uint16_t>(total);
+    p.index = static_cast<std::uint8_t>(index);
+    p.packets = static_cast<std::uint8_t>(ewire::IdmpPackets(total));
+    p.count = 6, p.map_seq = seq;
+    p.guids = 0xA338F96Du, p.classes = 0x5EC7C1A5u;
+    p.n = static_cast<std::uint8_t>(ewire::IdmpPairsIn(total, index));
+    for (unsigned i = 0; i < p.n; ++i) p.pair[i] = MakeIdmpPair(index * ewire::kIdmpMax + i);
+    return p;
+}
+
+void TestScbIdmp() {
+    static_assert(ewire::kIdmpMaxSize <= 1024, "channel 6's message limit");
+    static_assert(ewire::kIdmpMaxSize == 992, "16 + 16 + 48 x 20");
+    CHECK(ewire::IdmpPackets(0) == 1 && ewire::IdmpPackets(1) == 1 && ewire::IdmpPackets(48) == 1 && ewire::IdmpPackets(49) == 2);
+    CHECK(ewire::IdmpPackets(512) == 11 && ewire::IdmpPackets(513) == 0);
+    CHECK(ewire::IdmpPairsIn(6, 0) == 6 && ewire::IdmpPairsIn(6, 1) == 0 && ewire::IdmpPairsIn(100, 0) == 48 && ewire::IdmpPairsIn(100, 2) == 4);
+    CHECK(ewire::IdmpPairsIn(0, 0) == 0 && ewire::IdmpPairsIn(96, 1) == 48 && ewire::IdmpPairsIn(96, 2) == 0);
+    ewire::ScbHeader hd;
+    hd.guids_fp = 0xA338F96Du, hd.seq = 12;
+    static std::uint8_t buf[ewire::kIdmpMaxSize + 16];
+    // a full packet round trip
+    static ewire::IdmpPart p, q;
+    p = MakeIdmpPart(100, 1);
+    std::size_t size = ewire::EncodeIdmp(hd, p, buf, sizeof(buf));
+    CHECK(size == ewire::kIdmpMaxSize && buf[4] == ewire::kScbIdMap && buf[6] == 48);
+    ewire::ScbHeader g;
+    CHECK(ewire::DecodeScbHeader(buf, size, g) && g.type == ewire::kScbIdMap && g.n == 48 && g.guids_fp == 0xA338F96Du && g.seq == 12);
+    CHECK(ewire::DecodeIdmp(buf, size, g, q));
+    bool same = q.total == 100 && q.index == 1 && q.packets == 3 && q.count == 6 && q.map_seq == 3 && q.guids == 0xA338F96Du && q.classes == 0x5EC7C1A5u && q.n == 48;
+    for (unsigned i = 0; i < 48; ++i) same = same && q.pair[i].id == p.pair[i].id && std::memcmp(q.pair[i].guid, p.pair[i].guid, 16) == 0;
+    CHECK(same);
+    // the last, short packet; an empty map
+    p = MakeIdmpPart(100, 2);
+    size = ewire::EncodeIdmp(hd, p, buf, sizeof(buf));
+    CHECK(size == ewire::kScbHeader + ewire::kIdmpFixed + 4 * ewire::kIdmpPairSize && ewire::DecodeIdmp(buf, size, g, q) && q.n == 4 && q.index == 2);
+    p = MakeIdmpPart(0, 0);
+    size = ewire::EncodeIdmp(hd, p, buf, sizeof(buf));
+    CHECK(size == ewire::kScbHeader + ewire::kIdmpFixed && ewire::DecodeIdmp(buf, size, g, q) && q.n == 0 && q.total == 0 && q.packets == 1);
+    // truncation refused (every length short of the whole, and one over)
+    p = MakeIdmpPart(6, 0);
+    size = ewire::EncodeIdmp(hd, p, buf, sizeof(buf));
+    CHECK(size == 16 + 16 + 6 * 20);
+    bool cut = true;
+    for (std::size_t n = 0; n < size; ++n) cut = cut && !ewire::DecodeIdmp(buf, n, g, q);
+    CHECK(cut && !ewire::DecodeIdmp(buf, size + 1, g, q) && !ewire::DecodeIdmp(nullptr, size, g, q));
+    CHECK(ewire::EncodeIdmp(hd, p, buf, size - 1) == 0 && ewire::EncodeIdmp(hd, p, nullptr, sizeof(buf)) == 0);
+    // over-count refused: n over 48 (the header), a total over 512, n / packets / index not the map's
+    std::uint8_t big[16 + 16 + 49 * 20] = {};
+    std::memcpy(big, buf, 32);
+    big[6] = 49;
+    CHECK(!ewire::DecodeScbHeader(big, sizeof(big), g) && !ewire::DecodeIdmp(big, sizeof(big), g, q));
+    auto enc = [&](void (*f)(ewire::IdmpPart&)) {
+        static ewire::IdmpPart x;
+        x = MakeIdmpPart(6, 0);
+        f(x);
+        return ewire::EncodeIdmp(hd, x, buf, sizeof(buf)) != 0;
+    };
+    CHECK(enc([](ewire::IdmpPart&) {}));
+    CHECK(!enc([](ewire::IdmpPart& x) { x.n = 5; }));          // fewer than the total says
+    CHECK(!enc([](ewire::IdmpPart& x) { x.n = 49; }));         // over-count
+    CHECK(!enc([](ewire::IdmpPart& x) { x.total = 513, x.packets = 11; }));
+    CHECK(!enc([](ewire::IdmpPart& x) { x.packets = 2; }));
+    CHECK(!enc([](ewire::IdmpPart& x) { x.packets = 0; }));
+    CHECK(!enc([](ewire::IdmpPart& x) { x.index = 1; }));
+    CHECK(!enc([](ewire::IdmpPart& x) { x.pair[3].id = 0; }));
+    CHECK(!enc([](ewire::IdmpPart& x) { x.pair[3].id = 0x1FFFFF; }));
+    CHECK(!enc([](ewire::IdmpPart& x) { x.pair[3].id = 0x200000; }));
+    CHECK(enc([](ewire::IdmpPart& x) { x.pair[3].id = 0x1FFFFE; }));
+    CHECK(!enc([](ewire::IdmpPart& x) { std::memset(x.pair[5].guid, 0, 16); }));
+    // the decoder's checks on mutated bytes
+    p = MakeIdmpPart(6, 0);
+    size = ewire::EncodeIdmp(hd, p, buf, sizeof(buf));
+    auto mut = [&](std::size_t at, std::uint8_t v) {
+        static std::uint8_t b[ewire::kIdmpMaxSize];
+        std::memcpy(b, buf, size);
+        b[at] = v;
+        static ewire::IdmpPart o;
+        ewire::ScbHeader hh;
+        return ewire::DecodeIdmp(b, size, hh, o);
+    };
+    CHECK(mut(0, 'X') == false);
+    CHECK(mut(5, 2) == false);       // the SCB1 version
+    CHECK(mut(7, 1) == false);       // byte 7
+    CHECK(mut(16, 7) == false);      // total 7 with 6 pairs
+    CHECK(mut(17, 1) == false);      // total 262
+    CHECK(mut(18, 1) == false);      // index 1 of 1
+    CHECK(mut(19, 2) == false);      // packets 2 for 6
+    CHECK(mut(32, 0) == true);       // an id byte (0x2000 | 1 -> 0x2000)
+    CHECK(mut(32 + 2, 0x20) == false);  // id 0x202001: over 0x1FFFFF
+    CHECK(mut(36, 0) == true);       // a GUID byte
+    // an IDMP is not a HIT / PLACE; a PLACE is not an IDMP
+    ewire::Hit hh[ewire::kHitMax];
+    CHECK(!ewire::DecodeHits(buf, size, g, hh));
+    ewire::Place pl;
+    CHECK(!ewire::DecodePlace(buf, size, g, pl));
+    ewire::Place pp;
+    pp.id = 0x202B, pp.seq = 7, pp.x = 10, pp.y = 20, pp.yaw = 0, pp.code = 3;
+    std::uint8_t pb[64];
+    const std::size_t ps = ewire::EncodePlace(hd, pp, pb, sizeof(pb));
+    CHECK(ps && !ewire::DecodeIdmp(pb, ps, g, q));
+    // the other types' sizes are unchanged by the fixed part (IDMP's alone)
+    CHECK(ps == ewire::kScbHeader + ewire::kPlaceSize);
+}
+
+void TestIdmpCollect() {
+    static ewire::IdmpCollect c;
+    c.Reset();
+    CHECK(!c.Complete());
+    // 100 pairs in 3 packets, out of order, one seen twice
+    static ewire::IdmpPart p0, p1, p2;
+    p0 = MakeIdmpPart(100, 0), p1 = MakeIdmpPart(100, 1), p2 = MakeIdmpPart(100, 2);
+    CHECK(c.Add(p2) && !c.Complete());
+    CHECK(c.Add(p0) && !c.Complete());
+    CHECK(c.Add(p0) && !c.Complete());  // again: ignored
+    CHECK(c.Add(p1) && c.Complete());
+    CHECK(c.Pairs() == 100 && c.MapSeq() == 3 && c.Count() == 6 && c.Guids() == 0xA338F96Du && c.Classes() == 0x5EC7C1A5u);
+    bool same = true;
+    for (unsigned i = 0; i < 100; ++i) {
+        const ewire::IdmpPair e = MakeIdmpPair(i);
+        same = same && c.Data()[i].id == e.id && std::memcmp(c.Data()[i].guid, e.guid, 16) == 0;
+    }
+    CHECK(same);
+    // a packet of a new map (map_seq) starts over
+    static ewire::IdmpPart n0;
+    n0 = MakeIdmpPart(100, 0, 4);
+    CHECK(c.Add(n0) && !c.Complete() && c.MapSeq() == 4);
+    CHECK(c.Add(MakeIdmpPart(100, 1, 4)) && c.Add(MakeIdmpPart(100, 2, 4)) && c.Complete());
+    // ... or another print with the same seq
+    n0 = MakeIdmpPart(100, 0, 4);
+    n0.guids ^= 1;
+    CHECK(c.Add(n0) && !c.Complete());
+    // a one-packet map, and an empty map
+    CHECK(c.Add(MakeIdmpPart(6, 0, 5)) && c.Complete() && c.Pairs() == 6);
+    CHECK(c.Add(MakeIdmpPart(0, 0, 6)) && c.Complete() && c.Pairs() == 0);
+    // a bad part is refused and changes nothing
+    static ewire::IdmpPart bad;
+    bad = MakeIdmpPart(6, 0, 7);
+    bad.index = 3;
+    CHECK(!c.Add(bad) && c.Complete() && c.MapSeq() == 6);
+    // the largest map: 11 packets
+    c.Reset();
+    for (unsigned i = 0; i < 11; ++i) CHECK(c.Add(MakeIdmpPart(512, i, 9)) && c.Complete() == (i == 10));
+    CHECK(c.Pairs() == 512 && c.Data()[511].id == (0x2000u | 512u));
+}
+
 }  // namespace
 
 int main() {
@@ -831,6 +987,8 @@ int main() {
     TestScbOthers();
     TestScbPlace();
     TestScbPhit();
+    TestScbIdmp();
+    TestIdmpCollect();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -77,6 +77,15 @@ void Status() noexcept;                               // the `enemy_sync 0` line
 // ground-snapped, facing (fx, fy), for the MULE `id`'s arm `code`. False with the reason in `why`; `seq` the PLACE's number.
 bool SendPlace(std::uint32_t id, double x, double y, double fx, double fy, std::uint8_t code, std::uint32_t* seq, char* why, std::size_t cap) noexcept;
 void OutcomeTable() noexcept;                         // `enemy_sync 4`
+// Round 34 H (boss_watch.cpp, game thread): the guest's HIT events since the last drain, oldest first (at most 512 kept): kind 0 a
+// HIT sent (when the link took it), 1 its HITRES applied, 2 its HITRES refused (result: erules::HitResult). The host: its "applied, no effect" count.
+struct HitEv {
+    std::uint32_t id = 0;
+    double ms = 0;
+    std::uint8_t kind = 0, result = 0;
+};
+unsigned DrainHitEvents(HitEv* out, unsigned cap) noexcept;
+unsigned NoEffectCount() noexcept;
 
 // ---- debug actions (docs/debug-actions.md "Enemy hits"; game thread; all but the table hidden runs only)
 bool Dump(const double (&v)[3], char* msg, std::size_t cap) noexcept;         // enemy_dump <id | 0> <tag>

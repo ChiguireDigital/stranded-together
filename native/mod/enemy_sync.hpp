@@ -103,6 +103,36 @@ bool PeerDownNow() noexcept;
 bool OurDownNow() noexcept;
 bool CutsceneNow() noexcept;
 
+// Round 34 E / H (docs/enemy-sync.md "Sections (round 34)"; game thread). The local area (game::ReadArea's last valid read; the
+// tick keeps it while an area change runs) and whether it is a story section (erules::InSection: WW1 500, WW2 510, VW 520, the
+// Beach 600). Both games: the host's ApplyGate and the guest's refusal each use their own (erules::LethalAllowed).
+bool InSectionNow() noexcept;
+std::uint16_t AreaNow() noexcept;               // 0xFFFF before the first read
+std::uint32_t AreaChanges() noexcept;           // counts every change of the area read (the watchdog's section edge)
+const char* SectionTag() noexcept;              // " (section WW1)" in a section, else "" (appended to the HIT / HITRES / OUTCOME lines)
+// The guest, the host's OUTCOME dead for `id` (enemy_combat's GuestOutcome): in a section its mirror is released 3 s later
+// (erules::SectionDeadReleaseDue), hidden and asleep here ("[enemy] mirror dead: id %05X hidden (%s)").
+void NoteDeadOutcome(std::uint32_t id) noexcept;
+// enemy_stall_test <s> (round 34 H, hidden runs only; 0 ends it): the host sends no SEN1 for s seconds; the guest holds her
+// mirrors' silence release for s seconds (a statue for the watchdog's B1 and its F1).
+bool StallTest(const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// The watchdog's inputs and hooks (boss_watch.cpp, game thread). MirrorAges: the frozen mirrors and their newest frame's age (ms;
+// from the freeze when no frame came since), up to cap; never the ones held without frames on purpose (the round-23 down hold
+// and keep, a V3 seat). ReleaseMirrorId: F1, that mirror given back now through the usual release path (true: it was a frozen
+// mirror). SectionLocal: F2, that id released and never entered again until SectionRestore (IsSectionLocal: it is now).
+// SectionSyncOff: F3, enemy sync off on this game until SectionRestore (the gate reads off, every mirror released, and the
+// beacon carries no enemy parts, so the partner's gate reads off too). SectionRestore: the next section edge ends both.
+unsigned MirrorAges(std::uint32_t* ids, double* age_ms, unsigned cap) noexcept;
+bool ReleaseMirrorId(std::uint32_t id, const char* why) noexcept;
+void SectionLocal(std::uint32_t id, const char* why) noexcept;
+bool IsSectionLocal(std::uint32_t id) noexcept;
+void SectionSyncOff(const char* why) noexcept;
+bool SectionSyncIsOff() noexcept;
+void SectionRestore(const char* why) noexcept;
+// Our Sam's and the partner body's places as the newest enemy tick read them (false: none). Game thread.
+bool SamPlace(double (&p)[3]) noexcept;
+bool PartnerPlace(double (&p)[3]) noexcept;
+
 // P1b (round 17, docs/enemy-sync.md 10; session.ini enemy_owner): ownership by proximity. The host decides at 2 Hz: an enemy
 // within 40 m of the guest, the host 15 m farther and beyond 25 m, calm (its phase and its camp's Normal), undamaged, not held, no
 // cutscene, is handed to her game (SCB1 OWN: the host freezes its copy first and follows her SEN1 / SEP1 frames; she teleports her
@@ -176,6 +206,9 @@ bool Holding(std::uint32_t id) noexcept;
 std::uint8_t PeerDefeat(std::uint32_t id) noexcept;
 // Our frozen copies now (either game): ids, actors and entities, at most cap.
 unsigned FrozenCopies(std::uint32_t* ids, std::uintptr_t* actors, std::uintptr_t* entities, unsigned cap) noexcept;
+// round 28 T1: <id>'s copy is kept seated in a V3 truck here (hidden and asleep; her rounds never reach it): the debug actions'
+// nearest / first frozen-copy picks skip it (an explicit id still takes it). Game thread.
+bool SeatedCopy(std::uint32_t id) noexcept;
 // enemy_own <id | 0 the nearest the host owns to the partner | -5 the nearest the guest owns> <1 host | 2 guest | 3 guest alone |
 // 4 host (a single back)> (the host; real games too since round 26, docs/enemy-sync.md 14.19): a forced hand-over (reason 7) of its camp (1 / 2; the rules apply again
 // afterwards: the 15 s hold), or (round 24) of that one enemy alone (3), its camp held out of the camp decisions until it is

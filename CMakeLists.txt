@@ -33,7 +33,7 @@ if(GIT_FOUND)
                          native/mod/tackle_rules.hpp native/mod/tackle_rules.cpp native/mod/world_wire.hpp native/mod/world_wire.cpp
                          native/mod/world_rules.hpp native/mod/texture_wire.hpp native/mod/texture_wire.cpp
                          native/mod/face_rules.hpp native/mod/shot_wire.hpp native/mod/shot_wire.cpp
-                         native/mod/enemy_wire.hpp native/mod/enemy_wire.cpp native/mod/scene_rules.hpp)
+                         native/mod/enemy_wire.hpp native/mod/enemy_wire.cpp native/mod/scene_rules.hpp native/mod/boss_rules.hpp)
       set(_st_wire_text "")
       foreach(_f IN LISTS _st_wire_files)
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${_f}" _t)
@@ -133,6 +133,10 @@ add_library(st_mod SHARED
   native/mod/holo_catalog.cpp
   native/mod/anim_census.cpp
   native/mod/enemy_census.cpp
+  native/mod/boss_probe.cpp
+  native/mod/boss_sync.cpp
+  native/mod/boss_buff.cpp
+  native/mod/boss_watch.cpp
   native/mod/body_table.cpp
   native/mod/body_choice.cpp
   native/mod/real_body.cpp
@@ -430,6 +434,11 @@ target_include_directories(st_enemy_rules_tests PRIVATE native/mod)
 target_compile_options(st_enemy_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_enemy_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_enemy_rules_tests COMMAND st_enemy_rules_tests)
+add_executable(st_boss_rules_tests tests/boss_rules_tests.cpp)
+target_include_directories(st_boss_rules_tests PRIVATE native/mod)
+target_compile_options(st_boss_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_boss_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_boss_rules_tests COMMAND st_boss_rules_tests)
 add_executable(st_vehicle_truck_rules_tests tests/vehicle_truck_rules_tests.cpp)
 target_include_directories(st_vehicle_truck_rules_tests PRIVATE native/mod)
 target_compile_options(st_vehicle_truck_rules_tests PRIVATE ${ST_WARNINGS})

@@ -1,0 +1,59 @@
+# Round 34 P0b (docs/enemy-sync.md "Round 34 probes", design Q6): the catcher boss probe, solo, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-probe-catcher -SeedSaves complete-100 -Id r34-boss-catcher
+# The BT field west of Mountain Knot City (bt-field-mknot-s, as bt-r31-probe-b2), our Sam invulnerable. boss_probe=1. The catcher
+# is brought by the round 31 bring (bt_probe 33 0: FUN_142A928C0(0)), NOT by the design's "bt_sync 10 test Quad" (bt_sync 10
+# spawns nothing in either game). Catchers vanish 12-16 s after a far spawn, so the census (tag 901, flags 13: the
+# DSCatcherBaseComponent / Titan / Quad damage components and the catcher's health) runs at once after the bring's record and
+# again at +5 s (tag 902). Vitals and components only: nothing here aims at the catcher and ordinary rounds do not hurt it, so
+# Q6's catcher damage sites (0x142A68F40 / 0x1429F10F4) are not driven by this run (that needs a hit that hurts it, e.g. a
+# hematic grenade). Nothing kills it.
+# Tolerant: every step whose outcome is a question is optional (a failed optional step still marks the run failed; read the log).
+# covers: enemies research
+# select: probe
+role solo
+graphics low
+timeout 360
+ini dev_tools=1
+ini boss_probe=1
+start control 200
+waitlog 30 \[boss\] probe on: byte checks 2/2 ok; amount detour in, stun detour in
+goto bt-field-mknot-s
+action dev_god 2
+wait 3000
+action enemy_census 900 0 13
+waitlog 30 \[enemy\] census done tag=900
+?waitlog 5 \[enemy\] census boss classes: [0-9]+/[0-9]+ byte checks ok
+action bt_probe 1
+waitlog 10 \[bt\] byte checks: [0-9]+/[0-9]+ ok
+action bt_probe 28
+waitlog 10 \[bt\] r31 probe byte checks: [0-9]+/[0-9]+ ok
+# ---- bring a catcher (the catcher log on), census at once and at +5 s
+action bt_probe 32 120
+waitnew 5 \[bt\] cat log on for 120 s
+log CATCHER BRING
+action bt_probe 33 0
+waitnew 5 \[bt\] cat bring: FUN_142A928C0\(0\) called
+?waitnew 10 \[bt\] cat bring: record
+action enemy_census 901 0 13
+waitlog 30 \[enemy\] census done tag=901
+?waitnew 5 \[boss\] vitals DS[A-Za-z]+ actor [0-9A-F]{5}:
+screenshot 01-catcher
+wait 3000
+action enemy_census 902 0 13
+waitlog 30 \[enemy\] census done tag=902
+screenshot 02-catcher-5s
+wait 11000
+action bt_probe 31
+?waitnew 5 \[bt\] cat mgr: records
+action enemy_census 903 0 13
+waitlog 30 \[enemy\] census done tag=903
+action bt_probe 0
+waitlog 5 \[bt\] probe stop
+nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe FAULT
+nolog \[enemy\] census byte check FAILED
+nolog \[bt\] FATAL-GUARD
+nolog \[bt\] r31 probe byte check FAILED
+nolog \[bt\] probe byte check FAILED
+nolog \[bt\] .*FAULTED
+quit

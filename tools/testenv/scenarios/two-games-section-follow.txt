@@ -47,9 +47,9 @@ waitlog 10 \[coop\] host: story follow: section start \(WW1, area 500\): the gam
 screenshot 01-host-ww1
 # ---- 2. no save in WW1: the guest follows in by the same area change
 @guest waitlog 30 \[scene\] section follow: the host is in WW1 \(area 500\): this game follows by the same area change \(area [0-9]+ -> 500, at the (host's position|arrival point)\)
-@guest waitlog 30 \[scene\] section: this game is in area 500 with the host \(WW1\)
 @guest waitlog 90 \[story\] area jump: in area 500 after
 @guest waitlog 10 \[scene\] section follow: in area 500 with the host after
+@guest waitlog 30 \[scene\] section: this game is in area 500 with the host \(WW1\)
 @guest waitplayer 60
 action story_save 1
 waitlog 10 \[story\] save here: refused: .*refusal reasons 0x[0-9A-F]*[4567CDEF][0-9A-F] 

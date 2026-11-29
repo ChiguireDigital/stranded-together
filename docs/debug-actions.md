@@ -281,10 +281,57 @@ our own Sam's entity and place come from the mod's usual guarded getters (GetLoc
   and flag words (+0x120, +0x124, +0xEA4). `radius_m` (default 0 = all) limits the per-enemy lines; flags bit 1 adds one line
   per actor of every other type, bit 2 the MULE manager's killed records (raw, 0x28 bytes each). Ends with
   `[enemy] census done tag=<tag>`.
+* Round 34 P0a, dev tools only (`dev_tools=1` or a hidden run; otherwise one line
+  `[enemy] census tag=<tag>: flags 4 / 8 need dev_tools=1 (or a hidden run): left out`):
+  * flags value 4, components: for at most 40 actors (boss classes first, then the nearest), the entity's component list
+    (count at +0x90, list at +0x98, at most 256): `[enemy] census tag=<tag>: actor <id> <class> entity <p> comps <n>: <list>`,
+    each entry `<RTTI name> 0x<vtable>` plus ` [getter <class>]` when vt[0] is a known damage class's GetRTTI getter (a list over
+    1500 characters goes on in `[enemy] census tag=<tag>: actor <id> comps (more): <list>`); then
+    `[enemy] census tag=<tag>: components of <n> actors (<c> candidates, <b> with a boss class; flags <f>)`.
+  * flags value 8, boss vitals: `[enemy] census tag=<tag>: vitals <class> actor <id>: <values>` for a DSCliffGameActor
+    (`m160 m164 m168 s1F4 f1F8 s1FC`), a DSHiggsGameActor (`phase154 health158 b174`), a DSCatcherBaseComponent
+    (`health13C max138`), a DSCatcherTitanDamageComponent (`p880 set|null <type> health max scale8E0 cap8E4 queue50`), a
+    DSCliffDamageComponent (`queueA8 actor60 <type>`), a DSHiggsDamageComponent (`queueB0`), a DSCatcherQuadDamageComponent
+    (`present (no vitals known)`). An unreadable or non-finite value reads `bad`. The offsets are from the decompile, not yet
+    seen in a run.
+  * The 9 classes (Cliff / Higgs / Titan / Quad / warrior / MULE damage components, the catcher base, the Cliff and Higgs
+    actors) are byte-checked once: the vtable's vt[0] is the class's GetRTTI getter (`48 8D 05 rel32 C3`) and the RTTI's name is
+    the class's; a class that fails is left out: `[enemy] census byte check FAILED: <class> (vtable 0x.., getter 0x..)`;
+    then `[enemy] census boss classes: <n>/9 byte checks ok`.
 * Byte checks on first use (18 sites and 4 RIP globals, docs/enemy-sync.md 3.2): a core mismatch (registry, NPC maps) turns
   the census off with one line; a mismatch elsewhere only drops that field.
 
 Scenario: `two-games-enemy-census` (the T0 run).
+
+### Boss probe (session.ini `boss_probe=1`, default 0; round 34 P0a, [enemy-sync.md](enemy-sync.md) "Round 34 probes")
+
+`native/mod/boss_probe.cpp`. Read only; no button and no action. With `boss_probe=1` and the dev tools (`dev_tools=1` or a
+hidden run); otherwise `[boss] probe OFF: boss_probe=1 needs dev_tools=1 (or a hidden run)`.
+
+* Two pass-through MinHook detours, installed at start-up: the damage amount `FUN_14298C710(DI, class, mode)` and the stun
+  amount `FUN_14298C3D0(DI)` (both return a float). Each prologue is byte-checked first; a mismatch keeps that detour out:
+  `[boss] byte check FAILED: the damage amount FUN_14298C710 at 0x<addr>` (or `the stun amount FUN_14298C3D0`); a hook
+  that MinHook refuses: `[boss] the <amount|stun> detour not hooked (<MinHook status>)`. Then
+  `[boss] probe on: byte checks <n>/2 ok; amount detour in|OUT, stun detour in|OUT; vitals at 1 Hz within 300 m, gs bits 15/16/32/34/42 on change (read only)`.
+* The original runs first and its value is returned unchanged. Each new return address (up to 64 per function) is logged once:
+  `[boss] amount site 0x<ret> (ret), attack 0x<id>, class <c> mode <m>, result <r>, bit8 <0|1|-1>[ (<name>)]` (`stun site`
+  for the stun, class -1 and mode -1: it takes the DamageInfo only). Known consumers are named: for the amount cliff, catcher
+  base, catcher desc, titan, mule, warrior; for the stun cliff, mule, warrior.
+* Every 10 s, for each site called in that window (the calls before the first game-thread tick are not counted): `[boss] amount site 0x<ret>: <n> calls, sum <s>[ (<name>)]`. A full table:
+  `[boss] amount sites: the table is full (64 sites): <n> calls from other sites not counted so far`.
+* Every 100 ms, on a change, the DSGameState bits (current | requested):
+  `[boss] gs bits now BossBattle <0|1>, BeatBoss <0|1>, WW1 <0|1>, HiggsFight <0|1>, bit42 <0|1>` (each with ` (requested)`
+  when only requested). Bit 42 is the catcher no-damage bit; its name is unproven.
+* At 1 Hz, the boss-class actors within 300 m of our Sam (the census's walk, `enemy::BossScan`: the whole registry every 5 s,
+  between only the actors that showed a boss class then; the first full walk's cost once:
+  `[enemy] boss scan: a full registry walk took <ms> ms (<n> actors, <k> with a boss class); every 5 s, the boss-class actors alone between`):
+  `[boss] vitals: <n> boss-class entries within 300 m (was <m>)` on a count change, then one line per entry each second:
+  `[boss] vitals <class> actor <id>: <values>, <d> m` (the values as the census's flags 8). With the census off:
+  `[boss] vitals off: the enemy census is off (its byte checks)`.
+* A fault in the hook's own work: `[boss] probe FAULT in the <amount|stun> detour: the probe stopped (the detours pass through)`, then
+  `[boss] probe stopped after a fault: no more summaries, vitals or bits`.
+
+Scenarios (probes, hidden): `boss-probe-ww1`, `boss-probe-beach`, `boss-probe-catcher`, `two-games-boss-probe-ww1`.
 
 ### Bt probe (`bt_probe`; round 28 P3, [enemy-sync.md](enemy-sync.md) section 18; hidden runs or session.ini bt_probe)
 
@@ -616,6 +663,8 @@ SEP1 frames, and replays the host MULEs' rounds from them.
   attacks` line (it ends with `bullet hits on mirrors dropped at the bullet n (our Sam's own rounds n, replays n)`). Since
   round 16b the enemy shots part ends with `first hits: shooter n, other mirrors n, partner body n, our Sam n, other n` (each
   enemy replay's first hit at the bullet; the first 80 in hidden runs also as `[shots] enemy replay #n's first hit ...`).
+  Round 28 T1: `posed=../.. (all N seated in a V3 truck)` when every remaining mirror is seated in a V3 truck (kept beyond her
+  radius on purpose; [enemy-sync.md](enemy-sync.md) 14.21).
 * `enemy_sync 1` / `2`: on / off (2 releases every mirror at once: `[enemy] sync off (debug action): n mirrors released`).
 * `enemy_sync 3`: the mirror table (`[enemy] mirror id=.. frozen .. err .. m lease age .. ms slot .. pose age .. ms a88 .. ea4 ..`).
 * `enemy_sync 6 <0|1>` (hidden runs): the far placement's variant A (save, place, restore) / B (also +0x1089 and the re-path).
@@ -635,6 +684,10 @@ SEP1 frames, and replays the host MULEs' rounds from them.
   -3 m behind it on its line to the partner, facing him, -4 m to the side of that line, facing the shooter. The look points the
   next steered aim (`shots 4 <deg> 1|2`) at it, following the enemy for 60 s at the aim height over its root (default 1.2 m;
   -4: a fixed point on its line for 20 s). `[enemy] look id=XXXXX dist .. m (<how>; it stands at ..): <teleport>`.
+  The guest's picks of a frozen mirror (0, -1 and -1's fallback, and `-12`'s nearest live mirror) never take one seated in a V3
+  truck (round 28 T1: kept hidden, or posed at its seat with its capsule out of the world, so her rounds never reach it; runs
+  20261128-233419 / -225014 of two-games-enemy-mirror picked one); 0's `<how>` reads `the nearest frozen mirror not seated in a
+  V3 truck`. An id given explicitly is taken as before.
 * `enemy_shot_test <id | 0> [1]` (hidden runs, the guest): 3 enemy replays (kind 2) level at our Sam's chest from 2 m, on the
   mirror's side (its hand's line and 50 deg either side; round 16b: from 3 m along a sloped line they could start in a wall) (0: the mirror of the last `enemy_look`, else the nearest), with the last received fast
   enemy round's ids (else attack 0x56 at 300 m/s); 1 = nohurt (the Sam filter drops it once). 2 s later `[enemy] shot test:
@@ -705,6 +758,15 @@ hidden (not down) for a second, or silent 3 s), `enemy_attack_registry` (shots w
   id=..: the host's follower hidden (her copy is hidden there)`) and shows it again (`the host's follower shown again (her frames
   say realized and free again)`).
 * `enemy_look -9 <m> [h]` (hidden runs, round 21): the newest outcome set here (`enemy_camp 3`) or carried here.
+* `enemy_look -12 <s | 0 = 90 | -1 stops it> [attack]` (hidden runs, the guest, round 34 E; [enemy-sync.md](enemy-sync.md)
+  section 29): the fire loop at the nearest live mirror (never one seated in a V3 truck) until the host's OUTCOME dead for one of them or the timeout. attack 0:
+  her rifle (`enemy_look <id> 5 1.0`, `shots 4 2 2`, every 4.5 s); else test HITs of that attack (`enemy_hit_send <attack> 4
+  <id>`, every 1.5 s). `[enemy] fire loop on: ...`, `fire loop: target id ..`, `fire loop: burst n at id ..`, `fire loop: id
+  XXXXX dead (the host's OUTCOME) after T s, n bursts`, `fire loop: timeout after T s (...)`, `fire loop: stopped (...)`.
+* `enemy_stall_test <s>` (hidden runs, round 34 H, the boss watchdog's B1 test; s 0..120, 0 ends it): the host sends no SEN1
+  for s seconds (`[enemy] stall test: SEN1 not sent for S s (hidden runs)`); the guest holds her mirrors' silence release for
+  s seconds (`[enemy] stall test: the mirrors' silence release held for S s (hidden runs; a statue for the boss watch's B1)`),
+  so they stand as statues; `[enemy] stall test: ended (...)` when it runs out.
 * `enemy_look -7 <m> [h]` (hidden runs): the nearest enemy the guest owns (the guest: hers; the host: its frozen copy).
 * `enemy_look -8 <m>` (hidden runs, round 20): our Sam m in front of the enemy of the last `enemy_look`, along its facing, facing
   it (a "seen in the open" test: [enemy-sync.md](enemy-sync.md) section 12).
@@ -778,8 +840,8 @@ most 3 numbers, so `enemy_hit`'s part / owner / path are set apart (`enemy_hit_m
   round 26, the action itself still hidden runs only; a real game gets the P2 window, lever a, by itself at her single takes;
   [enemy-sync.md](enemy-sync.md) section 14.11). Probes: they only read the game (every read fault-free or behind an SEH guard),
   except P2's forced hand-over and its levers. Each logs `[probe] P<n> ...` lines and exactly one `[probe] P<n> result ...` line,
-  also when it is skipped (`... skipped (<why>)`). Id 0: the last `enemy_look`'s enemy, else the first frozen copy here, else the
-  nearest realized MULE. Off: `enemy_m2_probes=0 (the M2 probes are off)`.
+  also when it is skipped (`... skipped (<why>)`). Id 0: the last `enemy_look`'s enemy, else the first frozen copy here not seated in
+  a V3 truck, else the nearest realized MULE. Off: `enemy_m2_probes=0 (the M2 probes are off)`.
   * 0: the byte checks (`[probe] P0 byte checks (...)`, `[probe] P0 result: knowledge ok|OFF, raycast .., perception ..,
     stimulus +0xA4 ..; ...; role n`). A mismatch logs `[probe] byte check FAILED: <site>` and turns that probe off.
   * 1 `<id> <s>`: a copy's knowledge (DSAINoticeAndKnowledge) every 0.5 s for s seconds: where it was found (`[probe] P1
@@ -992,7 +1054,7 @@ camp), `two-games-enemy-single-walk` and its -know, -camp, -tickets, -hold, -rol
 
 * `enemy_restrain <id | 0> <mode>` (hidden runs, round 23; the guest, or the host while it relays its hits: `enemy_owner`; the
   restrain relay must be on: `[enemy] restrain relay on`): the tie-up relay's own send path on our frozen copy of an enemy the
-  other game owns (id 0: the last `enemy_look`'s, else the frozen copy nearest our Sam). Mode 0 native: the outcome setter k 2 on
+  other game owns (id 0: the last `enemy_look`'s, else the frozen copy nearest our Sam, never one seated in a V3 truck). Mode 0 native: the outcome setter k 2 on
   OUR copy (`[enemy] enemy_restrain id=XXXXX: the outcome setter k 2 on our copy (called): the watch reads it next`), then the
   watch reads the copy's +0xEA4 bit 21 exactly as after a real strand and sends HIT kind 5 (`[enemy] restrain HIT sent #n
   id=XXXXX k 2 (strand; native: the copy's +0xEA4): to the host; no HIT of ours was held [enemy_restrain test]`). Mode 2: the

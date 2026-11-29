@@ -134,11 +134,23 @@ std::size_t EncodeEnemyPose(const EnemyPose& p, std::uint8_t* out, std::size_t c
 //      mm (her body's feet on the host when it saw the strike, world) | u32 sender_ms. A hello (the guest, while
 //      enemy_partner_melee is on: once per link session and world, on a change, then every 30 s) carries id 0, attack 0, no point; the host sends strikes only after one (an older host
 //      refuses type 12 in DecodeScbHeader: a bad message, nothing else; an older guest never says hello, so it is never sent one).
+// Round 34 D (sections; the host is the key authority): the actor id map, host -> guest, sent on a section print change.
+//   type 13 IDMP, n 0..48 pairs, 16 B fixed + 20 B a pair: u16 total (the pairs over all the map's packets, 0..kIdmpTotalMax) |
+//      u8 index (this packet, 0..packets-1) | u8 packets (ceil(total / 48), 1 when total is 0) | u16 count (the section print's) |
+//      u16 map_seq (the host's map generation: the packets of one map share it) | u32 guids (the section print) | u32 classes
+//      (the section print) | then n pairs: u32 host id (1..0x1FFFFE) | 16 B GUID (never all zero).
+//      n is exactly min(48, total - index * 48) (0 only for an empty map). The header's guids_fp carries the section print's
+//      guids too. 48 pairs, not the design's 64: 64 x 20 B would pass channel 6's 1024 B message limit (16 + 16 + 48 x 20 = 992 B).
+//      An older peer refuses type 13 in DecodeScbHeader (a bad message, nothing else).
 inline constexpr std::size_t kScbHeader = 16, kHitSize = 80, kHitResSize = 12, kOutcomeSize = 24, kOwnSize = 40, kOwnResetSize = 4, kPlaceSize = 24,
-                             kPhitSize = 40;
-inline constexpr unsigned kHitMax = 12, kHitResMax = 64, kOutcomeMax = 32, kOwnMax = 16;
+                             kPhitSize = 40, kIdmpFixed = 16, kIdmpPairSize = 20;
+inline constexpr unsigned kHitMax = 12, kHitResMax = 64, kOutcomeMax = 32, kOwnMax = 16, kIdmpMax = 48, kIdmpTotalMax = 512;
 inline constexpr std::size_t kScbMaxSize = kScbHeader + kHitMax * kHitSize;  // 976 B
-enum ScbType : std::uint8_t { kScbOwn = 3, kScbHit = 4, kScbHitRes = 5, kScbOutcome = 6, kScbPhase = 7, kScbResync = 8, kScbOwnAck = 9, kScbOwnReset = 10, kScbPlace = 11, kScbPhit = 12 };
+inline constexpr std::size_t kIdmpMaxSize = kScbHeader + kIdmpFixed + kIdmpMax * kIdmpPairSize;  // 992 B
+enum ScbType : std::uint8_t {
+    kScbOwn = 3, kScbHit = 4, kScbHitRes = 5, kScbOutcome = 6, kScbPhase = 7, kScbResync = 8, kScbOwnAck = 9, kScbOwnReset = 10, kScbPlace = 11, kScbPhit = 12,
+    kScbIdMap = 13
+};
 enum PhitKind : std::uint8_t { kPhitSphere = 1, kPhitCapsule = 2, kPhitHello = 3 };
 inline constexpr std::uint8_t kPhitCapApply = 1;  // a hello's flags: this game applies PHIT strikes to its Sam
 inline constexpr std::uint8_t kPhitCapKnown = 0x01;
@@ -225,7 +237,7 @@ std::size_t EncodeOwns(const ScbHeader& h, std::uint8_t type, const Own* o, unsi
 std::size_t EncodeOwnReset(const ScbHeader& h, std::uint32_t gen, std::uint8_t* out, std::size_t cap) noexcept;
 // 0 when it does not encode (not an enemy id, a code outside 1..9, a place not finite or beyond kMaxCoordM, a yaw not finite).
 std::size_t EncodePlace(const ScbHeader& h, const Place& p, std::uint8_t* out, std::size_t cap) noexcept;
-// Strict: the magic, a known type (3, 4, 5, 6, 8, 9, 10, 11, 12), the version, n in its bounds, byte 7 zero, the exact size. `type`, `n`, the
+// Strict: the magic, a known type (3, 4, 5, 6, 8, 9, 10, 11, 12, 13), the version, n in its bounds, byte 7 zero, the exact size. `type`, `n`, the
 // fingerprint and seq into h.
 bool DecodeScbHeader(const std::uint8_t* d, std::size_t n, ScbHeader& h) noexcept;
 // Strict per entry (an enemy key, AttackOk, a known kind, finite values, |point| <= 8 m, the reserved bytes zero, a known result /
@@ -244,6 +256,53 @@ bool DecodePlace(const std::uint8_t* d, std::size_t n, ScbHeader& h, Place& out)
 // |point| <= 8 m each, |her| < kMaxCoordM, |dir| <= 1 each, depth >= 0.
 std::size_t EncodePhit(const ScbHeader& h, const Phit& p, std::uint8_t* out, std::size_t cap) noexcept;
 bool DecodePhit(const std::uint8_t* d, std::size_t n, ScbHeader& h, Phit& out) noexcept;
+// Round 34 D: IDMP (type 13, above).
+struct IdmpPair {
+    std::uint32_t id = 0;
+    std::uint8_t guid[16] = {};
+};
+struct IdmpPart {
+    std::uint16_t total = 0;
+    std::uint8_t index = 0, packets = 1;
+    std::uint16_t count = 0, map_seq = 0;
+    std::uint32_t guids = 0, classes = 0;
+    std::uint8_t n = 0;
+    IdmpPair pair[kIdmpMax];
+};
+// ceil(total / 48), 1 for an empty map; 0 when total is over kIdmpTotalMax.
+inline constexpr unsigned IdmpPackets(unsigned total) noexcept { return total > kIdmpTotalMax ? 0 : total == 0 ? 1 : (total + kIdmpMax - 1) / kIdmpMax; }
+// The pairs packet `index` of a map of `total` carries (0 when out of range).
+inline constexpr unsigned IdmpPairsIn(unsigned total, unsigned index) noexcept {
+    return index >= IdmpPackets(total) ? 0 : total - index * kIdmpMax < kIdmpMax ? total - index * kIdmpMax : kIdmpMax;
+}
+// 0 when it does not encode (total over kIdmpTotalMax, index / packets / n not as above, a host id 0 or >= 0x1FFFFF, a zero GUID).
+std::size_t EncodeIdmp(const ScbHeader& h, const IdmpPart& p, std::uint8_t* out, std::size_t cap) noexcept;
+// Strict: the header (type 13, the exact size), total <= kIdmpTotalMax, packets == IdmpPackets(total), index < packets, n ==
+// IdmpPairsIn(total, index), every pair as the encoder's rule.
+bool DecodeIdmp(const std::uint8_t* d, std::size_t n, ScbHeader& h, IdmpPart& out) noexcept;
+// The guest's assembly of one map from its packets (any order; a packet seen twice is ignored). A packet of another map
+// (map_seq, total or print) starts over with it. Complete once every packet of the map is in.
+class IdmpCollect {
+public:
+    // false: a packet that does not belong (index out of range: never after DecodeIdmp).
+    bool Add(const IdmpPart& p) noexcept;
+    bool Complete() const noexcept { return have_ && got_ == want_; }
+    void Reset() noexcept { have_ = false, got_ = 0, want_ = 0, total_ = 0, mask_ = 0; }
+    unsigned Pairs() const noexcept { return total_; }
+    const IdmpPair* Data() const noexcept { return pair_; }
+    std::uint16_t MapSeq() const noexcept { return seq_; }
+    std::uint16_t Count() const noexcept { return count_; }
+    std::uint32_t Guids() const noexcept { return guids_; }
+    std::uint32_t Classes() const noexcept { return classes_; }
+
+private:
+    bool have_ = false;
+    unsigned got_ = 0, want_ = 0, total_ = 0;
+    std::uint64_t mask_ = 0;  // the packets in (at most IdmpPackets(kIdmpTotalMax) = 11)
+    std::uint16_t seq_ = 0, count_ = 0;
+    std::uint32_t guids_ = 0, classes_ = 0;
+    IdmpPair pair_[kIdmpTotalMax];
+};
 // Strict on the header (magic, version, slot 0..7, the reserved word 0, an enemy id) and the STJ1 bytes (wire::DecodeJoints).
 // A frame with another layout hash is decoded with foreign_layout set.
 bool DecodeEnemyPose(const std::uint8_t* d, std::size_t n, EnemyPose& out) noexcept;

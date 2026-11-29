@@ -1960,6 +1960,255 @@ void TestSingleRule() {
     CHECK(erules::Lease(l) == erules::LeaseVerdict::release_silence);
 }
 
+// ---------------------------------------------------------------- round 34 D/E: sections (the section print, the id map)
+// The open-world gate as it was before round 34 (a copy): FingerprintGate must answer exactly this.
+static FpGate OldFingerprintGate(const Print& ours, const Print& theirs, bool have_peer, double peer_age_ms) {
+    if (!(ours.parts & shotw::kPartMirror)) return FpGate::not_ours;
+    if (!have_peer) return FpGate::no_peer;
+    if (!(peer_age_ms <= kPeerFreshMs)) return FpGate::stale;
+    if (!(theirs.parts & shotw::kPartMirror)) return FpGate::not_theirs;
+    if (!ours.count || !ours.ids || !ours.guids || !theirs.count || !theirs.ids || !theirs.guids) return FpGate::unready;
+    if (ours.count != theirs.count || ours.ids != theirs.ids || ours.guids != theirs.guids) return FpGate::differ;
+    return FpGate::on;
+}
+
+void TestFingerprintGateUnchanged() {
+    const std::uint8_t parts = shotw::kPartMirror | shotw::kPartFire;
+    // the runs' vectors: the open world (150 enemies) both sides
+    const Print open{parts, 150, 0x40624894u, 0x55AD7620u};
+    CHECK(FingerprintGate(open, open, true, 1000) == FpGate::on);
+    // run 151244 (WW1 by section follow): her GUID set empty (the seed), the ids equal: differ in the open world's gate
+    const Print h151{parts, 6, 0x2FBAA5D4u, 0xA338F96Du}, g151{parts, 6, 0x2FBAA5D4u, kPrintSeed};
+    CHECK(FingerprintGate(h151, g151, true, 1000) == FpGate::differ);
+    CHECK(FingerprintGate(g151, h151, true, 1000) == FpGate::differ);
+    // run 200523 (WW1): the GUIDs equal, the ids differ: differ (exact ids); and one side still in the open world: differ
+    const Print h200{parts, 6, 0x17480FD4u, 0xA338F96Du}, g200{parts, 6, 0x2FBAA5D4u, 0xA338F96Du};
+    CHECK(FingerprintGate(h200, g200, true, 1000) == FpGate::differ);
+    CHECK(FingerprintGate(open, g200, true, 1000) == FpGate::differ);
+    // a grid against the pre-round-34 copy: the same answer everywhere, never no_map
+    const std::uint8_t ps[] = {0, shotw::kPartMirror, parts};
+    const std::uint16_t cs[] = {0, 6, 150};
+    const std::uint32_t is[] = {0, 0x2FBAA5D4u, 0x17480FD4u};
+    const std::uint32_t gs[] = {0, kPrintSeed, 0xA338F96Du};
+    const double ages[] = {0, 20000, 20001, -1, std::nan("")};
+    unsigned n = 0, same = 0, no_map = 0;
+    for (std::uint8_t pa : ps)
+        for (std::uint16_t ca : cs)
+            for (std::uint32_t ia : is)
+                for (std::uint32_t ga : gs)
+                    for (std::uint16_t cb : cs)
+                        for (std::uint32_t ib : is)
+                            for (std::uint32_t gb : gs)
+                                for (double age : ages)
+                                    for (int peer = 0; peer < 2; ++peer) {
+                                        const Print a{pa, ca, ia, ga}, b{parts, cb, ib, gb};
+                                        const FpGate g = FingerprintGate(a, b, peer != 0, age);
+                                        ++n;
+                                        same += g == OldFingerprintGate(a, b, peer != 0, age) ? 1u : 0u;
+                                        no_map += g == FpGate::no_map ? 1u : 0u;
+                                    }
+    CHECK(n == 3u * 3 * 3 * 3 * 3 * 3 * 3 * 5 * 2 && same == n && no_map == 0);
+    // the theirs-parts branch too
+    Print t = open;
+    t.parts = shotw::kPartFire;
+    CHECK(FingerprintGate(open, t, true, 0) == FpGate::not_theirs && OldFingerprintGate(open, t, true, 0) == FpGate::not_theirs);
+    CHECK(std::strcmp(FpGateText(FpGate::differ), "fingerprints differ") == 0 && std::strcmp(FpGateText(FpGate::unready), "fingerprints not ready") == 0);
+}
+
+void TestSectionGate() {
+    const std::uint32_t cls = 0x5EC7C1A5u;
+    const SectionPrint host{6, 0xA338F96Du, cls};
+    SectionPrint her = host;
+    CHECK(SectionGate(host, her, true, 1000, true) == FpGate::on);
+    // run 200523: equal GUIDs with differing ids (the open world's gate says differ; the section's ignores the ids)
+    const Print h200{shotw::kPartMirror, 6, 0x17480FD4u, 0xA338F96Du}, g200{shotw::kPartMirror, 6, 0x2FBAA5D4u, 0xA338F96Du};
+    CHECK(FingerprintGate(h200, g200, true, 1000) == FpGate::differ);
+    const SectionPrint s200h{h200.count, h200.guids, cls}, s200g{g200.count, g200.guids, cls};
+    CHECK(SectionGate(s200h, s200g, true, 1000, true) == FpGate::on);
+    // run 151244: her GUID set empty (the seed): unready, either side
+    her.guids = kPrintSeed;
+    CHECK(SectionGate(host, her, true, 1000, true) == FpGate::unready);
+    CHECK(SectionGate(her, host, true, 1000, true) == FpGate::unready);
+    CHECK(SectionGate(her, her, true, 1000, true) == FpGate::unready);  // equal seeds never turn it on
+    her.guids = 0;
+    CHECK(SectionGate(host, her, true, 1000, true) == FpGate::unready);
+    // differing classes, count or GUIDs: differ
+    her = host, her.classes ^= 1;
+    CHECK(SectionGate(host, her, true, 1000, true) == FpGate::differ);
+    her = host, her.count = 5;
+    CHECK(SectionGate(host, her, true, 1000, true) == FpGate::differ);
+    her = host, her.guids ^= 0x100;
+    CHECK(SectionGate(host, her, true, 1000, true) == FpGate::differ);
+    CHECK(SectionGate(host, her, true, 1000, false) == FpGate::differ);  // differ before no_map
+    // the map not complete: no_map
+    her = host;
+    CHECK(SectionGate(host, her, true, 1000, false) == FpGate::no_map);
+    CHECK(std::strcmp(FpGateText(FpGate::no_map), "the actor id map is not complete") == 0);
+    // stale / no peer as FingerprintGate (and before everything else)
+    CHECK(SectionGate(host, her, false, 0, true) == FpGate::no_peer);
+    CHECK(SectionGate(host, her, true, 20000, true) == FpGate::on);
+    CHECK(SectionGate(host, her, true, 20001, true) == FpGate::stale);
+    CHECK(SectionGate(host, her, true, std::nan(""), true) == FpGate::stale);
+    her.guids = kPrintSeed;
+    CHECK(SectionGate(host, her, false, 0, false) == FpGate::no_peer);
+    CHECK(SectionGate(host, her, true, 25000, false) == FpGate::stale);
+    // the same have_peer / age answers as FingerprintGate
+    const Print po{shotw::kPartMirror, 6, 1, 0xA338F96Du};
+    for (double age : {0.0, 19999.0, 20000.0, 20000.5, 1e9})
+        for (int peer = 0; peer < 2; ++peer) CHECK(FingerprintGate(po, po, peer != 0, age) == SectionGate(host, host, peer != 0, age, true));
+}
+
+void TestClassSetPrint() {
+    std::uint32_t a[] = {0x1111u, 0x2222u, 0x1111u, 0xABCDu};
+    std::uint32_t b[] = {0xABCDu, 0x1111u, 0x2222u, 0x1111u};
+    std::uint32_t c[] = {0xABCDu, 0x1111u, 0x2222u};
+    const std::uint32_t pa = ClassSetPrint(a, 4), pb = ClassSetPrint(b, 4), pc = ClassSetPrint(c, 3);
+    CHECK(pa == pb && pa != pc && pa != kPrintSeed);
+    CHECK(a[0] == 0x1111u && a[3] == 0xABCDu);  // sorted in place
+    CHECK(ClassSetPrint(a, 0) == kPrintSeed && ClassSetPrint(nullptr, 3) == kPrintSeed);
+    // FNV-1a over the little-endian bytes
+    std::uint32_t z[] = {0x04030201u};
+    std::uint32_t h = kPrintSeed;
+    for (std::uint32_t byte : {1u, 2u, 3u, 4u}) h = (h ^ byte) * 16777619u;
+    CHECK(ClassSetPrint(z, 1) == h);
+}
+
+void TestSectionLethal() {
+    for (std::uint32_t a : {500u, 510u, 520u, 600u}) CHECK(InSection(a));
+    for (std::uint32_t a : {0u, 1u, 100u, 499u, 501u, 530u, 700u, 1100u, 1200u, 1400u, 0xFFFFFFFFu}) CHECK(!InSection(a));
+    // (lethal_cfg, section_cfg, in_section)
+    CHECK(!LethalAllowed(false, false, false) && !LethalAllowed(false, false, true));
+    CHECK(LethalAllowed(true, false, false) && !LethalAllowed(true, false, true));
+    CHECK(!LethalAllowed(false, true, false) && LethalAllowed(false, true, true));
+    CHECK(LethalAllowed(true, true, false) && LethalAllowed(true, true, true));
+    // it feeds the guest's refusal and ApplyGate's lethal_allowed
+    CHECK(LethalRefused(true, LethalAllowed(true, false, true)) && !LethalRefused(true, LethalAllowed(true, false, false)));
+    CHECK(!LethalRefused(false, LethalAllowed(false, false, true)));
+    ApplyIn a;
+    a.lethal = true, a.lethal_allowed = LethalAllowed(true, false, true);
+    CHECK(ApplyGate(a) == HitResult::lethal);
+    a.lethal_allowed = LethalAllowed(false, true, true);
+    CHECK(ApplyGate(a) != HitResult::lethal);
+    // round 34 E: the far entry (> 25 m, sections only) and the dead release (3 s, sections only)
+    CHECK(!SectionFarEntry(true, 25.0) && SectionFarEntry(true, 25.01) && SectionFarEntry(true, 60.0));
+    CHECK(!SectionFarEntry(false, 60.0) && !SectionFarEntry(true, -1.0) && !SectionFarEntry(true, 0.1));
+    CHECK(!SectionDeadReleaseDue(true, true, 2999.0) && SectionDeadReleaseDue(true, true, 3000.0));
+    CHECK(!SectionDeadReleaseDue(false, true, 10000.0) && !SectionDeadReleaseDue(true, false, 10000.0));
+    // the entry rules have no section input: the held soldiers stay refused, the rest as before
+    EligibleIn e;
+    CHECK(Eligible(e) == Refusal::ok);
+    e.sequence_only = true;
+    CHECK(Eligible(e) == Refusal::sequence_only);
+    e.sequence_only = false, e.held_here = true;
+    CHECK(Eligible(e) == Refusal::held_here);
+    e.held_here = false, e.held_on_host = true;
+    CHECK(Eligible(e) == Refusal::held_on_host);
+    e.held_on_host = false, e.cutscene = true;
+    CHECK(Eligible(e) == Refusal::cutscene);
+}
+
+struct IdPairT {
+    std::uint32_t id = 0;
+    std::uint8_t guid[16] = {};
+};
+static IdPairT MakeIdPair(std::uint32_t id, unsigned g) {
+    IdPairT p;
+    p.id = id;
+    for (unsigned k = 0; k < 16; ++k) p.guid[k] = static_cast<std::uint8_t>(g * 31u + k * 7u + 1u);
+    return p;
+}
+
+void TestIdMap() {
+    static IdMap m;  // not on the stack
+    // a permutation: the host's ids 0x2001..0x2006, hers 0x2101.. in another order, the same GUIDs
+    IdPairT host[6], her[6];
+    for (unsigned i = 0; i < 6; ++i) host[i] = MakeIdPair(0x2001u + i, i);
+    const unsigned perm[6] = {3, 0, 5, 1, 4, 2};
+    for (unsigned i = 0; i < 6; ++i) her[i] = MakeIdPair(0x2101u + i, perm[i]);
+    IdMapStats s = m.Build(host, 6, her, 6);
+    CHECK(s.mapped == 6 && s.missing == 0 && s.dup == 0 && s.refused == 0 && s.host == 6 && s.complete);
+    bool all = true;
+    for (unsigned i = 0; i < 6; ++i) {
+        unsigned j = 0;
+        while (perm[j] != i) ++j;
+        all = all && m.Lookup(0x2001u + i) == 0x2101u + j;
+    }
+    CHECK(all && m.Size() == 6);
+    CHECK(m.Lookup(0x2007) == 0 && m.Lookup(0x2101) == 0);  // not a host id
+    CHECK(m.Lookup(0) == 0 && m.Lookup(0x1FFFFF) == 0 && m.Lookup(0xFFFFFFFFu) == 0);
+    // a missing GUID: she lacks one
+    s = m.Build(host, 6, her, 5);
+    CHECK(s.mapped == 5 && s.missing == 1 && s.dup == 0 && !s.complete);
+    CHECK(m.Lookup(0x2001u + perm[5]) == 0 && m.Lookup(0x2001u + perm[0]) == 0x2101u);
+    // a duplicate GUID on her side: that host id is not mapped
+    IdPairT her7[7];
+    for (unsigned i = 0; i < 6; ++i) her7[i] = her[i];
+    her7[6] = MakeIdPair(0x2200, 2);
+    s = m.Build(host, 6, her7, 7);
+    CHECK(s.mapped == 5 && s.dup == 1 && s.missing == 0 && !s.complete && m.Lookup(0x2003) == 0);
+    // a duplicate GUID on the host's side: both refused as dup
+    IdPairT hd[6];
+    for (unsigned i = 0; i < 6; ++i) hd[i] = host[i];
+    hd[5] = MakeIdPair(0x2006, 0);
+    s = m.Build(hd, 6, her, 6);
+    CHECK(s.mapped == 4 && s.dup == 2 && !s.complete && m.Lookup(0x2001) == 0 && m.Lookup(0x2006) == 0 && m.Lookup(0x2002) != 0);
+    // a duplicate host id with two GUIDs: both refused
+    for (unsigned i = 0; i < 6; ++i) hd[i] = host[i];
+    hd[5].id = 0x2001;
+    s = m.Build(hd, 6, her, 6);
+    CHECK(s.mapped == 4 && s.dup == 2 && !s.complete && m.Lookup(0x2001) == 0);
+    // a 0x1FFFFF (none) or 0 host id: refused, never mapped
+    for (unsigned i = 0; i < 6; ++i) hd[i] = host[i];
+    hd[2].id = 0x1FFFFF;
+    s = m.Build(hd, 6, her, 6);
+    CHECK(s.refused == 1 && s.mapped == 5 && !s.complete && m.Lookup(0x1FFFFF) == 0);
+    hd[2].id = 0;
+    s = m.Build(hd, 6, her, 6);
+    CHECK(s.refused == 1 && s.mapped == 5 && !s.complete && m.Lookup(0) == 0);
+    hd[2].id = 0x200000;
+    s = m.Build(hd, 6, her, 6);
+    CHECK(s.refused == 1 && s.mapped == 5 && !s.complete);
+    hd[2].id = 0x1FFFFE;  // the largest id
+    s = m.Build(hd, 6, her, 6);
+    CHECK(s.refused == 0 && s.mapped == 6 && s.complete && m.Lookup(0x1FFFFE) != 0);
+    // her bad ids are not candidates
+    IdPairT hz[6];
+    for (unsigned i = 0; i < 6; ++i) hz[i] = her[i];
+    hz[0].id = 0x1FFFFF;
+    s = m.Build(host, 6, hz, 6);
+    CHECK(s.mapped == 5 && s.missing == 1);
+    // a zero GUID on the host's side: missing
+    for (unsigned i = 0; i < 6; ++i) hd[i] = host[i];
+    std::memset(hd[4].guid, 0, 16);
+    s = m.Build(hd, 6, her, 6);
+    CHECK(s.mapped == 5 && s.missing == 1 && !s.complete && m.Lookup(0x2005) == 0);
+    // a rebuild replaces the map
+    s = m.Build(host, 6, her, 6);
+    CHECK(s.complete);
+    s = m.Build(host, 3, her, 6);
+    CHECK(s.complete && s.mapped == 3 && m.Size() == 3 && m.Lookup(0x2005) == 0 && m.Lookup(0x2002) != 0);
+    // empty / null (an empty map is complete; SectionGate is unready for the seed anyway)
+    s = m.Build(host, 0, her, 6);
+    CHECK(s.complete && s.mapped == 0 && m.Size() == 0);
+    s = m.Build(static_cast<const IdPairT*>(nullptr), 6, her, 6);
+    CHECK(!s.complete && s.host == 6 && s.mapped == 0);
+    s = m.Build(host, 6, static_cast<const IdPairT*>(nullptr), 6);
+    CHECK(!s.complete && s.missing == 6);
+    m.Clear();
+    CHECK(m.Size() == 0 && m.Lookup(0x2001) == 0);
+    // the capacity: 512 map; one more is not mapped (incomplete)
+    static IdPairT bh[IdMap::kMax + 1], bg[IdMap::kMax + 1];
+    for (unsigned i = 0; i <= IdMap::kMax; ++i) {
+        bh[i] = MakeIdPair(0x2000u + i + 1, i % 7), bg[i] = MakeIdPair(0x10000u + i, i % 7);
+        bh[i].guid[15] = bg[i].guid[15] = static_cast<std::uint8_t>(i);
+        bh[i].guid[14] = bg[i].guid[14] = static_cast<std::uint8_t>(i >> 8);
+    }
+    s = m.Build(bh, IdMap::kMax, bg, IdMap::kMax);
+    CHECK(s.complete && s.mapped == IdMap::kMax && m.Lookup(0x2000u + IdMap::kMax) == 0x10000u + IdMap::kMax - 1);
+    s = m.Build(bh, IdMap::kMax + 1, bg, IdMap::kMax + 1);
+    CHECK(!s.complete && s.mapped == IdMap::kMax && s.host == IdMap::kMax + 1);
+}
+
 int main() {
     TestCampGeometry();
     TestCampTake();
@@ -2004,6 +2253,11 @@ int main() {
     TestMirrorsB();
     TestSamDown();
     TestSingleRule();
+    TestFingerprintGateUnchanged();
+    TestSectionGate();
+    TestClassSetPrint();
+    TestSectionLethal();
+    TestIdMap();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

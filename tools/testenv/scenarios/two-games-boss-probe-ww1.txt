@@ -1,0 +1,103 @@
+# Round 34 P0b (docs/enemy-sync.md "Round 34 probes", design Q7-Q8): the WW1 boss probe on two games, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-probe-ww1 -SeedSaves story-pack -GuestSeed profile-only -Id r34-boss-ww1-2g
+# The launcher's Local test files (host_save=1, dev_tools=1), boss_probe=1 on both games. The host loads story point 13; the guest
+# gets it from the host. The host alone logs and starts the WW1 order (story_order 0 / 1 39: an order start only, never the
+# complete or the fail; the guest is never sent a story_order) and jumps into WW1 (story_area 500); the guest follows by section
+# follow (its waits optional). The census runs on both games 5, 15 and 30 s after the guest's arrival (her section follow; tags
+# 501-503: the same soldiers / Cliff on both? which components, which damage sites fire where), then the host goes back
+# (story_area -1) and the guest follows. Order 39 is episode 4 (point 13 is episode 2): its start sets the episode first, which
+# arms the host's story follow, but the start's own save is a quicksave (type 2, no slot index: never offered, coop_rules
+# StorySaveFinished) and WW1 never saves, so no save reaches the guest before the way back (launcherini cannot set story_follow).
+# Tolerant: every step whose outcome is a question is optional (a failed optional step still marks the run failed).
+# covers: enemies story section-follow
+# select: probe
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini boss_probe=1
+# each game skips its own intro below: the guest's section intro link off (its kept host SKIP would race her own pause)
+@guest ini section_intro_link=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 10 \[boss\] probe on: byte checks 2/2 ok; amount detour in, stun detour in
+@guest waitlog 10 \[boss\] probe on: byte checks 2/2 ok; amount detour in, stun detour in
+@guest waitplayer 60
+wait 3000
+@both action enemy_census 100 0 13
+waitlog 30 \[enemy\] census done tag=100
+@guest waitlog 30 \[enemy\] census done tag=100
+# ---- the host: the WW1 order logged (must be id 320), then started once its gate is free
+action story_order 0 39
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 39: id 320 .* ep [0-9]+
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+log HOST: ORDER 39 START
+?action story_order 1 39
+?waitlog 10 \[story\] order 39 start requested
+?waitlog 40 \[story\] order 39 started: attempt 4 after
+wait 5000
+screenshot 00-host-order
+@guest screenshot 00-guest-order
+# ---- the host into WW1; the guest follows
+log HOST: AREA JUMP TO 500 (WW1)
+action story_area 500
+waitlog 10 \[story\] area jump [0-9]+ -> 500 requested
+# The mission's intro cutscene plays on arrival in BOTH games (run 20261128-211912: the host's has no CUTPLAN, so each
+# plays its own; hers about 8 s after the host's, run 20261128-212618): each skipped once the way the player does (the pause,
+# then Skip), the host's first, then hers (as two-games-section-enemy-ww1). Optional: none may play.
+?waitnew 40 \[self\] cutscene \(state
+wait 2500
+?action scene 2
+wait 1500
+?action scene 4
+?@guest waitlog 60 \[self\] cutscene(: Sam shown)? \(state
+wait 2500
+?@guest action scene 2
+wait 1500
+?@guest action scene 4
+wait 4000
+waitlog 120 \[story\] area jump: in area 500 after
+?@guest waitlog 120 \[story\] area jump: in area 500 after
+?@guest waitlog 60 \[scene\] section follow: in area 500 with the host after
+wait 5000
+log CENSUS +5 S
+@both action enemy_census 501 0 13
+waitlog 30 \[enemy\] census done tag=501
+@guest waitlog 30 \[enemy\] census done tag=501
+wait 10000
+log CENSUS +15 S
+@both action enemy_census 502 0 13
+waitlog 30 \[enemy\] census done tag=502
+@guest waitlog 30 \[enemy\] census done tag=502
+screenshot 01-host-ww1
+@guest screenshot 01-guest-ww1
+wait 15000
+log CENSUS +30 S
+@both action enemy_census 503 0 13
+waitlog 30 \[enemy\] census done tag=503
+@guest waitlog 30 \[enemy\] census done tag=503
+?waitnew 5 \[boss\] vitals DS[A-Za-z]+ actor [0-9A-F]{5}:
+?@guest waitnew 5 \[boss\] vitals DS[A-Za-z]+ actor [0-9A-F]{5}:
+wait 11000
+# ---- back: the host by story_area -1; the guest follows
+log HOST: BACK FROM WW1
+action story_area -1
+waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
+?@guest waitnew 90 \[story\] area jump: in area (?!500 )[0-9]+ after
+wait 5000
+screenshot 02-host-back
+@guest screenshot 02-guest-back
+nolog \[boss\] .*byte check FAILED
+@guest nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe FAULT
+@guest nolog \[boss\] probe FAULT
+nolog \[enemy\] census byte check FAILED
+@guest nolog \[enemy\] census byte check FAILED
+@guest quit
+wait 3000
+quit
