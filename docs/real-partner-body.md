@@ -8306,6 +8306,37 @@ run 20261128-145639). Needs `cutscene_sync=1` (SCN1). Code: `scene_sync.cpp` (th
 `scene_rules.hpp` (pure: `StepSection`, `SectionHold`, `SectionText`; ctest `st_scene_rules_tests`), `coop_rules.hpp`
 (`StorySectionArm`; ctest `st_save_xfer_tests`), `coop_session.cpp` (`HostStoryTick`).
 
+Round 33 S2 (`session.ini section_follow_area`, default 1): the guest follows the host into EVERY section and open region by
+the same area change, not only the flashbacks: the Beach, Frange, the nightmares, a section's "moved" chains, the way back out
+and the open regions (East / Central / West). The game's next save there (story follow) still brings the mission state.
+`section_follow_area=0` restores the round 32 rules (the flashbacks only; the other sections followed by save). Pure rules:
+`scenerules::FollowDecide`, `ChooseFollowPose`, `FollowTransform`, `HostPoseInArea` (ctest `st_scene_rules_tests`
+`TestFollowDecide`, `TestFollowPose`, `TestSectionHoldFollow`); the jump: `storyjump::FollowAreaAt` (story_jump.cpp); the
+host's newest pose: `sync::PartnerNewestPose` (player_sync.cpp); the story-follow guard: `coop::HostSaveIncoming`.
+
+- **When**: the host's area (AREA, fresh) differs from this game's for 2 s (`kFollowSettleMs`) with no change under way on the
+  host (AreaChanging, a pending area, entering, leaving: settling, and from an entering host's first AREA the follow, not a
+  hold, shows), this game in a session world and its own change not running. Never within 10 s (`kFollowLandedMs`) of this
+  game's last area change (a "moved" chain: no ping-pong), never while a save of the host's is on its way or loading (story
+  follow: the gate wait, the transfer, the received save, the load; that load lands it in the host's area), never into a
+  load or a cutscene (story_jump's world gate). A refused try again after 3 s (`kFollowRetryMs`), each distinct reason logged
+  once. Areas: the linear ones and the open regions 0 / 100 / 200 / 400 (300 is a stub: never).
+- **Where it lands** (`ChooseFollowPose`): the host's own position when its newest received pose is fresh (< 1 s on the link
+  clock), received at least 0.5 s after the host's AREA first named the settled area (`HostPoseInArea`: a pose from the old
+  area never counts) and not a vehicle's (a seat is no floor): the arrival transform 1 m behind the host, 1 m up, turned its
+  way (`FollowTransform`: rows right, forward, up; yaw from the pose quaternion's matrix, `YawOfRows`); else the area's
+  arrival point (`storyrules::ArrivalPoint`: WW1, WW2, Vietnam, the Beach); else this game's pose before its last follow when
+  that is in the target area (the way back); else it waits ("no fresh host position in that area and the area has no
+  arrival point"). The game's own spawn is never used by the follow (the linear worlds have none: run 20261128-123913).
+- **The hold** (`SectionHoldIn::follow`, the follow's stage this tick): while the follow settles or runs, a section the guest
+  is not in and a section the host has left are a banner only ("<host> is in the Beach: you follow them in", "<host> is back
+  in the open world: you follow them out"); held only while the follow waits (it cannot run), with the 10 min cap. Review
+  fix: a try refused by the world gate's Sam step (`Sam is not free: ...`: on a vehicle, in a menu, asleep, a ground snap;
+  `storyjump::FollowRefusedOnSam`, `FollowRefused(..., local)`) waits as `FollowStage::waiting_local`: a banner only, never
+  held, since the hold's input block would keep the player from getting off the bike or out of the menu. The host in
+  another open region: a banner only ("<host> is in the East: you follow them there"). Knot Space, Game Over and the staff
+  roll hold as before.
+
 ### 46.1 The host's area tracker
 
 - Every tick the host reads its area (the area manager `*0x147AE90E8`: +0x48 the current area while +0xA8 is set), the
@@ -8358,7 +8389,8 @@ The section banner goes under a cutscene's and under story follow's own "Syncing
 
 ### 46.4 Log lines
 
-- `[config] section_follow=N section_hold=N`
+- `[config] section_follow=N section_hold=N section_follow_area=N`
+- Guest: `[scene] section area follow on: every section and open region|on: the flashbacks only|off: host_save=0 (section_follow_area=N)`
 - `[scene] section follow on (role host|guest, section_hold=N, host_save=N[: a banner only]; pending area ok|off)` /
   `[scene] section follow off (solo|cutscene_sync=0|section_follow=0)`; `[scene] area pending read off: <site> (0x...) byte check failed (...)`
 - Host: `[scene] host area A -> B: section start (WW1, section #N[, changing])[ (the first reading: the session's own load carries it)| (reached by a load: no story follow)]`,
@@ -8371,17 +8403,164 @@ The section banner goes under a cutscene's and under story follow's own "Syncing
   `[coop] host: story follow offer (manualsaveN, section start|section end|section moved): load #N, world #N, ...`
 - Guest: `[scene] host area A -> B: guest held (WW1, section #N)` / `...: banner only (WW1, section #N: <why>)` / `...: not held (...)`,
   `[scene] section: this game is in area N with the host (WW1)[: released after T s]`,
-  `[scene] host area A -> B: section over (WW1): this game follows at the host's next save|the host's entry did not come: nothing held|the guest goes on in 10 s (...)|nothing held`,
+  `[scene] host area A -> B: section over (WW1): this game follows by the same area change|this game follows at the host's next save|the host's entry did not come: nothing held|the guest goes on in 10 s (...)|nothing held`,
   `[scene] section countdown over: guest released after T s (the host's exit save follows)`,
   `[scene] section: this game is back in the open world (area N): released after T s`,
   `[scene] host Game Over|Knot Space|the staff roll|Subspace|a boss battle: guest held` / `...: banner only (<why>)` /
   `[scene] host Subspace|a boss battle: the section's hold|banner stays (<why>)` / `[scene] host ... over`,
   `[scene] section: no AREA from the host for 10 s[: guest released]`, `[scene] section hold on|off (<why>)`
+- Guest, the area follow (round 33 S2): `[scene] section follow: the host is in <area> (area A): this game follows by the same
+  area change (area B -> A, at the host's position|at the arrival point|at the pose before): area jump B -> A requested ...`
+  (`<area>`: WW1, WW2, Vietnam, the Beach, Frange, nightmare 1 / 2 / 4, East, Central, West, area00),
+  `[scene] section follow: in area A with the host after T s`,
+  `[scene] section follow: the area change to <area> (area A) waits: <why>` (once per reason: a load of the host's save runs |
+  the host's story-follow save waits at its gate | a received save of the host's waits to load | a story-follow save of the
+  host's is arriving | a save of the host's is arriving | no fresh host position in that area and the area has no arrival
+  point | the host rides (no floor to land on) and the area has no arrival point | story_jump's refusal), and story_jump's own
+  `[story] area jump: arrival set to the host's position (x y z); ...`, `[story] area jump: in area A after T s ...`
+- Host, story follow (round 33 S2): a non-flashback section's line ends `...; the guest follows by the same area change`.
 - `scene 7`: `[scene] section state: ...` (docs/debug-actions.md "Scene").
 
-Scenario (gate, `-SeedSaves story-pack -GuestSeed profile-only`): `two-games-section-follow` (the launcher's Local test files;
-story point 14; `story_area 500`: the guest is held; `story_save 1` in WW1: offered at once as load #2 (section start), the
-guest loads it and is in area 500 with the host, verified; `story_area -1`: section end, the guest held in WW1; `story_save 1`:
-load #3 (section end), the guest back in the open world and teleported). An area jump enters the area WITHOUT its mission
+Scenarios (gate, `-SeedSaves story-pack -GuestSeed profile-only`, the launcher's Local test files, story point 14):
+`two-games-section-follow` (`story_area 500`: a banner, the guest follows into WW1 by the same area change; a save in WW1
+refused; `story_area -1`: section end, the guest follows back; `story_save 1`: load #2 (section end), verified, teleported),
+`two-games-section-follow-beach` (round 33 S2: the same into the Beach, area 600, and back; then the exit save's story
+follow), `two-games-region-follow` (round 33 S2: Central -> East and back, at the host's position). An area jump enters the area WITHOUT its mission
 (WW1 at its own start, no Cliff, no order). Not proven: that the story's own entry into a flashback goes through
 RequestAreaChange too (AreaChanging with the pending area); a save load into a section is not counted, by design.
+
+## 47. Cutscenes together: the guest plays the host's cutscene (round 33 stage S3; `session.ini cut_follow`, default 1)
+
+In a host-held save session (`host_save=1`, `cutscene_sync=1`) the guest's game starts the cutscene the host's game starts:
+the same SequenceNetwork, started the same way, a moment later. Before this (sections 44 / 45) the guest only waited behind it
+(the banner and the hold) unless its own game happened to play the same cutscene. Code: `cut_follow.cpp` (the host's
+detours and plan, the guest's start, its drift line), `story_jump.cpp` (`storyjump::FollowCutscene`, `FollowCutsceneHere`,
+`FollowCutsceneScene`, the play fact as story_cut's, the watch), `scene_sync.cpp` (CUTPLAN on SCN1, `scene::GetCutSync`, the
+linked window), `story_catalogue.hpp` (`storycat::FindDemoNet`), `scene_rules.hpp` (pure: the codec, `PickPlanStart`,
+`CutFollowGate`, `PlanStartMatches`, `CutFollowExpired`, `CutFollowNext`, `HostFrameNow`, `CatchUp`; ctest
+`st_scene_rules_tests` `TestCutPlan`, `TestLinked`, `TestCutFollow`; `st_story_rules_tests` `TestCatalogue`).
+
+### 47.1 The host: which network started the cutscene
+
+- Two MinHook detours on the host only (`cut_follow=1`, `host_save=1`, `cutscene_sync=1`), installed at start-up after
+  story_jump's byte checks have run (`storyjump::CheckNow`: they check the same two prologues unpatched): DSNotifyStartSequence
+  `0x1433CA200` (obj, flags; the gs 0x40 request) and the SequenceNetwork Start `0x1424E8520` (inst). Both prologues are
+  byte-checked (the same signatures as story_jump's `kSites`); a mismatch, or MinHook refusing, turns the host's side off:
+  `[scene] cut follow off (host): <site> byte check failed` / `...: the detours did not go in (<MH status>)`. The detours
+  call the original first (the Start's idle test is read before it), take nothing else and queue one event each (an SRW
+  lock, 16 deep; the tick drains it), stamped with the time it happened (`link::NowMsPrecise`, the tick's clock).
+- Start (`0x1424E8520`, disassembled: `test rcx,rcx; jz; cmp [rcx+68h],0; jnz; cmp [rcx+D8h],0; jnz; cmp [rcx+E0h],0; jnz;
+  mov byte [rcx+1A7h],1; mov byte [rcx+1F1h],0; rcx=[rcx+C8h]; ... jmp 0x14235BF60`): only an idle network (+0x68 i32,
+  +0xD8, +0xE0 all zero) starts. Its GUID: the SequenceNetworkResource at inst +0x50, its GUID at +8 (as story_jump's
+  registry read). A busy network's Start (nothing happens) is ignored.
+- story_cut's play fact path (an AutoStart network in its looping Wait_Sequence waiting for a Global BooleanFact) calls
+  neither function: `FactStart` tells cut_follow (`cutfollow::NoteFactStart(inst, play)`, queued and stamped like the
+  detours' events), a play fact plan. The mission graph's own fact writes are not hooked; instead the host's play fact watch
+  (`storyjump::HostWatchPlayFacts`, 4 Hz, read only) reads the play fact of each registered catalogued demo network and
+  reports a 0 -> 1 while the network waits in its loop as a play fact start (`[story] play fact watch: ...`). A set dropped
+  again within 250 ms is missed (`no CUTPLAN`, not followed).
+- The plan goes with the host's cutscene, not with the start, and is bound to it (review fix; the runtime root sequence GUIDs
+  match no catalogue row, so the network's own GUID is the only link): the last 8 starts are kept (each with its demo row,
+  `storycat::FindDemoNet`: the demo list's root network column, and the play fact for a play fact start). When the presence
+  sees a new local cutscene (kind != 0, a new cut number), `PickPlanStart` names its start: only a catalogued network's (an
+  ambient, gameplay or unknown network never names a cutscene); the latest play fact start within 10 s before its begin
+  or 2 s after (`PlanStartMatches`) first; else the latest idle start within 2 s before it or 2 s after whose instance
+  still holds that network and is no longer idle (DSNotifyStartSequence raises gs 0x40 a tick before the Start), unless two
+  different catalogued networks started in that window (no plan). The host's Sam not read: tried again each tick until 2 s
+  after the begin, then `not sent (the host's position is not known)`. 2 s after the begin with no start named: the log
+  line, no plan. The starts used by a plan, and those older than 12 s, are dropped. A network start with no cutscene sends
+  nothing.
+
+### 47.2 SCN1 CUTPLAN (type 7, the host's; 60 B)
+
+`{u32 cut_no (the host's cut number), u8 kind (1 idle start, 2 play fact), u8 pad, u16 area (0xFFFF unknown), u8[16] the
+network's GUID, u8[16] the play fact's GUID (zero exactly for kind 1), f32 x, y, z (the host's Sam)}`. Strict: the exact size,
+the pad zero, a known kind, a non-zero network, the play fact present exactly for kind 2, the position finite and within 1e6
+and not all zero (review fix: an all-zero position is a Sam that was not read).
+The header stays version 1: the message set grows instead (a version 2 header would have turned the whole presence off
+between builds). CUTPLAN goes only to a partner whose HELLO has `kCapCutPlan` (0x20: its `cut_follow` on, `host_save=1`,
+`cutscene_sync=1`); an older build's decoder takes an unknown type as `rx_bad` and nothing else. Sent once per cutscene,
+never repeated (a lost one: the guest waits behind it as before). scene_rules.hpp is a wire file (a new build id).
+
+### 47.3 The guest: the same network, the same way
+
+- `cutfollow::OnPlan` (the SCN1 drain, role guest only) keeps the newest plan; the tick then tries it every 250 ms
+  (`CutFollowGate`): held (final) for `cut_follow=0`, not a guest, `host_save=0`, no co-op save session, a network that is
+  not a catalogued demo scene's (`storycat::FindDemoNet`; review fix); waits for the
+  world (`coop::WorldReady`), an area change (story_jump's follow jump, a save of the host's on its way:
+  `coop::HostSaveIncoming`), the host's area (CUTPLAN's against this game's) and this game's own cutscene.
+- This game's own registry first (review fix; `storyjump::FollowCutsceneHere`, read only; `CutFollowNext`): the network here
+  and startable (idle and never started, or in its wait loop with a play fact in the plan): started, no teleport; here but
+  not startable: held, nothing moved; the registry unreadable: wait. Not here: its scene must stream in. Its demo row's
+  Scene in this world's scene array (`storyjump::FollowCutsceneScene`: its origin and radius) and Sam outside the radius (at
+  least 40 m): one teleport to the ground at the scene's origin (`game::TeleportLocalPlayer`, snap to ground from x, y;
+  never to the host's Sam, which may stand on the cutscene's stage), and the 3 s start window counts from it (a scene out of
+  streaming range has no network: story_cut 5's finding, run 20261128-142701); inside the radius: wait for the stream-in;
+  the scene not in this world: held, nothing moved.
+- `storyjump::FollowCutscene(now, net, play, how, msg)`: story_jump's byte checks (cut, the world gate) and its world gate with
+  `sam_ok` (the cutscene binds Sam as the mission's start does), no tier gate; the network by GUID in the registry
+  `[0x147BD3050]`. A network in its wait loop (started, busy, AutoStart) and a play fact in the plan: that fact set through the
+  FactDatabase bool set with the Global context (the guest's sandboxed save: allowed), put back to its old value 1 s after
+  the network leaves its wait node or gs 0x40 shows, as story_cut 1's fact path (`[story] cut follow: the host's play fact
+  back to 0 (past the wait loop): ok`). An idle network: `CanStartCutscene 0x1433CB250`, the gate `0x142E1FC20` when the
+  network is gated, DSNotifyStartSequence, its Start. The run is then watched as a story_cut play (4 Hz: the registry, idle
+  again, 240 s; the end line `[story] cut play (cut follow) (row -1): ...`), by `storyjump::FollowTick` when the dev tools'
+  Tick does not run (once a frame); the guest's Sam is never put back.
+- Not startable within 3 s (the network not in this game's registry: its scene is not streamed here; the game refuses a
+  cutscene now; the world gate), or refused (a wait loop and an idle-start plan, the network busy or already played, a
+  story_cut play watched here, a byte check): `[scene] cut follow: held: <reason> (network G, host cut #N; this game waits
+  behind the host's cutscene as before)`. The presence's banner and hold (section 44) then run as before.
+
+### 47.4 Linked, the skip, the pause, the drift
+
+- Linked (section 44, `Linked`): the same root GUID first seen on both within `kLinkWindowMs` (5 s), or within
+  `kFollowLinkWindowMs` (30 s) for a followed cutscene (`cutfollow::LinkWindowMs`: on the host the cut number it sent a plan
+  for, on the guest the host's cut number it started). Linked, the round 32 C branches apply unchanged: the host alone
+  skips (its SKIP skips the guest's copy, the guest's own skip refused), either player's pause pauses both.
+- The drift (`CatchUp`): linked, the host's CUT fresh, no pause open on either game, linked for 1 s: the host's frame now
+  (`HostFrameNow`: its CUT frame + 30 frames a second since it came, at most 3 s on, not while it is paused) more than 30
+  frames ahead of this game's (Sam's sequence) is logged, at most every 10 s: `[scene] cut follow: N frames behind the host
+  (frame F0, host F1): no catch-up (no frame seek is known)`. No catch-up is made (review fix). The seek-all
+  `0x1424AE820(seq, frame)` is no frame seek: decompiled (Ghidra, with `0x1424AE5C0`), it walks the sequence's event tracks
+  at +0x3B0 and, for each whose range covers the frame (or starts within its lookahead), calls the track's vtable +0x80
+  with (track, 0), then recurses into the child sequences at +0x468 / +0x470 (maybe on job threads); nothing writes the
+  playhead +0x378. The game calls it only from its two skip paths in `FUN_1435749F0` (with the event's end frame, then its own
+  end handling `FUN_1424ABE60`). Called on a sequence that is not being skipped, it would fire or finish the guest's tracks
+  ahead of their time, and again on each repeat, without moving the frame. A real frame setter is still to be found.
+- The end: the followed run ends when the network is idle again or left the registry (`[scene] cut follow: the followed
+  cutscene is over here (host cut #N; at most F frames behind the host; K OTGC write requests while it ran); this game
+  stays where it ended`). The guest stays where its cutscene leaves it; story follow (the host's next save) and the teleport
+  to the host bring it back. The run's watch (`storyjump::FollowTick`) goes on as long as the run does, also after a newer
+  plan replaced it or was held (review fix: before, nothing drove it then, and a play fact could stay set).
+
+### 47.5 Log lines
+
+- `[config] cut_follow=N`
+- `[scene] cut follow on (host: the DSNotifyStartSequence / network Start detours in; a CUTPLAN for each cutscene that a
+  network start begins)` / `[scene] cut follow on (guest: the host's CUTPLAN starts the same network here)` /
+  `[scene] cut follow off (host_save=0|cutscene_sync=0|cut_follow=0)` / `[scene] cut follow off (host): ...`
+- Host: `[scene] cut follow: host started network <guid> (play fact <guid>|idle start) cut #N: CUTPLAN sent|CUTPLAN not sent
+  (<why>); demo scene <name> (row R); root <cut name>|(not in the catalogue); area A; Sam at x y z`, `[scene] cut follow: host
+  cutscene #N (root ...): no CUTPLAN: <why> (K starts seen, K sequence notices; the mission's own play facts are not seen)`,
+  `[scene] cut follow: K detour events dropped (queue full)`
+- Guest: `[scene] cut follow: the host plays network <guid> (idle start|play fact <guid>) as its cut #N in area A`,
+  `[scene] cut follow: teleported to the ground at the scene of the host's cutscene (<demo scene> (row R), origin x y,
+  radius R m; D m away) for it to stream in: ok|<why>`,
+  `[scene] cut follow: this game starts the same network <guid> (play fact <guid>|idle start[; the host's play fact not
+  needed here]): the play fact set; watching|asked to start (...); watching`, `[scene] cut follow: held: <reason> (...)`,
+  `[scene] cut follow: N frames behind the host (frame F0, host F1): no catch-up (no frame seek is known)`,
+  `[scene] cut follow: the followed cutscene is over here (...)`, `[scene] cut follow: the host's plan for cut #N is replaced
+  by its next`, `[scene] cut follow: no end within 10 min: the follow ends`; story_jump's `[story] cut play cut follow
+  (row -1): the play fact <guid> ... set`, `[story] cut follow: the host's play fact back to N (...)`, `[story] cut play
+  (cut follow) (row -1): ...` (the end line)
+- Both: `[scene] linked (guid ...)` (section 44).
+
+### 47.6 Tests, and what is not proven
+
+`two-games-cutscene-follow` (story point 13, P-Cut's cs02_s00850, network 2a5c9947: the host's `story_cut 5 16`, the guest
+teleported to it, the host's `story_cut 1 16`; the guest sets the same play fact; both linked; the host's skip ends both
+within 3 s; `story_cut 3`). `two-games-cutscene-follow-mission`: the same with `story_cut 1 16 1` (the play fact set as the
+mission does, not reported: the host's play fact watch must see it). Not proven: the idle-start path on a real mission
+cutscene (the scenario's network is a play fact one), a real mission's own fact write (the watch is tested by story_cut's
+unreported set), any frame catch-up (no frame setter known), whether the guest's copy of a mission graph builds game-server writes
+(the end line counts the OTGC write requests when the online gate is in; a hidden run's supervisor fails on any).

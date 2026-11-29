@@ -18,6 +18,7 @@
 
 #include "config.hpp"
 #include "game_api.hpp"
+#include "scene_rules.hpp"
 
 namespace st::scene {
 
@@ -61,6 +62,30 @@ struct LocalCutView {
     std::uint8_t guid[16] = {};
 };
 LocalCutView GetLocalCut() noexcept;
+// Round 33 S3 (cut_follow.cpp, game thread, right after this tick's reads): what the cut follow needs. root is this tick's
+// root sequence (Sam bound), valid for this tick only.
+struct CutSync {
+    int kind = 0;
+    std::uint32_t cut_no = 0;
+    double begin_ms = 0;              // this cutscene's start (local clock; 0 none)
+    std::uint8_t guid[16] = {};       // its root SequenceResource GUID (zero: not bound / not read)
+    bool bound = false, root_frame_ok = false;
+    std::uintptr_t root = 0;
+    std::uint32_t frame = 0, stop = 0, root_frame = 0;  // Sam's sequence frame / stop frame, the root's frame
+    std::uint16_t area = 0xFFFF;      // this game's area (0xFFFF unknown)
+    bool pause_open = false;          // this game's cutscene pause is open
+    bool link_up = false, peer_plan = false;  // the link; the partner's HELLO has kCapCutPlan
+    bool partner_cut = false;         // the partner's CUT is fresh, kind != 0
+    std::uint8_t partner_kind = 0, partner_flags = 0;
+    std::uint32_t partner_cut_no = 0, partner_frame = 0;
+    double partner_rx_ms = 0;
+    std::uint8_t partner_guid[16] = {};
+    bool linked = false;              // the presence's episode is linked (both play the same root sequence)
+    double linked_ms = 0;             // since (local clock)
+};
+CutSync GetCutSync() noexcept;
+// Sends the host's CUTPLAN (game thread). false and why: not sent (no partner taking CUTPLAN, the link, the encoder).
+bool SendCutPlan(const scenerules::CutPlanMsg& m, const char** why) noexcept;
 // Debug action "scene" (debug_actions.cpp; game thread): 0 the state once; 1 <1|0> the probe; hidden runs or dev_tools:
 // 2 [mode] open the cutscene pause (DemoPause, mode default 3), 3 close it (OnContinue), 4 skip (OnSkip, while it is open);
 // 5 / 6 pause / resume (Stage C); 7 the linear section state once (Stage E, any mode).

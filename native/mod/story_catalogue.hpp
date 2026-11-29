@@ -71,6 +71,15 @@ inline int FindRow(const Row (&rows)[N], const std::uint8_t* guid) noexcept {
 inline int FindCut(const std::uint8_t* guid) noexcept { return FindRow(kCuts, guid); }
 inline int FindDemo(const std::uint8_t* guid) noexcept { return FindRow(kDemos, guid); }
 inline int FindMovie(const std::uint8_t* guid) noexcept { return FindRow(kMovies, guid); }
+// Round 33 S3 (the cut follow's binding): the demo-scene row whose root SequenceNetwork is `net`, -1 none. `play` non-zero
+// (a play fact start): only a row whose play fact it is.
+inline int FindDemoNet(const std::uint8_t* net, const std::uint8_t* play) noexcept {
+    if (!net || GuidZero(net)) return -1;
+    const bool fact = play && !GuidZero(play);
+    for (int i = 0; i < kDemoCount; ++i)
+        if (std::memcmp(kDemos[i].net, net, 16) == 0 && (!fact || std::memcmp(kDemos[i].play, play, 16) == 0)) return i;
+    return -1;
+}
 // A cutscene's name from its root SequenceResource GUID (scene_sync's probe and CUT lines), nullptr when unknown.
 inline const char* CutName(const std::uint8_t* guid) noexcept {
     const int i = FindCut(guid);

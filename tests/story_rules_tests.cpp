@@ -271,6 +271,10 @@ void TestCatalogue() {
     }
     CHECK(with_play == 49);
     CHECK(persistent == 8);  // ldf_00010_Cs00S00300_play and seven ldfp_: story_cut puts their value back
+    // round 33 review fix (the cut follow's binding): a demo scene's root network, with its play fact or without one
+    CHECK(FindDemoNet(n16, nullptr) == 16 && FindDemoNet(n16, z) == 16 && FindDemoNet(n16, p16) == 16);
+    CHECK(FindDemoNet(n16, n16) == -1);  // another play fact: not that row's
+    CHECK(FindDemoNet(z, nullptr) == -1 && FindDemoNet(nullptr, p16) == -1 && FindDemoNet(p16, nullptr) == -1);
     // every row's GUID is unique in its list
     for (int i = 0; i < kMovieCount; ++i) CHECK(FindMovie(kMovies[i].guid) == i);
 }

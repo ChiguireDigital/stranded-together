@@ -17,6 +17,9 @@ timeout 360
 ini host_save=1
 ini partner_body=real
 ini partner_collision=0
+# round 33: the guest never has a save (its game refuses its own saves by default); these forced saves on the
+# guest's scratch copy are the test, so this guest saves as before
+@guest ini guest_save_refuse=0
 waitready 90
 @guest waitready 120
 waitlog 120 \[overlay\] input attached

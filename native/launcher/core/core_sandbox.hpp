@@ -15,10 +15,12 @@
 // Your real save tree is only ever READ (copied from); nothing here writes below it.
 //
 // The host-held save session (M1, docs/coop-session.md) adds two folders:
-//   sandbox\coop-guest\            the guest's private session folder (SeedSessionGuest): its own profile\ and
-//                                  settings files (first use only; kept between sessions), and the copies of the
-//                                  host's save the mod writes there (manualsave5/6, incoming\), wiped at every
-//                                  session start
+//   sandbox\coop-guest\            the guest's private session folder (SeedSessionGuest; round 33: every Join, the
+//                                  guest never has a save): a dummy save folder. Its own profile\ and settings files
+//                                  and settings.cfg (the graphics, from <game>\settings.cfg, appdir_settings=1) are
+//                                  copied on first use (kept between sessions); the copies of the host's save the mod
+//                                  writes there (manualsave5/6, incoming\) and every other save slot are wiped
+//                                  at every session start
 //   backups\<yyyyMMdd-HHmmss>\     a read-only copy of the host's own account folder before each co-op session
 //                                  (BackupHostSaves; the newest kHostBackupsKept stay)
 #pragma once
@@ -92,6 +94,7 @@ struct SessionGuestReport {
     bool wiped_incoming = false;
     int removed_accounts = 0;   // other account folders deleted
     int copied = 0;             // profile\ and settings files copied (first use)
+    bool settings_cfg_copied = false;   // coop-guest only: <game>\settings.cfg copied to <folder>\settings.cfg (it was missing)
 };
 // `name`: the folder below stranded_together\sandbox (IsHostSaveGuestSandbox: coop-guest for Join, local-guest for the
 // local two-player test's guest game).

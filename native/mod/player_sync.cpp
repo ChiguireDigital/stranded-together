@@ -11,6 +11,7 @@
 #include "audio_probe.hpp"
 #include "body_choice.hpp"
 #include "coop_session.hpp"
+#include "scene_rules.hpp"
 #include "scene_sync.hpp"
 #include "self_voice.hpp"
 #include "partner_sound.hpp"
@@ -189,6 +190,8 @@ bool g_starved_fallback = false;     // the chain left 'real' because no joint f
 double g_last_joints_ms = 0;         // our clock at the newest received (or echoed) playable STJ1 frame
 unsigned g_joints_since_fallback = 0;
 double g_rx_pos[3] = {};             // the newest received transform's position
+wire::Quat g_rx_rot;                 // round 33 S2: ... its rotation (net modes: PartnerNewestPose)
+double g_rx_ms = 0;                  // ... when it arrived (net modes; 0 none this link session)
 bool g_rx_in_vehicle = false;        // the newest received pose has kPoseInVehicle (player collision)
 std::uint32_t g_rx_flags = 0;        // the newest received pose's STP1 flags (riding together: kPosePassenger)
 double g_joints_pos[3] = {};         // ... when the newest playable STJ1 frame arrived
@@ -1423,6 +1426,7 @@ void Tick() noexcept {
                 gear::SetPartnerGear(nullptr);
                 g_first_joints_wait_ms = 0;
                 g_rx_hidden = g_rx_hidden_removed = false;  // section 43: the new partner starts shown
+                g_rx_ms = 0;                                // round 33 S2: no pose of the new partner's yet
                 pvoice::NewSession();
                 psound::NewSession();
                 vsync::NewSession();
@@ -1462,6 +1466,8 @@ void Tick() noexcept {
             g_rx_pos[0] = p.x, g_rx_pos[1] = p.y, g_rx_pos[2] = p.z;
             g_rx_in_vehicle = (p.flags & wire::kPoseInVehicle) != 0;
             g_rx_flags = p.flags;
+            g_rx_rot = p.rot;
+            g_rx_ms = static_cast<double>(recv);
             if (g_ring.Push(p.sender_ms, static_cast<double>(recv), p.x, p.y, p.z, p.rot))
                 g_last_remote_ms = static_cast<double>(recv);
         }
@@ -1918,6 +1924,19 @@ bool DebugPartnerPosition(double (&out)[3]) noexcept {
         return true;
     }
     return false;
+}
+
+bool PartnerNewestPose(double (&pos)[3], float* yaw, bool* riding, double* rx_ms) noexcept {
+    if (!g_net || g_rx_ms <= 0) return false;
+    pos[0] = g_rx_pos[0], pos[1] = g_rx_pos[1], pos[2] = g_rx_pos[2];
+    if (yaw) {
+        float m[3][3];
+        wire::MatrixFromQuat(g_rx_rot, m);
+        *yaw = scenerules::YawOfRows(m);
+    }
+    if (riding) *riding = g_rx_in_vehicle;
+    if (rx_ms) *rx_ms = g_rx_ms;
+    return true;
 }
 
 }  // namespace st::sync

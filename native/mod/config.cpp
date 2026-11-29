@@ -11,6 +11,7 @@
 #include "give_rules.hpp"
 #include "log.hpp"
 #include "room_outfit_rules.hpp"
+#include "sandbox.hpp"
 #include "scene_rules.hpp"
 
 namespace st {
@@ -135,6 +136,18 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "section_hold") {
             c.section_hold = ParseBool(v);
+            continue;
+        }
+        if (k == "guest_save_refuse") {  // round 33 S1: save_guard.cpp InstallGuestRefuse (a host-held save guest only)
+            c.guest_save_refuse = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_follow") {  // round 33 S3: cut_follow.cpp
+            c.cut_follow = ParseBool(v);
+            continue;
+        }
+        if (k == "section_follow_area") {  // round 33 S2
+            c.section_follow_area = ParseBool(v);
             continue;
         }
         if (k == "cutscene_pause_sync") {  // round 32 C (section 45)
@@ -512,6 +525,7 @@ Config LoadConfig(const std::wstring& dir) {
             c.sandbox_saves = v;  // the redirect itself is installed in DllMain (automation.cpp)
         } else if (k == "host_save") {
             c.host_save = ParseBool(v);  // a guest's redirect rule is DllMain's (automation.cpp)
+            c.host_save_set = true;
         } else if (k == "coop_test_build") {
             c.coop_test_build = v.substr(0, 24);  // hidden tests only (coop_session.cpp checks automation)
         } else if (k == "coop_test_title_off") {
@@ -592,6 +606,9 @@ Config LoadConfig(const std::wstring& dir) {
     if (c.interp_delay_ms > 1000) c.interp_delay_ms = 100;
     if (!(c.echo_delay_s >= 0.0f && c.echo_delay_s <= 10.0f)) c.echo_delay_s = 2.0f;
     if (!(c.echo_offset_m >= -50.0f && c.echo_offset_m <= 50.0f)) c.echo_offset_m = 0.0f;
+    // Round 33: the guest never has a save. A guest ini without host_save is a host-held save guest (the host's default stays
+    // off); every default below that follows host_save sees the effective value.
+    c.host_save = sandbox::EffectiveHostSave(c.role == Role::guest, c.host_save_set, c.host_save);
     // Shared structures, ladders and ropes (W3, docs/world-sync.md): on by default in a host-held save session (host_save=1);
     // world_sync=0 turns it off (the launcher's Co-op option "Share structures, ladders and ropes").
     if (!c.world_sync_set) c.world_sync = c.host_save;
@@ -622,6 +639,11 @@ Config LoadConfig(const std::wstring& dir) {
         Log("[config] host_save=1: host-held save session (%s)", c.role == Role::guest ? "guest: runs only on the redirected co-op folder"
                                                               : c.role == Role::host ? "host: plays on its own saves, offers them read only"
                                                                                      : "ignored for this role");
+    if (c.role == Role::guest && c.host_save && !c.host_save_set)
+        Log("[config] host_save absent on a guest: host_save=1 (the guest never has a save; it plays on the host's save)");
+    if (c.role == Role::guest && c.host_save)
+        Log("[config] guest_save_refuse=%d%s", c.guest_save_refuse ? 1 : 0,
+            c.guest_save_refuse ? " (the game's own saves on this guest are refused: the host holds the save)" : " (the game saves into the dummy folder)");
     if (!c.sandbox_saves.empty() || !c.local_input.empty())
         Log("[config] test save sandbox=%s local_input=%s", c.sandbox_saves.empty() ? "-" : c.sandbox_saves.c_str(),
             c.local_input.empty() ? "-" : c.local_input.c_str());
@@ -646,7 +668,9 @@ Config LoadConfig(const std::wstring& dir) {
         c.cutscene_pause_sync ? 1 : 0, scenerules::GuestSkipName(c.cutscene_guest_skip));
     Log("[config] story_follow=%d story_follow_wait_s=%d story_guest_lock=%d story_warn=%d", c.story_follow ? 1 : 0, c.story_follow_wait_s,
         c.story_guest_lock ? 1 : 0, c.story_warn ? 1 : 0);
-    Log("[config] section_follow=%d section_hold=%d", c.section_follow ? 1 : 0, c.section_hold ? 1 : 0);
+    Log("[config] section_follow=%d section_hold=%d section_follow_area=%d", c.section_follow ? 1 : 0, c.section_hold ? 1 : 0,
+        c.section_follow_area ? 1 : 0);
+    Log("[config] cut_follow=%d", c.cut_follow ? 1 : 0);
     Log("[config] held_items=%d (%s)", c.held_items,
         c.held_items == 2 ? "every item in a hand drawn on the other screen" : c.held_items == 1 ? "ladder, PCC, climbing anchor" : "off: cutscene-prop weapons only");
     Log("[config] waist_cargo=%d cargo_cases_any_slot=%d", c.waist_cargo ? 1 : 0, c.cargo_cases_any_slot ? 1 : 0);

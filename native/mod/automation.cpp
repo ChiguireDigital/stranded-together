@@ -1549,13 +1549,16 @@ bool Init(const std::wstring& mod_dir) noexcept {
             else if (k == "automation_quickstart") std::snprintf(g_quickstart, sizeof(g_quickstart), "%s", v.c_str());
         }
         if (!on) g_quickstart[0] = 0;  // only ever with automation=1 (a hidden run)
-        if (!on && role_guest && host_save && !g_rd_active.load()) {
-            // A host-save guest (M1.2): DllMain refuses it without a redirect; never let it run on if that was missed.
-            Log("[sandbox] saves=NOT redirected although this is a host-save guest (role=guest host_save=1): ending ds.exe before it "
-                "can touch your saves");
+        if (!on && role_guest && !g_rd_active.load()) {
+            // A guest (the guest never has a save, whatever host_save says): DllMain refuses it without a redirect; never let
+            // it run on if that was missed.
+            Log("[sandbox] saves=NOT redirected although this is a guest (role=guest host_save=%d): ending ds.exe before it can touch "
+                "your saves",
+                host_save ? 1 : 0);
             LogShutdown();
             g_mode.store(2);
-            RefuseAndExit("role=guest with host_save=1 but the save redirect was not installed in DllMain");
+            RefuseAndExit(host_save ? "role=guest with host_save=1 but the save redirect was not installed in DllMain"
+                                    : "role=guest (host_save=0) but the save redirect was not installed in DllMain: the guest never has a save");
             return false;
         }
         if (!on && sandbox) {
@@ -2107,10 +2110,10 @@ void EarlyInit() noexcept {
         req.automation = true;  // unreadable but present: refuse below rather than guess
         extra_root.clear();
     }
-    req.guest_host_save = role_guest && host_save;
+    req.guest = role_guest;   // the guest never has a save: any role=guest runs only redirected
     const sandbox::Mode mode = sandbox::Decide(req);
-    // (a test-save sandbox session is redirected too: allowed, the supervisor's --sandbox-session; a host-save guest
-    // without a redirect is refused below with its own reason: the hidden test "guest-refuse-unredirected")
+    // (a test-save sandbox session is redirected too: allowed, the supervisor's --sandbox-session; a guest without a
+    // redirect is refused below with its own reason: the hidden test "guest-refuse-unredirected")
     if (supervised && mode != sandbox::Mode::automation && mode != sandbox::Mode::sandbox && mode != sandbox::Mode::refuse_host_save) {
         g_mode.store(1);
         RefuseAndExit("started by st_testenv_supervisor but session.ini has no automation=1 (not the run's file): not running on the "
@@ -2140,8 +2143,12 @@ void EarlyInit() noexcept {
         return;
     }
     if (mode == sandbox::Mode::refuse_host_save) {
-        RefuseAndExit("role=guest with host_save=1 but no save redirect (sandbox_saves=coop-guest): the guest of a host-held save "
-                      "session never runs on its own saves");
+        // (the text keeps "host_save": the launcher and the hidden test "guest-refuse-unredirected" look for it)
+        std::snprintf(why, sizeof(why),
+                      "role=guest with host_save=%d but no save redirect (sandbox_saves=coop-guest): the guest never has a save and "
+                      "never runs a co-op session on its own saves",
+                      host_save ? 1 : 0);
+        RefuseAndExit(why);
         return;
     }
     // Only st_testenv_supervisor starts a hidden run (it sets this variable for its child).

@@ -205,6 +205,7 @@ add_library(st_mod SHARED
   native/mod/story_jump.cpp
   native/mod/story_lock.cpp
   native/mod/scene_sync.cpp
+  native/mod/cut_follow.cpp
   native/mod/automation.cpp
 
   native/mod/sandbox.cpp

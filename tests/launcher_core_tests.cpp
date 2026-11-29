@@ -1533,7 +1533,8 @@ void TestSaves() {
             a.host_save = false;
             m->set_debug_options(a);
             CHECK(m->start_local_test(error));
-            CHECK(ReadTextShared(guest_ini, text) && ParseSessionIniText(text, ini, error) && !ini.host_save && text.find("host_save") == std::string::npos);
+            // (round 33: the guest's file says host_save=0: the mod takes a guest without the key for a host-held save guest)
+            CHECK(ReadTextShared(guest_ini, text) && ParseSessionIniText(text, ini, error) && !ini.host_save && text.find("host_save=0\n") != std::string::npos);
             CHECK(ReadTextShared(host_ini, text) && ParseSessionIniText(text, ini, error) && !ini.host_save);
             const SandboxPaths lg = GetSandboxPaths(paths, kLocalGuestSandbox);
             CHECK(!SandboxIsSessionGuest(lg) && IsFile(JoinPath2(lg.saves, L"DeathStrandingDC\\104729\\autosave3\\checkpoint.dat")));
@@ -1743,13 +1744,20 @@ void HostSaveSession() {
           text.find("sandbox_foreign_saves=1\n") != std::string::npos);
     SessionIni back;
     CHECK(ParseSessionIniText(text, back, error) && back.host_save && back.sandbox_saves == "coop-guest" && back.sandbox_foreign_saves);
-    g.host_save = false;   // the old mode: no key
-    CHECK(MakeSessionIniText(g, text, error) && text.find("host_save") == std::string::npos);
+    g.host_save = false;   // the old mode (a guest on a redirect only): round 33 writes host_save=0 (absent = 1 in the mod)
+    CHECK(MakeSessionIniText(g, text, error) && text.find("host_save=0\n") != std::string::npos);
+    CHECK(ParseSessionIniText(text, back, error) && !back.host_save);
     SessionIni h;
     h.role = "host";
     h.secret = "K7RD3WQ9MP2XVB6TZHN4";
     h.host_save = true;   // the host plays on its own saves: no sandbox needed
     CHECK(MakeSessionIniText(h, text, error) && text.find("host_save=1\n") != std::string::npos && text.find("sandbox") == std::string::npos);
+    {
+        SessionIni h0 = h;   // a host without host_save: no host_save line (the mod's host default stays off)
+        h0.host_save = false;
+        std::string t0;
+        CHECK(MakeSessionIniText(h0, t0, error) && t0.find("host_save") == std::string::npos);
+    }
     CHECK(ParseSessionIniText(text, back, error) && back.host_save && back.role == "host");
     for (const char* role : {"echo", "solo"}) {
         SessionIni other;
@@ -1807,7 +1815,8 @@ void HostSaveSession() {
         DebugOptions old_mode;
         old_mode.host_save = false;
         MakeLocalTestInis(old_mode, ch, lh, lgu);
-        CHECK(!lh.host_save && !lgu.host_save && MakeSessionIniText(lgu, gt, error) && gt.find("host_save") == std::string::npos);
+        CHECK(!lh.host_save && !lgu.host_save && MakeSessionIniText(lgu, gt, error) && gt.find("host_save=0\n") != std::string::npos);
+        CHECK(MakeSessionIniText(lh, ht, error) && ht.find("host_save") == std::string::npos);
     }
 
     // ---- NonSlotManifest ----
@@ -1834,6 +1843,9 @@ void HostSaveSession() {
     CHECK(!IsDir(JoinPath2(gacct, L"autosave0")) && !IsDir(JoinPath2(gacct, L"manualsave1")));   // never the guest's own slots
     CHECK(!IsDir(JoinPath2(cg.saves, L"DeathStrandingDC\\555")));   // never another account's profile
     CHECK(rep.copied == 2 && rep.wiped_slots == 0 && !rep.wiped_incoming);
+    // Round 33: no <game>\\settings.cfg yet: nothing to copy (never a refusal; the game makes its defaults there).
+    CHECK(!rep.settings_cfg_copied && !IsFile(cg.settings));
+    WriteFile(JoinPath2(dir, L"settings.cfg"), "\"rendering_width\" \"2560\"\r\n");
     // A session ran: the host's save arrived, the guest's game autosaved, settings changed, another account appeared.
     WriteFile(JoinPath2(gacct, L"manualsave5\\checkpoint.dat"), "host save copy");
     WriteFile(JoinPath2(gacct, L"autosave2\\checkpoint.dat"), "guest autosave of the host's world");
@@ -1842,11 +1854,25 @@ void HostSaveSession() {
     WriteFile(JoinPath2(cg.saves, L"DeathStrandingDC\\31337\\profile\\profile.dat"), "stray account");
     CHECK(SeedSessionGuest(paths, real, 104729, rep, error) && SandboxSeeded(cg));
     CHECK(rep.wiped_slots == 2 && rep.wiped_incoming && rep.removed_accounts == 1 && rep.copied == 0);
+    // Round 33: the Join guest's graphics settings (appdir_settings=1): your <game>\\settings.cfg copied once, it was missing.
+    CHECK(rep.settings_cfg_copied && ReadTextShared(cg.settings, text) && text == "\"rendering_width\" \"2560\"\r\n");
     CHECK(!IsDir(JoinPath2(gacct, L"manualsave5")) && !IsDir(JoinPath2(gacct, L"autosave2")) && !IsDir(JoinPath2(cg.saves, L"incoming")));
     CHECK(!IsDir(JoinPath2(cg.saves, L"DeathStrandingDC\\31337")));
     CHECK(ReadTextShared(JoinPath2(gacct, L"bindings.cfg"), text) && text == "bindings changed in co-op");   // D1-6: kept in coop-guest
     CHECK(ReadTextShared(JoinPath2(acct, L"bindings.cfg"), text) && text == "own bindings");                // never the real tree
     CHECK(SaveTreeManifest(real) == real_before);
+    // Round 33: the copy is made once: the guest game's changes stay in it; the game folder's file is only ever read.
+    WriteFile(cg.settings, "changed in co-op");
+    CHECK(SeedSessionGuest(paths, real, 104729, rep, error) && !rep.settings_cfg_copied);
+    CHECK(ReadTextShared(cg.settings, text) && text == "changed in co-op");
+    CHECK(ReadTextShared(JoinPath2(dir, L"settings.cfg"), text) && text == "\"rendering_width\" \"2560\"\r\n");
+    {
+        // the local test's guest folder: never (start_local_test writes its own low-quality file)
+        SessionGuestReport lrep;
+        const SandboxPaths lgs = GetSandboxPaths(paths, kLocalGuestSandbox);
+        CHECK(SeedSessionGuest(paths, real, 104729, lrep, error, kLocalGuestSandbox) && !lrep.settings_cfg_copied && !IsFile(lgs.settings));
+        CHECK(RemoveTree(lgs.root));
+    }
     // Never inside the real tree.
     CHECK(!SeedSessionGuest(paths, cg.root, 104729, rep, error));
     // A link below the co-op folder (the account folder, or DeathStrandingDC itself, pointing at the real one): refused
@@ -1950,6 +1976,8 @@ void HostSaveSession() {
         CHECK(ReadTextShared(paths.session_ini, text) && ParseSessionIniText(text, ini, error));
         CHECK(ini.role == "guest" && ini.host_save && ini.sandbox_saves == "coop-guest" && ini.sandbox_foreign_saves && !ini.second_instance);
         CHECK(text.find("host_save=1\n") != std::string::npos && text.find("partner_body=real\n") != std::string::npos);
+        // round 33: the guest's graphics settings come from the folder's copy (<game>\settings.cfg is never written)
+        CHECK(ini.appdir_settings && text.find("appdir_settings=1\n") != std::string::npos);
         for (const char* off : {"vehicle_sync", "ride_together", "partner_vehicle_damage=0"}) CHECK(text.find(off) == std::string::npos);
         CHECK(!IsDir(JoinPath2(gacct, L"manualsave6")) && SandboxSeeded(cg));   // the last session's copy wiped (D1-9)
         // A refusal by the mod (no redirect) ends the session and says so.
@@ -1973,7 +2001,8 @@ void HostSaveSession() {
         env->now += 5000;
         m->tick();
 
-        // The Debug option off: the old mode (each on their own save), no backup, no coop-guest keys.
+        // The Debug option off: the host plays the old mode (no host_save, no backup); Join is unchanged (round 33: the guest
+        // never has a save: always on the host's save from coop-guest).
         DebugOptions o = m->debug_options();
         o.host_save = false;
         m->set_debug_options(o);
@@ -1984,7 +2013,8 @@ void HostSaveSession() {
         CHECK(!IsDir(HostBackupsDir(paths)));
         CHECK(m->cancel_launch(error));
         CHECK(m->join(partner, error));
-        CHECK(ReadTextShared(paths.session_ini, text) && ParseSessionIniText(text, ini, error) && !ini.host_save && ini.sandbox_saves.empty());
+        CHECK(ReadTextShared(paths.session_ini, text) && ParseSessionIniText(text, ini, error) && ini.host_save && ini.sandbox_saves == "coop-guest" &&
+              ini.sandbox_foreign_saves && ini.appdir_settings && text.find("host_save=1\n") != std::string::npos);
         CHECK(m->cancel_launch(error));
         // Backups off, host_save on: no backup.
         o.host_save = true;

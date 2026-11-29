@@ -332,6 +332,15 @@ bool SeedSessionGuest(const InstancePaths& paths, const std::wstring& real_root,
             ++report.copied;
         }
     }
+    // Round 33: the Join guest reads <game>\settings.cfg (the graphics settings) from this folder (appdir_settings=1): your
+    // own copied once when missing, so your graphics stay; the game folder's file is only read, never changed. Kept between
+    // sessions (the game writes its changes into the copy). The local test writes its own low-quality file (start_local_test).
+    if (std::string(name) == kCoopGuestSandbox && !IsFile(sb.settings)) {
+        const std::wstring game_settings = JoinPath2(paths.game, L"settings.cfg");
+        std::string cerr;
+        if (IsFile(game_settings) && CopyFileChecked(game_settings, sb.settings, false, cerr)) report.settings_cfg_copied = true;
+        // (not copied: the game makes its default settings there; never a reason to refuse the session)
+    }
     CreateDirectories(JoinPath2(JoinPath2(JoinPath2(sb.saves, L"DeathStranding"), me), L"transfer"));
     std::string werr;
     if (!WriteAtomic(JoinPath2(sb.saves, kProbeName), std::string("Stranded Together co-op guest folder: the mod redirects the saves here\n"),

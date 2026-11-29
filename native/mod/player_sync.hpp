@@ -33,6 +33,11 @@ void DebugSetVerbose(bool on) noexcept;
 void DebugLogPositions() noexcept;                   // what F6 does
 bool DebugLogPartner() noexcept;
 bool DebugPartnerPosition(double (&out)[3]) noexcept;  // live partner entity, else newest remote sample
+// Round 33 S2 (scene_sync.cpp, the guest's section follow; game thread): the newest valid pose received from the partner over
+// the link (host / guest only, never the echo's): its position, its yaw (atan2 of its right row, scenerules::YawOfRows), whether
+// it is a vehicle's (kPoseInVehicle) and when it arrived (link::NowMsPrecise's clock, as scene::Tick's now). False: none in
+// this link session.
+bool PartnerNewestPose(double (&pos)[3], float* yaw, bool* riding, double* rx_ms) noexcept;
 // Collision tests (action collision 3): the partner body stands still `dist_m` ahead of Sam (along
 // the camera's forward, else his last walking direction), facing him, holding its last pose; 0 = it follows the stream again.
 // dz_m: the partner this far above (+) or below (-) Sam (tests: Sam on a ledge above it), -10..10.

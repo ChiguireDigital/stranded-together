@@ -1941,9 +1941,10 @@ void HostStoryTick(double now) {
                     Log("[coop] host: story follow: %s (%s, area %d): the game never saves there: the guest follows by the same area change; the game's "
                         "next save out of it is offered at once (none is forced)",
                         name, where, area);
-                else
-                    Log("[coop] host: story follow: %s (%s, area %d): the game's next save %s is offered at once (none is forced)", name, where, area,
-                        kind == rules::SectionArm::end ? "out of it" : "there");
+                else  // round 33 S2: the guest follows every section by the same area change; the save brings the mission state
+                    Log("[coop] host: story follow: %s (%s, area %d): the game's next save %s is offered at once (none is forced); the guest "
+                        "follows by the same area change",
+                        name, where, area, kind == rules::SectionArm::end ? "out of it" : "there");
             }
         }
     }
@@ -2158,7 +2159,7 @@ void BuildView(double now, bool at_title, bool in_world) {
                 std::snprintf(v.banner, sizeof(v.banner), "Syncing story with %s: loading their save", host);
             } else if (ui.receiving && ui.size) {
                 std::snprintf(v.banner, sizeof(v.banner), "%s loaded another save: receiving it (%.0f%%)", Host, 100.0 * ui.have / ui.size);
-            } else if (t.tp_offer_until > now) {
+            } else if (t.tp_offer_until > now && scene::GetCutSync().kind == 0) {  // round 33: never over a cutscene (a followed one)
                 std::snprintf(v.banner, sizeof(v.banner), "You joined while %s was playing. Teleport to them: F9 menu > Teleport to host (once)", host);
                 v.teleport_offer = true;
             }
@@ -2251,6 +2252,14 @@ void BuildView(double now, bool at_title, bool in_world) {
 // ---------------------------------------------------------------- public
 void Install(const Config& config) noexcept {
     g_cfg = config;
+    if (config.role == Role::guest && !config.host_save && !automation::SavesRedirected()) {
+        // The guest never has a save, whatever host_save says (sandbox.hpp Decide: DllMain refuses this already); a
+        // session.ini read differently must still never leave a guest's game on its own saves.
+        Log("[coop] host_save=0 guest WITHOUT the save redirect: ending ds.exe before it can touch your saves");
+        automation::RefuseUnredirected("role=guest with host_save=0 but the save redirect is not active (coop::Install): the guest "
+                                       "never has a save");
+        return;
+    }
     if (!config.host_save) {
         if (config.role == Role::host || config.role == Role::guest) {
             g_plain = config.role == Role::host ? 1 : 2;
@@ -2463,6 +2472,16 @@ bool WorldReady(std::uint32_t* load_counter) noexcept {
 std::uint32_t LocalWorldSerial() noexcept {
     Lock l;
     return g_role == 1 ? g_world_counter : g_local_world;
+}
+
+const char* HostSaveIncoming() noexcept {
+    if (!g_active.load() || g_role != 2) return nullptr;
+    if (g_ts.load != TickState::Load::idle) return "a load of the host's save runs";   // game thread only
+    if (g_sg.waiting) return "the host's story-follow save waits at its gate";
+    Lock l;
+    if (g_pending.ready) return "a received save of the host's waits to load";
+    if (g_ui.receiving) return g_ui.offer_reason == stx::Reason::story_follow ? "a story-follow save of the host's is arriving" : "a save of the host's is arriving";
+    return nullptr;
 }
 
 void RefreshView() noexcept {

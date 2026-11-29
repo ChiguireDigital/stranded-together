@@ -396,7 +396,8 @@ role solo|echo|host          session role (default solo); host: a second (guest)
 guest unredirected           role host only: the guest's session.ini is role=guest host_save=1 WITHOUT any save
                              redirect (no automation=1, no sandbox_saves); the supervisor expects its mod to end it in
                              DllMain (exit 0x53540006 + sandbox-refused.txt naming host_save) within 15 s and stops
-                             the whole run otherwise (summary.json "guest_refused_as_expected"); no @guest step or ini
+                             the whole run otherwise (summary.json "guest_refused_as_expected"); no @guest step or ini.
+                             Round 33: the mod refuses any role=guest without a redirect, whatever host_save says
 ini <key>=<value>            an extra session.ini line, for every game of the run; only partner_body,
                              partner_character, my_character, self_character, partner_holo, partner_marker, partner_voice,
                              partner_activate, pose_hook, echo_delay_s, echo_offset_m, send_hz,
@@ -417,11 +418,19 @@ ini <key>=<value>            an extra session.ini line, for every game of the ru
                              the cutscene keys cutscene_sync, cutscene_hold, cutscene_pause_sync,
                              cutscene_guest_skip, the story follow keys story_follow, story_follow_wait_s,
                              story_guest_lock, story_warn (round 32 D), the section keys section_follow,
-                             section_hold (round 32 E)
+                             section_hold (round 32 E), section_follow_area (round 33 S2), cut_follow (round 33 S3),
+                             guest_save_refuse (round 33 S1: 0 lets a host-save guest's game save into
+                             its scratch copy again; the save guard's guest scenarios set @guest ini
+                             guest_save_refuse=0)
                              (bt_test_real_save=1, usually as @guest ini: a hidden-run guest counts as on
                              her own real save for the BT sync, the host_save=0 legs' stand-in)
                              (testenv_core ScenarioIniKeyAllowed; a scenario
-                             frame_cap is written after graphics low's 30, so it wins)
+                             frame_cap is written after graphics low's 30, so it wins).
+                             Round 33: the mod reads a guest file without host_save as host_save=1 (the
+                             guest never has a save); the guest's file gets host_save=0 written by the
+                             supervisor unless an ini / @guest ini line sets host_save
+                             (testenv_core GuestNeedsHostSaveDefault), so a scenario without host_save keeps
+                             the old mode on both games
 @host ini <key>=<value>      the same, for the first game only; @guest ini for the guest game only (role
                              host). Written after the shared lines, so they win (the mod keeps a key's last
                              value). @both ini is refused (plain ini already goes to both); ini cannot be
@@ -1358,6 +1367,9 @@ hidden: `Start-TestRun.ps1 -Scenario two-games -SeedSaves complete-100`.
   `after the hold`, `the hold was off`): `waitlog` matches the whole log, so the checks name the forced save's number
   (and `save_guard 2 <n>` logs `where (check n)`, so the reload's check matches its own line, not the one before the load).
   The game's autosave cooldown (7 s after an autosave) refuses a second forced autosave sooner. All pass on 2026-11-19.
+  Round 33: a host-save guest's game refuses its own saves (`guest_save_refuse`, docs/coop-session.md "The guest never
+  has a save"); `two-games-ride-save-guest`, `-none` and `-break` force saves on the guest on purpose, so they set
+  `@guest ini guest_save_refuse=0` (`-host` and `-resume` save on the host only and need nothing).
 * **The vehicle hit scenarios** (`ini host_save=1`, docs/real-partner-body.md section 25): `two-games-vehicle-hit` (the
   host's truck into the guest at ~28 km/h, the guest's truck into the host, the host's Kusanagi trike into the guest at
   40 km/h), `two-games-vehicle-hit-fast` (the truck and the trike at 40 km/h: knocked down, not killed; the passenger
@@ -1508,7 +1520,8 @@ pushes her 2.7 m ahead of its front (never inside). Earlier run `20261120-020541
 shoulder (she pressed into the slope) and `20261120-021010` had the same 1.67 / 1.69 m stops (there the creep then
 carried her up onto the truck's front).
 
-`two-games-features-off` (`-SeedSaves complete-100`, no `host_save` in either file: what v0.18.0's Local test wrote):
+`two-games-features-off` (`-SeedSaves complete-100`, no `host_save` line in the scenario: what v0.18.0's Local test wrote;
+since round 33 the guest's file says `host_save=0`, written by the supervisor, as the launcher writes it):
 both games log `[coop] host_save=0 (...)` and `[coop] notice shown: co-op features OFF: host_save=0 ...`, the amber
 banner is on both title screens (F1) and over the load into the world (F2), `link-status.json` carries
 `"features_off"`. Run `20261120-022427-two-games-features-off`: **pass** (real tree unchanged, 0 uploads). The

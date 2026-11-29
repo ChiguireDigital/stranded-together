@@ -2,7 +2,9 @@
 // the SCN1 wire (channel 6), "linked" (both games play the same cutscene), the guest's hold, the banner and GUID text. No game
 // memory, no Windows: unit-tested in tests/scene_rules_tests.cpp. Round 32 C (section 45): the pause mirror and the host-only
 // skip (MaySkip, the PAUSE / RESUME / SKIP decisions). Round 32 E (section 46): the linear sections (AREA, StepSection, the
-// guest's SectionHold and its banner).
+// guest's SectionHold and its banner). Round 33 S2: the guest follows every area change of the host's by its own area change
+// (FollowDecide, ChooseFollowPose, FollowTransform), into every linear section, between them, back out and across the open
+// regions; SectionHold holds it only while that follow cannot run.
 //
 // The kind comes from DSGameState current | requested (0x147BF6E88 +8 / +0x10; requested leads current by a tick, so the edges
 // are exact to one tick): 3 Movie (1 << 18), 2 InGameCutscene (1 << 19), 1 Cutscene (0x40) outside the playable private room
@@ -21,6 +23,11 @@
 //   5 AREA     {u16 area (0xFFFF unknown), u16 prev, u16 pending (0xFFFF none), u8 phase 0..3, u8 pad, u16 section
 //               (0 none, else a linear area), u32 section_no, u64 gs (kAreaGsMask bits only)}  30 B  (Stage E, the host's)
 //   6 STORYTAG {u8 episode, u8 pad, u16 main_done, u16 sub_done, u16 highest_order, u32 crc}  20 B  (Stage D: host_save=0 story_warn)
+//   7 CUTPLAN  {u32 cut_no, u8 kind 1 idle start / 2 play fact, u8 pad, u16 area (0xFFFF unknown), u8[16] network GUID,
+//               u8[16] play fact GUID (zero for kind 1), f32 x, y, z the host's Sam}          60 B  (round 33 S3: the host's)
+// Round 33 S3 grows the message set rather than the header version: CUTPLAN goes only to a partner whose HELLO has kCapCutPlan,
+// and an older build that got one anyway refuses it cleanly (an unknown type: rx_bad). A version 2 header would have turned the
+// whole presence off between this build and an older one.
 // The partner's SCN1 HELLO advertises SCN1: nothing else is sent before it (an older build never sees a CUT). kind_ms / guid_ms
 // are how long the sender has been in this cutscene / seen this GUID, so a CUT that arrives late (the link came up mid-scene)
 // still gives the right first-seen time.
@@ -29,6 +36,7 @@
 // cut number from the host's CUT. SKIP: the host's cut number and root GUID (the guest matches the GUID).
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -64,13 +72,14 @@ inline std::uint8_t FlagsOf(std::uint64_t gs, bool bound) {
 
 // ---------------------------------------------------------------- wire
 inline constexpr std::size_t kScnHeader = 8, kScnMax = 64;
-enum ScnType : std::uint8_t { kScnHello = 0, kScnCut = 1, kScnPause = 2, kScnResume = 3, kScnSkip = 4, kScnArea = 5, kScnStoryTag = 6 };
+enum ScnType : std::uint8_t { kScnHello = 0, kScnCut = 1, kScnPause = 2, kScnResume = 3, kScnSkip = 4, kScnArea = 5, kScnStoryTag = 6, kScnCutPlan = 7 };
 inline constexpr std::size_t kScnHelloSize = 12, kScnCutSize = 46, kScnPauseSize = 16, kScnResumeSize = 16, kScnSkipSize = 28,
-                             kScnAreaSize = 30, kScnStoryTagSize = 20;
+                             kScnAreaSize = 30, kScnStoryTagSize = 20, kScnCutPlanSize = 60;
 // What a game takes part in: kCapCut (the presence, the banner and the hold); Stage C: kCapPause (it sends and answers
 // PAUSE / RESUME: cutscene_pause_sync=1 in a host_save=1 session), kCapSkip (SKIP: a host_save=1 session); Stage E: kCapArea
-// (section_follow=1: the host sends AREA, the guest shows its banner and, host_save=1, holds by it).
-enum ScnCap : std::uint16_t { kCapCut = 1, kCapPause = 2, kCapSkip = 4, kCapArea = 8, kCapStoryTag = 0x10 };
+// (section_follow=1: the host sends AREA, the guest shows its banner and, host_save=1, holds by it); round 33 S3: kCapCutPlan
+// (cut_follow=1 in a host_save=1 session: the host sends CUTPLAN, the guest plays the host's cutscene by it).
+enum ScnCap : std::uint16_t { kCapCut = 1, kCapPause = 2, kCapSkip = 4, kCapArea = 8, kCapStoryTag = 0x10, kCapCutPlan = 0x20 };
 
 struct ScnHeader {
     std::uint8_t type = 0;
@@ -111,7 +120,8 @@ inline bool LinearArea(int a) {
 }
 inline bool OpenArea(int a) { return a == 0 || a == 100 || a == 200 || a == 300 || a == 400; }
 // The flashbacks have no save at all: the game's save refusal 0x40 is "the area is 500, 510 or 520" (0x142630260, the
-// reasons 0x1433FEA20; run 20261128-145639). The guest follows the host into them by the same area change (round 32 E).
+// reasons 0x1433FEA20; run 20261128-145639). The guest follows the host into them by the same area change (round 32 E; round
+// 33 S2: into every area, FollowDecide); there the host's next save out of them carries the story.
 inline bool NoSaveArea(int a) { return a == 500 || a == 510 || a == 520; }
 // DSGameState bits AREA carries (the first enum, and the second at base 31 [R naming]: Night 31 set by area 520, WW1 32 by 500,
 // FiringRangeMode 57 by 700; the others are logged and, the hold ones, acted on).
@@ -133,6 +143,17 @@ struct StoryTagMsg {
     std::uint8_t episode = 0;
     std::uint16_t main_done = 0, sub_done = 0, highest_order = 0;
     std::uint32_t done_crc = 0;
+};
+// Round 33 S3: how the host's cutscene was started (the guest starts its copy the same way): kPlanIdle, DSNotifyStartSequence
+// and the network's Start on an idle network; kPlanFact, the Global BooleanFact a network waits for in its Wait_Sequence loop.
+enum CutPlanKind : std::uint8_t { kPlanIdle = 1, kPlanFact = 2 };
+struct CutPlanMsg {
+    std::uint32_t cut_no = 0;          // the host's cut number (its CUT's)
+    std::uint8_t kind = 0;             // CutPlanKind
+    std::uint16_t area = kNoArea;      // the host's area
+    std::uint8_t net[16] = {};         // the SequenceNetworkResource GUID (instance +0x50 -> +8)
+    std::uint8_t play[16] = {};        // kPlanFact: the play fact's GUID (ObjectUUID); kPlanIdle: zero
+    float pos[3] = {};                 // the host's Sam (world, Z up)
 };
 
 namespace detail {
@@ -190,6 +211,7 @@ inline std::size_t ScnSizeOf(std::uint8_t type) {
         case kScnSkip: return kScnSkipSize;
         case kScnArea: return kScnAreaSize;
         case kScnStoryTag: return kScnStoryTagSize;
+        case kScnCutPlan: return kScnCutPlanSize;
     }
     return 0;
 }
@@ -360,6 +382,54 @@ inline bool DecodeStoryTag(const std::uint8_t* d, std::size_t size, StoryTagMsg&
     return pad == 0;
 }
 
+// Round 33 S3: a CUTPLAN worth sending / taking: a known kind, a network, a play fact exactly for kPlanFact, a sane position
+// (review fix: all zero is no position: the host's Sam was not read).
+inline bool CutPlanOk(const CutPlanMsg& m) {
+    auto zero = [](const std::uint8_t (&g)[16]) {
+        for (std::uint8_t b : g)
+            if (b) return false;
+        return true;
+    };
+    if (m.kind != kPlanIdle && m.kind != kPlanFact) return false;
+    if (zero(m.net) || zero(m.play) != (m.kind == kPlanIdle)) return false;
+    for (float v : m.pos)
+        if (!std::isfinite(v) || std::fabs(v) > 1.0e6f) return false;
+    if (m.pos[0] == 0.0f && m.pos[1] == 0.0f && m.pos[2] == 0.0f) return false;
+    return true;
+}
+inline std::size_t EncodeCutPlan(std::uint16_t seq, const CutPlanMsg& m, std::uint8_t* out, std::size_t cap) {
+    if (!out || cap < kScnCutPlanSize || !CutPlanOk(m)) return 0;
+    std::size_t at = detail::Head(out, kScnCutPlan, seq);
+    detail::P32(out, at, m.cut_no);
+    detail::P8(out, at, m.kind);
+    detail::P8(out, at, 0);
+    detail::P16(out, at, m.area);
+    detail::PB(out, at, m.net, 16);
+    detail::PB(out, at, m.play, 16);
+    for (float v : m.pos) {
+        std::uint32_t u = 0;
+        std::memcpy(&u, &v, 4);
+        detail::P32(out, at, u);
+    }
+    return at;
+}
+inline bool DecodeCutPlan(const std::uint8_t* d, std::size_t size, CutPlanMsg& m) {
+    ScnHeader h;
+    if (!DecodeScnHeader(d, size, h) || h.type != kScnCutPlan) return false;
+    std::size_t at = kScnHeader;
+    m.cut_no = detail::G32(d, at);
+    m.kind = detail::G8(d, at);
+    const std::uint8_t pad = detail::G8(d, at);
+    m.area = detail::G16(d, at);
+    detail::GB(d, at, m.net, 16);
+    detail::GB(d, at, m.play, 16);
+    for (float& v : m.pos) {
+        const std::uint32_t u = detail::G32(d, at);
+        std::memcpy(&v, &u, 4);
+    }
+    return pad == 0 && CutPlanOk(m);
+}
+
 // ---------------------------------------------------------------- presence rules
 inline bool GuidZero(const std::uint8_t (&g)[16]) {
     for (std::uint8_t b : g)
@@ -378,12 +448,16 @@ inline constexpr double kHoldCapMs = 600000;     // a hold never lasts more than
 // gap between back-to-back sequences is not a release and a new hold on the guest.
 inline constexpr double kCutFallMs = 300;
 inline constexpr double kPartnerStaleMs = 3000;  // a partner in a cutscene repeats its CUT at 2 Hz: silent for 3 s = over
+// Round 33 S3: while a cut follow runs for this cutscene (the host sent its CUTPLAN, the guest started its copy by it) the
+// guest's copy begins after the plan's trip, its teleport and its network's start: up to 30 s apart is still the same scene.
+inline constexpr double kFollowLinkWindowMs = 30000;
 // Linked: both games play the same cutscene (the same non-zero root GUID), first seen within kLinkWindowMs of each other (on the
-// local clock; the partner's first-seen time is its CUT's arrival minus its guid_ms).
-inline bool Linked(const std::uint8_t (&a)[16], double a_first_ms, const std::uint8_t (&b)[16], double b_first_ms) {
+// local clock; the partner's first-seen time is its CUT's arrival minus its guid_ms); `window` kFollowLinkWindowMs for a
+// followed cutscene.
+inline bool Linked(const std::uint8_t (&a)[16], double a_first_ms, const std::uint8_t (&b)[16], double b_first_ms, double window = kLinkWindowMs) {
     if (GuidZero(a) || GuidZero(b) || !GuidEq(a, b)) return false;
     const double d = a_first_ms - b_first_ms;
-    return d <= kLinkWindowMs && d >= -kLinkWindowMs;
+    return d <= window && d >= -window;
 }
 
 enum class Hold : std::uint8_t { none, banner, hold };
@@ -616,13 +690,14 @@ inline StepOut StepEpisode(Episode& e, const StepIn& in) {
 }
 
 // ---------------------------------------------------------------- Stage E: linear sections (design section 7)
-// Follow by save, never by an area call on the guest (the mission graph enters these worlds with an in-session area switch;
-// called on the guest it would land there without the mission state). The host's area manager (u16 [[0x147AE90E8]+0x48] while
-// +0xA8, the pending change +0x4C with DSGameState AreaChanging) gives the section's start and end (StepSection, the host's
-// tick); the host tells the guest (AREA); a start or end arms the host's story follow at once (coop_rules StorySectionArm: the
-// game's next save there is offered without the 20 s spacing); the guest is held until it is in the same section by that
-// save (SectionHold). The other linear moments: the host's Game Over, Knot Space and the staff roll hold the guest, Subspace
-// and a boss battle are a banner.
+// The host's area manager (u16 [[0x147AE90E8]+0x48] while +0xA8, the pending change +0x4C with DSGameState AreaChanging) gives
+// the section's start and end (StepSection, the host's tick); the host tells the guest (AREA); a start or end arms the host's
+// story follow at once (coop_rules StorySectionArm: the game's next save there is offered without the 20 s spacing). Round 33
+// S2: the guest takes the same area change itself as soon as the host's area has settled (FollowDecide: every linear area, a
+// move between them, the way back and the open regions), at the host's own position; an area entered this way has no mission
+// on the guest, so the host's next save there (story follow) still brings the mission state (the flashbacks never save: the
+// exit save carries it). The guest is held only while that follow cannot run (SectionHold). The other linear moments: the
+// host's Game Over, Knot Space and the staff roll hold the guest, Subspace and a boss battle are a banner.
 inline const char* SectionName(int a) {
     switch (a) {
         case 500: return "WW1";
@@ -826,7 +901,210 @@ inline const char* MomentName(std::uint8_t m) {
     return "none";
 }
 
-enum class SecText : std::uint8_t { none, in_section, left, countdown, moment };
+// ---------------------------------------------------------------- Round 33 S2: the guest follows the host's area
+// The guest of a host-held save session (its saves always sandboxed) takes every area change of the host's itself
+// (scene_sync.cpp AreaFollowTick, storyjump::FollowAreaAt: story_area's RequestAreaChange without the dev tools' tier gate,
+// behind the same world gate and byte checks): into each linear area (500 / 510 / 520 / 600 / 700 / 1100 / 1200 / 1400), from
+// one to the next ("moved"), back out to the open world, and across the open regions (0 / 100 / 200 / 400; 300 is a stub).
+// It follows once the host's area has differed from this game's for kFollowSettleMs with no change under way on the host,
+// never while its own change runs or a host save is on its way to it (story follow: that load brings it there anyway),
+// never within kFollowLandedMs of this game's last area change (no ping-pong), and a refused request is tried again after
+// kFollowRetryMs (the reason logged once). section_follow_area=0: the flashbacks only (round 32: in from the open world, out to
+// it).
+inline constexpr double kFollowSettleMs = 2000;     // the host's area differs this long, settled
+inline constexpr double kFollowRetryMs = 3000;      // a refused request: again after 3 s
+inline constexpr double kFollowLandedMs = 10000;    // this game's area changed less than 10 s ago: no new request
+inline constexpr double kFollowPoseMaxMs = 1000;    // the host's position counts when received within 1 s ...
+inline constexpr double kFollowPoseAfterMs = 500;   // ... and 0.5 s after its AREA first named that area (not the old area's)
+inline constexpr double kFollowBehindM = 1.0;       // the guest lands this far behind the host (its forward row) ...
+inline constexpr double kFollowLiftM = 1.0;         // ... and this high above it (the arrival points' +1 m; the spawn adds 0.2)
+// The areas an area change can take this game to (the area table less the stub 300).
+inline bool FollowableArea(int a) { return (OpenArea(a) && a != 300) || LinearArea(a); }
+// "WW1", "the Beach", "nightmare 1"; the open regions "East", "Central", "West", "area00".
+inline const char* RegionName(int a) {
+    switch (a) {
+        case 0: return "area00";
+        case 100: return "East";
+        case 200: return "Central";
+        case 300: return "area03";
+        case 400: return "West";
+    }
+    return "?";
+}
+inline const char* AreaLabel(int a) { return LinearArea(a) ? SectionName(a) : RegionName(a); }
+// "<host> is in <phrase>: you follow them there"
+inline const char* RegionPhrase(int a) {
+    switch (a) {
+        case 100: return "the East";
+        case 200: return "the Central region";
+        case 400: return "the West";
+    }
+    return "another region";
+}
+
+enum class FollowAct : std::uint8_t { none, wait, follow };
+// What the follow is doing for the host's area now (SectionHold reads it): off (no follow for it: not a session guest in the
+// world, section_follow_area=0 for a non-flashback, or the same area), settling (the host's change under way, the 2 s settle,
+// this game's last change under 10 s ago), running (this game's change requested and under way, or a host save on its way),
+// waiting (it cannot run: the world gate shut, no pose to land on), waiting_local (review fix: it cannot run for a reason of
+// this game's own Sam that only the player's input clears: a ride, a menu, asleep, a ground snap; never held, a banner only).
+enum class FollowStage : std::uint8_t { off, settling, running, waiting, waiting_local };
+inline const char* FollowStageName(FollowStage s) {
+    switch (s) {
+        case FollowStage::off: return "off";
+        case FollowStage::settling: return "settling";
+        case FollowStage::running: return "running";
+        case FollowStage::waiting: return "waiting";
+        case FollowStage::waiting_local: return "waiting for this game's Sam";
+    }
+    return "?";
+}
+struct FollowIn {
+    bool on = false;            // the guest of a host_save=1 session, active, in the session's world (coop::WorldReady)
+    bool all = true;            // session.ini section_follow_area (0: the flashbacks only)
+    bool fresh = false;         // the host's AREA arrived within kAreaStaleMs
+    AreaMsg host;
+    bool local_ok = false;      // this game's area was read
+    std::uint16_t local_area = kNoArea;
+    bool running = false;       // this game's own area change runs (storyjump::FollowBusy)
+    bool incoming = false;      // a host save is on its way to this game or loading (coop::HostSaveIncoming)
+    double now = 0;
+};
+struct FollowState {
+    std::uint16_t local = kNoArea;      // this game's area at the last reading
+    double landed_ms = -1e18;           // ... it last changed (our follow, a load)
+    std::uint16_t differ = kNoArea;     // the host's settled area this game differs from
+    double differ_since = 0;
+    std::uint16_t target = kNoArea;     // the last request's area
+    bool awaiting = false;              // ... not reached yet (the "in area A with the host" line)
+    double first_ms = 0;                // ... the host's area differed since (the lag)
+    double next_ms = 0;                 // no request before this
+    bool refused = false;               // the last try was refused (waiting until next_ms)
+    bool refused_local = false;         // ... for a reason of this game's own Sam (FollowStage::waiting_local)
+};
+struct FollowOut {
+    FollowAct act = FollowAct::none;
+    FollowStage stage = FollowStage::off;
+    std::uint16_t target = kNoArea;     // the host's area (follow / wait)
+    bool landed = false;                // this game reached the requested area, the host's
+    double landed_after_ms = 0;         // ... this long after the host's area first differed
+    const char* why = "";
+};
+// One guest reading (game thread, every tick).
+inline FollowOut FollowDecide(FollowState& s, const FollowIn& in) {
+    FollowOut o;
+    if (in.local_ok && in.local_area != s.local) {
+        if (s.local != kNoArea) s.landed_ms = in.now;
+        s.local = in.local_area;
+    }
+    const AreaMsg& p = in.host;
+    if (s.awaiting && in.fresh && in.local_ok && in.local_area == s.target && p.area == s.target) {
+        s.awaiting = false;
+        o.landed = true;
+        o.landed_after_ms = in.now - s.first_ms;
+    }
+    auto reset = [&]() {
+        s.differ = kNoArea;
+        s.refused = s.refused_local = false;
+        s.next_ms = 0;
+    };
+    if (in.running) return o.stage = FollowStage::running, o.target = s.target, o.why = "this game's area change runs", o;
+    if (!in.on) return reset(), o.why = "not a session guest in the world", o;
+    if (!in.fresh) return reset(), o.why = "no AREA from the host", o;
+    if (p.area == kNoArea) return reset(), o.why = "the host's area is not known", o;
+    if (!in.local_ok) return o.why = "this game's area is not known", o;
+    // The host's change under way (announced, loading, entering / leaving a section): where it goes. Settling from its start
+    // when that is another area this game follows to, so a section's start shows the follow, not a hold.
+    const bool changing = (p.gs & kGsAreaChanging) || p.pending != kNoArea || p.phase == kSecEntering || p.phase == kSecLeaving;
+    const std::uint16_t dest = p.pending != kNoArea ? p.pending : (p.phase == kSecEntering && p.section != 0) ? p.section : p.area;
+    const bool dest_ok = FollowableArea(dest) && (in.all || NoSaveArea(dest) || (OpenArea(dest) && NoSaveArea(in.local_area)));
+    if (changing && dest == in.local_area) return reset(), o.why = "the host comes to this game's area", o;
+    if (changing && dest_ok) return reset(), o.target = dest, o.stage = FollowStage::settling, o.why = "the host's area change is under way", o;
+    if (p.area == in.local_area) return reset(), o.why = "the same area", o;
+    o.target = p.area;
+    if (!FollowableArea(p.area)) return reset(), o.why = "not an area this game can follow to", o;
+    if (!in.all && !NoSaveArea(p.area) && !(OpenArea(p.area) && NoSaveArea(in.local_area)))
+        return reset(), o.why = "section_follow_area=0: the flashbacks only", o;
+    if ((p.gs & kGsAreaChanging) || p.pending != kNoArea || p.phase == kSecEntering || p.phase == kSecLeaving)
+        return reset(), o.stage = FollowStage::settling, o.why = "the host's area change is under way", o;
+    if (s.differ != p.area) {
+        s.differ = p.area;
+        s.differ_since = in.now;
+        s.refused = s.refused_local = false;
+        s.next_ms = 0;
+    }
+    if (in.incoming) return o.act = FollowAct::wait, o.stage = FollowStage::running, o.why = "a save of the host's is on its way to this game (it lands there)", o;
+    if (in.now - s.differ_since < kFollowSettleMs) return o.stage = FollowStage::settling, o.why = "the host's area settles", o;
+    if (in.now - s.landed_ms < kFollowLandedMs) return o.stage = FollowStage::settling, o.why = "this game's area changed less than 10 s ago", o;
+    if (in.now < s.next_ms)
+        return o.stage = !s.refused ? FollowStage::running : s.refused_local ? FollowStage::waiting_local : FollowStage::waiting, o.why = "the next try", o;
+    o.act = FollowAct::follow;
+    o.stage = FollowStage::running;
+    o.why = "follow";
+    return o;
+}
+// The caller's request was taken (the area change runs) / refused (why logged by the caller; tried again in 3 s).
+inline void FollowRequested(FollowState& s, double now, std::uint16_t target) {
+    s.target = target;
+    s.awaiting = true;
+    s.first_ms = s.differ == target ? s.differ_since : now;
+    s.refused = s.refused_local = false;
+    s.next_ms = now + kFollowRetryMs;
+}
+// `local`: refused for a reason of this game's own Sam (storyjump::FollowRefusedOnSam: a ride, a menu, asleep, a ground snap),
+// which only the player's own input clears: the follow waits without holding (FollowStage::waiting_local).
+inline void FollowRefused(FollowState& s, double now, bool local = false) {
+    s.refused = true;
+    s.refused_local = local;
+    s.next_ms = now + kFollowRetryMs;
+}
+inline FollowStage RefusedStage(bool local) { return local ? FollowStage::waiting_local : FollowStage::waiting; }
+
+// Where the follow lands: the host's own position when it is fresh and in the target area (not a vehicle's: a seat is no
+// floor), else the area's arrival point (storyrules::ArrivalPoint), else this game's pose before its last follow when that is
+// in the target area (the way back), else nothing (the follow waits).
+enum class FollowPose : std::uint8_t { none, host, arrival, origin };
+struct FollowPoseIn {
+    bool host_ok = false;        // a pose received from the host (sync::PartnerNewestPose)
+    double host_age_ms = 1e18;   // its age
+    bool host_in_area = false;   // it came kFollowPoseAfterMs after the host's AREA first named the target area (HostPoseInArea)
+    bool host_riding = false;    // it is a vehicle's (kPoseInVehicle)
+    bool arrival_ok = false;     // the target area has an arrival point
+    bool origin_ok = false;      // this game's pose before its last follow is in the target area
+};
+inline FollowPose ChooseFollowPose(const FollowPoseIn& in) {
+    if (in.host_ok && in.host_age_ms >= 0 && in.host_age_ms <= kFollowPoseMaxMs && in.host_in_area && !in.host_riding) return FollowPose::host;
+    if (in.arrival_ok) return FollowPose::arrival;
+    if (in.origin_ok) return FollowPose::origin;
+    return FollowPose::none;
+}
+inline const char* FollowPoseText(FollowPose p) {
+    switch (p) {
+        case FollowPose::host: return "at the host's position";
+        case FollowPose::arrival: return "at the arrival point";
+        case FollowPose::origin: return "at the pose before";
+        case FollowPose::none: break;
+    }
+    return "nowhere";
+}
+// A pose received at rx_ms (local clock) belongs to the host's area that its AREA first named at area_since_ms (0: not now).
+inline bool HostPoseInArea(double rx_ms, double area_since_ms) { return area_since_ms > 0 && rx_ms >= area_since_ms + kFollowPoseAfterMs; }
+// The arrival transform from the host's pose (Z up): kFollowBehindM behind it along its forward row, kFollowLiftM up, turned
+// its way. The rotation rows as the WorldTransform stores them (right, forward, up; story_rules ArrivalPose.rot): a yaw about
+// Z, yaw = atan2(right.y, right.x) of the host's own rows.
+inline void FollowTransform(const double (&pos)[3], float yaw, double (&out_pos)[3], float (&out_rot)[9]) {
+    const double c = std::cos(static_cast<double>(yaw)), s = std::sin(static_cast<double>(yaw));
+    // right (c, s, 0), forward (-s, c, 0), up (0, 0, 1)
+    out_pos[0] = pos[0] + s * kFollowBehindM;
+    out_pos[1] = pos[1] - c * kFollowBehindM;
+    out_pos[2] = pos[2] + kFollowLiftM;
+    const float fc = static_cast<float>(c), fs = static_cast<float>(s);
+    const float rot[9] = {fc, fs, 0.0f, -fs, fc, 0.0f, 0.0f, 0.0f, 1.0f};
+    for (int i = 0; i < 9; ++i) out_rot[i] = rot[i];
+}
+inline float YawOfRows(const float (&m)[3][3]) { return static_cast<float>(std::atan2(static_cast<double>(m[0][1]), static_cast<double>(m[0][0]))); }
+
+enum class SecText : std::uint8_t { none, in_section, left, countdown, moment, region };
 struct SectionHoldIn {
     bool follow_on = true;      // session.ini section_follow
     bool hold_on = true;        // session.ini section_hold
@@ -843,6 +1121,7 @@ struct SectionHoldIn {
     double end_ms = 0;          // the host's last section end, local clock (0: none)
     bool held_at_end = false;   // this guest was held by that section when it ended
     double held_ms = 0;         // how long the current hold has lasted
+    FollowStage follow = FollowStage::off;  // round 33 S2: this game's own area follow for the host's area (FollowDecide)
 };
 struct SectionHoldOut {
     Hold what = Hold::none;
@@ -850,14 +1129,19 @@ struct SectionHoldOut {
     std::uint8_t moment = kMomNone;
     std::uint16_t section = 0;
     double left_ms = 0;         // countdown: what is left
+    bool follow = false;        // round 33 S2: this game follows the host by its own area change ("you follow them in")
+    std::uint16_t region = kNoArea;  // region: the host's open region
     const char* why = "";
 };
 // What the guest shows and whether it is held, for the host's AREA. Held while the host is in a section and this game is not
-// in the same area (it gets there by the host's next save, story follow); while this game is still in a linear area the host
-// has left (the host's next save brings it back); for kSectionCountdownMs after the end of a section it was held through
-// (no save inside); and through the host's Game Over, Knot Space and staff roll. host_save=0: the banner only, and nothing
-// about this game's own linear areas (its own save). A moment that does not hold (Subspace, a boss battle) never releases a
-// section / left / countdown hold: its banner shows only when none of those applies.
+// in the same area; while this game is still in a linear area the host has left; for kSectionCountdownMs after the end of a
+// section it was held through (no save inside); and through the host's Game Over, Knot Space and staff roll. host_save=0:
+// the banner only, and nothing about this game's own linear areas (its own save). A moment that does not hold (Subspace, a
+// boss battle) never releases a section / left / countdown hold: its banner shows only when none of those applies.
+// Round 33 S2: while this game follows the host's area by its own area change (follow settling or running), a section or left
+// is a banner only ("you follow them in" / "out"); it is held only while that follow waits (it cannot run), with the same
+// 10 min cap; the host in another open region: a banner only ("you follow them there"). follow off: the round 32 rules (held
+// until the host's next save brings this game there).
 inline SectionHoldOut SectionHold(const SectionHoldIn& in) {
     SectionHoldOut o;
     if (!in.follow_on) return o.why = "section_follow=0", o;
@@ -873,6 +1157,15 @@ inline SectionHoldOut SectionHold(const SectionHoldIn& in) {
         else if (!in.in_world) o.why = "not in the world";
         else if (in.held_ms >= kHoldCapMs) o.why = "the 10 min cap";
         else o.what = Hold::hold, o.why = "held";
+        return o;
+    };
+    const bool follows = in.follow != FollowStage::off;
+    auto follow_gate = [&](SecText t) {
+        if (in.follow == FollowStage::waiting) gate(t);  // it cannot run: held (the gate's own reasons and the cap)
+        else if (in.follow == FollowStage::waiting_local)  // only the player can clear it (off the bike, out of a menu): never held
+            o.text = t, o.what = Hold::banner, o.why = "the follow waits for this game's Sam (a banner only: the input stays free)";
+        else o.text = t, o.what = Hold::banner, o.why = "the follow runs";
+        o.follow = true;
         return o;
     };
     const AreaMsg& p = in.partner;
@@ -891,16 +1184,24 @@ inline SectionHoldOut SectionHold(const SectionHoldIn& in) {
     if (p.phase != kSecOpen && p.section) {
         o.section = p.section;
         if (in.local_ok && in.local_area == p.section) return open("this game is in the same section");
-        return gate(SecText::in_section);
+        return follows ? follow_gate(SecText::in_section) : gate(SecText::in_section);
     }
     if (!in.host_save) return open("the host is in the open world");
     if (in.local_ok && LinearArea(in.local_area)) {
         o.section = in.local_area;
-        return gate(SecText::left);
+        return follows ? follow_gate(SecText::left) : gate(SecText::left);
     }
     if (in.held_at_end && in.end_ms > 0 && in.now >= in.end_ms && in.now - in.end_ms < kSectionCountdownMs) {
         o.left_ms = kSectionCountdownMs - (in.now - in.end_ms);
         return gate(SecText::countdown);
+    }
+    if (follows && in.local_ok && OpenArea(in.local_area) && OpenArea(p.area) && in.local_area != p.area) {
+        o.text = SecText::region;   // another open region: never held (this game's own world is still a world)
+        o.what = Hold::banner;
+        o.follow = true;
+        o.region = p.area;
+        o.why = in.follow == FollowStage::waiting || in.follow == FollowStage::waiting_local ? "a banner only (another region; the follow waits)" : "the follow runs";
+        return o;
     }
     return open("the host is in the open world");
 }
@@ -925,8 +1226,10 @@ inline void BannerText(const char* name, double secs, bool held, char* out, std:
 }
 // Stage E: the section / moment banner. name: the host's Steam name ("" / nullptr: "The host").
 //   in a section:  "<name> is in a flashback (WW1)", held: "...: you join at their next save there" (a flashback, which
-//                  has no save: "...: you follow them in")
-//   left:          "<name> is back in the open world: you follow at their next save"
+//                  has no save: "...: you follow them in"); round 33 S2, this game follows by its own area change (held
+//                  or not): "...: you follow them in"
+//   left:          "<name> is back in the open world: you follow at their next save" (following: "...: you follow them out")
+//   region:        "<name> is in the East: you follow them there" (round 33 S2: another open region)
 //   countdown:     "<name> is back in the open world: you go on in 7 s"
 //   moments:       "<name>'s game is over: you wait for the retry", "<name> is in Knot Space", "<name> watches the staff roll",
 //                  "<name> is in Subspace", "<name> is in a boss battle"
@@ -939,9 +1242,15 @@ inline void SectionText(const char* name, const SectionHoldOut& o, char* out, st
         case SecText::none: return;
         case SecText::in_section:
             std::snprintf(out, cap, "%s is in %s%s", n, SectionPhrase(o.section),
-                          !held ? "" : NoSaveArea(o.section) ? ": you follow them in" : ": you join at their next save there");
+                          o.follow ? ": you follow them in"
+                          : !held  ? ""
+                          : NoSaveArea(o.section) ? ": you follow them in"
+                                                  : ": you join at their next save there");
             return;
-        case SecText::left: std::snprintf(out, cap, "%s is back in the open world: you follow at their next save", n); return;
+        case SecText::left:
+            std::snprintf(out, cap, "%s is back in the open world: %s", n, o.follow ? "you follow them out" : "you follow at their next save");
+            return;
+        case SecText::region: std::snprintf(out, cap, "%s is in %s: you follow them there", n, RegionPhrase(o.region)); return;
         case SecText::countdown: {
             const int s = static_cast<int>((o.left_ms + 999.0) / 1000.0);
             std::snprintf(out, cap, "%s is back in the open world: you go on in %d s", n, s < 0 ? 0 : s);
@@ -962,6 +1271,194 @@ inline void SectionText(const char* name, const SectionHoldOut& o, char* out, st
 inline void PausedByText(const char* name, char* out, std::size_t cap) {
     if (!out || !cap) return;
     std::snprintf(out, cap, "Paused by %s", name && name[0] ? name : "your partner");
+}
+
+// ---------------------------------------------------------------- Round 33 S3: cut follow (cut_follow.cpp)
+// The host's cutscene start (its network's Start, or story_cut's play fact) names the cutscene that begins on the host within
+// kCutPlanMatchMs after it (or kCutPlanLateMs before it: DSNotifyStartSequence raises gs 0x40 a tick before the network's Start);
+// the host sends CUTPLAN for it. The guest starts the same network the same way within kCutFollowStartMs of the plan (or of its
+// teleport to the host: an out-of-range network streams in first), else it is held as before (the presence's banner and hold).
+// Once both play the same root sequence (linked: kFollowLinkWindowMs) the linked branches run: the host alone skips, either
+// pauses both. A guest more than kCatchUpFrames behind the host's frame is logged (CatchUp; review fix: no seek is made: the
+// seek-all 0x1424AE820 runs the event tracks' +0x80 at a frame and never sets the playhead +0x378, so it is no frame seek).
+// Review fix, the plan's binding: only a start of a catalogued demo scene's root network (storycat::FindDemoNet) names a
+// cutscene; a play fact start (story_cut's) is preferred over idle starts; an idle start counts only within kCutPlanIdleMs
+// before the cutscene's begin and only while its network still runs (PickPlanStart).
+inline constexpr double kCutPlanMatchMs = 10000;
+inline constexpr double kCutPlanLateMs = 2000;
+inline constexpr double kCutPlanIdleMs = 2000;    // an idle network's Start begins its cutscene within ticks
+inline constexpr double kCutFollowStartMs = 3000;
+inline constexpr double kCutFollowRetryMs = 250;
+inline constexpr double kCutFollowNearM = 40;       // farther from the host's Sam than this: teleported next to the host first
+inline constexpr std::uint32_t kCatchUpFrames = 30;  // 1 s at 30 frames a second
+inline constexpr double kCatchUpGapMs = 2000;
+inline constexpr double kCatchUpAfterMs = 1000;      // the guest's copy runs (linked) this long before the first seek
+inline constexpr double kSeqFramesPerMs = 0.03;      // the sequences' 30 frames a second
+
+inline const char* PlanKindName(std::uint8_t k) { return k == kPlanIdle ? "idle start" : k == kPlanFact ? "play fact" : "?"; }
+
+// Does the host's start at `start_ms` name the cutscene that began at `begin_ms`? (both local clock; start_ms <= 0: none)
+inline bool PlanStartMatches(double start_ms, double begin_ms) {
+    if (start_ms <= 0 || begin_ms <= 0) return false;
+    return start_ms >= begin_ms - kCutPlanMatchMs && start_ms <= begin_ms + kCutPlanLateMs;
+}
+// One network start the host saw (cut_follow.cpp: the Start detour's idle starts, story_cut's play fact starts), stamped
+// with the time it happened (the detour's own clock read, not the tick's that drained it).
+struct PlanCand {
+    double at = 0;           // local clock; <= 0 none
+    std::uint8_t kind = 0;   // CutPlanKind
+    int row = -1;            // its demo-scene catalogue row (storycat::FindDemoNet; -1: not a catalogued scene's root network)
+    bool running = true;     // an idle start: its instance still holds that network and is no longer idle
+};
+struct PlanPick {
+    int index = -1;          // the start that names the cutscene, -1 none
+    const char* why = "";
+};
+// Which captured start names the cutscene that began at begin_ms: the latest play fact start within kCutPlanMatchMs before
+// it (kCutPlanLateMs after); else the latest idle start within kCutPlanIdleMs before it (kCutPlanLateMs after) whose
+// network still runs, when every such idle start is of the same catalogued network (two: no plan, it cannot be told which).
+inline PlanPick PickPlanStart(const PlanCand* c, int n, double begin_ms) {
+    PlanPick o;
+    int fact = -1, idle = -1, idle_row = -1, outside = 0;
+    bool two = false;
+    for (int i = 0; c && i < n; ++i) {
+        const PlanCand& k = c[i];
+        if (!PlanStartMatches(k.at, begin_ms)) continue;
+        if (k.kind == kPlanIdle && k.at < begin_ms - kCutPlanIdleMs) continue;
+        if (k.kind != kPlanIdle && k.kind != kPlanFact) continue;
+        if (k.row < 0) {
+            ++outside;
+            continue;
+        }
+        if (k.kind == kPlanFact) {
+            if (fact < 0 || k.at >= c[fact].at) fact = i;
+            continue;
+        }
+        if (!k.running) continue;
+        if (idle_row >= 0 && k.row != idle_row) two = true;
+        idle_row = k.row;
+        if (idle < 0 || k.at >= c[idle].at) idle = i;
+    }
+    if (fact >= 0) return o.index = fact, o.why = "a play fact start", o;
+    if (two) return o.why = "more than one catalogued network started at its begin (it cannot be told which)", o;
+    if (idle >= 0) return o.index = idle, o.why = "an idle start", o;
+    return o.why = outside ? "only starts of networks outside the demo-scene catalogue (no plan: it cannot be bound to the cutscene)"
+                           : "no catalogued network start at its begin",
+           o;
+}
+
+enum class CutFollowStep : std::uint8_t { start, wait, held };
+struct CutFollowIn {
+    bool enabled = true;       // cut_follow=1 (cutscene_sync=1)
+    bool local_guest = false;
+    bool host_save = false;
+    bool session = false;      // a co-op save session is active with this game as its guest
+    bool in_world = false;     // coop::WorldReady
+    bool area_change = false;  // an area change (the section follow's, a load) is under way here
+    int host_area = -1, local_area = -1;  // -1 unknown
+    bool local_cut = false;    // this game plays a cutscene of its own
+    bool catalogued = true;    // the plan's network (and its play fact) is a catalogued demo scene's (storycat::FindDemoNet)
+};
+struct CutFollowVerdict {
+    CutFollowStep step = CutFollowStep::held;
+    const char* why = "";
+};
+// The guest's gate for one CUTPLAN: held (final, logged), wait (tried again until kCutFollowStartMs), or start.
+inline CutFollowVerdict CutFollowGate(const CutFollowIn& in) {
+    if (!in.enabled) return {CutFollowStep::held, "cut_follow=0"};
+    if (!in.local_guest) return {CutFollowStep::held, "not a guest"};
+    if (!in.host_save) return {CutFollowStep::held, "host_save=0"};
+    if (!in.session) return {CutFollowStep::held, "the co-op save session is off"};
+    if (!in.catalogued) return {CutFollowStep::held, "its network is not a catalogued demo scene's (the plan cannot be bound to a cutscene)"};
+    if (!in.in_world) return {CutFollowStep::wait, "not in the world"};
+    if (in.area_change) return {CutFollowStep::wait, "an area change is under way"};
+    if (in.host_area >= 0 && in.local_area >= 0 && in.host_area != in.local_area) return {CutFollowStep::wait, "the host is in another area"};
+    if (in.local_cut) return {CutFollowStep::wait, "this game plays a cutscene of its own"};
+    return {CutFollowStep::start, "start"};
+}
+// The start window: kCutFollowStartMs from the plan's arrival, or from the teleport when one was made after it.
+inline bool CutFollowExpired(double rx_ms, double teleport_ms, double now) {
+    const double from = teleport_ms > rx_ms ? teleport_ms : rx_ms;
+    return now - from > kCutFollowStartMs;
+}
+// Review fix: what the guest does with a plan, from its own registry first (storyjump::FollowCutsceneHere, read only): the
+// network startable here -> start (no teleport); here but never startable (it runs, it has played, its wait loop without
+// a play fact) -> held; the registry unreadable -> wait; not here -> its scene must stream in: the scene's origin known in
+// this world (storyjump::FollowCutsceneScene) and Sam outside the scene's radius (at least kCutFollowNearM) -> teleport once
+// to the ground at that origin (never to the host's in-cutscene Sam), inside it or after the teleport -> wait for the
+// stream-in (until kCutFollowStartMs), the origin unknown -> held.
+enum class CutNetHere : std::uint8_t { present, absent, never, unknown };
+enum class CutGo : std::uint8_t { start, teleport, wait, hold };
+struct CutGoIn {
+    CutNetHere here = CutNetHere::unknown;
+    bool scene_known = false;  // the plan's scene is in this world's scene array (its origin and radius)
+    double dist_m = -1;        // Sam to that origin (-1 unknown)
+    double radius_m = 0;       // the scene's streaming radius
+    bool tried = false;        // the teleport was made for this plan
+};
+struct CutGoOut {
+    CutGo go = CutGo::wait;
+    const char* why = "";
+};
+inline CutGoOut CutFollowNext(const CutGoIn& in) {
+    switch (in.here) {
+        case CutNetHere::present: return {CutGo::start, "the network is here"};
+        case CutNetHere::never: return {CutGo::hold, "the network is here but cannot be started"};
+        case CutNetHere::unknown: return {CutGo::wait, "the registry is unreadable"};
+        case CutNetHere::absent: break;
+    }
+    if (!in.scene_known) return {CutGo::hold, "the network is not here and its scene is not in this world"};
+    if (in.tried) return {CutGo::wait, "its scene streams in (after the teleport)"};
+    if (in.dist_m < 0) return {CutGo::wait, "Sam's position is unknown"};
+    const double near_m = in.radius_m > kCutFollowNearM ? in.radius_m : kCutFollowNearM;
+    if (in.dist_m <= near_m) return {CutGo::wait, "its scene streams in (Sam is within its radius)"};
+    return {CutGo::teleport, "Sam is outside its scene's radius"};
+}
+
+// The host's frame now, from its last CUT: extrapolated at 30 frames a second while it plays (not paused), at most
+// kPartnerStaleMs past the CUT's arrival.
+inline std::uint32_t HostFrameNow(std::uint32_t frame, double rx_ms, double now, bool paused) {
+    if (paused || now <= rx_ms) return frame;
+    double age = now - rx_ms;
+    if (age > kPartnerStaleMs) age = kPartnerStaleMs;
+    const double f = static_cast<double>(frame) + std::floor(age * kSeqFramesPerMs);
+    return f >= 4294967295.0 ? 0xFFFFFFFFu : static_cast<std::uint32_t>(f);
+}
+struct CatchUpIn {
+    bool linked = false;         // both play the same root sequence (the presence)
+    bool partner_fresh = false;  // the host's CUT is fresh, kind != 0
+    bool paused = false;         // a cutscene pause is open here or on the host
+    double now = 0, linked_ms = 0, last_seek_ms = 0;  // last_seek_ms 0: none yet
+    std::uint32_t local_frame = 0, local_stop = 0;    // this game's sequence (Sam's); stop 0 / 0xFFFFFFFF: unknown
+    std::uint32_t host_frame = 0;                     // HostFrameNow
+};
+// seek: the guest is far enough behind to act on. Review fix: cut_follow.cpp only logs it (the drift), at most every
+// kCatchUpLogMs: no frame seek is known (the seek-all 0x1424AE820 does not move the playhead).
+inline constexpr double kCatchUpLogMs = 10000;
+struct CatchUpOut {
+    bool seek = false;
+    std::uint32_t target = 0;  // the frame Sam's sequence would have to be at
+    std::uint32_t behind = 0;
+    const char* why = "";
+};
+inline CatchUpOut CatchUp(const CatchUpIn& in) {
+    CatchUpOut o;
+    if (!in.linked) return o.why = "not linked", o;
+    if (!in.partner_fresh) return o.why = "no fresh CUT from the host", o;
+    if (in.paused) return o.why = "a pause is open", o;
+    if (in.now - in.linked_ms < kCatchUpAfterMs) return o.why = "just started", o;
+    if (in.host_frame <= in.local_frame) return o.why = "not behind (never seeked back)", o;
+    o.behind = in.host_frame - in.local_frame;
+    if (o.behind <= kCatchUpFrames) return o.why = "within 30 frames", o;
+    if (in.last_seek_ms > 0 && in.now - in.last_seek_ms < kCatchUpGapMs) return o.why = "seeked less than 2 s ago", o;
+    o.target = in.host_frame;
+    if (in.local_stop != 0 && in.local_stop != 0xFFFFFFFFu && o.target >= in.local_stop) {
+        if (in.local_stop <= in.local_frame + 1) return o.why = "at its end", o;
+        o.target = in.local_stop - 1;
+    }
+    o.seek = true;
+    o.why = "behind the host";
+    return o;
 }
 
 }  // namespace st::scenerules

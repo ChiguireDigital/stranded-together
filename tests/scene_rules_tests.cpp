@@ -1,6 +1,8 @@
 // The scene presence, the pure part (native/mod/scene_rules.hpp, round 32 B): the kind from the game state, the SCN1 codecs
 // (strict: exact sizes, version, pads), Linked, the guest hold (and its releases), the banner and GUID text; round 32 C: MaySkip,
-// the cutscene_guest_skip value, the PAUSE / RESUME / SKIP decisions (the pause mirror), SkipLanded.
+// the cutscene_guest_skip value, the PAUSE / RESUME / SKIP decisions (the pause mirror), SkipLanded; round 33 S3: CUTPLAN, the
+// follow's linked window, its gate, start window, teleport and catch-up seek.
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -206,7 +208,71 @@ void TestReserved() {
     std::uint8_t u[12] = {'S', 'C', 'N', '1', 1, 9, 0, 0, 0, 0, 0, 0};
     ScnHeader h;
     CHECK(!DecodeScnHeader(u, sizeof(u), h));
-    for (std::uint8_t t = 0; t <= kScnStoryTag; ++t) CHECK(ScnSizeOf(t) >= kScnHeader && ScnSizeOf(t) <= kScnMax);
+    for (std::uint8_t t = 0; t <= kScnCutPlan; ++t) CHECK(ScnSizeOf(t) >= kScnHeader && ScnSizeOf(t) <= kScnMax);
+}
+
+// Round 33 S3: CUTPLAN (type 7, 60 B), strict like the others; an older build's decoder refuses the type (rx_bad).
+void TestCutPlan() {
+    std::uint8_t b[kScnMax];
+    CutPlanMsg m;
+    m.cut_no = 12;
+    m.kind = kPlanIdle;
+    m.area = 0x1F4;
+    for (int i = 0; i < 16; ++i) m.net[i] = static_cast<std::uint8_t>(0x10 + i);
+    m.pos[0] = -1234.5f;
+    m.pos[1] = 88.25f;
+    m.pos[2] = 7.0f;
+    static_assert(kScnCutPlanSize == 60 && kScnCutPlanSize <= kScnMax, "60 B");
+    CHECK(ScnSizeOf(kScnCutPlan) == kScnCutPlanSize);
+    std::size_t n = EncodeCutPlan(5, m, b, sizeof(b));
+    CHECK(n == kScnCutPlanSize);
+    CHECK(b[5] == kScnCutPlan && b[12] == kPlanIdle && b[13] == 0 && b[16] == 0x10 && b[31] == 0x1F);
+    CutPlanMsg r;
+    CHECK(DecodeCutPlan(b, n, r) && r.cut_no == 12 && r.kind == kPlanIdle && r.area == 0x1F4 && std::memcmp(r.net, m.net, 16) == 0 &&
+          GuidZero(r.play) && r.pos[0] == -1234.5f && r.pos[1] == 88.25f && r.pos[2] == 7.0f);
+    CHECK(!DecodeCutPlan(b, n - 1, r));  // exact size
+    b[13] = 1;                           // the pad
+    CHECK(!DecodeCutPlan(b, n, r));
+    b[13] = 0;
+    b[12] = 3;  // an unknown kind
+    CHECK(!DecodeCutPlan(b, n, r));
+    b[12] = kPlanFact;  // a play fact plan without its fact
+    CHECK(!DecodeCutPlan(b, n, r));
+    b[12] = kPlanIdle;
+    b[40] = 1;  // an idle start with a play fact
+    CHECK(!DecodeCutPlan(b, n, r));
+    b[40] = 0;
+    CHECK(DecodeCutPlan(b, n, r));
+    // the play fact kind
+    m.kind = kPlanFact;
+    CHECK(EncodeCutPlan(5, m, b, sizeof(b)) == 0);  // no play fact
+    m.play[0] = 0xAA;
+    n = EncodeCutPlan(6, m, b, sizeof(b));
+    CHECK(n == kScnCutPlanSize && DecodeCutPlan(b, n, r) && r.kind == kPlanFact && r.play[0] == 0xAA);
+    // refused to encode: no network, a position not finite or far off, a small buffer
+    CutPlanMsg z = m;
+    std::memset(z.net, 0, 16);
+    CHECK(EncodeCutPlan(1, z, b, sizeof(b)) == 0);
+    z = m;
+    z.pos[1] = std::nanf("");
+    CHECK(EncodeCutPlan(1, z, b, sizeof(b)) == 0);
+    z = m;
+    z.pos[2] = 2.0e6f;
+    CHECK(EncodeCutPlan(1, z, b, sizeof(b)) == 0);
+    z = m;  // review fix: all zero is no position (the host's Sam was not read)
+    z.pos[0] = z.pos[1] = z.pos[2] = 0.0f;
+    CHECK(!CutPlanOk(z) && EncodeCutPlan(1, z, b, sizeof(b)) == 0);
+    z.pos[2] = 0.5f;  // one axis off zero is a position
+    CHECK(CutPlanOk(z));
+    CHECK(EncodeCutPlan(1, m, b, kScnCutPlanSize - 1) == 0);
+    // another type's bytes are not a CUTPLAN
+    CutMsg c;
+    const std::size_t cn = EncodeCut(1, c, b, sizeof(b));
+    CHECK(cn > 0 && !DecodeCutPlan(b, cn, r));
+    // the HELLO cap
+    static_assert(kCapCutPlan == 0x20 && (kCapCutPlan & (kCapCut | kCapPause | kCapSkip | kCapArea | kCapStoryTag)) == 0, "a new HELLO bit");
+    CHECK(std::strcmp(PlanKindName(kPlanIdle), "idle start") == 0 && std::strcmp(PlanKindName(kPlanFact), "play fact") == 0 &&
+          std::strcmp(PlanKindName(0), "?") == 0);
 }
 
 void TestLinked() {
@@ -217,6 +283,165 @@ void TestLinked() {
     CHECK(Linked(a, 6000, b, 1000));
     CHECK(!Linked(z, 1000, z, 1000));
     CHECK(!Linked(a, 1000, c, 1000));
+    // round 33 S3: a followed cutscene links within kFollowLinkWindowMs (the guest starts it after the plan, a teleport, a stream-in)
+    static_assert(kFollowLinkWindowMs == 30000, "30 s");
+    CHECK(!Linked(a, 1000, b, 12000));
+    CHECK(Linked(a, 1000, b, 12000, kFollowLinkWindowMs));
+    CHECK(Linked(a, 31000, b, 1000, kFollowLinkWindowMs));
+    CHECK(!Linked(a, 1000, b, 31001, kFollowLinkWindowMs));
+    CHECK(!Linked(a, 1000, c, 1000, kFollowLinkWindowMs));
+}
+
+// Round 33 S3: the cut follow's rules.
+void TestCutFollow() {
+    // the start names the cutscene that begins up to 10 s after it, or 2 s before it
+    CHECK(PlanStartMatches(1000, 1000));
+    CHECK(PlanStartMatches(1000, 11000));
+    CHECK(!PlanStartMatches(1000, 11001));
+    CHECK(PlanStartMatches(3000, 1000));
+    CHECK(!PlanStartMatches(3001, 1000));
+    CHECK(!PlanStartMatches(0, 1000));
+    CHECK(!PlanStartMatches(1000, 0));
+    // review fix: which start names the cutscene (begin at 20000)
+    PlanCand pc[4];
+    CHECK(PickPlanStart(pc, 0, 20000).index == -1 && std::strcmp(PickPlanStart(pc, 0, 20000).why, "no catalogued network start at its begin") == 0);
+    pc[0] = {11000, kPlanFact, 16, true};  // story_cut's play fact, 9 s before
+    pc[1] = {19500, kPlanIdle, 3, true};   // an idle catalogued network streaming in later
+    PlanPick pp = PickPlanStart(pc, 2, 20000);
+    CHECK(pp.index == 0 && std::strcmp(pp.why, "a play fact start") == 0);  // the fact start wins over a later idle start
+    pc[0] = {19000, kPlanIdle, -1, true};  // an idle start of a network outside the catalogue (ambient, gameplay)
+    pp = PickPlanStart(pc, 1, 20000);
+    CHECK(pp.index == -1 && std::strncmp(pp.why, "only starts of networks outside", 31) == 0);
+    pc[1] = {19500, kPlanIdle, 3, true};
+    CHECK(PickPlanStart(pc, 2, 20000).index == 1);
+    pc[1].at = 17999;  // an idle start more than 2 s before the begin: not this cutscene's
+    CHECK(PickPlanStart(pc, 2, 20000).index == -1);
+    pc[1].at = 22000;  // 2 s after: still
+    CHECK(PickPlanStart(pc, 2, 20000).index == 1);
+    pc[1].at = 19500;
+    pc[1].running = false;  // its network no longer runs (idle again, or gone)
+    CHECK(PickPlanStart(pc, 2, 20000).index == -1);
+    pc[1].running = true;
+    pc[2] = {19800, kPlanIdle, 7, true};  // two catalogued networks at the begin: it cannot be told which
+    pp = PickPlanStart(pc, 3, 20000);
+    CHECK(pp.index == -1 && std::strncmp(pp.why, "more than one catalogued network", 32) == 0);
+    pc[2].row = 3;  // the same network twice: the latest
+    CHECK(PickPlanStart(pc, 3, 20000).index == 2);
+    pc[3] = {9000, kPlanFact, 16, true};  // a fact start more than 10 s before: not this cutscene's
+    CHECK(PickPlanStart(pc + 3, 1, 20000).index == -1);
+    // the guest's gate
+    CutFollowIn in;
+    in.local_guest = in.host_save = in.session = in.in_world = true;
+    CHECK(CutFollowGate(in).step == CutFollowStep::start);
+    in.host_area = in.local_area = 500;
+    CHECK(CutFollowGate(in).step == CutFollowStep::start);
+    in.local_area = 510;
+    CHECK(CutFollowGate(in).step == CutFollowStep::wait && std::strcmp(CutFollowGate(in).why, "the host is in another area") == 0);
+    in.local_area = -1;  // unknown: no area check
+    CHECK(CutFollowGate(in).step == CutFollowStep::start);
+    in.local_cut = true;
+    CHECK(CutFollowGate(in).step == CutFollowStep::wait && std::strcmp(CutFollowGate(in).why, "this game plays a cutscene of its own") == 0);
+    in.area_change = true;
+    CHECK(CutFollowGate(in).step == CutFollowStep::wait && std::strcmp(CutFollowGate(in).why, "an area change is under way") == 0);
+    in.in_world = false;
+    CHECK(CutFollowGate(in).step == CutFollowStep::wait && std::strcmp(CutFollowGate(in).why, "not in the world") == 0);
+    in.catalogued = false;  // review fix: a network no demo scene of the catalogue has: never started
+    CHECK(CutFollowGate(in).step == CutFollowStep::held && std::strncmp(CutFollowGate(in).why, "its network is not a catalogued", 31) == 0);
+    in.catalogued = true;
+    in.session = false;
+    CHECK(CutFollowGate(in).step == CutFollowStep::held && std::strcmp(CutFollowGate(in).why, "the co-op save session is off") == 0);
+    in.host_save = false;
+    CHECK(CutFollowGate(in).step == CutFollowStep::held && std::strcmp(CutFollowGate(in).why, "host_save=0") == 0);
+    in.local_guest = false;
+    CHECK(CutFollowGate(in).step == CutFollowStep::held && std::strcmp(CutFollowGate(in).why, "not a guest") == 0);
+    in.enabled = false;
+    CHECK(CutFollowGate(in).step == CutFollowStep::held && std::strcmp(CutFollowGate(in).why, "cut_follow=0") == 0);
+    // 3 s from the plan, or from a teleport after it
+    CHECK(!CutFollowExpired(1000, 0, 4000));
+    CHECK(CutFollowExpired(1000, 0, 4001));
+    CHECK(!CutFollowExpired(1000, 2500, 5500));
+    CHECK(CutFollowExpired(1000, 2500, 5501));
+    CHECK(CutFollowExpired(1000, 500, 4001));  // a teleport before the plan does not count
+    // review fix: the registry first; the teleport only for a network that must stream in, to its scene's origin
+    CutGoIn g;
+    g.here = CutNetHere::present;
+    g.dist_m = 5000;  // far, but the network is here: no teleport
+    CHECK(CutFollowNext(g).go == CutGo::start);
+    g.here = CutNetHere::never;  // it runs, it has played: held, nothing moved
+    CHECK(CutFollowNext(g).go == CutGo::hold);
+    g.here = CutNetHere::unknown;
+    CHECK(CutFollowNext(g).go == CutGo::wait);
+    g.here = CutNetHere::absent;
+    g.scene_known = false;  // not here, its scene not in this world: held, nothing moved
+    CHECK(CutFollowNext(g).go == CutGo::hold);
+    g.scene_known = true;
+    g.radius_m = 400;
+    CHECK(CutFollowNext(g).go == CutGo::teleport);
+    g.dist_m = 400;  // within its radius: it streams in by itself
+    CHECK(CutFollowNext(g).go == CutGo::wait);
+    g.radius_m = 10;  // a small radius: at least 40 m
+    g.dist_m = 40;
+    CHECK(CutFollowNext(g).go == CutGo::wait);
+    g.dist_m = 40.5;
+    CHECK(CutFollowNext(g).go == CutGo::teleport);
+    g.tried = true;  // once per plan
+    CHECK(CutFollowNext(g).go == CutGo::wait);
+    g.tried = false;
+    g.dist_m = -1;  // Sam's position unknown: no teleport
+    CHECK(CutFollowNext(g).go == CutGo::wait);
+    // the host's frame, extrapolated at 30 a second while it plays, at most kPartnerStaleMs on
+    CHECK(HostFrameNow(100, 1000, 1000, false) == 100);
+    CHECK(HostFrameNow(100, 1000, 2000, false) == 130);
+    CHECK(HostFrameNow(100, 1000, 2000, true) == 100);
+    CHECK(HostFrameNow(100, 1000, 900, false) == 100);
+    CHECK(HostFrameNow(100, 1000, 60000, false) == 190);  // 3 s at most
+    CHECK(HostFrameNow(0xFFFFFFF0u, 1000, 4000, false) == 0xFFFFFFFFu);
+    // the catch-up seek
+    CatchUpIn c;
+    c.linked = c.partner_fresh = true;
+    c.now = 10000;
+    c.linked_ms = 5000;
+    c.local_frame = 100;
+    c.local_stop = 2000;
+    c.host_frame = 131;
+    CatchUpOut o = CatchUp(c);
+    CHECK(o.seek && o.target == 131 && o.behind == 31 && std::strcmp(o.why, "behind the host") == 0);
+    c.host_frame = 130;
+    o = CatchUp(c);
+    CHECK(!o.seek && std::strcmp(o.why, "within 30 frames") == 0);
+    c.host_frame = 50;  // ahead of the host: never seeked back
+    o = CatchUp(c);
+    CHECK(!o.seek && std::strcmp(o.why, "not behind (never seeked back)") == 0);
+    c.host_frame = 100;
+    CHECK(!CatchUp(c).seek);
+    c.host_frame = 500;
+    c.last_seek_ms = 8001;
+    o = CatchUp(c);
+    CHECK(!o.seek && std::strcmp(o.why, "seeked less than 2 s ago") == 0);
+    c.last_seek_ms = 8000;
+    CHECK(CatchUp(c).seek);
+    c.host_frame = 5000;  // past the guest's stop frame: to its last frame
+    o = CatchUp(c);
+    CHECK(o.seek && o.target == 1999);
+    c.local_stop = 0xFFFFFFFFu;  // unknown stop: the host's frame
+    o = CatchUp(c);
+    CHECK(o.seek && o.target == 5000);
+    c.local_stop = 101;
+    o = CatchUp(c);
+    CHECK(!o.seek && std::strcmp(o.why, "at its end") == 0);
+    c.local_stop = 2000;
+    c.now = 5999;  // linked less than 1 s ago
+    o = CatchUp(c);
+    CHECK(!o.seek && std::strcmp(o.why, "just started") == 0);
+    c.now = 10000;
+    c.paused = true;
+    CHECK(!CatchUp(c).seek && std::strcmp(CatchUp(c).why, "a pause is open") == 0);
+    c.paused = false;
+    c.partner_fresh = false;
+    CHECK(!CatchUp(c).seek && std::strcmp(CatchUp(c).why, "no fresh CUT from the host") == 0);
+    c.partner_fresh = true;
+    c.linked = false;
+    CHECK(!CatchUp(c).seek && std::strcmp(CatchUp(c).why, "not linked") == 0);
 }
 
 HoldIn GuestIn() {
@@ -828,6 +1053,274 @@ void TestSectionText() {
     SectionText("Bo", o, b, sizeof(b));
     CHECK(b[0] == 0);
     CHECK(std::strcmp(SectionName(510), "WW2") == 0 && std::strcmp(SectionName(1400), "nightmare 4") == 0 && std::strcmp(SectionName(100), "?") == 0);
+    // round 33 S2: this game follows by its own area change
+    o = SectionHoldOut{};
+    o.what = Hold::banner;
+    o.text = SecText::in_section;
+    o.section = 600;
+    o.follow = true;
+    SectionText("Bo", o, b, sizeof(b));
+    CHECK(std::strcmp(b, "Bo is in the Beach: you follow them in") == 0);
+    o.what = Hold::hold;  // held while the follow waits: the same text
+    o.section = 1100;
+    SectionText("Bo", o, b, sizeof(b));
+    CHECK(std::strcmp(b, "Bo is in a nightmare: you follow them in") == 0);
+    o.text = SecText::left;
+    SectionText("Bo", o, b, sizeof(b));
+    CHECK(std::strcmp(b, "Bo is back in the open world: you follow them out") == 0);
+    o.what = Hold::banner;
+    o.text = SecText::region;
+    o.region = 100;
+    SectionText("Bo", o, b, sizeof(b));
+    CHECK(std::strcmp(b, "Bo is in the East: you follow them there") == 0);
+    o.region = 0;
+    SectionText(nullptr, o, b, sizeof(b));
+    CHECK(std::strcmp(b, "The host is in another region: you follow them there") == 0);
+    CHECK(std::strcmp(AreaLabel(600), "the Beach") == 0 && std::strcmp(AreaLabel(200), "Central") == 0 && std::strcmp(AreaLabel(400), "West") == 0 &&
+          std::strcmp(AreaLabel(7), "?") == 0);
+}
+
+// ---------------------------------------------------------------- round 33 S2: the guest follows the host's area
+FollowIn FollowBase(std::uint16_t host_area, std::uint16_t local_area, double now) {
+    FollowIn in;
+    in.on = true;
+    in.fresh = true;
+    in.host.area = host_area;
+    in.host.prev = 200;
+    in.host.phase = LinearArea(host_area) ? kSecIn : kSecOpen;
+    in.host.section = LinearArea(host_area) ? host_area : 0;
+    in.host.section_no = 1;
+    in.local_ok = true;
+    in.local_area = local_area;
+    in.now = now;
+    return in;
+}
+
+void TestFollowDecide() {
+    // the host into the Beach: 2 s to settle, then follow
+    FollowState s;
+    FollowOut o = FollowDecide(s, FollowBase(200, 200, 1000));
+    CHECK(o.act == FollowAct::none && o.stage == FollowStage::off && std::strcmp(o.why, "the same area") == 0);
+    o = FollowDecide(s, FollowBase(600, 200, 100000));
+    CHECK(o.act == FollowAct::none && o.stage == FollowStage::settling && o.target == 600);
+    o = FollowDecide(s, FollowBase(600, 200, 101999));
+    CHECK(o.act == FollowAct::none && o.stage == FollowStage::settling);
+    o = FollowDecide(s, FollowBase(600, 200, 102000));
+    CHECK(o.act == FollowAct::follow && o.stage == FollowStage::running && o.target == 600);
+    // refused (the world gate): waiting, again after 3 s
+    FollowRefused(s, 102000);
+    o = FollowDecide(s, FollowBase(600, 200, 104000));
+    CHECK(o.act == FollowAct::none && o.stage == FollowStage::waiting);
+    o = FollowDecide(s, FollowBase(600, 200, 105000));
+    CHECK(o.act == FollowAct::follow);
+    // review fix: refused for this game's own Sam (on a bike, a menu): waiting_local (never held), again after 3 s
+    FollowRefused(s, 105000, true);
+    o = FollowDecide(s, FollowBase(600, 200, 107000));
+    CHECK(o.act == FollowAct::none && o.stage == FollowStage::waiting_local && RefusedStage(true) == FollowStage::waiting_local);
+    o = FollowDecide(s, FollowBase(600, 200, 108000));
+    CHECK(o.act == FollowAct::follow);
+    FollowRequested(s, 105000, 600);
+    CHECK(s.awaiting && s.first_ms == 100000);
+    // the change runs: running, nothing new
+    FollowIn in = FollowBase(600, 200, 106000);
+    in.running = true;
+    o = FollowDecide(s, in);
+    CHECK(o.act == FollowAct::none && o.stage == FollowStage::running && o.target == 600);
+    in.local_ok = false;  // loading
+    in.now = 110000;
+    CHECK(FollowDecide(s, in).stage == FollowStage::running);
+    // landed: the line once, then the same area
+    in = FollowBase(600, 600, 114000);
+    o = FollowDecide(s, in);
+    CHECK(o.landed && o.landed_after_ms == 14000 && o.act == FollowAct::none && o.stage == FollowStage::off);
+    CHECK(!FollowDecide(s, in).landed);
+    // the host moves on at once (600 -> 1100, a "moved"): no new request within 10 s of this game's landing
+    o = FollowDecide(s, FollowBase(1100, 600, 115000));
+    CHECK(o.stage == FollowStage::settling);
+    o = FollowDecide(s, FollowBase(1100, 600, 120000));
+    CHECK(o.act == FollowAct::none && o.stage == FollowStage::settling && std::strcmp(o.why, "this game's area changed less than 10 s ago") == 0);
+    o = FollowDecide(s, FollowBase(1100, 600, 124000));
+    CHECK(o.act == FollowAct::follow && o.target == 1100);
+    // the host's change under way: settling (the 2 s start again after it)
+    s = FollowState{};
+    in = FollowBase(500, 200, 1000);
+    in.host.gs = kGsAreaChanging;
+    o = FollowDecide(s, in);
+    CHECK(o.stage == FollowStage::settling && std::strcmp(o.why, "the host's area change is under way") == 0);
+    in = FollowBase(200, 200, 1000);
+    in.host.phase = kSecEntering;
+    in.host.section = 500;
+    in.host.pending = 500;
+    o = FollowDecide(s, in);  // entering from this game's area: the follow from the start (a banner, no hold)
+    CHECK(o.stage == FollowStage::settling && o.target == 500 && o.act == FollowAct::none);
+    in.local_area = 100;
+    CHECK(FollowDecide(s, in).stage == FollowStage::settling);
+    in.local_area = 500;  // the host comes to this game's area: nothing
+    o = FollowDecide(s, in);
+    CHECK(o.stage == FollowStage::off && std::strcmp(o.why, "the host comes to this game's area") == 0);
+    in = FollowBase(200, 200, 1000);  // entering the Beach with section_follow_area=0: not followed (the old hold)
+    in.host.phase = kSecEntering;
+    in.host.section = 600;
+    in.host.pending = 600;
+    in.all = false;
+    CHECK(FollowDecide(s, in).stage == FollowStage::off);
+    // back out to the open world, and an open region crossing
+    s = FollowState{};
+    FollowDecide(s, FollowBase(200, 500, 0));
+    CHECK(FollowDecide(s, FollowBase(200, 500, 20000)).act == FollowAct::follow);
+    s = FollowState{};
+    FollowDecide(s, FollowBase(100, 200, 0));
+    o = FollowDecide(s, FollowBase(100, 200, 20000));
+    CHECK(o.act == FollowAct::follow && o.target == 100);
+    // a host save on its way to this game: wait (logged), running (not held)
+    s = FollowState{};
+    in = FollowBase(600, 200, 0);
+    in.incoming = true;
+    o = FollowDecide(s, in);
+    CHECK(o.act == FollowAct::wait && o.stage == FollowStage::running);
+    // off: no session world, no AREA, the stub, unknown areas
+    s = FollowState{};
+    in = FollowBase(600, 200, 0);
+    in.on = false;
+    CHECK(FollowDecide(s, in).stage == FollowStage::off);
+    in = FollowBase(600, 200, 0);
+    in.fresh = false;
+    CHECK(FollowDecide(s, in).stage == FollowStage::off);
+    in = FollowBase(300, 200, 0);
+    CHECK(FollowDecide(s, in).stage == FollowStage::off && std::strcmp(FollowDecide(s, in).why, "not an area this game can follow to") == 0);
+    in = FollowBase(kNoArea, 200, 0);
+    CHECK(FollowDecide(s, in).stage == FollowStage::off);
+    in = FollowBase(600, 200, 0);
+    in.local_ok = false;
+    CHECK(FollowDecide(s, in).stage == FollowStage::off);
+    // section_follow_area=0: the flashbacks only (in, and out to the open world)
+    s = FollowState{};
+    in = FollowBase(600, 200, 0);
+    in.all = false;
+    CHECK(FollowDecide(s, in).stage == FollowStage::off && std::strcmp(FollowDecide(s, in).why, "section_follow_area=0: the flashbacks only") == 0);
+    in = FollowBase(100, 200, 0);
+    in.all = false;
+    CHECK(FollowDecide(s, in).stage == FollowStage::off);
+    in = FollowBase(500, 200, 0);
+    in.all = false;
+    FollowDecide(s, in);
+    in.now = 3000;
+    CHECK(FollowDecide(s, in).act == FollowAct::follow);
+    s = FollowState{};
+    in = FollowBase(200, 510, 0);
+    in.all = false;
+    FollowDecide(s, in);
+    in.now = 3000;
+    CHECK(FollowDecide(s, in).act == FollowAct::follow);
+    CHECK(FollowableArea(0) && FollowableArea(400) && FollowableArea(1400) && !FollowableArea(300) && !FollowableArea(1300));
+    CHECK(std::strcmp(FollowStageName(FollowStage::waiting), "waiting") == 0);
+    CHECK(std::strcmp(FollowStageName(FollowStage::waiting_local), "waiting for this game's Sam") == 0);
+}
+
+void TestFollowPose() {
+    FollowPoseIn in;
+    in.host_ok = true;
+    in.host_age_ms = 200;
+    in.host_in_area = true;
+    in.arrival_ok = true;
+    CHECK(ChooseFollowPose(in) == FollowPose::host);
+    in.host_age_ms = kFollowPoseMaxMs + 1;  // stale
+    CHECK(ChooseFollowPose(in) == FollowPose::arrival);
+    in.host_age_ms = 200;
+    in.host_in_area = false;  // the old area's pose
+    CHECK(ChooseFollowPose(in) == FollowPose::arrival);
+    in.host_in_area = true;
+    in.host_riding = true;  // a seat is no floor
+    CHECK(ChooseFollowPose(in) == FollowPose::arrival);
+    in.arrival_ok = false;
+    CHECK(ChooseFollowPose(in) == FollowPose::none);
+    in.origin_ok = true;
+    CHECK(ChooseFollowPose(in) == FollowPose::origin);
+    in = FollowPoseIn{};
+    CHECK(ChooseFollowPose(in) == FollowPose::none);
+    CHECK(std::strcmp(FollowPoseText(FollowPose::host), "at the host's position") == 0 && std::strcmp(FollowPoseText(FollowPose::arrival), "at the arrival point") == 0);
+    CHECK(!HostPoseInArea(5000, 0) && !HostPoseInArea(5499, 5000) && HostPoseInArea(5500, 5000));
+    // the transform: 1 m behind (the forward row), 1 m up, the host's yaw
+    const double pos[3] = {10, 20, 30};
+    double out[3];
+    float rot[9];
+    FollowTransform(pos, 0.0f, out, rot);
+    CHECK(std::fabs(out[0] - 10) < 1e-9 && std::fabs(out[1] - 19) < 1e-9 && std::fabs(out[2] - 31) < 1e-9);
+    CHECK(rot[0] == 1.0f && rot[1] == 0.0f && rot[3] == -0.0f && rot[4] == 1.0f && rot[8] == 1.0f);
+    const float yaw36 = 0.6283185f;  // 36 degrees: story_rules' kYaw36 rows
+    FollowTransform(pos, yaw36, out, rot);
+    CHECK(std::fabs(rot[0] - 0.809017f) < 1e-5f && std::fabs(rot[1] - 0.587785f) < 1e-5f && std::fabs(rot[3] + 0.587785f) < 1e-5f &&
+          std::fabs(rot[4] - 0.809017f) < 1e-5f && rot[2] == 0.0f && rot[5] == 0.0f);
+    CHECK(std::fabs(out[0] - (10 + 0.587785)) < 1e-5 && std::fabs(out[1] - (20 - 0.809017)) < 1e-5);
+    const float rows[3][3] = {{rot[0], rot[1], rot[2]}, {rot[3], rot[4], rot[5]}, {rot[6], rot[7], rot[8]}};
+    CHECK(std::fabs(YawOfRows(rows) - yaw36) < 1e-5f);
+}
+
+void TestSectionHoldFollow() {
+    // the host in the Beach, this game follows: a banner while it runs, held only while it waits
+    SectionHoldIn in = HoldBase();
+    in.partner.area = 600;
+    in.partner.section = 600;
+    in.follow = FollowStage::running;
+    SectionHoldOut o = SectionHold(in);
+    CHECK(o.what == Hold::banner && o.text == SecText::in_section && o.follow && o.section == 600 && std::strcmp(o.why, "the follow runs") == 0);
+    in.follow = FollowStage::settling;
+    CHECK(SectionHold(in).what == Hold::banner && SectionHold(in).follow);
+    in.follow = FollowStage::waiting;
+    o = SectionHold(in);
+    CHECK(o.what == Hold::hold && o.text == SecText::in_section && o.follow && std::strcmp(o.why, "held") == 0);
+    in.held_ms = kHoldCapMs;  // the 10 min cap stays
+    CHECK(SectionHold(in).what == Hold::banner && std::strcmp(SectionHold(in).why, "the 10 min cap") == 0);
+    in.held_ms = 0;
+    in.hold_on = false;
+    CHECK(SectionHold(in).what == Hold::banner && std::strcmp(SectionHold(in).why, "section_hold=0") == 0);
+    // review fix: the guest on a bike (the follow refused for its own Sam): a banner only, its input free to get off
+    in.hold_on = true;
+    in.follow = FollowStage::waiting_local;
+    o = SectionHold(in);
+    CHECK(o.what == Hold::banner && o.text == SecText::in_section && o.follow && std::strncmp(o.why, "the follow waits for this game's Sam", 36) == 0);
+    in = HoldBase();
+    in.partner.area = 600;
+    in.partner.section = 600;
+    in.follow = FollowStage::off;  // no follow: the round 32 hold
+    o = SectionHold(in);
+    CHECK(o.what == Hold::hold && !o.follow);
+    in.local_area = 600;  // there
+    in.follow = FollowStage::running;
+    CHECK(SectionHold(in).what == Hold::none);
+    // the moments keep their rules
+    in = HoldBase();
+    in.partner.gs = kGsKnotSpace;
+    in.follow = FollowStage::running;
+    CHECK(SectionHold(in).what == Hold::hold && SectionHold(in).text == SecText::moment);
+    // left: back out by the follow
+    in = HoldBase();
+    in.partner.phase = kSecOpen;
+    in.partner.section = 0;
+    in.partner.area = 200;
+    in.local_area = 600;
+    in.follow = FollowStage::running;
+    o = SectionHold(in);
+    CHECK(o.what == Hold::banner && o.text == SecText::left && o.follow && o.section == 600);
+    in.follow = FollowStage::waiting;
+    CHECK(SectionHold(in).what == Hold::hold && SectionHold(in).text == SecText::left);
+    in.follow = FollowStage::waiting_local;  // in a vehicle inside the section: never held
+    CHECK(SectionHold(in).what == Hold::banner && SectionHold(in).text == SecText::left);
+    // another open region: a banner only, waiting too
+    in = HoldBase();
+    in.partner.phase = kSecOpen;
+    in.partner.section = 0;
+    in.partner.area = 100;
+    in.local_area = 200;
+    in.follow = FollowStage::running;
+    o = SectionHold(in);
+    CHECK(o.what == Hold::banner && o.text == SecText::region && o.region == 100 && o.follow);
+    in.follow = FollowStage::waiting;
+    CHECK(SectionHold(in).what == Hold::banner && SectionHold(in).text == SecText::region);
+    in.follow = FollowStage::waiting_local;
+    CHECK(SectionHold(in).what == Hold::banner && std::strcmp(SectionHold(in).why, "a banner only (another region; the follow waits)") == 0);
+    in.follow = FollowStage::off;
+    CHECK(SectionHold(in).what == Hold::none && SectionHold(in).text == SecText::none);
 }
 
 int main() {
@@ -835,7 +1328,9 @@ int main() {
     TestHello();
     TestCut();
     TestReserved();
+    TestCutPlan();
     TestLinked();
+    TestCutFollow();
     TestHold();
     TestEpisode();
     TestSkip();
@@ -844,6 +1339,9 @@ int main() {
     TestSection();
     TestSectionHold();
     TestSectionText();
+    TestFollowDecide();
+    TestFollowPose();
+    TestSectionHoldFollow();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

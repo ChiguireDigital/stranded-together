@@ -168,8 +168,20 @@ struct Config {
     // is offered without the 20 s spacing; none is forced). section_hold=1 (default), host_save=1: the guest is held while the
     // host is in a section it is not in, until that save; its Game Over, Knot Space and staff roll also hold the guest.
     // host_save=0: a banner only.
+    // Round 33 S2 (docs/coop-session.md "Section follow"): section_follow_area=1 (default), host_save=1 guest: the guest takes
+    // every area change of the host's itself, at the host's position (else the area's arrival point): into each linear
+    // section, from one to the next, back out to the open world and across the open regions; it is held only while that
+    // follow cannot run, and the host's next save there still brings the mission state. 0: the flashbacks only (round 32: in
+    // from the open world and out again); the other sections are joined at the host's next save there, held until then.
     bool section_follow = true;
     bool section_hold = true;
+    bool section_follow_area = true;
+    // Round 33 S3 (docs/coop-session.md "Cutscenes together"; needs cutscene_sync=1 and host_save=1): cut_follow=1 (default):
+    // the guest plays the host's cutscenes. The host's cutscene start (its sequence network's Start, or story_cut's play fact)
+    // goes to the guest (SCN1 CUTPLAN); the guest starts the same network the same way (teleported next to the host first when
+    // farther than 40 m), within 3 s, else it is held as before. Both then play it linked: the host alone skips, either one
+    // pauses both, and a guest more than 30 frames behind is seeked forward. 0: the guest is held through the host's cutscenes.
+    bool cut_follow = true;
     // Round 6 (docs/real-partner-body.md section 31): what is in a player's hand on the other screen. held_items (0 off: only
     // the cutscene-prop weapons of v0.9; 1 the ladder, PCC and climbing anchor; 2, the default, every weapon / tool without a
     // cutscene prop) is drawn as a plain entity made from the item's own resource ("held clone").
@@ -586,10 +598,19 @@ struct Config {
     std::string local_input;           // "" = a normal game
     std::string sandbox_saves;         // the test-save sandbox this game runs on ("" = the real saves)
     // host_save=1 (docs/coop-session.md, M1): the host-held save session. Host: plays on its own saves and offers them to
-    // the guest (read only). Guest: never has a save of its own; DllMain refuses it without a confirmed save redirect
-    // (sandbox.hpp Mode::refuse_host_save) and it loads the host's save the link brings. 0 / absent: each player on their
-    // own save (the old mode).
+    // the guest (read only). Guest: never has a save of its own; it loads the host's save the link brings. 0: each player on
+    // their own save (the old mode; a guest still only on a redirect: the local test's old mode, hidden runs).
+    // Absent: off for the host (and every other role), ON for role=guest (round 33: the guest never has a save;
+    // sandbox::EffectiveHostSave). DllMain refuses any role=guest without a confirmed save redirect, whatever host_save says
+    // (sandbox.hpp Mode::refuse_host_save).
     bool host_save = false;
+    bool host_save_set = false;        // the key was in session.ini
+    // guest_save_refuse=0|1 (default 1; round 33, docs/coop-session.md "The guest never has a save"): on a host-held save
+    // guest (role=guest, host_save=1) the game's own save requests (manual, auto, quick) are refused by the game's own
+    // no-save rule (save_guard.cpp, the reasons query's bit 0x40, as in the flashbacks): the guest's saves would only land
+    // in its dummy folder. The co-op session's own loads and checkpoint file writes are not game saves and still run. 0:
+    // the game saves into the dummy folder as before (hidden tests that make a guest save on purpose).
+    bool guest_save_refuse = true;
     // coop_test_build=<text> (hidden tests only, the version scenario): this game reports that game build instead of its
     // own in the co-op save session's version check. Ignored outside a hidden run (automation=1).
     std::string coop_test_build;

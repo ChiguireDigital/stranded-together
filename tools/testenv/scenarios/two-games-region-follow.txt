@@ -1,0 +1,67 @@
+# Round 33 S2 (docs/real-partner-body.md section 46, docs/coop-session.md "Section follow"): the guest follows the host from one
+# open region to another (Central -> East) and back by the same area change, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario two-games-region-follow -SeedSaves story-pack -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed), the defaults section_follow=1,
+# section_hold=1, section_follow_area=1. The host loads story point 14 (postgame, area 200) at the title; the guest gets it as
+# M1 (load #1, world #1).
+# 1. story_area 100: the host is in the East (no section: open world to open world); the guest is never held there (a banner
+#    "<host> is in the East: you follow them there").
+# 2. 2 s after the host's area settled the guest takes the same area change (story_jump's jump, no dev-tools tier gate) at
+#    the host's own position (the open regions have no arrival point: only a fresh host pose, < 1 s, on foot); it is in area
+#    100 with the host.
+# 3. story_area -1: the host back in Central; the guest follows back (the host's position, else its pose before), never
+#    within 10 s of its landing in the East.
+# covers: section-follow host-save
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 14 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[config\] section_follow=1 section_hold=1 section_follow_area=1
+@guest waitlog 5 \[scene\] section area follow on: every section and open region \(section_follow_area=1\)
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+wait 3000
+@both action scene 7
+# ---- 1. Central -> East by an area jump
+log HOST: AREA JUMP TO 100 (EAST)
+action story_area 100
+waitlog 10 \[story\] area jump 200 -> 100 requested
+waitlog 90 \[story\] area jump: in area 100 after
+screenshot 01-host-east
+# ---- 2. the guest's own area change, at the host's position
+@guest waitlog 40 \[scene\] section follow: the host is in East \(area 100\): this game follows by the same area change \(area 200 -> 100, at the host's position\)
+@guest screenshot 01-guest-follows
+@guest waitlog 90 \[story\] area jump: in area 100 after
+@guest waitlog 10 \[scene\] section follow: in area 100 with the host after
+@guest waitplayer 60
+wait 3000
+@both action scene 7
+@guest screenshot 02-guest-in-east
+screenshot 02-host-east
+# ---- 3. back to Central: the guest follows back
+log HOST: BACK TO CENTRAL
+action story_area -1
+waitlog 90 \[story\] area jump: in area 200 after .*back at the origin
+@guest waitlog 40 \[scene\] section follow: the host is in Central \(area 200\): this game follows by the same area change \(area 100 -> 200, at the (host's position|pose before)\)
+@guest waitlog 90 \[story\] area jump: in area 200 after
+@guest waitlog 10 \[scene\] section follow: in area 200 with the host after
+@guest waitplayer 60
+wait 3000
+@both action scene 7
+screenshot 03-host-back
+@guest screenshot 03-guest-back
+nolog \[scene\] area pending read off
+nolog \[coop\] host: story follow: a new world
+nolog \[coop\] host: story follow OFF
+@guest nolog \[scene\] section hold on
+@guest nolog \[coop\] guest: story follow MISMATCH
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+@guest quit
+wait 3000
+quit

@@ -56,6 +56,10 @@ struct SessionOptions {
     std::vector<std::string> extra;  // scenario "ini key=value" lines (allow-listed keys only)
 };
 std::string SessionIniText(const SessionOptions& options);
+// Round 33 (docs/hidden-testing.md): the mod treats a guest ini without host_save as host_save=1 (the guest never has a save).
+// A hidden run's guest keeps the old default: SessionIniText writes host_save=0 for role "guest" unless one of the extra
+// lines (the scenario's "ini" / "@guest ini") sets host_save itself. true: that default line is written.
+bool GuestNeedsHostSaveDefault(const std::string& role, const std::vector<std::string>& extra);
 // The supervisor's rule: automation_foreign_saves=1 only when --seed-saves names a seed and
 // the full mod runs (--no-mod installs no game patches).
 inline bool WantForeignSaves(const std::wstring& seed, bool no_mod) { return !seed.empty() && !no_mod; }

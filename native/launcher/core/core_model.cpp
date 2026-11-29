@@ -374,8 +374,10 @@ public:
         ini.secret = secret;
         ini.peer_steamid = Decimal(host);
         if (!ApplyTransport(ini, error_out)) return false;
-        // The host-held save: this game runs only on the private coop-guest folder (never on your own saves).
-        if (debug_.host_save && !PrepareCoopGuest(ini, error_out)) return false;
+        // The guest never has a save (round 33): Join always runs this game on the host's save, from the private coop-guest
+        // folder (a dummy folder wiped each session; never your own saves). The Debug option "Host holds the save" is the
+        // host's and the Local test's only; the mod refuses any guest without the redirect.
+        if (!PrepareCoopGuest(ini, error_out)) return false;
         ini.world_sync = debug_.share_world;   // shared structures, ladders and ropes: both games must have it (the mod's HELLO)
         return StartSession(ini, Role::join, error_out);
     }
@@ -1470,9 +1472,10 @@ private:
         return true;
     }
 
-    // The host-held save, guest (M1.2): the private coop-guest folder (its slots and incoming\ wiped, your own profile
-    // and settings copied on first use), session.ini's three keys together, the real tree hashed before the game (the
-    // same check as a test save after it).
+    // The host-held save, guest (M1.2; round 33: every Join): the private coop-guest folder (its slots and incoming\ wiped,
+    // your own profile, game settings and graphics settings copied on first use), session.ini's keys together (host_save,
+    // sandbox_saves, sandbox_foreign_saves, appdir_settings: <game>\settings.cfg is read from the folder's copy), the real
+    // tree hashed before the game (the same check as a test save after it).
     bool PrepareCoopGuest(SessionIni& ini, std::string& error) {
         const std::uint32_t account = Account();
         if (!account) {
@@ -1485,6 +1488,7 @@ private:
         ini.host_save = true;
         ini.sandbox_saves = kCoopGuestSandbox;
         ini.sandbox_foreign_saves = true;   // the host's save belongs to the host's account; applied only after the redirect self-test
+        ini.appdir_settings = true;   // the graphics settings: the folder's copy of <game>\settings.cfg (seeded once if missing)
         real_before_ = SaveTreeManifest(real);
         std::string werr;
         WriteAtomic(JoinPath2(JoinPath2(paths_.mod, L"sandbox"), L"real-saves-before.txt"), real_before_, true, werr);
@@ -1495,7 +1499,8 @@ private:
         sandbox_check_at_ = 0;
         LauncherLog(*env_, paths_, "host_save=guest sandbox=" + std::string(kCoopGuestSandbox) + " wiped_slots=" + std::to_string(report.wiped_slots) +
                                        " wiped_incoming=" + (report.wiped_incoming ? "1" : "0") + " removed_accounts=" +
-                                       std::to_string(report.removed_accounts) + " copied=" + std::to_string(report.copied));
+                                       std::to_string(report.removed_accounts) + " copied=" + std::to_string(report.copied) +
+                                       " settings_cfg=" + (report.settings_cfg_copied ? "copied" : "kept"));
         return true;
     }
 
@@ -2051,14 +2056,15 @@ int RunWriteSession(const std::wstring& game_dir, const WriteSessionRequest& req
         std::uint64_t host = 0;
         if (!ParseJoinCode(request.code, ini.secret, host)) return fail("--code is not a valid DST1 join code");
         ini.peer_steamid = Decimal(host);
-        if (host_save) {
-            // As Join does: the private coop-guest folder, never the real saves.
+        {
+            // As Join does (round 33: always, the guest never has a save): the private coop-guest folder, never the real saves.
             SessionGuestReport seeded;
             std::string error;
             if (!SeedSessionGuest(paths, RealSaveRoot(), account, seeded, error)) return fail(error);
             ini.host_save = true;
             ini.sandbox_saves = kCoopGuestSandbox;
             ini.sandbox_foreign_saves = true;
+            ini.appdir_settings = true;
         }
     } else if (request.role == "echo" || request.role == "solo") {
         ini.role = request.role;

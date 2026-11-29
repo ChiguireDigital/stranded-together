@@ -88,7 +88,8 @@ area shots                 : the players' shots on the other screen (docs/enemy-
 area story                 : story tools, story loads
 area cutscene              : round 32 B / C: the cutscene presence (SCN1, the "<name> is in a cutscene" banner, the guest's hold, linked) and the scene probes; round 32 C: the pause mirror, the host-only skip (gates two-games-cutscene-presence, two-games-cutscene-pause, two-games-cutscene-skip; cutscene-signals-probe / cutscene-pause-probe are select: probe)
 area story-follow          : round 32 D: story follow (reason 6 story_follow, STX1 STORY kind 9, the host's trigger, the guest's gate, the verify and the teleport), the host_save=0 STORYTAG warning, story_guest_lock (gates two-games-story-follow, two-games-story-follow-gate)
-area section-follow        : round 32 E: the linear sections (the host's area tracker, SCN1 AREA, a section start / end arming story follow at once, the guest's section hold and banner, the Game Over / Knot Space / staff roll holds; gates two-games-section-follow)
+area section-follow        : round 32 E: the linear sections (the host's area tracker, SCN1 AREA, a section start / end arming story follow at once, the guest's section hold and banner, the Game Over / Knot Space / staff roll holds; gates two-games-section-follow); round 33 S2: the guest follows every section and open region by its own area change (FollowDecide, FollowAreaAt at the host's position / the arrival point, held only while the follow waits; gates two-games-section-follow-beach, two-games-region-follow)
+area cut-follow            : round 33 S3: the guest plays the host's cutscenes (the host's network start detours, SCN1 CUTPLAN, storyjump::FollowCutscene's play fact / idle start, the 30 s linked window, the catch-up seek; gates two-games-cutscene-follow)
 area dev-tools             : dev tools: spawn, goto, weather, refill, god mode
 area quickstart            : the hidden runs' quickstart (start line)
 
@@ -173,6 +174,7 @@ native/mod/dev_tools.*                 dev-tools
 native/mod/dev_rules.hpp               dev-tools
 native/mod/give_rules.hpp              dev-tools
 native/mod/story_lock.*                story-follow
+native/mod/cut_follow.*                cut-follow cutscene
 native/mod/story_*                     story
 native/mod/scene_*                     cutscene
 
@@ -328,6 +330,11 @@ native/mod/scene_sync.*     ~StoryTag|g_stag|story_warn                         
 native/mod/config.*         ~story_(follow|guest_lock|warn)                                    story-follow
 native/mod/scene_sync.*     ~[Ss]ection|kCapArea|AreaMsg|g_hs|g_gx|g_pa|g_al|g_pending   section-follow
 native/mod/scene_rules.hpp  ~[Ss]ection|AreaMsg|Moment|kGs|LinearArea|OpenArea                 section-follow
+native/mod/scene_sync.*     ~Follow|g_af\b|PartnerNewestPose                                  section-follow
+native/mod/scene_rules.hpp  ~Follow|RegionName|RegionPhrase|AreaLabel                         section-follow
+native/mod/story_jump.*     ~Follow                                                           section-follow
+native/mod/player_sync.*    ~PartnerNewestPose|g_rx_rot|g_rx_ms                               section-follow
+native/mod/coop_session.*   ~HostSaveIncoming                                                 section-follow story-follow
 native/mod/coop_session.*   ~[Ss]ection                                                        section-follow
 native/mod/coop_rules.hpp   ~SectionArm|q_section                                              section-follow
 native/mod/config.*         ~section_(follow|hold)                                             section-follow
@@ -335,6 +342,11 @@ native/mod/debug_actions.*  ~story_follow|StoryFollow                           
 native/mod/dllmain.cpp      ~storylock                                                         story-follow
 native/mod/player_sync.*    ~scene::                                                          cutscene
 native/mod/dllmain.cpp      ~scene::|scene_sync                                               cutscene
+native/mod/scene_sync.*     ~CutPlan|cutfollow|CutSync|SeekAll|cut_follow|g_seek_ok|root_frame|g_link_ms  cut-follow
+native/mod/scene_rules.hpp  ~CutPlan|CutFollow|CatchUp|HostFrameNow|PlanStart|PlanKind|kFollowLinkWindowMs|kSeqFramesPerMs|Linked\(  cut-follow
+native/mod/story_jump.*     ~FollowCutscene|CutStart|FactSet|NoteFactStart|CheckNow|cutfollow|\.follow  cut-follow
+native/mod/config.*         ~cut_follow                                                       cut-follow
+native/mod/dllmain.cpp      ~cutfollow|cut_follow                                             cut-follow
 native/mod/game_actions.*   ~ReadGameState|ReadArea                                           cutscene
 native/mod/debug_actions.*  ~DoOdra|odradek_scan_sync|odra\s                                    odradek-scan
 native/mod/partner_tackle.* ~QueryHit                                                         enemy-hits

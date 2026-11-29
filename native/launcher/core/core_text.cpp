@@ -341,7 +341,10 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
         if (s.appdir_settings) t += "appdir_settings=1\n";
         if (s.second_instance) t += "second_instance=1\n";
     }
+    // Round 33: the mod takes a guest ini without host_save for host_save=1 (the guest never has a save), so a guest without
+    // it (the local test's old mode, on its own redirected folder) says host_save=0.
     if (s.host_save) t += "host_save=1\n";
+    else if (guest) t += "host_save=0\n";
     if (!s.local_input.empty()) t += "local_input=" + s.local_input + "\n";
     if (s.frame_cap) t += "frame_cap=" + std::to_string(s.frame_cap) + "\n";
     if (!s.local_window.empty()) t += "local_window=" + s.local_window + "\n";

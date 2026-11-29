@@ -1,0 +1,99 @@
+# Round 33 S3 (docs/real-partner-body.md section 47, docs/coop-session.md "Cutscenes together"): the guest plays the host's
+# cutscene, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario two-games-cutscene-follow -SeedSaves story-pack -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed), the defaults cutscene_sync=1,
+# cutscene_pause_sync=1, cut_follow=1. The host loads story point 13 (Episode 2, area 100) at the title; the guest gets it
+# as M1 (so both are at story point 13). P-Cut's demo scene cs02_s00850 (row 16, story-cut-play): its network 2a5c9947 AutoStarts
+# into a looping Wait_Sequence and waits for the Global BooleanFact ldfn_00060_Cs02S00850_play.
+# 1. story_cut 5 16: the host goes to the scene's origin (the scene streams, its network spawns in its wait loop); the guest
+#    teleports to the host (Teleport to partner), so its own copy of the scene streams and spawns too.
+# 2. story_cut 1 16 on the host: its play fact set (story_jump's fact path tells cut_follow), the cutscene begins: CUTPLAN
+#    {cut #N, play fact, area 100, network 2a5c9947, the host's Sam} to the guest. The guest finds the same network in its
+#    registry, in its wait loop, and sets the same play fact (back 1 s after its wait node is left): its own copy plays.
+# 3. Both play the same root sequence: linked (within 30 s for a followed cutscene). The host skips (scene 2 / scene 4): the
+#    guest's copy is skipped too within 3 s. story_cut 3 puts the host back; the guest stays where its cutscene left it.
+# covers: cut-follow cutscene story host-save
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_follow=1
+@guest waitlog 5 \[config\] cut_follow=1
+waitlog 5 \[scene\] cut follow on \(host: the DSNotifyStartSequence / network Start detours in
+@guest waitlog 5 \[scene\] cut follow on \(guest: the host's CUTPLAN starts the same network here\)
+waitlog 5 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+# ---- 1. both near the scene
+log HOST: STORY_CUT 5 16 (TO THE SCENE)
+action story_cut 5 16
+waitlog 5 \[story\] cut go cs02_s00850 \(row 16\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+log GUEST: TELEPORT TO THE HOST
+@guest action teleport_to_partner
+@guest waitlog 5 \[debug\] action #[0-9]+ Teleport to partner: to the partner
+@guest waitplayer 60
+wait 10000
+action story_cut 4 16
+waitlog 5 \[story\] cut row 16: cs02_s00850, .*network 2a5c9947-c960-9948-bbfa-4797e798a102: [1-9][0-9]* of the
+screenshot 01-host-near
+@guest screenshot 01-guest-near
+# ---- 2. the host plays it; the guest starts the same network
+log HOST: STORY_CUT 1 16 (THE PLAY FACT)
+action story_cut 1 16
+waitlog 5 \[story\] cut play cs02_s00850 \(row 16\): the play fact ldfn_00060_Cs02S00850_play \(Global, persistent 0, default 0\) set: 0 -> 1
+waitlog 15 \[scene\] cut follow: host started network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 10 \[scene\] cut follow: the host plays network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact
+@guest waitlog 10 \[scene\] cut follow: this game starts the same network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact [0-9a-f-]+\): the play fact set; watching
+@guest waitlog 25 \[story\] cut follow: the host's play fact back to 0 \(past the wait loop\): ok
+waitlog 30 \[scene\] linked \(guid
+@guest waitlog 30 \[scene\] linked \(guid
+wait 6000
+screenshot 02-host-playing
+@guest screenshot 02-guest-playing
+# ---- 3. the host skips: both end
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+waitlog 5 \[scene\] host skip \(cut #[0-9]+, guid [0-9a-f-]+.*\): SKIP sent
+@guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, guid [0-9a-f-]+.*\): skipping here too
+waitlog 10 \[scene\] host skip: the cutscene ended here within 3 s
+@guest waitlog 10 \[scene\] host skipped: skipped here too
+waitlog 60 \[story\] cut play cs02_s00850 \(row 16\): network started yes, ran yes, the play fact set, its wait loop left;
+@guest waitlog 60 \[story\] cut play \(cut follow\) \(row -1\): network started yes
+@guest waitlog 10 \[scene\] cut follow: the followed cutscene is over here
+wait 3000
+screenshot 03-host-after
+@guest screenshot 03-guest-after
+action story_cut 3
+wait 5000
+screenshot 04-host-restored
+@both action scene 1 0
+nolog \[scene\] cut follow: held:
+@guest nolog \[scene\] cut follow: held:
+nolog \[scene\] cut follow off
+@guest nolog \[scene\] cut follow off
+@guest nolog \[scene\] host skipped: NOT skipped here
+@guest nolog \[scene\] cut follow: catch-up seek
+@guest nolog \[scene\] cut follow: teleported
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest quit
+wait 3000
+quit

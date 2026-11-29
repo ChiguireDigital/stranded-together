@@ -249,7 +249,18 @@ game-server writes), the linear order probe, and the area jump to 500 / 600 and 
   lab tool, it fakes an order result the game may report online (hidden runs, or story_lab=1 in session.ini)`.
 * Read-only ops (`story_order 0`, `story_area -2`, `story_cut 0` / `4`) need only the dev tools on.
 * The host of a host-held save may jump; once per run: `[story] jump on the host: the guest does not follow until the next
-  offered save`.
+  offered save`. (Round 33 S2: with `section_follow_area=1`, the default, the guest's game follows the host's area by its own
+  area change all the same: `storyjump::FollowAreaAt`, the same jump without the tier gate, landing at the host's position or
+  the area's arrival point; docs/coop-session.md "Section follow".)
+* Round 33 S3: `storyjump::FollowCutscene(now, net, play, ...)` is story_cut's start without the tier gate, for the guest of
+  a host-held save (cut_follow.cpp, on the host's CUTPLAN): the network by GUID, its play fact (a wait loop) or
+  DSNotifyStartSequence + Start (idle), watched like a story_cut play (`storyjump::FollowCutsceneRunning`, `FollowTick`); the
+  guest's Sam is not put back (no `story_cut 3` offer). Read only, asked first by cut_follow (review fixes):
+  `storyjump::FollowCutsceneHere` (the network here and startable / absent / never / the registry unreadable) and
+  `storyjump::FollowCutsceneScene` (the catalogued demo row of that network and its Scene's origin and radius in this world).
+  `storyjump::FollowRefusedOnSam()`: the last FollowArea / FollowAreaAt was refused by the world gate's Sam step. `storyjump::CheckNow()` runs the byte checks at start-up (cut_follow's
+  detours patch DSNotifyStartSequence and the network Start next). story_cut's play fact path tells cut_follow on the host
+  (`cutfollow::NoteFactStart`): docs/coop-session.md "Cutscenes together".
 
 ### The world gate
 
@@ -370,7 +381,9 @@ The order complete is in `story-order-start` only: never in a non-probe scenario
   the half-set story. Sandboxed saves only, and the lab tier; the way back is `story_load`.
 * An order left at attempt 2 (start queued, the graph never set 4) cannot be completed: `story_load`.
 * An area jump into a linear world (WW1, WW2, Vietnam, the Beach) has no mission there: `story_area -1` or `story_load`.
-  In a host-held save session it is a section start all the same (real-partner-body.md section 46; `two-games-section-follow`).
+  In a host-held save session it is a section start all the same (real-partner-body.md section 46; `two-games-section-follow`,
+  `two-games-section-follow-beach`; an open region: `two-games-region-follow`). An area jump to an open region (0 / 100 /
+  200 / 400) has no arrival point: the game's own spawn, or (the guest's follow) the host's position.
 * `story_cut` plays only scenes loaded and activated in this world; a scene's prerequisites (its mission state) are not set, and
   a network that has already played is refused. Only the play fact is set: rows 2, 3, 32 and 38 also need a fact to be false
   first, row 17 needs `ldfp_00060_bb_addiction` (else it plays another cutscene), and the inner wait loops of rows 9, 24 and

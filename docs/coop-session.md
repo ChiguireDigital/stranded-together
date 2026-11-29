@@ -8,9 +8,17 @@ session, 5 kept; a New Game guest waits for the host's first save; the guest fol
 link-loss timeout; guest settings kept in the co-op folder only; late join = the host's newest save plus a one-time
 "Teleport to host"; guest online features unchanged and unverified; guest slots wiped at the next session start).
 
-Switch: launcher Debug > **Host holds the save** (default on; off = the old mode, each player on their own save,
-which the existing scenarios and the v0.14 vehicle copies still use). session.ini `host_save=1`. Everything below is
-off without it.
+Switch: session.ini `host_save=1`. Join always writes it (round 33: **the guest never has a save**); Host and the
+Local test write it with launcher Debug > **Host holds the save** (default on; off = the old mode for the host, each
+player on their own save, which the existing scenarios and the v0.14 vehicle copies still use). The mod reads a guest
+file without `host_save` as `host_save=1` (a host's default stays off). Everything below is off without it.
+
+**Round 33, the rule: the guest never has a save.** The guest's game plays only on the host's save. `coop-guest`
+(`stranded_together\sandbox\coop-guest`) is a dummy folder: the copies of the host's save the mod writes there
+(`manualsave5` / `6`, `incoming\`) and every other slot are wiped at each session start; only the guest's own profile,
+settings, key bindings and graphics (`settings.cfg`) are kept there. Every Join runs on it, the mod refuses any guest
+without the save redirect (section 3), and the guest's game refuses its own manual and auto saves (section 3.1), so
+nothing the guest's game does can reach a real save.
 
 **Status (2026-11-19, after the hidden runs):** launcher, DllMain rule, transfer protocol, link channel 4 (stage 1) and the
 game side (stage 2) are in, and every M1 scenario passes hidden (section 9): the waiting screen, the gate (New Game and
@@ -47,7 +55,9 @@ the title page is up without the label for 2 s or no title page came 45 s after 
 * **The guest's progress is not kept:** the guest plays a disposable copy of the host's world (orders, deliveries,
   grade, likes, equipment, materials, structures, story flags: gone at the host's next load and at the session's end).
   The guest spawns as a copy of the host's Sam at save time. Settings and controls changed during co-op stay in the
-  co-op folder for the next co-op session. The guest's real saves are never touched.
+  co-op folder for the next co-op session. The guest's real saves are never touched. The guest has no save of its own
+  (round 33): its game does not save (the pause menu's Save is greyed out as in a flashback, its autosaves are dropped
+  by the game), and only the host's saves count.
 * **Events:** the host loads another save (title or pause menu): the guest loads it too. Retry after a Game Over: the
   guest loads the host's newest autosave of the current world, or the save that world was loaded from when none was
   written yet (it stands in for the retry point and can differ slightly). The host quits to
@@ -67,15 +77,20 @@ the title page is up without the label for 2 s or no title page came 45 s after 
   `stranded_together\backups\<yyyyMMdd-HHmmss>\DeathStrandingDC\<account>\` (`.partial` until complete, `backup.json`
   inside with a `seq`, the newest 5 by `seq` kept: never by the local-time name, never the backup just made).
   `NonSlotManifest(SaveTreeManifest(real))` before and after the game: `launcher.log` `host_save=checked nonslot_changed=N`.
-* **Guest** (`RealModel::join`, `PrepareCoopGuest`): `core::SeedSessionGuest` prepares
-  `stranded_together\sandbox\coop-guest\saves` (slots and `incoming\` wiped each session, another account's folder
-  deleted, the guest's own `profile\` and settings copied when missing, the redirect probe last), then `host_save=1`,
-  `sandbox_saves=coop-guest`, `sandbox_foreign_saves=1`; the real tree hashed before and compared after the game.
+* **Guest** (`RealModel::join`, `PrepareCoopGuest`; round 33: every Join, the Debug option does not apply):
+  `core::SeedSessionGuest` prepares `stranded_together\sandbox\coop-guest\saves` (slots and `incoming\` wiped each
+  session, another account's folder deleted, the guest's own `profile\` and settings copied when missing,
+  `<game>\settings.cfg` copied to `coop-guest\settings.cfg` once when missing (read only; the game folder is never
+  written), the redirect probe last), then `host_save=1`, `sandbox_saves=coop-guest`, `sandbox_foreign_saves=1`,
+  `appdir_settings=1` (the graphics from that copy); the real tree hashed before and compared after the game.
+  `launcher.log` adds `settings_cfg=copied|kept` to the guest's seed line.
   Refused before anything is deleted when the folder, a folder above it or anything below `saves\` is a link (a
   junction from `DeathStrandingDC\<account>` to the real account folder would otherwise wipe the real slots; unit test
   with real junctions).
 * **The writer's rule** (`core::MakeSessionIniText`): a guest with `host_save=1` needs `sandbox_saves=coop-guest` (or
-  `local-guest`, below) and `sandbox_foreign_saves=1` in the same file; `host_save` for echo / solo is refused.
+  `local-guest`, below) and `sandbox_foreign_saves=1` in the same file; `host_save` for echo / solo is refused. A guest
+  without `host_save` gets `host_save=0` written (the local test's old mode; the mod reads a guest file without the key
+  as `host_save=1`).
 * **The local two-player test** (Debug > Test saves; v0.19, `core::MakeLocalTestInis`): with the option on (default)
   both games carry `host_save=1`, so the local test plays this session exactly as Host / Join do. The host game plays
   its `local-host` sandbox copy of the test save (never the real saves, so no backup and no non-slot check); the guest
@@ -83,9 +98,10 @@ the title page is up without the label for 2 s or no title page came 45 s after 
   slots and `incoming\` wiped, your profile copied when missing). v0.18.0 wrote no `host_save` in the local test: the
   user's play test had no waiting screen, no shared vehicles (the v0.14 see-through copies stood in), no riding and no
   hits, and nothing on screen said so. Every launcher path now: Host `host_save` = the option (backup only on the real
-  saves); Join = the option (on coop-guest); the local test = the option (on local-host / local-guest); Host / Join with
-  "Also for Host, Join, Solo test" = the option (the host on the test copy without a backup, the guest on coop-guest);
-  `--write-session host|join|local-test` = the option.
+  saves); Join = always `host_save=1` on coop-guest (round 33); the local test = the option (on local-host /
+  local-guest); Host with "Also for Host, Join, Solo test" = the option (on the test copy without a backup);
+  `--write-session host|local-test` = the option, `--write-session join` = always (as Join). A host with the option
+  off and a partner who joins: the guest waits for a save that never comes (the Host page says so).
 
 ### When the features are off
 
@@ -112,13 +128,63 @@ hits) need `host_save=1`. A game that has them off says so instead of quietly pl
 
 ## 3. The mod's DllMain rule (native/mod/sandbox.hpp, automation.cpp) - stage 1
 
-`role=guest` with `host_save=1` and no save redirect requested: `sandbox::Decide` answers `Mode::refuse_host_save`;
-ds.exe ends in DllMain with exit code `0x53540006` and `<mod>\sandbox-refused.txt`. A ds.exe started by the hidden-test
+`role=guest` and no save redirect requested, whatever `host_save` says (round 33: the guest never has a save; before,
+only with `host_save=1`): `sandbox::Decide` answers `Mode::refuse_host_save`; ds.exe ends in DllMain with exit code
+`0x53540006` and `<mod>\sandbox-refused.txt` (`role=guest with host_save=N but no save redirect
+(sandbox_saves=coop-guest): the guest never has a save and never runs a co-op session on its own saves`; the text
+always names `host_save`, which the launcher and the supervisor look for). A ds.exe started by the hidden-test
 supervisor gets this same refusal (the supervisor's own "no automation=1" refusal no longer comes first for it), which
-`guest-refuse-unredirected` checks. `automation::Init` checks again later, and `coop::Install` last (a host-save guest
-without the redirect ends there with the same exit code; the session is never just switched off). Every reader of
+`guest-refuse-unredirected` checks. `automation::Init` checks again later (`[sandbox] saves=NOT redirected although
+this is a guest (role=guest host_save=N): ending ds.exe before it can touch your saves`), and `coop::Install` last (a
+guest without the redirect ends there with the same exit code: `[coop] host_save=0|1 guest WITHOUT the save redirect:
+ending ds.exe before it can touch your saves`; the session is never just switched off). A guest with `host_save=0` on
+a redirect (the local test's old mode on `local-guest`, a hidden run's automation redirect) runs as before.
+`host_save` absent on a guest = `host_save=1` (`sandbox::EffectiveHostSave` in `LoadConfig`, logged `[config]
+host_save absent on a guest: host_save=1 (the guest never has a save; it plays on the host's save)`); every reader of
+`cfg.host_save` sees the effective value; a host's default is unchanged (off). Every reader of
 session.ini (DllMain's `EarlyInit`, `automation::Init`, `LoadConfig`) strips a UTF-8 BOM from the first line
 (`automation::detail::StripBom`), so a file saved "UTF-8 with BOM" with `role=guest` first reads the same everywhere.
+
+### 3.1 The guest never has a save: its game's own saves are refused (round 33, save_guard.cpp)
+
+On a host-held save guest (`role=guest`, `host_save=1`) with `guest_save_refuse=1` (the default;
+`sandbox::GuestSaveRefused`), `saveguard::InstallGuestRefuse` (dllmain, after the ride's save guard, independent of
+it) detours the game's save reasons query `0x1433FEA20` and ORs its bit `0x40` into every answer: the game's own
+"no save here" reason (the flashbacks' NoSaveArea). The game's own paths then refuse, unchanged:
+
+* the save processor `0x14341C350` drops a pending auto (type 4) or manual (type 1) request (its mask for those types,
+  `0x1B1FBFFC` at `0x14341C76C`, holds `0x40`; the game's own `FUN_143402D50` clears the request): no capture, no
+  write, no stuck save icon;
+* the menus' save availability queries (mask `0x1B3FBFFC`) grey the pause menu's Save out, as in a flashback;
+* the post `0x143411590` does not test `0x40`: a scripted autosave is still posted, then dropped by the processor.
+
+Not refused: quick saves (type 2; the processor's type-2 mask `0x7058000` has no `0x40`, and no other bit of it is proven
+safe to raise yet), both the post-load quick save and one the player asks for: it lands in the guest's dummy folder
+(`sandbox\coop-guest\saves`, never its real saves) and can be the newest save there until the host's next save is loaded
+over it (a Game Over's "continue" may then load it); `[save] guest: the game's quick save is not refused (type 2: the no-save
+bit does not cover it); it lands in this guest's dummy save folder only` (once per 60 s; not for the post-load one). Not
+touched: the kind-5 requests (mask `0x13058010`), the session's loads of the host's save, and the mod's own file writes of the host's
+checkpoint (`manualsave5` / `6` in `coop-guest`: file writes, not game saves). The reasons are only ever ORed, never
+cleared. A host, a solo game and a `host_save=0` guest: nothing is installed. The mod's emergency stop lets every save
+through again. `guest_save_refuse=0`: the guest's game saves into its dummy folder as before (the save guard's hidden
+guest scenarios `two-games-ride-save-*` set it, since they need the guest's own autosaves).
+
+Byte checks (the refusal is off on a mismatch, one line): the query's prologue at `0x1433FEA20`, the processor's call to
+it at `0x14341C480` (`E8 9B 25 FE FF 80 BF C0 00 00 00 09`) and the processor's refusal masks at `0x14341C73F`. Logs:
+
+* `[save] guest save refusal ON: the game's reasons query 0x1433FEA20 hooked (3 byte checks ok): the game refuses its
+  own manual and auto saves on this guest by its no-save rule (bit 0x40, as in the flashbacks); the host holds the save`
+* `[save] guest: the game's save refused: the host holds the save (type N)` (N = 1 manual, 4 auto; once per type per
+  60 s; only when the processor drops a request the game would otherwise have run)
+* `[save] guest save refusal OFF: this game build differs (<site> byte check failed at 0x...): the game's own saves on
+  this guest go to its dummy folder` / `[save] guest save refusal OFF: the hook failed (<MinHook status>): the game's
+  own saves on this guest go to its dummy folder`
+* `[save] guest save refusal off: guest_save_refuse=0 (the game's own saves on this guest go to its dummy folder)`
+* `[config] guest_save_refuse=1 (the game's own saves on this guest are refused: the host holds the save)` /
+  `[config] guest_save_refuse=0 (the game saves into the dummy folder)`
+
+Tests: unit tests for `sandbox::EffectiveHostSave`, `GuestSaveRefused` and `Decide` (st_testenv_tests). The in-game
+refusal has no hidden scenario yet.
 
 ## 4. STX1, the save transfer (native/mod/save_xfer.*) - stage 1
 
@@ -397,43 +463,115 @@ Both players stay on the host's story. `story_follow=1` (default), host_save=1 o
   story change: a salt in the trigger's key only (STORY carries the real story): `[coop] test: a fake story change (#K):
   ...`, then `story changed (..., TEST: faked)`.
 
-### Section follow (round 32 E)
+### Section follow (round 32 E, round 33 S2)
 
-The linear sections (the Beach, Frange, the nightmares) are followed by save. The WW1 / WW2 / Vietnam flashbacks have no save
+The guest follows the host into every section and open region by the same area change: the flashbacks (WW1, WW2, Vietnam),
+the Beach, Frange, the nightmares, a section's "moved" chains, the way back out and the open regions (East, Central, West).
+The game's own next save there (story follow) then brings the mission state. The WW1 / WW2 / Vietnam flashbacks have no save
 at all (the game's save refusal `0x40` is "the area is 500, 510 or 520": `0x142630260`, called by the reasons `0x1433FEA20`;
-run 20261128-145639 had the sandbox save refused there), so the guest follows the host into them by the same area change.
-`scenerules::NoSaveArea`. `section_follow=1` (default; needs `cutscene_sync=1`), `section_hold=1` (default). Details, the wire
+run 20261128-145639 had the sandbox save refused there), so for them the area change is the only way in.
+`scenerules::NoSaveArea`. `section_follow=1` (default; needs `cutscene_sync=1`), `section_hold=1` (default),
+`section_follow_area=1` (default; round 33 S2: `0` follows the flashbacks only, the round 32 behaviour). Details, the wire
 and every log line: docs/real-partner-body.md section 46.
 
 * **The host**: its area tracker (scene_sync.cpp, the area manager's area and pending area with DSGameState AreaChanging)
-  finds a section's start and end and tells the guest (SCN1 AREA). A start, end or move arms story follow at once whatever
-  the story (`StorySectionArm`): the game's next save there (or, after the end, the first in the open world) is offered
-  without the 20 s spacing: `[coop] host: story follow: section start (WW1, area 500): the game's next save there is
-  offered at once (none is forced)`, `[coop] host: story follow offer (manualsave3, section start): load #2, ...`. None is
-  forced. A section reached by a save load is that load's (its M1 offer), not followed again. A flashback's start says
-  `the game never saves there: the guest follows by the same area change; the game's next save out of it is offered at
-  once`.
-* **The guest** (host_save=1): held while the host is in a section it is not in ("<host> is in the Beach: you join at their
-  next save there"; a flashback: "...: you follow them in"), until that save's load (a flashback: its area change) puts it
-  there; held while it is still in a section the
-  host has left, until the host's next save (the load ends with the teleport to the host); held through a whole section
-  with no save inside: a 10 s countdown after its end, then free (the host's exit save follows). The host's Game Over,
-  Knot Space and staff roll hold the guest too; Subspace and a boss battle are a banner. Never at the title, in a load or
-  for more than 10 min; the host is never held.
-* **The guest into a flashback** (host_save=1; `AreaFollowTick` in scene_sync.cpp, `storyjump::FollowArea` /
-  `FollowTick`): once the host is in area 500 / 510 / 520 and this game is in the open world, story_area's jump runs
-  without the dev tools' tier gate (the guest of a host-held save session is always sandboxed), behind the same world gate
-  and byte checks: RequestAreaChange at the area's arrival point, the loading screen's Accept. `[scene] section follow:
-  WW1 has no save (the game refuses saves there): this game follows the host in by the same area change (area 200 ->
-  500): ...`; refused by the world gate (a cutscene, a load, a menu) it is retried every 3 s (`... waits: <why>`, once per
-  reason). When the host is back in the open world: the same jump back (to the pose before when the host is in the area
-  the guest left, else the host's area): `[scene] section follow: the host is back in the open world (area 200): this game
-  goes back by the area change (area 500 -> 200, the pose before): ...; the host's next save there carries the story`.
-  A flashback entered this way runs the host's mission on the host only (the guest's game has the area, not the mission's
-  scripted events).
-* **host_save=0**: the banner only (cosmetic: no hold, no input block, no loads).
-* Test: `two-games-section-follow` (an area jump stands in for the section: it enters WW1 without its mission): the guest
+  finds a section's start and end and tells the guest (SCN1 AREA, on a change and every 2 s). A start, end or move arms
+  story follow at once whatever the story (`StorySectionArm`): the game's next save there (or, after the end, the first in
+  the open world) is offered without the 20 s spacing: `[coop] host: story follow: section start (the Beach, area 600): the
+  game's next save there is offered at once (none is forced); the guest follows by the same area change`,
+  `[coop] host: story follow offer (manualsave3, section start): load #2, ...`. None is forced. A section reached by a save
+  load is that load's (its M1 offer), not followed again. A flashback's start says `the game never saves there: the guest
+  follows by the same area change; the game's next save out of it is offered at once`.
+* **The guest follows** (host_save=1; `AreaFollowTick` in scene_sync.cpp, the pure rules `scenerules::FollowDecide` /
+  `ChooseFollowPose`, `storyjump::FollowAreaAt` / `FollowArea` / `FollowTick`): once the host's area has differed from this
+  game's for 2 s with no change under way on the host (no AreaChanging, no pending area, not entering or leaving), story_area's
+  jump runs without the dev tools' tier gate (the guest of a host-held save session is always sandboxed), behind the same
+  world gate and byte checks: RequestAreaChange, the loading screen's Accept, the 3 s stand. It lands at the host's own
+  position (1 m behind it, 1 m up, turned its way) when that pose is fresh (< 1 s), received after the host's AREA named the
+  area and not a vehicle's; else at the area's arrival point (WW1, WW2, Vietnam, the Beach); else, on the way back, at this
+  game's pose before its last follow; else it waits. `[scene] section follow: the host is in the Beach (area 600): this game
+  follows by the same area change (area 200 -> 600, at the host's position): ...`, then `[scene] section follow: in area 600
+  with the host after 9.4 s`. Refused (the world gate: a cutscene, a load, a menu; no pose to land at) it is retried every 3 s
+  (`[scene] section follow: the area change to <area> (area N) waits: <why>`, once per reason). A refusal for this game's own
+  Sam (the world gate's `Sam is not free: ...`: on a vehicle, in a menu, asleep, a ground snap; `storyjump::FollowRefusedOnSam`)
+  waits without a hold (review fix: the hold's input block would keep the player from clearing it). Never within 10 s of this
+  game's last area change (no ping-pong through a "moved" chain), never while its own change runs, and never while a save of
+  the host's is on its way to this game or loading (story follow: that load lands it in the host's area; the follow waits,
+  it does not fight it).
+* **The hold** (host_save=1, section_hold=1): while the follow runs the guest is not held, a banner only ("<host> is in the
+  Beach: you follow them in", "<host> is back in the open world: you follow them out", "<host> is in the East: you follow
+  them there"). It is held only while the follow waits (it cannot run) for a reason other than this game's own Sam, never for
+  more than 10 min; while it waits for this game's Sam (a vehicle, a menu) it is a banner only, the input free. With
+  `section_follow_area=0` a non-flashback section is the round 32 hold ("...: you join at their next save there", until that
+  save's load puts it there; held while it is still in a section the host has left, until the host's next save). Held
+  through a whole section with no save inside: a 10 s countdown after its end, then free (the host's exit save follows).
+  The host's Game Over, Knot Space and staff roll hold the guest as before; Subspace and a boss battle are a banner. Never at
+  the title, in a load or for more than 10 min; the host is never held.
+* An area entered by the follow runs the host's mission on the host only until the host's next save there (the guest's game
+  has the area, not the mission's scripted events). Unproven: Frange and the nightmares (700, 1100, 1200, 1400) have no
+  arrival point, so the follow there needs the host's fresh pose on foot.
+* **host_save=0**: the banner only (cosmetic: no hold, no input block, no loads, no area follow).
+* Tests: `two-games-section-follow` (an area jump stands in for the section: it enters WW1 without its mission): the guest
   follows in and back out by the area change, a host save in WW1 is refused, the exit save's story follow.
+  `two-games-section-follow-beach`: the same into the Beach and back, then the exit save's story follow.
+  `two-games-region-follow`: Central -> East and back, at the host's position.
+
+### Cutscenes together (round 33 S3)
+
+The guest plays the host's cutscene in its own game, the same cutscene at the same moment, instead of waiting behind it.
+`cut_follow=1` (default; needs `host_save=1` and `cutscene_sync=1`; `0`: the guest waits behind the host's cutscene with the
+banner, the round 32 hold). Details, the wire and every log line: docs/real-partner-body.md section 47.
+
+* **The host** (`cut_follow.cpp`): two detours, byte-checked at start-up (a mismatch turns the host's side off, logged):
+  DSNotifyStartSequence `0x1433CA200` and the sequence network's Start `0x1424E8520`. A network start (an idle network
+  started, the mission's way), the mission's own play fact set (the host's play fact watch, below) or story_cut's play fact
+  names the network; every start is stamped when it happens. When the
+  host's own cutscene then begins, the host sends SCN1 CUTPLAN {its cut number, how it started (the play fact or an idle
+  start), its area, the network's GUID, the play fact's GUID, its Sam's position} to a guest whose SCN1 HELLO takes it, for
+  the start that names it (`scenerules::PickPlanStart`, review fix): only a catalogued demo scene's root network (the demo
+  list's network column, `storycat::FindDemoNet`; any other network, an ambient or gameplay one, is never sent); a play fact
+  start up to 10 s before the begin wins over idle starts; an idle start counts only up to 2 s before it (2 s after) and only
+  while its network still runs; two different catalogued networks started at the begin, or the host's Sam not read: no plan.
+  `[scene] cut follow: host started network <guid> (play fact <guid>|idle start) cut #N: CUTPLAN sent; demo scene
+  cs02_s00850 (row 16); root ...; ...`, or `[scene] cut follow: host cutscene #N (root ...): no CUTPLAN: <why> (...)`.
+* **The guest** (role guest of a running session), on CUTPLAN: a network that is not a catalogued demo scene's is held at
+  once. When it is in the world in the host's area and plays no cutscene of its own (an area change, the section follow, a
+  load of the host's save: it waits), it reads its own registry first (`storyjump::FollowCutsceneHere`, read only; review
+  fix: nothing moves Sam for a plan it cannot take). The network here and startable: it starts the same network the same
+  way (`storyjump::FollowCutscene`, no dev-tools tier gate, story_jump's world gate and byte checks): a network in its wait
+  loop gets the host's play fact (put back 1 s after the network leaves its wait node; a fact in the guest's sandboxed
+  save, allowed); an idle network gets DSNotifyStartSequence and its Start. `[scene] cut follow: this game starts the same
+  network <guid> (<how>): <result>`. Here but not startable (it runs, it has played, its wait loop without a play fact):
+  held. Not here: when its scene is in this world (`storyjump::FollowCutsceneScene`) and Sam is outside its radius (at least
+  40 m), Sam is teleported once to the ground at the scene's origin (snap to ground; never to the host's in-cutscene Sam)
+  for it to stream in: `[scene] cut follow: teleported to the ground at the scene of the host's cutscene (...): ok`; its scene
+  not in this world: held. Not startable within 3 s (of the plan, or of the teleport): the guest waits behind the host's
+  cutscene as before (the banner, the hold), `[scene] cut follow: held: <reason>`. A followed run's watch (its play fact
+  back, its end) goes on even when the next plan replaces it or is held.
+* **Together**: both games then play the same root sequence and are linked (`[scene] linked (guid ...)`; a followed
+  cutscene links within 30 s, not 5 s): only the host skips (its skip skips the guest's copy, round 32 C), either player's
+  pause pauses both. A guest more than 30 frames behind the host's frame is logged only (at most every 10 s): `[scene] cut
+  follow: N frames behind the host (frame F0, host F1): no catch-up (no frame seek is known)`. Review fix: the sequence
+  seek-all `0x1424AE820` is no frame seek (decompiled: it runs each event track's `+0x80` at a frame and recurses into the
+  child sequences; nothing writes the playhead `+0x378`; the game calls it only from its two skip paths), so it is not called.
+* **The end**: the guest stays where its cutscene leaves it; the host's next save (story follow) and the teleport to the host
+  bring it back. `[scene] cut follow: the followed cutscene is over here (host cut #N; at most F frames behind the host; K OTGC
+  write requests while it ran); this game stays where it ended` (the online gate's count when it is in; else `OTGC write
+  requests not counted (the online gate is not in)`). Unverified: whether the guest's copy of the mission's graph builds a
+  game-server write (mission progress) or a Steam stat; the hidden runs' supervisor fails a run on `game_server_writes`,
+  so `two-games-cutscene-follow` / `two-games-section-follow-beach` must show 0 on the guest before this is trusted.
+* **The mission's own play facts** (most story cutscenes: the mission sets the network's play fact, with no network Start, so
+  the detours never see it): the host reads, 4 times a second, the play fact of every registered instance of a catalogued demo
+  network that has one (`storyjump::HostWatchPlayFacts`, read only: the resource GUID first, then the FactDatabase bool get).
+  A 0 -> 1 while the network waits in its loop (started, busy) is the mission's start: `[story] play fact watch: NAME (row
+  R): the mission set its play fact F (0 -> 1); its network leaves its wait loop`, reported as a play fact start (the plan
+  above). An instance first seen with its fact already true has played (recorded, no start). The fact set and dropped again
+  within 250 ms would be missed: that cutscene is then not followed (`no CUTPLAN`), and the guest waits behind it as before.
+  The test: `story_cut 1 row 1` sets the play fact as a mission does, not reported (`two-games-cutscene-follow-mission`).
+* An older build (no `kCapCutPlan` in its HELLO) is never sent CUTPLAN; one that gets it anyway counts it as a bad SCN1
+  message. **host_save=0**: off.
+* Tests: `two-games-cutscene-follow` (story point 13: the host's `story_cut 5 16` then `story_cut 1 16` with the guest
+  teleported to it; the guest starts the same network by its play fact; linked; the host's skip ends both; `story_cut 3`).
 
 ## 6. Byte checks (coop_session.cpp `kSites`)
 

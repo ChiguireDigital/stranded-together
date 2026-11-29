@@ -48,7 +48,10 @@ them again). Picking another folder resets them too.
 
 `sandbox::Decide`: no key -> nothing is installed (zero behaviour change); `automation=1` wins
 (hidden runs keep their own rules); `second_instance`/`appdir_settings`/`sandbox_foreign_saves`
-without a redirect -> refused. A ds.exe started by `st_testenv_supervisor` must have an
+without a redirect -> refused. Any `role=guest` without a redirect -> refused (`Mode::refuse_host_save`, round 33:
+the guest never has a save, whatever `host_save` says; the reason names `host_save`); a guest file without
+`host_save` is read as `host_save=1` (`sandbox::EffectiveHostSave`; the host's default stays off), so the local test's
+old mode writes `host_save=0` on its guest explicitly. A ds.exe started by `st_testenv_supervisor` must have an
 automation or sandbox session: without one (a session.ini deleted between deploy and start) it
 ends in DllMain instead of running on the real saves. The same for a game started with
 `ST_INSTANCE_DIR` (the launcher's local test): no session.ini in its folder, or one without
@@ -139,7 +142,10 @@ only (its profile / its settings.cfg), never into your own.
   prepared like `coop-guest` before every start (no slot of its own: the host's save arrives over the link), and the
   host game plays its `local-host` copy. So the local test shows the waiting screen, the save transfer, the shared
   vehicles, riding together and vehicle hits (docs/coop-session.md). With the option off, each game plays its own
-  copy as before, and both windows show the amber "Co-op features OFF: host_save=0" notice.
+  copy as before (the guest's file says `host_save=0`: round 33 reads a guest file without the key as `host_save=1`),
+  and both windows show the amber "Co-op features OFF: host_save=0" notice. The local test's guest folder keeps its
+  own low-quality `settings.cfg` (written before every start); the online Join guest's `coop-guest` folder gets a copy
+  of your `<game>\settings.cfg` once (round 33, `appdir_settings=1`), so its graphics stay yours.
 * The second game shows **"Unable to log in to Death Stranding game server. Launching in Offline
   Mode... Error Code: 50000"** (the game server refuses the same account twice; hidden run
   20261116-155336): press OK (A / Enter) and it continues offline.

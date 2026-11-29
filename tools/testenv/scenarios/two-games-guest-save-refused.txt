@@ -1,0 +1,32 @@
+# Round 33 S1 (docs/coop-session.md 3.1 "the guest never has a save"): the game refuses the guest's own saves, hidden:
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario two-games-guest-save-refused -SeedSaves story-pack -GuestSeed profile-only
+# The launcher's Local test files (host_save=1; both games sandboxed; guest_save_refuse defaults to 1). The guest's game is
+# asked for a manual save (save_guard 1 1 1, the game's own DSCreateSaveGame; story_save is the host's tool): its reasons query answers with the no-save bit
+# 0x40 (the flashbacks' rule), so the game refuses it at the request or drops it in its save processor. No save is written.
+# covers: host-save save-guard
+role host
+graphics low
+timeout 300
+launcherini local-test
+start story 14 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[save\] guest save refusal ON: the game's reasons query 0x1433FEA20 hooked \(3 byte checks ok\)
+nolog \[save\] guest save refusal
+@guest waitplayer 60
+wait 3000
+log GUEST: THE GAME'S REFUSAL REASONS NOW (THE NO-SAVE BIT 0x40)
+@guest action save_guard 5
+@guest waitlog 5 \[save\] why now: refusal reasons 0x[0-9A-F]{6}[4-7C-F][0-9A-F] \(for auto / manual 0x[0-9A-F]+: REFUSED
+log GUEST: DSCREATESAVEGAME(1) (THE GAME MUST REFUSE IT)
+@guest action save_guard 1 1 1
+@guest waitlog 75 (\[save\] test: DSCreateSaveGame\(type 1\) called: REFUSED by the game|\[save\] guest: the game's save refused: the host holds the save \(type 1\))
+wait 10000
+@guest screenshot 01-guest-after
+@guest nolog \[save\] finished
+@guest nolog \[save\] guest save refusal OFF
+@guest quit
+wait 3000
+quit

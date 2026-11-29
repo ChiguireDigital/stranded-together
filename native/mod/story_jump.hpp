@@ -37,10 +37,47 @@ bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
 // the host's area change itself: story_area's jump (RequestAreaChange at the area's arrival point; -1 back to the pose
 // before it) without the dev tools' tier gate (the caller's), behind the same world gate and byte checks. Game thread.
 bool FollowArea(int area, char* msg, std::size_t cap) noexcept;
-// Every tick (scene_sync, game thread): the jump's own steps (the loading screen's Accept, the arrival) when the dev tools'
-// Tick does not run them this frame.
+// Round 33 S2, the guest follows the host into every area (scene_sync.cpp AreaFollowTick): the same area change as FollowArea
+// (same world gate, byte checks, Accept press and stand tick; area >= 0) but landing at a given pose instead of the area's
+// arrival point: `pos` / `yaw` the host's own (Z up), the arrival transform scenerules::FollowTransform of it (1 m behind the
+// host, 1 m up, turned its way). pos nullptr: FollowArea. Game thread.
+bool FollowAreaAt(int area, const double pos[3], float yaw, char* msg, std::size_t cap) noexcept;
+// Every tick (scene_sync, cut_follow; game thread): the jump's own steps (the loading screen's Accept, the arrival) and a
+// followed cutscene's watch (its play fact back, its end) when the dev tools' Tick does not run them this frame. Once a frame.
 void FollowTick(double now_ms) noexcept;
 bool FollowBusy() noexcept;  // a jump is under way (requested, not yet standing 3 s in the new area)
+// The byte checks of every story_jump address now (once a run; Tick and the commands run them too). cut_follow.cpp's Install
+// calls it first: its MinHook detours patch two of the same prologues (DSNotifyStartSequence 0x1433CA200, the network Start
+// 0x1424E8520), which must be checked unpatched. Bootstrap thread.
+void CheckNow() noexcept;
+// Round 33 S3, the host of a cut follow session (cut_follow.cpp, game thread): 4 Hz, the catalogued demo networks' play facts;
+// a 0 -> 1 set by the mission while its network waits is reported as cutfollow::NoteFactStart. Read only.
+void HostWatchPlayFacts(double now_ms) noexcept;
+// Round 33 S3, the guest plays the host's cutscene (cut_follow.cpp, on the host's CUTPLAN; no dev-tools tier gate, the same
+// world gate and byte checks as story_cut): finds the sequence network `net` in this game's registry [0x147BD3050] by GUID and
+// starts it the way the host did. A network in its wait loop with a non-zero `play`: that play fact set (back 1 s after the
+// network leaves its wait node, as story_cut 1's fact path); an idle network: DSNotifyStartSequence, then its Start. Then the
+// run is watched (FollowTick) until the network is idle or gone; the guest stays where the cutscene leaves it.
+// started: `how` names the way ("play fact <guid>" / "idle start"), msg the result; wait: not now (the network is not here
+// yet, the world gate, the game's cutscene refusal; the caller retries); refused: never for this plan (msg why). Game thread.
+enum class CutStart : std::uint8_t { started, wait, refused };
+CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std::uint8_t (&play)[16], char* how, std::size_t how_cap, char* msg,
+                        std::size_t cap) noexcept;
+bool FollowCutsceneRunning() noexcept;  // the FollowCutscene run is still watched
+// Review fixes (cut_follow.cpp asks these before it teleports or starts anything; read only, game thread):
+// whether network `net` is in this game's registry and startable the way the plan says (present: idle and never started, or
+// in its wait loop with a play fact given; never: here but busy / played / its wait loop without a play fact; absent: not
+// in the registry; unknown: the registry unreadable). msg: the line's reason.
+enum class CutHere : std::uint8_t { present, absent, never, unknown };
+CutHere FollowCutsceneHere(const std::uint8_t (&net)[16], const std::uint8_t (&play)[16], char* msg, std::size_t cap) noexcept;
+// The scene of the catalogued demo row whose root network is `net` (and play fact `play`, when non-zero): its origin and
+// streaming radius when that scene is in this world's scene array. false: no catalogue row, or not in this world (msg why).
+bool FollowCutsceneScene(const std::uint8_t (&net)[16], const std::uint8_t (&play)[16], double (&pos)[3], double* radius, char* msg, std::size_t cap) noexcept;
+// The last FollowArea / FollowAreaAt was refused by the world gate's Sam step (game::PlacementGate: a ride, a menu, asleep,
+// a ground snap): a reason only the player's own input clears (scene_sync's section follow then waits without a hold).
+bool FollowRefusedOnSam() noexcept;
+// The area of the pose held for the way back (FollowArea(-1): the pose before this world's first jump), -1 none. Game thread.
+int FollowOriginArea() noexcept;
 
 // What the Dev tools page shows (a copy; published by Tick).
 struct View {

@@ -25,6 +25,10 @@ constexpr const char* kHologramNote = "Partner body is Hologram (Debug page): yo
 constexpr const char* kHostSaveOffNote =
     "Host holds the save is off (Debug page): no waiting screen, no shared vehicles, no riding together, no vehicle hits. "
     "Each player plays their own save and the partner's vehicles are the old see-through copies.";
+// The Host page with it off (round 33): a partner's Join always plays on the host's save, so it waits for one that never comes.
+constexpr const char* kHostSaveOffHostNote =
+    "Host holds the save is off (Debug page): you play the old mode on your own save. A partner who joins always plays on the "
+    "host's save and waits for it, so they cannot start with you: turn it back on to play together.";
 
 ImU32 ToneColor(ui::Tone tone) {
     switch (tone) {
@@ -752,7 +756,7 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
                       "New Game. No backup is made (Debug page).",
                 kSmall, 0.0f, col::kTextDim);
     else
-        Message(Icon::warning, col::kWarn, kHostSaveOffNote, kSmall, 0.0f, col::kTextDim);
+        Message(Icon::warning, col::kWarn, kHostSaveOffHostNote, kSmall, 0.0f, col::kTextDim);
     // partner_body=holo installs no pose hook, so this game sends no joint frames: the partner
     // sees a hologram whatever this game's character is (docs/real-partner-body.md section 5).
     if (!model_.debug_options().real_partner_body)
@@ -875,17 +879,16 @@ void LauncherUi::JoinTab(Phase phase) {
             Text("Partner body is Hologram (Debug page): your partner\nsees you as a hologram, not this character.", col::kWarn, kSmall,
                  nullptr, 0.0f);
     }
-    if (model_.debug_options().host_save) {
+    {
         Gap(2.0f);
-        // M1.11: what the guest's progress is.
+        // M1.11: what the guest's progress is. Round 33: every Join (the guest never has a save; the Debug option "Host holds
+        // the save" is the host's and the Local test's only).
         Message(Icon::info, col::kCool,
                 "You play in your partner's world: your game loads a copy of their save once they start, and shows a waiting screen "
-                "until then. Progress you make there (orders, deliveries, equipment) is a disposable copy and is not kept; your own "
-                "saves are never opened. Your settings and key bindings from co-op are kept for the next co-op game.",
+                "until then. You have no save of your own in co-op: your game does not save (the host's save holds the progress), "
+                "and your own saves are never opened. Your settings, graphics and key bindings from co-op are kept for the next "
+                "co-op game.",
                 kSmall, 0.0f, col::kTextDim);
-    } else {
-        Gap(2.0f);
-        Message(Icon::warning, col::kWarn, kHostSaveOffNote, kSmall, 0.0f, col::kTextDim);
     }
     Gap(6.0f);
     if (Button("Join game", ButtonKind::primary, ImVec2(190.0f, 46.0f), view.can_join && ui::CanStartSession(phase), Icon::play, true)) {
@@ -1680,14 +1683,16 @@ void LauncherUi::DebugOptionsTab(Phase phase) {
              col::kTextFaint, kSmall, nullptr, 0.0f);
     }
     Gap(4.0f);
-    // session.ini host_save (Host and Join): the host-held save (docs/coop-session.md). Off = the old mode.
+    // session.ini host_save (Host and the Local test): the host-held save (docs/coop-session.md). Off = the old mode for the
+    // host. Join always writes host_save=1 (round 33: the guest never has a save).
     if (scroll_to_coop_save_ && page_window_)   // screenshot scene 41: the page scrolled to this section
         ImGui::SetScrollFromPosY(page_window_, ImGui::GetCursorScreenPos().y - page_window_->Pos.y - Px(12.0f), 0.0f);
     SectionLabel("CO-OP SAVE");
     committed |= Checkbox("Host holds the save", &o.host_save, true);
-    Text(o.host_save ? "The host's save is the one save of the session. Your partner's game loads a copy of it and waits until the host "
-                       "starts; a guest's own saves are never opened."
-                     : "Old mode: each player plays on their own save, and the two worlds are not the same.",
+    Text(o.host_save ? "When you host (and in the Local test): your save is the one save of the session. Your partner's game loads a "
+                       "copy of it and waits until you start. Joining always plays on the host's save: a guest has no save of its own."
+                     : "Old mode when you host and in the Local test: each game plays on its own save, and the two worlds are not the "
+                       "same. A partner who joins always waits for the host's save, so host with this on to play together.",
          col::kTextFaint, kSmall, nullptr, 0.0f);
     Gap(2.0f);
     committed |= Checkbox("Back up my saves before co-op", &o.backup_host_saves, o.host_save);

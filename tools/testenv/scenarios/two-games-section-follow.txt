@@ -1,5 +1,5 @@
-# Round 32 E (docs/real-partner-body.md section 46, docs/coop-session.md "Section follow"): the guest follows the host into a
-# linear section and back out of it by save, hidden:
+# Round 32 E, round 33 S2 (docs/real-partner-body.md section 46, docs/coop-session.md "Section follow"): the guest follows the
+# host into a flashback and back out of it by the same area change, hidden:
 #   pwsh -File tools\testenv\Story-Library.ps1 -Pack
 #   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario two-games-section-follow -SeedSaves story-pack -GuestSeed profile-only
 # The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed), the default section_follow=1 and
@@ -8,11 +8,13 @@
 # flashback's mission (no Cliff, no order); it stands in for a real section, which the game's own story enters the same way
 # (RequestAreaChange, DSGameState AreaChanging with the area manager's pending area).
 # 1. story_area 500: the host's area tracker sees the announced change and the arrival (section start, WW1, section #1), arms
-#    story follow at once and tells the guest (AREA); the guest is held ("<host> is in a flashback (WW1): you follow them in").
+#    story follow at once and tells the guest (AREA); the guest is not held, it follows (a banner: "<host> is in WW1: you
+#    follow them in"; round 33 S2: held only while the follow waits).
 # 2. The game never saves in WW1 (its refusal 0x40: areas 500 / 510 / 520; run 20261128-145639, the save refused), so the
-#    guest takes the same area change itself (story_jump's jump at the area's arrival point, no dev-tools tier gate): it is
-#    in area 500 with the host (released). A save there is refused on the host too (checked).
-# 3. story_area -1: back in the open world (section end); the guest goes back by the area change (its pose before).
+#    guest takes the same area change itself 2 s after the host's settled (story_jump's jump, no dev-tools tier gate) at the
+#    host's own position when that is fresh, else at the area's arrival point. A save there is refused on the host too.
+# 3. story_area -1: back in the open world (section end); the guest goes back by the same area change (at the host's
+#    position, else its pose before).
 # 4. story_save 1 there: offered at once as load #2 (section end); the guest loads it (the story verifies) and is teleported
 #    to the host.
 # covers: section-follow story-follow host-save
@@ -33,33 +35,35 @@ waitlog 30 \[coop\] host: story follow on: after a story change
 waitlog 30 \[scene\] AREA sent to the guest \(area [0-9]+, open world
 wait 3000
 @both action scene 7
-# ---- 1. into WW1 by an area jump: the guest is held
+# ---- 1. into WW1 by an area jump: the guest follows (a banner, not held)
 log HOST: AREA JUMP TO 500 (WW1)
 action story_area 500
 waitlog 10 \[story\] area jump [0-9]+ -> 500 requested
 waitlog 90 \[story\] area jump: in area 500 after
 waitlog 10 \[scene\] host area [0-9]+ -> 500: section start \(WW1, section #1(, changing)?\)
 waitlog 10 \[coop\] host: story follow: section start \(WW1, area 500\): the game never saves there: the guest follows by the same area change
-@guest waitlog 10 \[scene\] host area [0-9]+ -> 500: guest held \(WW1, section #1\)
-@guest screenshot 01-guest-held
+@guest waitlog 10 \[scene\] host area [0-9]+ -> 500: banner only \(WW1, section #1: the follow runs\)
+@guest screenshot 01-guest-follows
 screenshot 01-host-ww1
 # ---- 2. no save in WW1: the guest follows in by the same area change
-@guest waitlog 30 \[scene\] section follow: WW1 has no save \(the game refuses saves there\): this game follows the host in by the same area change \(area [0-9]+ -> 500\)
+@guest waitlog 30 \[scene\] section follow: the host is in WW1 \(area 500\): this game follows by the same area change \(area [0-9]+ -> 500, at the (host's position|arrival point)\)
 @guest waitlog 30 \[scene\] section: this game is in area 500 with the host \(WW1\)
 @guest waitlog 90 \[story\] area jump: in area 500 after
+@guest waitlog 10 \[scene\] section follow: in area 500 with the host after
 @guest waitplayer 60
 action story_save 1
 waitlog 10 \[story\] save here: refused: .*refusal reasons 0x[0-9A-F]*[4567CDEF][0-9A-F] 
 @guest screenshot 02-guest-in-ww1
-# ---- 3. back to the open world: the guest waits for the host's next save
+# ---- 3. back to the open world: the guest follows by the same area change
 log HOST: BACK FROM WW1
 action story_area -1
 waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
 waitlog 10 \[scene\] host area 500 -> [0-9]+: section end \(WW1, [0-9.]+ s\)
 waitlog 10 \[coop\] host: story follow: section end \(the open world, area [0-9]+\): the game's next save out of it is offered at once
-@guest waitlog 10 \[scene\] host area 500 -> [0-9]+: section over \(WW1\): this game follows at the host's next save
-@guest waitlog 20 \[scene\] section follow: the host is back in the open world \(area [0-9]+\): this game goes back by the area change \(area 500 -> [0-9]+, the pose before\)
-@guest waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
+@guest waitlog 10 \[scene\] host area 500 -> [0-9]+: section over \(WW1\): this game follows by the same area change
+@guest waitlog 30 \[scene\] section follow: the host is in Central \(area 200\): this game follows by the same area change \(area 500 -> 200, at the (host's position|pose before)\)
+@guest waitlog 90 \[story\] area jump: in area 200 after
+@guest waitlog 10 \[scene\] section follow: in area 200 with the host after
 @guest waitplayer 60
 # ---- 4. the exit save: the guest follows its story and is teleported
 action story_save 1

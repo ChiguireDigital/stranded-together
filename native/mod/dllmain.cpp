@@ -49,6 +49,7 @@
 #include "player_sync.hpp"
 #include "sandbox.hpp"
 #include "scene_sync.hpp"
+#include "cut_follow.hpp"
 #include "seh_guard.hpp"
 #include "steam_owner.hpp"
 #include "vehicle_sync.hpp"
@@ -317,6 +318,8 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::ride::Install(cfg);    // riding together on them (section 24)
     // the save guard: no save captures a carried passenger (section 24.12; the save processor's detour goes in now)
     if (st::ride::Active() || st::automation::Enabled()) st::saveguard::Install(cfg);
+    // round 33: the guest never has a save: on a host-held save guest the game's own saves are refused by its no-save rule
+    st::saveguard::InstallGuestRefuse(cfg);
     st::vhit::Install(cfg);    // vehicle hits: the partner's vehicle knocks our Sam down (section 25; its damage-handler detour goes in now)
     st::shots::Install(cfg);   // the players' shots (docs/enemy-sync.md P3a): the bullet Enqueue detour, the replay damage filters
     st::esync::Install(cfg);   // enemy sync P1a (docs/enemy-sync.md 8): byte checks, the mirrors' Sam / NPC damage filters (after the shots')
@@ -332,6 +335,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::bt::Install(cfg);      // the BT census (bt_probe) and the BT sync (round 28 B1, bt_sync=1|2: the voidout detour goes in now, byte-checked)
     st::odra::Install(cfg);    // round 28 P4 / O3 (odradek_probe=1 or odradek_scan_sync=1): byte checks, the scan state machine detour (FUN_14282B530)
     st::scene::Install(cfg);   // round 32 B (cutscene_sync): byte checks; the pause / skip / seek logging detours in hidden runs or with dev_tools
+    st::cutfollow::Install(cfg);  // round 33 S3 (cut_follow, host_save=1): the host's network start detours (story_jump's checks first)
     // Real partner body (docs/real-partner-body.md): the pose hook goes in at start-up, never
     // mid-game (enabling a hook suspends every thread while job threads may be inside it).
     if (cfg.partner_body == st::PartnerBody::real || cfg.pose_hook) st::realbody::InstallHook();

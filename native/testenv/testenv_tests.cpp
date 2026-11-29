@@ -872,24 +872,41 @@ void SandboxRules() {
     r.instance_env = true;
     r.automation = true;
     Check(sb::Decide(r) == sb::Mode::automation, "ST_INSTANCE_DIR with automation=1: a hidden two-game run's guest");
-    // The host-held save's guest (role=guest host_save=1): only on a redirect, never on the real saves.
+    // The guest never has a save (role=guest, whatever host_save says): only on a redirect, never on the real saves.
     r = sb::Request{};
-    r.guest_host_save = true;
-    Check(sb::Decide(r) == sb::Mode::refuse_host_save, "role=guest host_save=1 without a redirect: refused (exit 0x53540006)");
+    r.guest = true;
+    Check(sb::Decide(r) == sb::Mode::refuse_host_save, "role=guest without a redirect: refused (exit 0x53540006)");
     r.sandbox = sb::kCoopGuestSandbox;
-    Check(sb::Decide(r) == sb::Mode::sandbox, "role=guest host_save=1 with sandbox_saves=coop-guest: the redirect");
+    Check(sb::Decide(r) == sb::Mode::sandbox, "role=guest with sandbox_saves=coop-guest: the redirect");
+    r.sandbox = "local-guest";
+    Check(sb::Decide(r) == sb::Mode::sandbox, "role=guest host_save=0 on the local test's redirect: allowed (the old mode)");
     r.sandbox.clear();
     r.automation = true;
-    Check(sb::Decide(r) == sb::Mode::automation, "role=guest host_save=1 in a hidden run: the automation redirect");
+    Check(sb::Decide(r) == sb::Mode::automation, "role=guest in a hidden run: the automation redirect");
     r = sb::Request{};
-    r.guest_host_save = true;
+    r.guest = true;
     r.sandbox = "..\\x";
-    Check(sb::Decide(r) == sb::Mode::refuse_bad_name, "role=guest host_save=1 with a bad sandbox name: refused");
+    Check(sb::Decide(r) == sb::Mode::refuse_bad_name, "role=guest with a bad sandbox name: refused");
     r = sb::Request{};
-    r.guest_host_save = true;
+    r.guest = true;
     r.instance_env = true;
     r.second_instance = true;
-    Check(sb::Decide(r) == sb::Mode::refuse_host_save, "a host-save guest's refusal comes first (one reason)");
+    Check(sb::Decide(r) == sb::Mode::refuse_host_save, "a guest's refusal comes first (one reason)");
+    r = sb::Request{};
+    r.guest = true;
+    r.appdir_settings = true;
+    Check(sb::Decide(r) == sb::Mode::refuse_host_save, "role=guest host_save=0 with appdir_settings but no redirect: refused as a guest");
+    // A guest ini without host_save is a host-held save guest; the host's default stays off; an explicit key wins.
+    Check(sb::EffectiveHostSave(true, false, false) && !sb::EffectiveHostSave(false, false, false),
+          "host_save absent: on for role=guest, off for every other role");
+    Check(!sb::EffectiveHostSave(true, true, false) && sb::EffectiveHostSave(true, true, true) && sb::EffectiveHostSave(false, true, true) &&
+              !sb::EffectiveHostSave(false, true, false),
+          "host_save present: the ini's value for every role");
+    // The guest's own game saves are refused only on a host-held save guest with guest_save_refuse on.
+    Check(sb::GuestSaveRefused(true, true, true), "host-save guest, guest_save_refuse=1: the game's saves refused");
+    Check(!sb::GuestSaveRefused(true, true, false) && !sb::GuestSaveRefused(true, false, true) && !sb::GuestSaveRefused(false, true, true) &&
+              !sb::GuestSaveRefused(false, false, true),
+          "guest_save_refuse=0, a host_save=0 guest, a host or a solo game: the game saves as before");
     Check(sb::SandboxForeignAllowed(true, true) && !sb::SandboxForeignAllowed(true, false) && !sb::SandboxForeignAllowed(false, true),
           "test-save foreign-save bypass: only requested and after the redirect self-test");
     Check(sb::ParseLocalInput("host") == sb::LocalInput::host && sb::ParseLocalInput("guest") == sb::LocalInput::guest &&
@@ -948,6 +965,20 @@ void SandboxRules() {
     Check(guest.find("role=guest\n") != std::string::npos && guest.find("udp_port_local=27556\nudp_port_peer=27555\n") != std::string::npos &&
               guest.find("second_instance=1\n") != std::string::npos && guest.find("automation=1\n") != std::string::npos,
           "two-game run: the guest's session.ini");
+    // Round 33: a guest ini without host_save is a host-held save guest in the mod; a hidden run's guest keeps the old default
+    // (host_save=0 written) unless the scenario sets host_save; the host's file never gets the line.
+    Check(guest.find("\nhost_save=0\n") != std::string::npos && host.find("host_save") == std::string::npos,
+          "two-game run: the guest's file says host_save=0 (the old default), the host's has no host_save line");
+    o.extra = {"host_save=1", "partner_body=real"};
+    const std::string hs_guest = te::SessionIniText(o);
+    Check(hs_guest.find("host_save=0") == std::string::npos && hs_guest.find("\nhost_save=1\n") != std::string::npos,
+          "two-game run: a scenario's host_save=1 on the guest is the only host_save line");
+    o.extra.clear();
+    Check(te::GuestNeedsHostSaveDefault("guest", {}) && te::GuestNeedsHostSaveDefault("guest", {"partner_body=real", "host_saves=1"}) &&
+              !te::GuestNeedsHostSaveDefault("guest", {" host_save = 0"}) && !te::GuestNeedsHostSaveDefault("host", {}) &&
+              !te::GuestNeedsHostSaveDefault("solo", {}),
+          "the hidden guest's host_save default: only role guest, only without a host_save line");
+    Check(te::ScenarioIniKeyAllowed("guest_save_refuse"), "scenario ini: guest_save_refuse allowed (the ride-save tests' guest saves)");
     Check(host.rfind("# Generated by Stranded Together", 0) != 0, "testenv files never carry the launcher's header (an open launcher would delete them)");
     const std::string sbs = te::SandboxSessionIniText("testenv-1", true);
     Check(sbs.find("sandbox_saves=testenv-1\n") != std::string::npos && sbs.find("sandbox_foreign_saves=1\n") != std::string::npos &&
@@ -981,6 +1012,8 @@ void SandboxRules() {
           "scenario ini: the round 32 D story follow keys");
     Check(te::ScenarioIniKeyAllowed("section_follow") && te::ScenarioIniKeyAllowed("section_hold") && !te::ScenarioIniKeyAllowed("section"),
           "scenario ini: the round 32 E section keys");
+    Check(te::ScenarioIniKeyAllowed("section_follow_area"), "scenario ini: section_follow_area allowed (round 33 S2 area follow)");
+    Check(te::ScenarioIniKeyAllowed("cut_follow"), "scenario ini: cut_follow allowed (round 33 S3 cut follow)");
     Check(te::ScenarioIniKeyAllowed("coop_test_title_off") && te::ScenarioIniKeyAllowed("guest_skip_logos"),
           "scenario ini: coop_test_title_off and guest_skip_logos allowed");
     Check(te::ScenarioIniKeyAllowed("enemy_take_know") && te::ScenarioIniKeyAllowed("enemy_take_know_secs") && te::ScenarioIniKeyAllowed("enemy_take_camp") &&

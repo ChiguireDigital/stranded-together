@@ -4,6 +4,8 @@
 # shared vehicles, riding together and vehicle hits are off. Each game logs it and shows the amber overlay notice "Co-op
 # features OFF: host_save=0 ..." at the title (F1) and for the first minute in the world (F2); link-status.json carries
 # "features_off" for the launcher. Pass: both notices logged, the screenshots show the banner, no fault.
+# Round 33: the mod reads a guest file without host_save as host_save=1; the supervisor writes host_save=0 on this guest
+# (testenv_core GuestNeedsHostSaveDefault), so it stays the old mode (on its redirected scratch copy).
 # covers: host-save
 role host
 graphics low

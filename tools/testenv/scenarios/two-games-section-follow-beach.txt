@@ -1,0 +1,93 @@
+# Round 33 S2 (docs/real-partner-body.md section 46, docs/coop-session.md "Section follow"): the guest follows the host into
+# the Beach (a linear section the game saves in, not a flashback) and back out of it by the same area change, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario two-games-section-follow-beach -SeedSaves story-pack -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed), the defaults section_follow=1,
+# section_hold=1, section_follow_area=1. The host loads story point 14 (postgame, area 200) at the title; the guest gets it as
+# M1 (load #1, world #1).
+# NOTE: an area jump (story_area) enters the world WITHOUT its mission: the Beach here is the area at its arrival point, not a
+# story section; it stands in for one, which the game's own story enters the same way (RequestAreaChange, DSGameState
+# AreaChanging with the area manager's pending area).
+# 1. story_area 600: the host's section start (the Beach, section #1) arms story follow at once; the guest is not held: a
+#    banner ("<host> is in the Beach: you follow them in") while it follows.
+# 2. 2 s after the host's area settled the guest takes the same area change (story_jump's jump, no dev-tools tier gate) at
+#    the host's own position (fresh, < 1 s) or else the Beach's arrival point; it is in area 600 with the host.
+# 3. story_area -1: back in the open world (section end); the guest follows back by the same area change (the host's
+#    position, else its pose before). No new request within 10 s of its landing in the Beach.
+# 4. story_save 1 there: offered at once as load #2 (section end); the guest loads it (the follow waits while it is on its
+#    way: a story-follow load is never fought), the story verifies.
+# covers: section-follow story-follow host-save
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 14 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] section_follow=1 section_hold=1 section_follow_area=1
+@guest waitlog 5 \[config\] section_follow=1 section_hold=1 section_follow_area=1
+@guest waitlog 5 \[scene\] section follow on \(role guest, section_hold=1, host_save=1; pending area ok\)
+@guest waitlog 5 \[scene\] section area follow on: every section and open region \(section_follow_area=1\)
+waitlog 30 \[coop\] host: story follow on: after a story change
+waitlog 30 \[scene\] AREA sent to the guest \(area [0-9]+, open world
+wait 3000
+@both action scene 7
+# ---- 1. into the Beach by an area jump: the guest follows (a banner, not held)
+log HOST: AREA JUMP TO 600 (THE BEACH)
+action story_area 600
+waitlog 10 \[story\] area jump [0-9]+ -> 600 requested
+waitlog 90 \[story\] area jump: in area 600 after
+waitlog 10 \[scene\] host area [0-9]+ -> 600: section start \(the Beach, section #1(, changing)?\)
+waitlog 10 \[coop\] host: story follow: section start \(the Beach, area 600\): the game's next save there is offered at once \(none is forced\); the guest follows by the same area change
+@guest waitlog 10 \[scene\] host area [0-9]+ -> 600: banner only \(the Beach, section #1: the follow runs\)
+@guest screenshot 01-guest-follows
+screenshot 01-host-beach
+# ---- 2. the guest's own area change, at the host's position (or the arrival point)
+@guest waitlog 30 \[scene\] section follow: the host is in the Beach \(area 600\): this game follows by the same area change \(area 200 -> 600, at the (host's position|arrival point)\)
+@guest waitlog 90 \[story\] area jump: in area 600 after
+@guest waitlog 10 \[scene\] section follow: in area 600 with the host after
+@guest waitlog 10 \[scene\] section: this game is in area 600 with the host \(the Beach\)
+@guest waitplayer 60
+wait 3000
+@both action scene 7
+@guest screenshot 02-guest-in-beach
+screenshot 02-host-beach
+# ---- 3. back to the open world: the guest follows back
+log HOST: BACK FROM THE BEACH
+action story_area -1
+waitlog 90 \[story\] area jump: in area 200 after .*back at the origin
+waitlog 10 \[scene\] host area 600 -> 200: section end \(the Beach, [0-9.]+ s\)
+waitlog 10 \[coop\] host: story follow: section end \(the open world, area 200\): the game's next save out of it is offered at once
+@guest waitlog 10 \[scene\] host area 600 -> 200: section over \(the Beach\): this game follows by the same area change
+@guest waitlog 40 \[scene\] section follow: the host is in Central \(area 200\): this game follows by the same area change \(area 600 -> 200, at the (host's position|pose before)\)
+@guest waitlog 90 \[story\] area jump: in area 200 after
+@guest waitlog 10 \[scene\] section follow: in area 200 with the host after
+@guest waitplayer 60
+# ---- 4. the exit save: the guest follows its story (the area follow does not fight the load)
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 15 \[coop\] host: story follow: your save manualsave[0-9]+ has the new story
+waitlog 10 \[coop\] host: story follow offer \(manualsave[0-9]+, section end\): load #2, world #1
+@guest waitlog 60 \[coop\] guest: story follow: loading the host's save #2 after
+@guest waitlog 120 \[coop\] guest: story follow: in the host's world #1 again \(save #2\)
+@guest waitplayer 60
+@guest waitlog 25 \[coop\] guest: story follow verified
+wait 3000
+@both action scene 7
+screenshot 03-host-after
+@guest screenshot 03-guest-after
+nolog \[scene\] area pending read off
+nolog \[scene\] host area .*no story follow
+nolog \[coop\] host: story follow: .*not followed
+nolog \[coop\] host: story follow: a new world
+nolog \[coop\] host: story follow OFF
+@guest nolog \[scene\] host area [0-9]+ -> 600: guest held
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[coop\] guest: story follow not verified
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+@guest quit
+wait 3000
+quit

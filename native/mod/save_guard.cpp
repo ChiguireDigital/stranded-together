@@ -2,6 +2,7 @@
 #include "save_guard.hpp"
 
 #include <windows.h>
+#include <intrin.h>
 
 #include <atomic>
 #include <cmath>
@@ -16,6 +17,7 @@
 #include "log.hpp"
 #include "partner_source.hpp"
 #include "ride_wire.hpp"
+#include "sandbox.hpp"
 
 namespace st::saveguard {
 namespace {
@@ -688,6 +690,66 @@ bool CallReasons(std::uintptr_t m, std::uint32_t* mask, std::uint8_t a, std::uin
         return false;
     }
 }
+// ---------------------------------------------------------------- round 33: the guest never has a save
+// A host-held save guest (role=guest, host_save=1, guest_save_refuse=1; sandbox::GuestSaveRefused): the game's reasons
+// query 0x1433FEA20 answers with the no-save bit 0x40 as well (its own FUN_142630260 "no save in this area": the
+// flashbacks' rule). The game's own paths then refuse, unchanged: the save processor drops an auto / manual request (its
+// mask for types 4 and 1, 0x1B1FBFFC at 0x14341C76C, holds 0x40: the holder cleared by the game's own FUN_143402D50), and
+// the menus' save availability queries (0x1B3FBFFC) grey the Save out. The post 0x143411590 does not test 0x40 (a request
+// is posted, then dropped by the processor, as in a flashback). Quick saves (type 2: the processor's mask 0x7058000 has no
+// 0x40; the post-load one and any the player asks for: logged, not refused, they land in the dummy folder) and the kind-5
+// requests (0x13058010) are not touched; the co-op session's loads and its file
+// writes (the host's checkpoint as manualsave5 / 6) are not game saves. The reasons are only ever ORed (never cleared).
+constexpr std::uintptr_t kProcReasonsCall = 0x14341C480;  // the processor's call to kReasons (RCX = the holder M)
+constexpr std::uintptr_t kProcReasonsRet = 0x14341C485;   // its return address (the detour's caller check)
+constexpr std::uintptr_t kProcTypeMasks = 0x14341C73F;    // the processor's masks by kind / type (0x40 in the auto / manual one)
+constexpr std::uint32_t kNoSaveHere = 0x40;
+constexpr std::uint32_t kProcAutoManualMask = 0x1B1FBFFC;
+constexpr std::uint32_t kProcQuickMask = 0x07058000;  // the processor's type 2 mask (in kProcTypeMasks' bytes: F7 C3 00 80 05 07)
+constexpr ULONGLONG kRefuseLogMs = 60000;  // one line per type per 60 s
+// clang-format off
+constexpr Site kRefuseSites[] = {
+    {kReasons,        "40 53 48 83 EC 20 48 89 6C 24 30 48 8B DA 48 89 74 24 40 41 0F B6 E9 C7 02 00 00 00 00 41 0F B6",
+                      "the save refusal reasons query", 0},
+    {kProcReasonsCall,"E8 9B 25 FE FF 80 BF C0 00 00 00 09", "the save processor's reasons call", 0},
+    {kProcTypeMasks,  "80 BF E1 00 00 00 05 75 0D F7 C3 10 80 05 13 74 28 E9 6B 04 00 00 80 F9 04 74 12 80 F9 01 74 0D F7 C3 00 80 05 07 74 11 E9 54 04 00 00 F7 C3 FC BF 1F 1B 0F 85 48 04 00 00",
+                      "the save processor's refusal masks (0x40 drops an auto / manual save)", 0},
+};
+// clang-format on
+// The reasons query with its caller's fifth stack byte passed through (the post and the processor store one at [rsp+0x20];
+// the query reads four arguments: forwarding a fifth is harmless either way).
+using FnReasons5 = void (*)(std::uintptr_t, std::uint32_t*, std::uint8_t, std::uint8_t, std::uint64_t);
+FnReasons5 o_reasons = nullptr;
+std::atomic<bool> g_refuse_on{false};
+std::atomic<unsigned> g_n_refused{0};
+std::atomic<ULONGLONG> g_refuse_logged[8];  // by type & 7: GetTickCount64 of the last line (static storage: zero)
+
+void H_Reasons(std::uintptr_t m, std::uint32_t* mask, std::uint8_t a, std::uint8_t b, std::uint64_t e) {
+    o_reasons(m, mask, a, b, e);
+    if (!mask || !g_refuse_on.load(std::memory_order_relaxed) || g_stopped.load(std::memory_order_relaxed)) return;
+    const std::uint32_t before = *mask;
+    *mask = before | kNoSaveHere;
+    // the log: only for the processor's own look at a pending request that the game would have let through
+    if (reinterpret_cast<std::uintptr_t>(_ReturnAddress()) != A(kProcReasonsRet)) return;
+    if ((before & kProcAutoManualMask) && (before & kProcQuickMask)) return;  // the game refuses every type itself
+    const Pending p = ReadPending(m);
+    if (!p.on || p.kind == 5 || PostLoadRequest(p)) return;
+    const bool refused = (p.type == 1 || p.type == 4) && !(before & kProcAutoManualMask);
+    // review note: a quick save the player asks for (type 2) is NOT refused: the processor's type 2 mask (0x7058000) has no
+    // 0x40, and no other bit of it is proven safe to raise. It lands in this guest's dummy folder (never its real saves);
+    // logged so a run shows it
+    const bool quick = p.type == 2 && !(before & kProcQuickMask);
+    if (!refused && !quick) return;
+    if (refused) ++g_n_refused;
+    const ULONGLONG now = GetTickCount64();
+    std::atomic<ULONGLONG>& last = g_refuse_logged[p.type & 7];
+    const ULONGLONG then = last.load();
+    if (then && now - then < kRefuseLogMs) return;
+    last.store(now);
+    if (refused) Log("[save] guest: the game's save refused: the host holds the save (type %d)", static_cast<int>(p.type));
+    else Log("[save] guest: the game's quick save is not refused (type 2: the no-save bit does not cover it); it lands in this guest's dummy save folder only");
+}
+
 // One line: the reason bits the post 0x143411590 tests for an auto / manual save, its autosave cooldown and the save queue.
 void LogWhy(const char* when, char* out, std::size_t cap) noexcept {
     std::uint32_t mask = 0;
@@ -897,6 +959,38 @@ void Install(const Config& config) noexcept {
         static_cast<unsigned long long>(kKick), static_cast<unsigned long long>(kProcessor), n - bad, n, (features & kReads) ? "on" : "OFF",
         (features & kResult) ? "on" : "off", (features & kForce) ? "on" : "off", rwire::kSaveHoldCapMs / 1000);
 }
+
+void InstallGuestRefuse(const Config& config) noexcept {
+    if (config.role != Role::guest || !config.host_save) return;  // a host, a solo game, a host_save=0 guest: the game saves
+    if (!sandbox::GuestSaveRefused(true, config.host_save, config.guest_save_refuse)) {
+        Log("[save] guest save refusal off: guest_save_refuse=0 (the game's own saves on this guest go to its dummy folder)");
+        return;
+    }
+    for (const Site& site : kRefuseSites) {
+        if (mem::CodeMatches(A(site.va), site.sig)) continue;
+        Log("[save] guest save refusal OFF: this game build differs (%s byte check failed at 0x%llX): the game's own saves on this "
+            "guest go to its dummy folder",
+            site.name, static_cast<unsigned long long>(site.va));
+        return;
+    }
+    void* target = reinterpret_cast<void*>(A(kReasons));
+    MH_STATUS hs = MH_CreateHook(target, reinterpret_cast<void*>(&H_Reasons), reinterpret_cast<void**>(&o_reasons));
+    if (hs == MH_OK) {
+        hs = MH_EnableHook(target);
+        if (hs != MH_OK) MH_RemoveHook(target);
+    }
+    if (hs != MH_OK) {
+        Log("[save] guest save refusal OFF: the hook failed (%s): the game's own saves on this guest go to its dummy folder", MH_StatusToString(hs));
+        return;
+    }
+    g_refuse_on.store(true);
+    Log("[save] guest save refusal ON: the game's reasons query 0x%llX hooked (%u byte checks ok): the game refuses its own manual and auto "
+        "saves on this guest by its no-save rule (bit 0x40, as in the flashbacks); the host holds the save",
+        static_cast<unsigned long long>(kReasons), static_cast<unsigned>(sizeof(kRefuseSites) / sizeof(kRefuseSites[0])));
+}
+
+bool GuestRefuseActive() noexcept { return g_refuse_on.load() && !g_stopped.load(); }
+unsigned GuestRefusedCount() noexcept { return g_n_refused.load(); }
 
 bool Active() noexcept { return g_hooked.load() && !g_stopped.load(); }
 const char* OffReason() noexcept { return g_stopped.load() ? "stopped (the mod's emergency stop)" : g_hooked.load() ? "" : g_off; }

@@ -48,8 +48,8 @@ On start the launcher checks, in this order:
   (`stcoop::steam_code::Parse`: blanks, case, dashes, O->0, I/L->1 tolerated;
   the player's own code is refused). Writes role=guest with `peer_steamid` and
   `secret` from the code.
-* **The host-held save** ([coop-session.md](coop-session.md); Debug option **Host holds the save**, default on):
-  Host and Join write `host_save=1`.
+* **The host-held save** ([coop-session.md](coop-session.md)): Join always writes `host_save=1` (round 33: the guest
+  never has a save); Host writes it with the Debug option **Host holds the save** (default on).
   * **Host**: plays on its own saves, which hold the co-op progress. Before the game starts the launcher copies the
     host's account folder (`%LOCALAPPDATA%\KojimaProductions\DeathStrandingDC\<account>`, read only; every slot,
     `profile\`, the settings files, not `steam_autocloud.vdf`) to `stranded_together\backups\<yyyyMMdd-HHmmss>\`
@@ -62,20 +62,27 @@ On start the launcher checks, in this order:
     is not a save slot before and after the game and logs the result (`host_save=checked nonslot_changed=N` in
     `launcher.log`; account folders are masked). The Host card says "Co-op saves into your own save ... A backup of
     your saves is made first".
-  * **Join**: the guest's game runs only on the private folder `stranded_together\sandbox\coop-guest`
+  * **Join** (every Join, whatever the Debug option says): the guest's game runs only on the private folder
+    `stranded_together\sandbox\coop-guest`, a dummy save folder
     (`core::SeedSessionGuest`): every slot folder and `incoming\` there is deleted at each session start (the last
     session's copy of the host's save is a disposable cache), another account's folder is deleted, the guest's OWN
     `profile\` and settings files are copied from its real account folder only when missing (read only; never
     `steam_autocloud.vdf`, never a slot, never another account's `profile.dat`), so settings and bindings changed
-    during co-op stay in `coop-guest` and never reach the real tree; then the redirect probe. session.ini gets
-    `sandbox_saves=coop-guest` and `sandbox_foreign_saves=1` with `host_save=1` (`MakeSessionIniText` refuses a
-    host-save guest without exactly these two). Join refuses, before anything is deleted, when `coop-guest`, a folder
+    during co-op stay in `coop-guest` and never reach the real tree; the game folder's `settings.cfg` (the graphics) is
+    copied to `coop-guest\settings.cfg` once when missing (read only, the game folder is never written; round 33), so the
+    guest keeps its graphics; then the redirect probe. session.ini gets `sandbox_saves=coop-guest`,
+    `sandbox_foreign_saves=1` and `appdir_settings=1` (the game reads `<game>\settings.cfg` from that copy) with
+    `host_save=1` (`MakeSessionIniText` refuses a host-save guest without the first two; `launcher.log`
+    `host_save=guest ... settings_cfg=copied|kept`). The guest's game does not save: the mod refuses its own manual and
+    auto saves by the game's own no-save rule (`guest_save_refuse`, docs/coop-session.md "The guest never has a save"). Join refuses, before anything is deleted, when `coop-guest`, a folder
     above it or anything below its `saves\` is a link (junction, symbolic link): the wipe never reaches through a link
     into the real saves. The real save tree is hashed before and compared after the game,
     and a game that does not confirm the redirect (`sandbox-active.txt`) or that the mod refused
     (`sandbox-refused.txt`) is reported as for a test save. Without a Steam account Join refuses. The Join tab says
     what the guest's progress is: a disposable copy of the host's world, not kept; own saves never opened.
-  * Off: the old mode, each player on their own save (no `host_save`, no backup, no `coop-guest`).
+  * Off: the host plays the old mode on its own save (no `host_save`, no backup). Join is unchanged (always on the
+    host's save from `coop-guest`), so a partner who joins such a host waits for a save that never comes: the Host page
+    says so ("A partner who joins always plays on the host's save and waits for it").
 * **Your character** (Join tab): the character the host sees you as, written as
   `my_character=<key>` (the mod sends it as STJ1 `body_id`; see
   [real-partner-body.md](real-partner-body.md)). **A guest plays Fragile in her porter suit
@@ -157,8 +164,8 @@ Three tabs (`ui::DebugTab`):
   docs/enemy-sync.md 7.5; unticked writes `shots_sync=0`; saved as `"partner_gunfire": true|false`); **Allow other characters** (launcher-only, default off,
   `"debug"` `"allow_other_characters"`, never written to session.ini: off, a guest plays Fragile (porter suit)
   on Join and in the local test; on, both offer every offered character); **CO-OP SAVE**: **Host holds the save**
-  (`"debug"` `"host_save"`, default on: Host and Join write `host_save=1`, see Play above; off = each player on their
-  own save), **Back up my saves before co-op** (`"backup_host_saves"`, default on, only with the first) and **Share
+  (`"debug"` `"host_save"`, default on: Host and the Local test write `host_save=1`, see Play above; off = the old mode
+  for the host and the Local test; Join always writes `host_save=1`), **Back up my saves before co-op** (`"backup_host_saves"`, default on, only with the first) and **Share
   structures, ladders, ropes and ziplines** (`"share_world"`, default on, only with the first: `world_sync=1` / `0` for Host, Join
   and the Local test, docs/world-sync.md);
   **Dev tools** (`"debug"` `"dev_tools"`, default off, needs the debug menu: writes `dev_tools=1`, the debug menu's Dev
@@ -202,8 +209,8 @@ Three tabs (`ui::DebugTab`):
   and `incoming\` wiped, your profile kept). With the option off, the old local test (each game on its own copy; a
   `local-guest` left without slots by a host-save test gets its copy back). v0.18.0's local test wrote no `host_save`
   at all: none of those features ran in a play test and nothing said so.
-* **Never silent when they are off.** With Host holds the save off, Host, Join and the local test card say what that
-  costs ("no waiting screen, no shared vehicles, no riding together, no vehicle hits"). While a game runs, the Play
+* **Never silent when they are off.** With Host holds the save off, Host and the local test card say what that
+  costs (Join always plays on the host's save) ("no waiting screen, no shared vehicles, no riding together, no vehicle hits"). While a game runs, the Play
   page's session note, the In game page and the local test card show the mod's own `features_off` line from
   `link-status.json` (the features that game has off and why: `host_save=0`, a byte check that failed, a session
   stopped); the game shows the same as an amber overlay notice (docs/coop-session.md "When the features are off").
@@ -431,12 +438,15 @@ one_shot=1                      always: the mod renames the file to session.last
 name=<display name>             optional; printable ASCII, no # ; = quotes, <= 32 chars
 sandbox_saves=<name>            Debug > Test saves: the game runs on stranded_together\sandbox\<name>
 sandbox_foreign_saves=1         with sandbox_saves: skip ds.exe's save-owner check (after the redirect self-test)
-appdir_settings=1               local test: the game folder's settings.cfg -> the sandbox's
+appdir_settings=1               local test and Join: the game folder's settings.cfg -> the sandbox's (Join: coop-guest's copy,
+                                seeded once from the game folder's file)
 second_instance=1               local test, second game: its single-instance mutex is renamed
-host_save=1                     the host-held save session (Host and Join, Debug "Host holds the save", default on;
+host_save=1                     the host-held save session (every Join; Host with Debug "Host holds the save", default on;
                                 docs/coop-session.md). A guest with it always has sandbox_saves=coop-guest and
-                                sandbox_foreign_saves=1 (the writer refuses it otherwise; the mod ends a host-save guest
-                                in DllMain without a confirmed redirect: exit 0x53540006, sandbox-refused.txt). The
+                                sandbox_foreign_saves=1 (the writer refuses it otherwise; the mod ends any guest in
+                                DllMain without a confirmed redirect, whatever host_save says: exit 0x53540006,
+                                sandbox-refused.txt). A guest without host_save=1 gets host_save=0 written (the local
+                                test's old mode): the mod takes a guest file without the key for host_save=1. The
                                 launcher never writes the mod's test key coop_test_build=<text> (hidden runs only: a
                                 fake game build for the version check; ignored outside automation=1)
 local_input=host|host_pad|guest local test: input split, keeps running unfocused
@@ -532,7 +542,10 @@ character (`core::ApplyDebugOptions`); the mod treats a missing key as off.
 
 `host_save=1` is written only for a host or a guest; a guest's needs `sandbox_saves=coop-guest` (or `local-guest`,
 the local test's guest game: `core::IsHostSaveGuestSandbox`) and `sandbox_foreign_saves=1` in the same file
-(`MakeSessionIniText` refuses anything else, and `host_save` for echo or solo). `--write-session` follows the Debug option too (a join seeds `coop-guest` first; a host makes no backup).
+(`MakeSessionIniText` refuses anything else, and `host_save` for echo or solo). A guest without it gets an explicit
+`host_save=0` (round 33: the mod reads a guest file without the key as `host_save=1`). `--write-session` follows the
+Debug option for a host (no backup); a join always seeds `coop-guest` first and writes `host_save=1` with
+`appdir_settings=1`, as Join does.
 The sandbox keys are written only together (`MakeSessionIniText` refuses `second_instance`,
 `appdir_settings` or `sandbox_foreign_saves` without `sandbox_saves`, a name that is not
 `[A-Za-z0-9_-]{1,40}`, other `local_input`/`local_window` values, `frame_cap` outside 15..240).

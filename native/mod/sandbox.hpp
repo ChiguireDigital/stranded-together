@@ -21,10 +21,11 @@
 //                               process only. Only with an active redirect (two games must never
 //                               share one save tree).
 //   local_input=host|host_pad|guest   input split of the local two-instance test (overlay_input).
-//   role=guest + host_save=1    the host-held save session's guest (docs/coop-session.md, M1.2): it must run on a
-//                               confirmed save redirect (sandbox_saves=coop-guest from the launcher, or a hidden run's
-//                               automation redirect). Without one the mod ends ds.exe in DllMain (Mode::refuse_host_save):
-//                               a guest never runs a co-op session on its own saves.
+//   role=guest                  a co-op session's guest (docs/coop-session.md, "the guest never has a save"): it must
+//                               run on a confirmed save redirect (sandbox_saves=coop-guest from the launcher, or a hidden
+//                               run's automation redirect), whatever host_save says. Without one the mod ends ds.exe in
+//                               DllMain (Mode::refuse_host_save): a guest never runs a co-op session on its own saves.
+//                               A guest ini without host_save is a host-held save guest (EffectiveHostSave).
 //
 // Without these keys nothing here runs. When a requested redirect cannot be installed the
 // mod ends ds.exe in DllMain (exit code kRefusedExitCode) and leaves
@@ -154,8 +155,8 @@ struct Request {
     // (a one-shot file already consumed, deleted, or ds.exe restarted itself) it must not run on
     // the real saves.
     bool instance_env = false;
-    // role=guest with host_save=1 (the host-held save session): only on a redirect.
-    bool guest_host_save = false;
+    // role=guest (any host_save; the guest never has a save): only on a redirect.
+    bool guest = false;
 };
 enum class Mode : std::uint8_t {
     none,              // nothing requested: no hooks, no change (every normal launch)
@@ -164,18 +165,26 @@ enum class Mode : std::uint8_t {
     refuse_bad_name,   // sandbox_saves is not a valid name: refuse (never guess a folder)
     refuse_orphan,     // second_instance / appdir_settings / sandbox_foreign_saves without any redirect: refuse
     refuse_instance,   // ST_INSTANCE_DIR set but no redirect requested: refuse (a local-test game never uses the real saves)
-    refuse_host_save,  // role=guest + host_save=1 but no redirect requested: refuse (the guest never has the save)
+    refuse_host_save,  // role=guest (whatever host_save says) but no redirect requested: refuse (the guest never has a save)
 };
-// automation and sandbox install the redirect and self-test it, or refuse (automation.cpp): a host-save guest on
-// either runs only redirected.
+// automation and sandbox install the redirect and self-test it, or refuse (automation.cpp): a guest on either runs
+// only redirected.
 inline Mode Decide(const Request& r) {
     if (r.automation) return Mode::automation;
     if (!r.sandbox.empty()) return ValidSandboxName(r.sandbox) ? Mode::sandbox : Mode::refuse_bad_name;
-    if (r.guest_host_save) return Mode::refuse_host_save;
+    if (r.guest) return Mode::refuse_host_save;
     if (r.second_instance || r.appdir_settings || r.sandbox_foreign) return Mode::refuse_orphan;
     if (r.instance_env) return Mode::refuse_instance;
     return Mode::none;
 }
+// The mod's host_save: the ini's value when the key is there; without it a guest is a host-held save guest (the guest
+// never has a save: it plays on the host's save, in its redirected dummy folder) and every other role is not (the host's
+// default stays off). config.cpp and DllMain's parse (automation.cpp) both use it.
+inline bool EffectiveHostSave(bool role_guest, bool key_set, bool value) { return key_set ? value : role_guest; }
+// The game's own save requests on this game are refused (save_guard.cpp, the reasons query's no-save bit): a host-held
+// save guest with guest_save_refuse on. Its saves would only land in the dummy folder; the host's save is the one that
+// counts, so the game says "cannot save here" as in the flashbacks.
+inline bool GuestSaveRefused(bool role_guest, bool host_save, bool refuse_key) { return role_guest && host_save && refuse_key; }
 // The foreign-save bypass in sandbox mode: requested and the redirect installed + self-tested.
 inline bool SandboxForeignAllowed(bool requested, bool redirect_active) { return requested && redirect_active; }
 

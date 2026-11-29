@@ -38,6 +38,19 @@ namespace st::saveguard {
 // Bootstrap thread, after ride::Install (MinHook initialised): the byte checks and the kick and processor detours. The
 // hooks go in only while riding together is on (or in a hidden run).
 void Install(const Config& config) noexcept;
+// Round 33 (docs/coop-session.md "The guest never has a save"): on a host-held save guest (role=guest, host_save=1) with
+// guest_save_refuse=1 (the default), the game's own save requests are refused by the game's own no-save rule: the reasons
+// query 0x1433FEA20 is detoured and ORs its bit 0x40 (the flashbacks' "no save here"), so the save processor drops an auto
+// / manual request and the menus grey the Save out. Byte checks: the query's prologue, the processor's call to it and the
+// processor's refusal masks; a mismatch or a hook failure: off, one line. Independent of the ride's save guard (Install);
+// MinHook initialised. A host, a solo game or a host_save=0 guest: nothing. The post-load quick save, the kind-5 requests,
+// the co-op session's loads and its file writes (manualsave5 / 6) are not touched. Log (once per type per 60 s):
+// "[save] guest: the game's save refused: the host holds the save (type N)".
+void InstallGuestRefuse(const Config& config) noexcept;
+// The refusal is installed and not stopped (the mod's emergency stop lets every save through); the count of refused
+// requests the processor dropped.
+bool GuestRefuseActive() noexcept;
+unsigned GuestRefusedCount() noexcept;
 // The hold is installed (byte checks passed, hooks enabled) and not stopped.
 bool Active() noexcept;
 const char* OffReason() noexcept;

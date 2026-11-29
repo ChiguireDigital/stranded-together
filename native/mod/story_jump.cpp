@@ -13,6 +13,7 @@
 #include <mutex>
 
 #include "automation.hpp"
+#include "cut_follow.hpp"
 #include "debug_actions.hpp"
 #include "dev_tools.hpp"
 #include "game_actions.hpp"
@@ -286,6 +287,7 @@ struct OrderRun {
 
 struct CutRun {
     bool on = false;
+    bool follow = false;        // round 33 S3: the guest's copy of the host's cutscene (FollowCutscene; no row, no scene)
     int row = -1;
     std::uintptr_t scene = 0;
     std::uintptr_t net = 0;     // the SequenceNetworkInstance we started
@@ -315,7 +317,15 @@ struct SamPose {
 } g_cut_pose;
 bool g_cut_restore = false;
 bool g_cut_went = false;
+bool g_cut_as_mission = false;  // story_cut 1 row 1: the play fact set without NoteFactStart (the watch's test)
 bool g_follow_cmd = false;  // FollowArea: the area jump without the tier gate (the caller's)
+bool g_follow_sam = false;  // review fix: the last FollowArea was refused by WorldGate's Sam step (PlacementGate: a ride, a menu)
+// Round 33 S2 FollowAreaAt: the arrival transform given by the caller (the host's position), for that one AreaCmd call.
+struct FollowPoseReq {
+    bool on = false;
+    double pos[3] = {};
+    float rot[9] = {};
+} g_follow_pose;
 double g_tick_ms = -1;      // Tick ran at this time (FollowTick then does nothing this frame)  // story_cut 5 moved Sam: g_cut_pose is from before that
 int g_census_scenes = -1;
 std::uint64_t g_demo_loaded = 0;
@@ -663,7 +673,8 @@ const char* Gate(sr::JumpTier tier, bool cut_ok, char* buf, std::size_t cap, boo
 void HostNote() {
     if (g_host_note || !sr::JumpIsHostOnly(g_session)) return;
     g_host_note = true;
-    Log("[story] jump on the host: the guest does not follow until the next offered save");
+    Log("[story] jump on the host: the guest's story does not follow until the next offered save (its area follows by the same area "
+        "change: section_follow_area)");
 }
 
 // ---------------------------------------------------------------- story_save
@@ -747,7 +758,8 @@ bool AreaCmd(int target, char* msg, std::size_t cap) {
     if (!Has(kFArea | kFGate, msg, cap)) return false;
     char b[200];
     if (const char* why = g_follow_cmd ? WorldGate(false, b, sizeof(b)) : Gate(sr::JumpTier::sandbox, false, b, sizeof(b))) {
-        if (g_follow_cmd) return Put(msg, cap, "%s", why), false;  // the caller retries: its own line, once per reason
+        // the caller retries: its own line, once per reason. WorldGate returns `b` only for its Sam step (Sam not free)
+        if (g_follow_cmd) return g_follow_sam = why == b, Put(msg, cap, "%s", why), false;
         return Say(g_area_line, sizeof(g_area_line), "area jump refused: %s", why), Put(msg, cap, "%s", why), false;
     }
     if (g_area.on) return Put(msg, cap, "an area jump is still running"), false;
@@ -768,7 +780,13 @@ bool AreaCmd(int target, char* msg, std::size_t cap) {
     ReadPos(player, pos);
     Origin o;  // kept only once the game took the request
     sr::ArrivalPose ap{};
-    const bool placed = !back && sr::ArrivalPoint(target, &ap);
+    const bool given = !back && g_follow_cmd && g_follow_pose.on;  // FollowAreaAt: the caller's pose (the host's position)
+    if (given) {
+        std::memcpy(ap.pos, g_follow_pose.pos, sizeof(ap.pos));
+        std::memcpy(ap.rot, g_follow_pose.rot, sizeof(ap.rot));
+        ap.locator = "the host's position";
+    }
+    const bool placed = given || (!back && sr::ArrivalPoint(target, &ap));
     if (back) {
         if (!CallArrivalSet(mgr, g_origin.tf)) {
             g_features &= ~kFArea;
@@ -872,7 +890,9 @@ void AreaTick() {
         ReadPos(player, p);
         Say(g_area_line, sizeof(g_area_line), "area jump: in area %d after %.1f s at %.1f %.1f %.1f (gs 0x%llX; player entity changed %s)%s", g_area.to, Secs(g_area.t0), p[0],
             p[1], p[2], static_cast<unsigned long long>(gs), player != g_area.player0 ? "yes" : "no",
-            g_area.back ? "; back at the origin" : " - a linear world entered this way has no mission: use story_area -1 to return");
+            g_area.back        ? "; back at the origin"
+            : g_area.to >= 500 ? " - a linear world entered this way has no mission: use story_area -1 to return"
+                               : "");  // the open regions (0..400): their own world
         if (g_area.back) g_origin = Origin{};
         if (g_area.placed) {
             const bool fell = sr::ArrivalFell(g_area.target[2], p[2]);
@@ -1364,18 +1384,22 @@ bool FactRestore(const char* when) {
     const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
     const bool ok = db && CallBoolSet(db, g_cut.fact, g_cut.fact_was);
     const cat::DemoRow* d = cat::Demo(g_cut.row);
-    Log("[story] cut play row %d: the play fact %s back to %u (%s): %s", g_cut.row, d ? d->play_name : "?", g_cut.fact_was, when, ok ? "ok" : db ? "FAULTED" : "no FactDatabase");
+    if (g_cut.follow)
+        Log("[story] cut follow: the host's play fact back to %u (%s): %s", g_cut.fact_was, when, ok ? "ok" : db ? "FAULTED" : "no FactDatabase");
+    else
+        Log("[story] cut play row %d: the play fact %s back to %u (%s): %s", g_cut.row, d ? d->play_name : "?", g_cut.fact_was, when, ok ? "ok" : db ? "FAULTED" : "no FactDatabase");
     return ok;
 }
 // The fact path: sets the row's play fact true (the network's wait loop reads it on its next update). false: refused / faulted
 // (the reason logged and in why).
-bool FactStart(const cat::DemoRow* d, std::uintptr_t inst, char* why, std::size_t cap) {
+// Round 33 S3: the play fact by its GUID (`play_name` and `what` only name it in the log): story_cut's row (FactStart) and the
+// guest's cut follow (FollowCutscene, the host's play fact from its CUTPLAN).
+bool FactSet(const std::uint8_t play[16], const char* play_name, const char* what, std::uintptr_t inst, char* why, std::size_t cap) {
     if (!(g_features & kFCutFact)) return Put(why, cap, "the play fact step is off (a byte check)"), false;
-    if (cat::GuidZero(d->play)) return Put(why, cap, "the network waits for a play fact, and the data has none for this row"), false;
     const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
     if (!db) return Put(why, cap, "no FactDatabase"), false;
-    const std::uintptr_t fact = PlayFactOf(inst, d->play);
-    if (!fact) return Put(why, cap, "its play fact %s is not among the network's BooleanFact nodes", d->play_name), false;
+    const std::uintptr_t fact = PlayFactOf(inst, play);
+    if (!fact) return Put(why, cap, "its play fact %s is not among the network's BooleanFact nodes", play_name), false;
     const int was = CallBoolGet(db, fact);
     if (was < 0) {
         g_features &= ~kFCutFact;
@@ -1397,8 +1421,85 @@ bool FactStart(const cat::DemoRow* d, std::uintptr_t inst, char* why, std::size_
     g_cut.moved_at = -1;
     const int now_v = CallBoolGet(db, fact);
     Log("[story] cut play %s (row %d): the play fact %s (Global, persistent %u, default %u) set: %d -> %d; waiting for the network to leave its wait loop",
-        d->name, g_cut.row, d->play_name, pers, def, was, now_v);
+        what, g_cut.row, play_name, pers, def, was, now_v);
     return true;
+}
+// The fact path of story_cut's row `d`. On the host of a cut follow session the start goes to the guest (cutfollow: the
+// cutscene that begins next carries it as its CUTPLAN).
+bool FactStart(const cat::DemoRow* d, std::uintptr_t inst, char* why, std::size_t cap) {
+    if (cat::GuidZero(d->play)) return Put(why, cap, "the network waits for a play fact, and the data has none for this row"), false;
+    if (!FactSet(d->play, d->play_name, d->name, inst, why, cap)) return false;
+    if (g_cut_as_mission)  // story_cut 1 row 1: not reported, as a mission's set (the host's play fact watch must see it)
+        Log("[story] cut play %s (row %d): the play fact set as the mission does (not reported to the cut follow)", d->name, g_cut.row);
+    else cutfollow::NoteFactStart(inst, d->play);
+    return true;
+}
+// Round 33 S3, the host's watch of the mission's own play facts. A mission starts a demo cutscene by setting its network's
+// play fact (no network Start, no DSNotifyStartSequence: the detours never see it). Four times a second the host reads, for
+// each registered instance of a catalogued demo network with a play fact (resource GUID first: one read per instance), its
+// play fact's value; a 0 -> 1 while the network runs its wait loop (started, busy) is the mission's start, reported to the
+// cut follow as a fact start (NoteFactStart: the plan binds it to the cutscene that begins). An instance first seen with its
+// fact already true is only recorded (it has played). Our own story_cut set is reported by FactStart already. Read only.
+struct FactWatch {
+    std::uintptr_t inst = 0, fact = 0;
+    int row = -1;
+    std::uint8_t was = 0;
+    bool seen = false;  // this pass
+};
+FactWatch g_fw[32];
+int g_fw_n = 0;
+double g_fw_next = 0;
+void WatchPlayFacts(double now_ms) {
+    if (now_ms < g_fw_next) return;
+    g_fw_next = now_ms + 250;
+    if ((g_features & (kFCut | kFCutFact)) != (kFCut | kFCutFact)) return;
+    const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
+    const std::uintptr_t reg = mem::Q(A(kNetRegGlobal));
+    std::int32_t n = 0;
+    const std::uintptr_t data = reg ? mem::Q(reg + 8) : 0;
+    if (!db || !reg || !mem::Rd(reg, n) || n < 0 || n > 4096 || (n && !data)) return;
+    static std::uintptr_t ptrs[4096];
+    if (n && !mem::Read(data, ptrs, 8ull * static_cast<std::size_t>(n))) return;
+    for (int k = 0; k < g_fw_n; ++k) g_fw[k].seen = false;
+    for (int i = 0; i < n; ++i) {
+        std::uintptr_t res = 0;
+        std::uint8_t g[16] = {};
+        if (!ptrs[i] || !mem::Rd(ptrs[i] + kNetRes, res) || !res || !mem::Read(res + kNetResGuid, g, 16)) continue;
+        const int row = cat::FindDemoNet(g, nullptr);
+        const cat::DemoRow* d = cat::Demo(row);
+        if (!d || cat::GuidZero(d->play)) continue;
+        int k = 0;
+        while (k < g_fw_n && g_fw[k].inst != ptrs[i]) ++k;
+        if (k == g_fw_n) {  // first sight: its fact and its value now (no start)
+            if (g_fw_n == 32) continue;
+            FactWatch w;
+            w.inst = ptrs[i];
+            w.row = row;
+            w.fact = PlayFactOf(ptrs[i], d->play);
+            if (!w.fact) continue;
+            const int v = CallBoolGet(db, w.fact);
+            if (v < 0) return;
+            w.was = static_cast<std::uint8_t>(v);
+            w.seen = true;
+            g_fw[g_fw_n++] = w;
+            continue;
+        }
+        FactWatch& w = g_fw[k];
+        w.seen = true;
+        const int v = CallBoolGet(db, w.fact);
+        if (v < 0) return;
+        const bool rose = w.was == 0 && v == 1;
+        w.was = static_cast<std::uint8_t>(v);
+        if (!rose || (g_cut.fact_set && g_cut.fact == w.fact && !g_cut_as_mission)) continue;  // ours: FactStart reported it
+        NetInfo x;
+        if (!ReadNet(w.inst, &x) || x.Idle() || !x.started) continue;  // not in its wait loop
+        Log("[story] play fact watch: %s (row %d): the mission set its play fact %s (0 -> 1); its network leaves its wait loop", d->name, w.row, d->play_name);
+        cutfollow::NoteFactStart(w.inst, d->play);
+    }
+    int m = 0;  // instances gone from the registry
+    for (int k = 0; k < g_fw_n; ++k)
+        if (g_fw[k].seen) g_fw[m++] = g_fw[k];
+    g_fw_n = m;
 }
 // Is `inst` still in the registry? A torn-down network must not be read or stopped.
 bool NetRegistered(std::uintptr_t inst) {
@@ -1533,11 +1634,11 @@ void CutEnd(const char* how) {
     double now_pos[3] = {}, was[3] = {};
     ReadPos(Player(), now_pos);
     std::memcpy(was, g_cut_pose.tf, sizeof(was));
-    const double moved = g_cut_pose.held ? Dist(now_pos, was) : 0;
-    g_cut_restore = g_cut_pose.held && moved > 30;
+    const double moved = g_cut_pose.held && !g_cut.follow ? Dist(now_pos, was) : 0;
+    if (!g_cut.follow) g_cut_restore = g_cut_pose.held && moved > 30;  // a followed cutscene leaves the guest where it ends
     const cat::DemoRow* d = cat::Demo(g_cut.row);
     Say(g_cut_line, sizeof(g_cut_line), "cut play %s (row %d): network started %s, ran %s%s; gs 0x40 %s; bound %s; frames %u..%u; %s after %.1f s%s; Sam moved %.1f m%s",
-        d ? d->name : "?", g_cut.row, g_cut.net_started ? "yes" : "no", g_cut.net_ran ? "yes" : "no",
+        d ? d->name : g_cut.follow ? "(cut follow)" : "?", g_cut.row, g_cut.net_started ? "yes" : "no", g_cut.net_ran ? "yes" : "no",
         g_cut.fact ? (g_cut.fact_moved ? ", the play fact set, its wait loop left" : ", the play fact set, its wait loop never left") : "",
         g_cut.gs_seen ? "seen" : "never", g_cut.bound ? "yes" : "no",
         g_cut.frame_min == 0xFFFFFFFFu ? 0 : g_cut.frame_min, g_cut.frame_max, how, Secs(g_cut.t0), dropped ? " (our sequence notice dropped)" : "", moved,
@@ -1765,12 +1866,19 @@ bool CutCmd(int op, int row, char* msg, std::size_t cap) {
 void CutTick() {
     if (!g_cut.on || g_now < g_cut.next_poll) return;
     g_cut.next_poll = g_now + 250;
-    // the scene must still be in the array (a load drops it, and the network with it)
-    bool present = false;
-    const int n = ReadScenes(g_scenes, 4096);
-    for (int i = 0; i < n && !present; ++i) present = g_scenes[i].scene == g_cut.scene;
-    if (!present) {
-        g_cut.scene = g_cut.net = 0;
+    // the scene must still be in the array (a load drops it, and the network with it); a cut follow run has no scene of its
+    // own (its network is found by GUID): the registry check below covers it
+    if (g_cut.scene) {
+        bool present = false;
+        const int n = ReadScenes(g_scenes, 4096);
+        for (int i = 0; i < n && !present; ++i) present = g_scenes[i].scene == g_cut.scene;
+        if (!present) {
+            g_cut.scene = g_cut.net = 0;
+            CutEnd("the scene left the array");
+            return;
+        }
+    } else if (!g_cut.follow) {
+        g_cut.net = 0;
         CutEnd("the scene left the array");
         return;
     }
@@ -1910,6 +2018,8 @@ void CutTick() {
     } else if (!g_cut.net_ran && Secs(g_cut.t0) > 20) {
         WithdrawStart(g_cut.net);
         CutEnd("the network never ran within 20 s");
+    } else if (Secs(g_cut.t0) > 240 && g_cut.follow) {
+        CutEnd("no end within 240 s (the watch ends; the host's cutscene is not stopped here)");
     } else if (Secs(g_cut.t0) > 240) {
         if (!x.Idle()) CallPtr1(A(kNetStop), g_cut.net);
         CutEnd("no end within 240 s (network Stop)");
@@ -2221,7 +2331,10 @@ bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
         case Op::area: ok = AreaCmd(a, msg, cap); break;
         case Op::order: ok = OrderCmd(a, b, msg, cap); break;
         case Op::episode: ok = EpisodeCmd(a, msg, cap); break;
-        case Op::cut: ok = CutCmd(a, b, msg, cap); break;
+        case Op::cut:
+            if (a == 1) g_cut_as_mission = static_cast<int>(v[2]) == 1;
+            ok = CutCmd(a, b, msg, cap);
+            break;
         case Op::movie: ok = MovieCmd(a, msg, cap); break;
     }
     FillView();
@@ -2230,21 +2343,186 @@ bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
 
 bool FollowArea(int area, char* msg, std::size_t cap) noexcept {
     Check();
+    g_follow_sam = false;
     if (g_area.on) return Put(msg, cap, "an area change is still running"), false;
+    const Origin keep = g_origin;
     if (area >= 0) g_origin = Origin{};  // each follow records its own pose before (the way back, -1)
     g_follow_cmd = true;
     const bool ok = AreaCmd(area, msg, cap);
     g_follow_cmd = false;
+    if (!ok && area >= 0 && !g_origin.held) g_origin = keep;  // refused (AreaCmd keeps a pose only once the game took it): the old way back stays
+    return ok;
+}
+bool FollowAreaAt(int area, const double pos[3], float yaw, char* msg, std::size_t cap) noexcept {
+    g_follow_sam = false;
+    if (area < 0) return Put(msg, cap, "no area"), false;
+    if (!pos) return FollowArea(area, msg, cap);
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(pos[i]) || std::fabs(pos[i]) > 1.0e6) return Put(msg, cap, "the given position is not sane"), false;
+    if (!std::isfinite(yaw)) yaw = 0.0f;
+    const double p[3] = {pos[0], pos[1], pos[2]};
+    FollowPoseReq req;
+    scenerules::FollowTransform(p, yaw, req.pos, req.rot);
+    req.on = true;
+    g_follow_pose = req;
+    const bool ok = FollowArea(area, msg, cap);
+    g_follow_pose = FollowPoseReq{};
     return ok;
 }
 void FollowTick(double now_ms) noexcept {
-    if (g_tick_ms == now_ms || (!g_area.on && !g_land.on)) return;  // the dev tools' Tick ran it, or nothing runs
+    static double s_ran_ms = -1;  // scene_sync's section follow and the cut follow may both call it in one frame
+    const bool cut = g_cut.on && g_cut.follow;
+    if (g_tick_ms == now_ms || s_ran_ms == now_ms || (!g_area.on && !g_land.on && !cut)) return;  // the dev tools' Tick ran it, or nothing runs
+    s_ran_ms = now_ms;
     g_now = now_ms;
-    if (!(g_features & kFGate)) return;
+    if (!(g_features & kFGate)) {
+        if (cut) AbandonRuns();
+        return;
+    }
     StandTick();
     AreaTick();
+    if (cut) CutTick();  // round 33 S3: the guest's copy of the host's cutscene (its play fact back, its end)
 }
 bool FollowBusy() noexcept { return g_area.on; }
+
+void CheckNow() noexcept { Check(); }
+void HostWatchPlayFacts(double now_ms) noexcept { WatchPlayFacts(now_ms); }
+
+bool FollowRefusedOnSam() noexcept { return g_follow_sam; }
+
+namespace {
+// The registry's instances of network `net` (g_nets filled with `nn`): an idle one never started (pick), one running its
+// wait loop (started, busy, AutoStart: waiting), any other (busy, or it has played).
+struct NetsOfGuid {
+    int k = 0, pick = -1, waiting = -1, other = -1;
+};
+NetsOfGuid FindNetsOfGuid(const std::uint8_t (&net)[16], int nn) {
+    NetsOfGuid o;
+    for (int i = 0; i < nn; ++i) {
+        if (!g_nets[i].res || std::memcmp(g_nets[i].guid, net, 16) != 0) continue;
+        ++o.k;
+        if (g_nets[i].Idle() && !g_nets[i].started) {
+            if (o.pick < 0) o.pick = i;
+        } else if (g_nets[i].started && !g_nets[i].Idle() && g_nets[i].autos) {
+            if (o.waiting < 0) o.waiting = i;
+        } else if (o.other < 0) {
+            o.other = i;
+        }
+    }
+    return o;
+}
+}  // namespace
+
+CutHere FollowCutsceneHere(const std::uint8_t (&net)[16], const std::uint8_t (&play)[16], char* msg, std::size_t cap) noexcept {
+    const int nn = ReadNets(g_nets, 1024);
+    if (nn < 0) return Put(msg, cap, "the sequence network registry is unreadable"), CutHere::unknown;
+    char gt[40];
+    scenerules::GuidText(net, gt, sizeof(gt));
+    const NetsOfGuid ng = FindNetsOfGuid(net, nn);
+    if (ng.k == 0) return Put(msg, cap, "network %s is not in this game's registry (%d networks)", gt, nn), CutHere::absent;
+    const bool fact = !scenerules::GuidZero(play);
+    if ((ng.waiting >= 0 && fact) || ng.pick >= 0) return Put(msg, cap, "network %s is here and startable", gt), CutHere::present;
+    char t[200];
+    NetText(g_nets[ng.waiting >= 0 ? ng.waiting : ng.other], t, sizeof(t));
+    if (ng.waiting >= 0) return Put(msg, cap, "network %s runs its wait loop here and the host sent no play fact (it started an idle one): %s", gt, t), CutHere::never;
+    return Put(msg, cap, "network %s already runs here (busy, or it has already played): %s", gt, t), CutHere::never;
+}
+
+bool FollowCutsceneScene(const std::uint8_t (&net)[16], const std::uint8_t (&play)[16], double (&pos)[3], double* radius, char* msg, std::size_t cap) noexcept {
+    const int row = cat::FindDemoNet(net, play);
+    const cat::DemoRow* d = cat::Demo(row);
+    if (!d) return Put(msg, cap, "no demo scene of the catalogue has this network"), false;
+    SceneInfo si;
+    if (!SceneOfRow(row, &si)) return Put(msg, cap, "%s (row %d) is not in this world's scene array (its mission's area is %d)", d->name, row, d->area), false;
+    for (int i = 0; i < 3; ++i) pos[i] = si.pos[i];
+    if (radius) *radius = si.radius;
+    return Put(msg, cap, "%s (row %d), origin %.1f %.1f, radius %.0f m", d->name, row, si.pos[0], si.pos[1], si.radius), true;
+}
+
+CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std::uint8_t (&play)[16], char* how, std::size_t how_cap, char* msg,
+                        std::size_t cap) noexcept {
+    g_now = now_ms;
+    Put(how, how_cap, "%s", "-");
+    Check();
+    if (!Has(kFCut | kFGate, msg, cap)) return CutStart::refused;
+    if (g_cut.on)
+        return g_cut.follow ? (Put(msg, cap, "the last followed cutscene is still being watched"), CutStart::wait)
+                            : (Put(msg, cap, "a story_cut play (row %d) is being watched here", g_cut.row), CutStart::refused);
+    char b[200];
+    // sam_ok: the cutscene binds Sam itself (as the mission's start does); a ride or a menu here is the game's own business
+    if (const char* w = WorldGate(false, b, sizeof(b), true)) return Put(msg, cap, "%s", w), CutStart::wait;
+    const int nn = ReadNets(g_nets, 1024);
+    if (nn < 0) return Put(msg, cap, "the sequence network registry is unreadable"), CutStart::wait;
+    char gt[40], pt[40];
+    scenerules::GuidText(net, gt, sizeof(gt));
+    scenerules::GuidText(play, pt, sizeof(pt));
+    const NetsOfGuid ng = FindNetsOfGuid(net, nn);
+    const int k = ng.k, pick = ng.pick, waiting = ng.waiting, other = ng.other;
+    if (k == 0) return Put(msg, cap, "network %s is not in this game's registry (%d networks): its scene is not streamed in here", gt, nn), CutStart::wait;
+    const bool fact = !scenerules::GuidZero(play);
+    if (waiting >= 0 && fact) {
+        // the host set the play fact its network waited for: the same one here (restored 1 s after the wait node is left)
+        if (!(g_features & kFCutFact)) return Put(msg, cap, "the play fact step is off (a byte check)"), CutStart::refused;
+        g_cut = CutRun{};
+        g_cut.on = true;
+        g_cut.follow = true;
+        g_cut.net = g_nets[waiting].inst;
+        g_cut.t0 = g_cut.phase_t0 = g_now;
+        char why[160] = {};
+        if (!FactSet(play, pt, "cut follow", g_cut.net, why, sizeof(why))) {
+            g_cut = CutRun{};
+            return Put(msg, cap, "%s", why), CutStart::refused;
+        }
+        g_cut.phase = CutRun::playing;
+        g_cut.net_started = true;
+        Put(how, how_cap, "play fact %s", pt);
+        return Put(msg, cap, "the play fact set; watching"), CutStart::started;
+    }
+    if (pick >= 0) {
+        // an idle network: the mission's own order (the host's too), the gs 0x40 request, then the network's Start
+        const int can = CallCanStartCut();
+        if (can < 0) {
+            g_features &= ~kFCut;
+            return Put(msg, cap, "CanStartCutscene FAULTED; cutscene play off for this run"), CutStart::refused;
+        }
+        if (!can) return Put(msg, cap, "the game refuses a cutscene now (gs 0x%llX)", static_cast<unsigned long long>(Gs())), CutStart::wait;
+        const NetInfo x = g_nets[pick];
+        if (x.gated) {
+            const int g = CallNetGate();
+            if (g < 0) {
+                g_features &= ~kFCut;
+                return Put(msg, cap, "the sequence gate FAULTED; cutscene play off for this run"), CutStart::refused;
+            }
+            if (!g) return Put(msg, cap, "the game's sequence gate is shut (a movie, a load or a menu)"), CutStart::wait;
+        }
+        if (!CallNotifyStart()) {
+            g_features &= ~kFCut;
+            return Put(msg, cap, "DSNotifyStartSequence FAULTED; cutscene play off for this run"), CutStart::refused;
+        }
+        if (!CallPtr1(A(kNetStart), x.inst)) {
+            CallPtr1(A(kNotifyEndSeq), 0);
+            g_features &= ~kFCut;
+            return Put(msg, cap, "the network Start FAULTED; cutscene play off for this run"), CutStart::refused;
+        }
+        g_cut = CutRun{};
+        g_cut.on = true;
+        g_cut.follow = true;
+        g_cut.net = x.inst;
+        g_cut.notified = true;
+        g_cut.phase = CutRun::playing;
+        g_cut.t0 = g_now;
+        Put(how, how_cap, "%s", fact ? "idle start; the host's play fact not needed here" : "idle start");
+        char t[200];
+        NetText(x, t, sizeof(t));
+        return Put(msg, cap, "asked to start (%s); watching", t), CutStart::started;
+    }
+    char t[200];
+    NetText(g_nets[waiting >= 0 ? waiting : other], t, sizeof(t));
+    if (waiting >= 0) return Put(msg, cap, "network %s runs its wait loop here and the host sent no play fact (it started an idle one): %s", gt, t), CutStart::refused;
+    return Put(msg, cap, "network %s already runs here (busy, or it has already played): %s", gt, t), CutStart::refused;
+}
+bool FollowCutsceneRunning() noexcept { return g_cut.on && g_cut.follow; }
+int FollowOriginArea() noexcept { return g_origin.held ? g_origin.area : -1; }
 
 View GetView() noexcept {
     AcquireSRWLockShared(&g_view_lock);
