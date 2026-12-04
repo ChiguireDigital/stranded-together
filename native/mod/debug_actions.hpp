@@ -185,6 +185,14 @@ enum class Action : std::uint8_t {
     boss_share,           // the shared Cliff's status line ("[boss] share: role ...")
     // Round 35 S2 (story_jump.hpp): sandboxed saves only, never on the guest
     story_order_id,       // v[0] = op, v[1] = mission id: 0 log, 5 go to its order point, 1 start (never complete / fail)
+    // Round 35 rematch (story_jump.hpp): never on the guest; 1 / 2 sandboxed saves only
+    story_scene,          // v[0] = op, v[1] = mission id: 0 log its large scene, 1 on (ActivateMissionLargeScene), 2 off
+    // Round 35 puppet Higgs, probe 1, Build 1 and phase 3 (boss_puppet.hpp): op 0 the host or solo, read only; ops 1 / 3 solo
+    // only; op 2 the guest only
+    boss_puppet,          // v[0] = op: 0 his model vs Sam's skeleton and the ground under him ("[bpup] his model: ..."); 1 <dx> the loopback
+                          // puppet on, v[1] metres sideways; 2 <attack> [n] test hits on the host's Higgs at the live puppet's chest
+                          // (BHT1, "[bpup] hits test <i>/<n>: ..."); 3 the loopback off, the puppet removed; 4 the status line
+                          // ("[bpup] status: ...")
     count
 
 };

@@ -460,6 +460,9 @@ bool HitTest(const double (&)[3], char* msg, std::size_t cap) noexcept { return 
 bool HitSend(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss hit send (stub)"), true; }
 bool Status(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss share (stub)"), true; }
 }  // namespace st::bossshare
+namespace st::bpuppet {
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss puppet (stub)"), true; }
+}  // namespace st::bpuppet
 namespace st::l1probe {
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "enemy l1 (stub)"), true; }
 }  // namespace st::l1probe

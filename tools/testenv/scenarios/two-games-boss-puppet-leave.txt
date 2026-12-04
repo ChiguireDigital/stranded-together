@@ -1,0 +1,98 @@
+# Round 35 puppet Higgs, phase 2: the host leaves (design-final 9.5; docs/enemy-sync.md section 33 "Phase 2", docs/hidden-testing.md
+# "Round 35 puppet Higgs: phase 2, two games"). Two games, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-puppet-leave -SeedSaves story-pack -GuestSeed profile-only -Id round35
+# two-games-boss-puppet-higgs's route to the puppet shown in her world, then a 20 s link outage (`@both action coop_session 1
+# 20000`: every received datagram dropped on both sides, hidden runs only) stands for the host leaving: his SBS1 stop, so her
+# puppet hides ("no SBS1 for 1 s") and is removed (10 s without SBS1, or the mode not puppet for 2 s once his BST1 is stale), and
+# her link line says puppet mode off. Then the link is back. Never on the guest: a story tool's line, a cut played or followed,
+# game state BossBattle / BeatBoss / HiggsFight / bit42, a puppet fault or off; on either game a byte check failure, an absorbed
+# fault or a PHIT fault.
+# covers: enemies story section-follow link
+# select: probe
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini boss_shared_classes=cliff,higgs
+ini boss_puppet_classes=higgs
+ini boss_probe=1
+ini shots_sync=1
+@guest ini section_intro_link=0
+@host ini boss_probe_zero_amount=1
+start story 14 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitplayer 60
+@guest waitlog 60 \[boss\] gs bits now BossBattle 0
+waitlog 10 \[config\] boss_puppet_classes=higgs
+@guest waitlog 10 \[config\] boss_puppet_classes=higgs
+@guest waitlog 10 \[bpup\] phase 2 on \(the guest\)
+waitlog 30 \[boss\] zero amount on \(boss_probe_zero_amount=1\)
+wait 3000
+action dev_god 2
+action story_order_id 0 20615
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order id 20615:
+# ---- the host to the Beach at b01; the guest follows
+log HOST: AREA JUMP TO 600 AT b01
+action story_area 600 b01
+waitlog 10 \[story\] area jump: arrival set to ch_area_locator_b01_from_04_m00610
+waitlog 90 \[story\] area jump: in area 600 after
+@guest waitlog 150 \[story\] area jump: in area 600 after
+wait 5000
+# ---- the rematch and its scene on the host only
+log HOST: ORDER ID 20615 START, SCENE ON
+untilnew 60 5000 \[story\] order id 20615: .*; start gate free => action story_order_id 0 20615
+action story_order_id 1 20615
+waitlog 40 \[story\] order id 20615 started: attempt 4 after
+wait 8000
+action story_scene 1 20615
+waitnew 10 \[story\] scene id 20615 on: ActivateMissionLargeScene
+# ---- the mode: puppet on both games, the puppet live and shown in her world
+log MODE PUPPET
+waitlog 30 \[boss\] census \(host\): .*higgs:[0-9A-F]{5}:
+waitlog 20 \[boss\] mode puppet id 28000 higgs
+@guest waitlog 20 \[boss\] mode puppet id 28000 higgs
+@guest waitlog 60 \[bpup\] puppet live: body 12 entity
+@guest waitlog 30 \[bpup\] puppet shown
+wait 5000
+screenshot 00-host-higgs
+@guest screenshot 00-guest-puppet
+# ---- the host leaves: a 20 s outage
+log LINK OUTAGE 20 S (THE HOST LEAVES)
+@both action coop_session 1 20000
+@guest waitlog 30 \[coop\] guest: the link to the host is lost
+@guest waitlog 15 \[bpup\] puppet hidden: no SBS1 for 1 s
+@guest waitlog 30 \[bpup\] puppet removed: (no SBS1 for 10 s|the mode is not puppet for 2 s)
+@guest waitlog 30 \[bpup\] link: puppet mode off
+@guest screenshot 01-guest-puppet-gone
+@guest waitlog 60 \[coop\] guest: the link is back after
+wait 5000
+screenshot 02-host-after
+@guest screenshot 02-guest-after
+nolog \[boss\] gs bits now .*bit42 1
+nolog \[boss\] zero amount FAULT
+@guest nolog \[boss\] .*byte check FAILED
+nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe (FAULT|stopped after a fault)
+@guest nolog \[boss\] probe (FAULT|stopped after a fault)
+nolog \[story\].*FAULTED
+nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] gs bits now .*(BossBattle 1|BeatBoss 1|HiggsFight 1|bit42 1)
+@guest nolog \[story\] (order id|scene id)
+@guest nolog \[story\] cut (play .* set|.*asked to start)
+@guest nolog \[scene\] cut follow: (this game starts the same network|teleported to the ground at the scene)
+@guest nolog \[bpup\] puppet off
+@guest nolog \[bpup\] spawn (refused|failed)
+@guest nolog \[bpup\] .*faults [1-9]
+@guest nolog \[bpup\].*FAULT
+nolog \[seh\] absorbed
+@guest nolog \[seh\] absorbed
+nolog \[phit\] PHIT FAULT
+@guest nolog \[phit\] PHIT FAULT
+@guest quit
+wait 2000
+quit

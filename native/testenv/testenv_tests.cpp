@@ -65,6 +65,12 @@ void CommandParser() {
               c.numbers[1] == 2.5,
           "action with numbers");
     Check(!Parse("action teleport x") && !Parse("action t 1 2 3 4"), "action rejects non-numbers / too many");
+    Check(Parse("action story_area 600 b01", &c) && c.numbers.size() == 2 && c.numbers[0] == 600 && c.numbers[1] == 1 &&
+              Parse("action story_area 600 B01", &c) && c.numbers.size() == 2 && c.numbers[1] == 1 && Parse("action story_area 600", &c) &&
+              c.numbers.size() == 1 && Parse("action story_area 600 none", &c) && c.numbers.size() == 2 && c.numbers[1] == 0 &&
+              Parse("action story_area 600 0", &c) && c.numbers.size() == 2 && c.numbers[1] == 0 && !Parse("action story_area 600 b02") &&
+              !Parse("action story_area b01") && !Parse("action teleport 1 b01") && !Parse("action teleport 1 none"),
+          "round 35: story_area's second number may name an arrival preset (b01 = 1), no other action's");
     Check(Parse("waitplayer 120", &c) && c.ms == 120000 && Parse("waitlog 30 [sync] local player", &c) &&
               c.text == "[sync] local player" && c.ms == 30000,
           "waitplayer / waitlog keep the text with spaces");
@@ -100,6 +106,7 @@ void ScenarioParser(const std::wstring& dir) {
         Check(s.steps[2].kind == te::StepKind::until && s.steps[2].ms == 3000 && s.steps[2].command == "pad A 150" &&
                   s.steps[2].text == "local player entity 0+ -> 0*[1-9A-F]",
               "until: regex and command split at =>");
+        Check(!s.steps[2].fresh, "until: the whole log");
         Check(s.steps[3].optional && s.steps[3].kind == te::StepKind::mod, "? marks a step optional");
         Check(s.steps[6].kind == te::StepKind::mod && s.steps[6].text == "quit", "mod commands pass through");
     }
@@ -228,6 +235,14 @@ void QuickstartGoto() {
     Check(!te::ParseScenario("goto nowhere\nquit\n", &s, &err, &pl) && !te::ParseScenario("goto mknot\nquit\n", &s, &err) &&
               !te::ParseScenario("goto 1 2 3 4\nquit\n", &s, &err, &pl) && !te::ParseScenario("goto 1e9 2\nquit\n", &s, &err, &pl),
           "goto: unknown place, no table, too many numbers, out of range refused");
+    // untilnew: until over the lines written since the step started
+    Check(te::ParseScenario("role host\nuntilnew 60 5000 \\[story\\] x free => action story_order_id 0 20615\n@guest untilnew 5 200 y => pad A 150\nquit\n", &s, &err) &&
+              s.steps.size() == 3 && s.steps[0].kind == te::StepKind::until && s.steps[0].fresh && s.steps[0].ms == 5000 &&
+              s.steps[0].command == "action story_order_id 0 20615" && s.steps[0].text == "\\[story\\] x free" && s.steps[1].target == 1 && s.steps[1].fresh,
+          "untilnew: an until over new lines only", err);
+    Check(!te::ParseScenario("untilnew 60 5000 x\nquit\n", &s, &err) && !te::ParseScenario("role host\n@both untilnew 5 200 y => pad A 150\nquit\n", &s, &err) &&
+              !te::ParseScenario("untilnew 60 5000 x => quit\nquit\n", &s, &err),
+          "untilnew: needs =>, no @both, no quit");
     // waitnew
     Check(te::ParseScenario("role host\nwaitnew 10 \\[dev\\] goto\n@guest waitnew 5 x\nquit\n", &s, &err) && s.steps[0].kind == te::StepKind::waitnew &&
               s.steps[0].seconds == 10 && s.steps[0].text == "\\[dev\\] goto" && s.steps[1].target == 1,
@@ -1014,6 +1029,11 @@ void SandboxRules() {
           "scenario ini: the round 32 E section keys");
     Check(te::ScenarioIniKeyAllowed("section_follow_area"), "scenario ini: section_follow_area allowed (round 33 S2 area follow)");
     Check(te::ScenarioIniKeyAllowed("cut_follow"), "scenario ini: cut_follow allowed (round 33 S3 cut follow)");
+    Check(te::ScenarioIniKeyAllowed("boss_puppet_classes") && te::LauncherIniOverrideAllowed("boss_puppet_classes") &&
+              !te::ScenarioIniKeyAllowed("boss_puppet"),
+          "scenario ini: boss_puppet_classes allowed (round 35 puppet phase 2), over the launcher ini too");
+    Check(te::ScenarioIniKeyAllowed("boss_puppet_hits") && te::LauncherIniOverrideAllowed("boss_puppet_hits"),
+          "scenario ini: boss_puppet_hits allowed (round 35 puppet phase 3), over the launcher ini too");
     Check(te::ScenarioIniKeyAllowed("coop_test_title_off") && te::ScenarioIniKeyAllowed("guest_skip_logos"),
           "scenario ini: coop_test_title_off and guest_skip_logos allowed");
     Check(te::ScenarioIniKeyAllowed("enemy_take_know") && te::ScenarioIniKeyAllowed("enemy_take_know_secs") && te::ScenarioIniKeyAllowed("enemy_take_camp") &&

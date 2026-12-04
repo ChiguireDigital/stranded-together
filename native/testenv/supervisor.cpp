@@ -1068,11 +1068,13 @@ bool RunStep(Run& r, const te::Step& s) {
                 break;
             }
             case te::StepKind::until: {
-                what = std::string(s.target == 1 ? "@guest " : "") + "until " + s.text + " => " + s.command;
+                what = std::string(s.target == 1 ? "@guest " : "") + (s.fresh ? "untilnew " : "until ") + s.text + " => " + s.command;
                 const std::regex re(s.text);
                 const ULONGLONG end = t0 + s.seconds * 1000ull;
+                // untilnew: only lines written since this step started (an older match never ends it)
+                const unsigned long long from = s.fresh ? r.log_cur[s.target == 1 ? 1 : 0] : 0;
                 unsigned sent = 0;
-                while (!(ok = LogMatches(r, re, &detail, s.target)) && GetTickCount64() < end) {
+                while (!(ok = LogMatches(r, re, &detail, s.target, from)) && GetTickCount64() < end) {
                     std::string d;
                     const bool sent_ok = ModCommand(r, s.command, &d, s.target);
                     ++sent;

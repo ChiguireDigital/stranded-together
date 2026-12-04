@@ -47,14 +47,8 @@ bool g_edges_init = false;
 std::uint16_t g_area_at_edge = 0xFFFF;
 double g_banner_until = 0;  // F3's banner is up until then (0: none); cleared at an edge only while it is still up
 
-boss::Mode ModeOf(std::uint32_t id) noexcept {
-    const char* m = bosssync::ModeName(id);
-    if (!m) return boss::Mode::none;
-    if (std::strcmp(m, "shared") == 0) return boss::Mode::shared;
-    if (std::strcmp(m, "host_only") == 0) return boss::Mode::host_only;
-    if (std::strcmp(m, "local") == 0) return boss::Mode::local;
-    return boss::Mode::none;
-}
+// bosssync's mode name read back (boss::ModeFromName: shared, host_only, local, round 35 puppet phase 2's puppet; else none).
+boss::Mode ModeOf(std::uint32_t id) noexcept { return boss::ModeFromName(bosssync::ModeName(id)); }
 double Dist(const double (&a)[3], const double (&b)[3]) noexcept {
     const double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
     return std::sqrt(dx * dx + dy * dy + dz * dz);

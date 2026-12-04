@@ -63,6 +63,25 @@ bool RelayArmed() noexcept;
 // MirrorAttackerFilter keeps such a hit on our Sam although its attacker is a frozen mirror (INTEGRATION, round 28 E2).
 bool IsOwnApply(std::uintptr_t ctx) noexcept;
 
+// Round 35 puppet phase 3 (docs/enemy-sync.md section 33 "Phase 3"; the pure rules in boss_puppet_rules.hpp): on the guest with
+// higgs in boss_puppet_classes and boss_puppet_hits=1 (bpup::HitsKeyRefusal), Install puts the sphere / capsule detours in at
+// start-up ("[phit] puppet hits on (the guest): ..."). While armed they test her own Sam's melee queries (bpup::CandidateOk: not
+// the mod's, owner ctx+0x68 == her Sam + 0x20, an attack Higgs takes) against the puppet's capsule at its rendered root
+// (bpup::PuppetGap) and write each, hit or miss, to a small lock-free ring that boss_puppet's tick drains.
+bool PuppetHooksIn() noexcept;  // the detours are in for her hits (and not stopped)
+// Game thread (boss_puppet's tick): armed with her Sam's entity and the puppet's rendered root, or disarmed (armed false).
+void SetPuppetTarget(bool armed, std::uintptr_t sam, const double (&root)[3]) noexcept;
+struct PuppetCand {
+    std::uint16_t attack = 0;
+    bool capsule = false;
+    double contact[3] = {}, root[3] = {};  // bpup::PuppetContact; the root it was tested against
+    double gap = 0;                        // bpup::PuppetGap (<= 0 reaches him)
+    float radius = 0;
+    double age_ms = 0;                     // since the query ran
+};
+bool PopPuppetCand(PuppetCand* out) noexcept;  // game thread: the next one, false when none
+void PuppetCounts(std::uint32_t* tested, std::uint32_t* lost) noexcept;
+
 }  // namespace st::ephit
 
 namespace st::ecombat {

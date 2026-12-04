@@ -292,6 +292,16 @@ void GuestStartTick(double now) noexcept {
     in.local_cut = cs.kind != 0;
     const R::CutFollowVerdict v = R::CutFollowGate(in);
     if (v.step == R::CutFollowStep::held) return Hold(v.why);
+    // round 35 puppet phase 2 (design-final 4.2): the host's boss-fight cutscene (missions 615 / 20615 / 20610) is never followed
+    // here, in any boss mode: its network would set the mission's facts in her world. Held before anything moves Sam.
+    if (const storycat::DemoRow* d = storycat::Demo(storycat::FindDemoNet(g_guest.plan.net, g_guest.plan.play))) {
+        if (const int mission = R::BossFightCutMission(d->play_name)) {
+            char t[200], b[260];
+            R::BossFightCutText(d->name, mission, t, sizeof(t));
+            std::snprintf(b, sizeof(b), "refused: %s", t);
+            return Hold(b);
+        }
+    }
     const bool expired = R::CutFollowExpired(g_guest.rx_ms, g_guest.tp_ms, now);
     auto wait = [&](const char* why) {
         if (expired) {

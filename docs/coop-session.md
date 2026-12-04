@@ -564,6 +564,13 @@ banner, the round 32 hold). Details, the wire and every log line: docs/real-part
   requests not counted (the online gate is not in)`). Unverified: whether the guest's copy of the mission's graph builds a
   game-server write (mission progress) or a Steam stat; the hidden runs' supervisor fails a run on `game_server_writes`,
   so `two-games-cutscene-follow` / `two-games-section-follow-beach` must show 0 on the guest before this is trusted.
+* **The boss fights' cutscenes are never followed** (round 35 puppet phase 2; every boss mode): a CUTPLAN whose catalogue row
+  belongs to mission 615, 20615 or 20610 (the Higgs fights: `cs07_00800`, `cs07_00850`, `cs07_00900`; `scenerules::BossFightCutMission`
+  reads the play name's mission, unit-tested) is refused on the guest after the cut follow gate: `[scene] cut follow: held:
+  refused: <name> is mission <id>'s boss-fight cutscene (never followed on the guest) (...)`, and `storyjump::FollowCutscene`
+  refuses it too (`[story] cut follow refused: ...`). She waits behind the host's cutscene as before (the banner, the hold); her
+  world never plays the fight's mission content (docs/enemy-sync.md section 33 "Phase 2"). Test: `two-games-boss-puppet-intro`
+  (the host plays row 36 `cs07_00800`; the guest's hold is required, her cut follow start / teleport never).
 * **The mission's own play facts** (most story cutscenes: the mission sets the network's play fact, with no network Start, so
   the detours never see it): the host reads, 4 times a second, the play fact of every registered instance of a catalogued demo
   network that has one (`storyjump::HostWatchPlayFacts`, read only: the resource GUID first, then the FactDatabase bool get).

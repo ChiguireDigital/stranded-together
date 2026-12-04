@@ -30,6 +30,7 @@ int g_nhandlers = 0;
 std::atomic<std::uint64_t> g_absorbed{0}, g_reported{0}, g_walk_faults{0}, g_last_rva{0}, g_last_caller{0}, g_last_caller2{0};
 std::atomic<std::uint32_t> g_last_code{0};
 thread_local bool t_in_walk = false;
+thread_local std::uint64_t t_absorbed = 0;  // ThreadAbsorbed: this thread's absorbed faults
 
 std::uintptr_t A(std::uintptr_t va) noexcept { return mem::Base() + (va - kImage); }
 
@@ -161,6 +162,7 @@ LONG CALLBACK H_Veh(EXCEPTION_POINTERS* ep) {
                 g_last_caller2.store(Where(callers[1]), std::memory_order_relaxed);
                 g_last_code.store(code, std::memory_order_relaxed);
                 g_absorbed.fetch_add(1, std::memory_order_relaxed);
+                ++t_absorbed;
                 return EXCEPTION_CONTINUE_SEARCH;  // the dispatch goes on to the frames: the mod's __except runs
             }
             if (r < 0) g_walk_faults.fetch_add(1, std::memory_order_relaxed);
@@ -262,6 +264,8 @@ Stats Get() noexcept {
     s.last_code = g_last_code.load(std::memory_order_relaxed);
     return s;
 }
+
+std::uint64_t ThreadAbsorbed() noexcept { return t_absorbed; }
 
 void LogIfChanged() noexcept {
     const std::uint64_t n = g_absorbed.load(std::memory_order_relaxed);

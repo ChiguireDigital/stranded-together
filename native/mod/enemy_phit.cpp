@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "automation.hpp"
+#include "boss_puppet_rules.hpp"
 #include "enemy_phit_rules.hpp"
 #include "enemy_sync.hpp"
 #include "enemy_wire.hpp"
@@ -321,13 +322,82 @@ void Candidate(pr::Query q, void* ret_slot, std::uintptr_t ctx, const double* a,
     CPut(w);
 }
 
+// ---------------------------------------------------------------- round 35 puppet phase 3: her queries at the puppet (any thread)
+// The guest only, while bpuppet arms it (the puppet shown, within 30 m): her own Sam's melee queries (bpup::CandidateOk) with
+// their gap to the puppet's capsule at its rendered root; misses too (the gap is logged). Fault-free reads, atomics, no lock.
+bool g_pup_key = false;                        // Install: the detours went in for her hits
+std::atomic<bool> g_pup_armed{false};          // bpuppet's tick sets it (SetPuppetTarget)
+struct PupTarget {
+    std::atomic<std::uint32_t> seq{0};
+    std::atomic<std::uint64_t> sam{0};
+    std::atomic<std::uint64_t> root[3];
+} g_pup_t;
+constexpr unsigned kPRing = 64, kPWords = 9;
+struct PSlot {
+    std::atomic<std::uint64_t> seq{0};
+    std::atomic<std::uint64_t> w[kPWords];
+};
+PSlot g_pring[kPRing];
+std::atomic<std::uint64_t> g_phead{0};
+std::uint64_t g_ptail = 0;                     // game thread
+std::atomic<std::uint32_t> g_p_tested{0};      // her queries put in the ring
+std::uint32_t g_p_lost = 0;                    // game thread: overwritten or torn slots
+
+bool PupArmed() noexcept { return g_pup_armed.load(std::memory_order_relaxed) && !g_stopped.load(std::memory_order_relaxed); }
+
+bool ReadPupTarget(std::uintptr_t* sam, pr::V3* root) noexcept {
+    for (int tries = 0; tries < 3; ++tries) {
+        const std::uint32_t a = g_pup_t.seq.load(std::memory_order_acquire);
+        if (a & 1) continue;
+        *sam = static_cast<std::uintptr_t>(g_pup_t.sam.load(std::memory_order_relaxed));
+        root->x = pr::BitsD(g_pup_t.root[0].load(std::memory_order_relaxed));
+        root->y = pr::BitsD(g_pup_t.root[1].load(std::memory_order_relaxed));
+        root->z = pr::BitsD(g_pup_t.root[2].load(std::memory_order_relaxed));
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (g_pup_t.seq.load(std::memory_order_relaxed) == a) return *sam != 0;
+    }
+    return false;
+}
+
+void PupCandidate(pr::Query q, void* ret_slot, std::uintptr_t ctx, const double* a, const double* b, float radius) noexcept {
+    const std::uintptr_t inner = *static_cast<const std::uintptr_t*>(ret_slot);  // our own stack
+    if (!ctx || InModule(inner)) return;  // the mod's own queries are never her hits
+    std::uintptr_t sam = 0;
+    pr::V3 root;
+    if (!ReadPupTarget(&sam, &root)) return;
+    const bool owner = mem::Q(ctx + 0x68) == sam + 0x20;  // her Sam's query (her attacker id is 0)
+    std::uint16_t attack = 0;
+    if (!owner || !mem::Rd(ctx + 0x12C, attack) || !bpup::CandidateOk(false, owner, attack)) return;
+    double ca[3] = {}, cb[3] = {};
+    if (!a || !mem::Read(reinterpret_cast<std::uintptr_t>(a), ca, sizeof(ca))) return;
+    const bool cap = q == pr::Query::capsule;
+    if (cap && (!b || !mem::Read(reinterpret_cast<std::uintptr_t>(b), cb, sizeof(cb)))) return;
+    const pr::V3 va{ca[0], ca[1], ca[2]}, vb{cb[0], cb[1], cb[2]};
+    if (!pr::Finite(va) || (cap && !pr::Finite(vb)) || !pr::Finite(root)) return;
+    const double gap = bpup::PuppetGap(cap, va, vb, radius, root);
+    const pr::V3 c = bpup::PuppetContact(cap, va, vb, root);
+    g_p_tested.fetch_add(1, std::memory_order_relaxed);
+    const std::uint64_t i = g_phead.fetch_add(1, std::memory_order_relaxed);
+    PSlot& s = g_pring[i & (kPRing - 1)];
+    s.seq.store(0, std::memory_order_relaxed);
+    const std::uint64_t w0 = static_cast<std::uint64_t>(attack) | (static_cast<std::uint64_t>(cap ? 2 : 1) << 16) |
+                             (static_cast<std::uint64_t>(static_cast<std::uint32_t>(GetTickCount64())) << 32);
+    const std::uint64_t w[kPWords] = {w0,
+                                      pr::DBits(c.x), pr::DBits(c.y), pr::DBits(c.z),
+                                      pr::DBits(root.x), pr::DBits(root.y), pr::DBits(root.z),
+                                      pr::DBits(gap), pr::FBits(radius)};
+    for (unsigned k = 0; k < kPWords; ++k) s.w[k].store(w[k], std::memory_order_relaxed);
+    s.seq.store(i + 1, std::memory_order_release);
+}
+
 std::uint64_t H_Sphere(std::uintptr_t ctx, const double* centre, float radius, float amount, std::uint64_t a5, std::uint64_t a6,
                        std::uint64_t a7, std::uint64_t a8, std::uint64_t a9, std::uint64_t a10, std::uint64_t a11, std::uint64_t a12,
                        std::uint64_t a13, std::uint64_t a14) {
-    const bool rec = Recording(), armed = Armed();
-    if (!rec && !armed) return o_sphere(ctx, centre, radius, amount, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
+    const bool rec = Recording(), armed = Armed(), pup = PupArmed();
+    if (!rec && !armed && !pup) return o_sphere(ctx, centre, radius, amount, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
     void* const ret_slot = _AddressOfReturnAddress();
     if (armed) Candidate(pr::Query::sphere, ret_slot, ctx, centre, nullptr, radius);  // E2 (before the original: its inputs)
+    if (pup) PupCandidate(pr::Query::sphere, ret_slot, ctx, centre, nullptr, radius);  // round 35 phase 3
     if (!rec) return o_sphere(ctx, centre, radius, amount, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
     std::uint64_t i = 0;
     Slot& s = Reserve(&i);
@@ -340,10 +410,11 @@ std::uint64_t H_Sphere(std::uintptr_t ctx, const double* centre, float radius, f
 
 std::uint64_t H_Capsule(std::uintptr_t ctx, const double* a, const double* b, float radius, std::uint64_t a5, std::uint64_t a6,
                         std::uint64_t a7, std::uint64_t a8, std::uint64_t a9) {
-    const bool rec = Recording(), armed = Armed();
-    if (!rec && !armed) return o_capsule(ctx, a, b, radius, a5, a6, a7, a8, a9);
+    const bool rec = Recording(), armed = Armed(), pup = PupArmed();
+    if (!rec && !armed && !pup) return o_capsule(ctx, a, b, radius, a5, a6, a7, a8, a9);
     void* const ret_slot = _AddressOfReturnAddress();
     if (armed) Candidate(pr::Query::capsule, ret_slot, ctx, a, b, radius);  // E2
+    if (pup) PupCandidate(pr::Query::capsule, ret_slot, ctx, a, b, radius);  // round 35 phase 3
     if (!rec) return o_capsule(ctx, a, b, radius, a5, a6, a7, a8, a9);
     std::uint64_t i = 0;
     Slot& s = Reserve(&i);
@@ -1073,14 +1144,10 @@ void RelayTick(const ecombat::TickIn& in, double now) noexcept {
 
 }  // namespace
 
-void Install(const Config& c) noexcept {
-    g_key = c.enemy_phit_probe;
-    g_cfg_mode = pr::PartnerMeleeMode(c.enemy_partner_melee);
-    g_face_key = c.enemy_melee_face;
-    if (!g_key && !g_cfg_mode) {
-        if (g_face_key) Log("[phit] enemy_melee_face=1 without enemy_partner_melee: redirect bit 64 never acts (the PHIT relay is off)");
-        return;
-    }
+namespace {
+// this module's image (the mod's own queries are told apart by their return address)
+void ModuleRange() noexcept {
+    if (g_mod_lo.load()) return;
     HMODULE m = nullptr;
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&Install), &m) &&
         m) {
@@ -1089,6 +1156,41 @@ void Install(const Config& c) noexcept {
         const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<std::uintptr_t>(dos->e_lfanew));
         if (dos->e_magic == IMAGE_DOS_SIGNATURE && nt->Signature == IMAGE_NT_SIGNATURE)
             g_mod_lo.store(base), g_mod_hi.store(base + nt->OptionalHeader.SizeOfImage);
+    }
+}
+
+// Round 35 puppet phase 3: the sphere / capsule detours at start-up for her hits on the puppet (the guest, boss_puppet_classes
+// with higgs, boss_puppet_hits=1, boss_share and boss_sync). They only test her queries while bpuppet arms them.
+void PuppetInstall(const Config& c) noexcept {
+    const char* why = bpup::HitsKeyRefusal(static_cast<int>(c.role), c.boss_puppet_classes, c.boss_puppet_hits, c.boss_share && c.boss_sync);
+    const bool want = c.role == Role::guest && (c.boss_puppet_classes & boss::Bit(boss::Class::higgs));
+    if (!why && !mem::Base()) why = "no game image";
+    if (!why && !g_mod_lo.load()) why = "no module range";
+    if (!why) {
+        HooksIn(kGSphere | kGCapsule);
+        if (!(g_in.load() & (kGSphere | kGCapsule))) why = "no query detour (byte checks or MinHook)";
+    }
+    g_pup_key = !why;
+    if (g_pup_key) {
+        Log("[phit] puppet hits on (the guest): sphere %s capsule %s; byte checks %u/%u%s; her queries tested only while the puppet is "
+            "shown within %.0f m (capsule %.2f x %.2f m)",
+            g_text[0], g_text[1], g_check_ok, g_check_n, g_check_ok == g_check_n ? " ok" : "", bpup::kHitArmM, bpup::kHitRadiusM,
+            bpup::kHitHeightM);
+    } else if (want) {
+        Log("[phit] puppet hits off: %s", why);
+    }
+}
+}  // namespace
+
+void Install(const Config& c) noexcept {
+    g_key = c.enemy_phit_probe;
+    g_cfg_mode = pr::PartnerMeleeMode(c.enemy_partner_melee);
+    g_face_key = c.enemy_melee_face;
+    ModuleRange();
+    PuppetInstall(c);
+    if (!g_key && !g_cfg_mode) {
+        if (g_face_key) Log("[phit] enemy_melee_face=1 without enemy_partner_melee: redirect bit 64 never acts (the PHIT relay is off)");
+        return;
     }
     if (g_key)
         Log("[phit] attack probe key on (logs only; the hooks go in at enemy_tgt 14 1 / 14 3, hidden runs only; module range %s)", g_mod_lo.load() ? "ok" : "unknown");
@@ -1115,7 +1217,8 @@ void Install(const Config& c) noexcept {
         if (!(g_in.load() & kGGrab)) g_text[2] = "off (the probe's)";
     } else {
         Checks();  // the byte checks alone (the status line's numbers)
-        g_text[0] = g_text[1] = g_text[2] = "off (the guest: not needed)";
+        for (unsigned i = 0; i < 3; ++i)
+            if (!(g_in.load() & (1u << i))) g_text[i] = "off (the guest: not needed)";  // the puppet's hits may have put two in
     }
     g_obs_in = samdmg::Ensure("ephit") && samdmg::Observe(&ApplyObserver);
     Log("[phit] relay key on: enemy_partner_melee=%d (%s), enemy_melee_face=%d; sphere %s capsule %s grab %s; byte checks %u/%u%s; damage observer %s",
@@ -1262,6 +1365,7 @@ void EmergencyStop() noexcept {
     g_stopped.store(true);
     g_watch.store(false);
     g_armed.store(false);
+    g_pup_armed.store(false);
 }
 
 void OnScb(const std::uint8_t* d, std::size_t n, std::uint32_t guids) noexcept {
@@ -1305,6 +1409,60 @@ void OnScb(const std::uint8_t* d, std::size_t n, std::uint32_t guids) noexcept {
 }
 
 bool RelayArmed() noexcept { return Armed(); }
+
+bool PuppetHooksIn() noexcept { return g_pup_key && (g_in.load() & (kGSphere | kGCapsule)) && !g_stopped.load(); }
+
+void SetPuppetTarget(bool armed, std::uintptr_t sam, const double (&root)[3]) noexcept {
+    if (!armed || !sam || !PuppetHooksIn()) {
+        g_pup_armed.store(false, std::memory_order_release);
+        return;
+    }
+    g_pup_t.seq.fetch_add(1, std::memory_order_acq_rel);
+    g_pup_t.sam.store(sam, std::memory_order_relaxed);
+    for (int k = 0; k < 3; ++k) g_pup_t.root[k].store(pr::DBits(root[k]), std::memory_order_relaxed);
+    g_pup_t.seq.fetch_add(1, std::memory_order_release);
+    g_pup_armed.store(true, std::memory_order_release);
+}
+
+bool PopPuppetCand(PuppetCand* out) noexcept {
+    if (!out) return false;
+    const std::uint64_t head = g_phead.load(std::memory_order_acquire);
+    if (head - g_ptail > kPRing) g_p_lost += static_cast<std::uint32_t>(head - g_ptail - kPRing), g_ptail = head - kPRing;
+    while (g_ptail < head) {
+        PSlot& s = g_pring[g_ptail & (kPRing - 1)];
+        const std::uint64_t seq = s.seq.load(std::memory_order_acquire);
+        if (seq != g_ptail + 1) {
+            if (head - g_ptail > 16) {
+                ++g_ptail, ++g_p_lost;
+                continue;
+            }
+            return false;  // still being written: the next tick
+        }
+        std::uint64_t w[kPWords];
+        for (unsigned k = 0; k < kPWords; ++k) w[k] = s.w[k].load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const bool same = s.seq.load(std::memory_order_relaxed) == seq;
+        ++g_ptail;
+        if (!same) {
+            ++g_p_lost;
+            continue;
+        }
+        out->attack = static_cast<std::uint16_t>(w[0] & 0xFFFF);
+        out->capsule = ((w[0] >> 16) & 0xFF) == 2;
+        const std::uint32_t at = static_cast<std::uint32_t>(w[0] >> 32);
+        out->age_ms = static_cast<double>(static_cast<std::uint32_t>(static_cast<std::uint32_t>(GetTickCount64()) - at));
+        for (int k = 0; k < 3; ++k) out->contact[k] = pr::BitsD(w[1 + k]), out->root[k] = pr::BitsD(w[4 + k]);
+        out->gap = pr::BitsD(w[7]);
+        out->radius = pr::BitsF(static_cast<std::uint32_t>(w[8]));
+        return true;
+    }
+    return false;
+}
+
+void PuppetCounts(std::uint32_t* tested, std::uint32_t* lost) noexcept {
+    if (tested) *tested = g_p_tested.load(std::memory_order_relaxed);
+    if (lost) *lost = g_p_lost;
+}
 
 bool IsOwnApply(std::uintptr_t ctx) noexcept {
     if (!ctx || g_apply_ctx.load(std::memory_order_acquire) != ctx) return false;

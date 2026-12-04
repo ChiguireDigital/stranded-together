@@ -25,6 +25,7 @@
 #include "rescue_rules.hpp"
 #include "ride_together.hpp"
 #include "scene_rules.hpp"
+#include "boss_puppet.hpp"
 #include "shot_sync.hpp"
 #include "shot_wire.hpp"
 #include "story_catalogue.hpp"
@@ -2218,6 +2219,8 @@ void GuestSectionTick(double now, const Local& l) {
     char name[64];
     PeerName(name, sizeof(name));
     R::SectionText(name, o, g_gx.banner, sizeof(g_gx.banner));
+    // Round 35 puppet Higgs: in a boss battle with her puppet fed, the moment banner is the life line ("<host>'s Higgs: N%")
+    if (o.text == R::SecText::moment && o.moment == R::kMomBoss) bpuppet::LifeText(now, g_gx.banner, sizeof(g_gx.banner));
 }
 
 }  // namespace

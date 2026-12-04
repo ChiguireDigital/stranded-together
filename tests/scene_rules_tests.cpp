@@ -293,6 +293,24 @@ void TestLinked() {
 }
 
 // Round 33 S3: the cut follow's rules.
+void TestBossFightCut() {
+    CHECK(BossFightCutMission("ldfn_00615_demo_playing_Cs07s00800") == 615);
+    CHECK(BossFightCutMission("ldfp_00615_demo_playing_Cs07s00850") == 615);
+    CHECK(BossFightCutMission("ldfn_20615_x") == 20615);
+    CHECK(BossFightCutMission("ldfp_20610_x") == 20610);
+    CHECK(BossFightCutMission("ldfn_00060_Cs02S00850_play") == 0);   // another mission
+    CHECK(BossFightCutMission("ldfn_00610_x") == 0);                 // the mission before (not a fight)
+    CHECK(BossFightCutMission("ldfx_00615_x") == 0);                 // not ldfn_ / ldfp_
+    CHECK(BossFightCutMission("ldfn_0615_x") == 0);                  // four digits
+    CHECK(BossFightCutMission("ldfn_00615") == 0);                   // no '_' after the id
+    CHECK(BossFightCutMission("") == 0 && BossFightCutMission(nullptr) == 0);
+    char t[160];
+    BossFightCutText("cs07_00800", 615, t, sizeof(t));
+    CHECK(std::strcmp(t, "cs07_00800 is mission 615's boss-fight cutscene (never followed on the guest)") == 0);
+    BossFightCutText(nullptr, 20615, t, sizeof(t));
+    CHECK(std::strcmp(t, "? is mission 20615's boss-fight cutscene (never followed on the guest)") == 0);
+}
+
 void TestCutFollow() {
     // the start names the cutscene that begins up to 10 s after it, or 2 s before it
     CHECK(PlanStartMatches(1000, 1000));
@@ -1530,6 +1548,7 @@ int main() {
     TestCutPlan();
     TestLinked();
     TestCutFollow();
+    TestBossFightCut();
     TestHold();
     TestEpisode();
     TestSkip();

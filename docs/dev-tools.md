@@ -259,6 +259,10 @@ game-server writes), the linear order probe, and the area jump to 500 / 600 and 
   world gate and `OrderStartCheck`; never a complete or a fail (no lab ops at all), never the episode set (a mission of a later
   episode is refused), and refused on the guest of any session (`never on the guest (the host's or a solo sandbox only)`); its
   op 0 is refused there too.
+* Round 35 rematch, `story_scene <op> <id>` (route 1: a mission's large scene, `ActivateMissionLargeScene`): op 0 log (no
+  write, no lazy scene-list fill; also during a cutscene), 1 on, 2 off, every op with `story_order_id`'s sandbox tier; 1 / 2
+  only for 615 / 20615 / 20610, never in a cutscene: 1 only inside that mission's running order in its area with BossBattle, 2
+  never under a running order or a boss fight; refused on the guest for every op. `story_area <area> <preset>`: the same tier as `story_area` (preset 1 `b01`, area 600).
 * The host of a host-held save may jump; once per run: `[story] jump on the host: the guest does not follow until the next
   offered save`. (Round 33 S2: with `section_follow_area=1`, the default, the guest's game follows the host's area by its own
   area change all the same: `storyjump::FollowAreaAt`, the same jump without the tier gate, landing at the host's position or
@@ -293,6 +297,7 @@ refused).
 | `story_area` | arrival set `0x1432C86C0` (a ground pose for 500 / 510 / 520 / 600, the kept pose for -1; other areas: clear `0x1432C7060`), `RequestAreaChange 0x1426368A0`; the loading screen's `OnPressAccept 0x143258EB0` (see below) | manager `+0x48` / `+0x4C`, gs, 3 s standing (110 s) |
 | `story_order` | info by id `0x14333B210`, start `0x1433B80A0`, success `0x1433B82D0`, fail `0x1433B75E0`, `SetEpisode 0x14335F3A0` | the info's `+0x2A` / `+0x2C` at 2 Hz (30 s / 15 s) |
 | `story_order_id` (round 35 S2) | info by id `0x14333B210` (the main / sub list `+0x618B0` walked for a resource with that id at `+0x38`), start `0x1433B80A0`; op 5: `dev_goto`. The same byte checks as `story_order` (feature `order`) | the info's `+0x2A` / `+0x2C` at 2 Hz by its id (30 s) |
+| `story_scene` (round 35 rematch) | the mission's GUID (its Order list resource `+8`, else a table: 615 / 20615 / 20610), the game's mission-by-GUID lookup `0x14333B970(MS+0xA8, &guid)` (the resource's id `+0x38` must match), its vtable `+0x148` / `+0x150` / `+0x158` getters (SceneActivationFact, SceneUnloadingFact, LargeScene GUID), the bool get `0x141AFCC10` with the DSMissionSceneContext GUID `0x144DD95F0`, `IsRunningMissionLargeScene 0x1433CFCE0`; ops 1 / 2: `ActivateMissionLargeScene 0x1433C7010(&guid, 1 / 0)` (it sets the activation fact in DSMissionSceneContext through `0x141AFD260`, and the unloading fact to the opposite when there is one) | op 1: 1 Hz for 60 s (`[story] scene watch id I +T s: scene fact, unloading fact, running; BossBattle, HiggsFight; the order's attempt / state / flags; area / pending; gs`) |
 | `story_episode` | `SetEpisode 0x14335F3A0(&Episodes[E] +8)` | the story summary right after |
 | `story_cut` | scene array `0x147BC9218`, the SequenceNetworkInstance registry `[0x147BD3050]`, `SetForcedActivation 0x14241DEC0`, the FactDatabase `[0x145794720]` bool set `0x141AFD260` / get `0x141AFCC10` with the Global context `0x1448887B0`, `DSNotifyStartSequence 0x1433CA200` / `DSNotifyEndSequence 0x1433CA170`, network `Start 0x1424E8520` / `Stop 0x1424E8570`, the gate `0x142E1FC20`, `CanStartCutscene 0x1433CB250`; op 5: `dev_goto` | the scene's stream / content bytes, the network's started / busy bytes and current node (`+0x70`), gs `0x40`, bound, scene_sync's frames (`scene::GetLocalCut`), 4 Hz (30 s spawn, 20 s wait loop, 240 s) |
 | `story_movie` (off: `story_movie=1`) | StreamingRef copy `0x141DDB460` / release `0x141DE4320` (a temporary proxy `{ds/movies/movie_list, GUID}`, priority 7; String ctor / dtor `0x14190AA00` / `0x14190AD20`), `PlayMovie 0x143634F70(session +0x880, res)` | the ref's loaded bit (10 s), gs `0x40000` (15 s to open, 600 s at most) |
@@ -311,7 +316,10 @@ pending, no AreaChanging / Loading bit is set and bit 41 has held for 2.5 s, the
 and with the arrival cleared the spawn `0x142632DE0` put Sam ~100 m under the WW1 terrain (run 20261128-123913, the grey
 void). A forward jump into 500 / 510 / 520 / 600 sets the arrival to one of the game's own mission locators on the ground
 (`storyrules::ArrivalPoint`: `00320_marker_cliff_area_05`, `locator_00500_marker_gate`, `locator_00630_marker_cliff_01`,
-`locator_00650_knot_space_sam_position`, +1 m), the way a ChangeArea node does. Logs: `[story] area jump: arrival set to
+`locator_00650_knot_space_sam_position`, +1 m), the way a ChangeArea node does. Round 35 rematch: `story_area <area>
+<preset>` takes a named arrival instead (`storyrules::ArrivalPresetPoint`; preset 1 `b01`, `story_area 600 b01` in a
+scenario: `ch_area_locator_b01_from_04_m00610` (-694.44, 165.39, 102.98), Col0 (-0.998, -0.061), +1 m, the private room's
+Sleep-graph arrival on the Beach ~133 m from the `cs07_00800` origin; area 600 only). With no preset the jump is unchanged. Logs: `[story] area jump: arrival set to
 <locator> (x y z); read back flag 1 ...`, then on arrival `arrival consumed by the spawn; D m from the pose, z +N` and 5 s later
 `5 s later in area A at x y z (...) - standing` (or `- FELL (no ground there)`: more than 3 m under the pose). A rejected
 request clears the arrival again. RequestAreaChange's args 3 / 4 (construction point / program ids) never place the player:
@@ -330,13 +338,14 @@ session.ini turns it on for research; the refusal says so.
 
 ### Byte checks (`story_jump.cpp kSites`, `kRips`)
 
-35 sites (prologues, with call and RIP displacements wildcarded, and the Global fact context's 16 bytes), 18 RIP targets (among
-them the session, area manager, DSMissionSystem, DSMissionSystemResource, scene array, sequence network registry, FactDatabase
-and DSGameState globals, and the game's own Global bool set at `0x1426168DB`) and the streaming manager's vtable `+0x10` (54
-checks), checked on the first
+42 sites (prologues, with call and RIP displacements wildcarded, the mission-scene list fill's `+0x30` branch at `0x1433A6FE4`,
+and the Global and DSMissionSceneContext fact contexts' 16 bytes each), 27 RIP targets (among them the session, area manager, DSMissionSystem, DSMissionSystemResource, scene array,
+sequence network registry, FactDatabase and DSGameState globals, the game's own Global bool set at `0x1426168DB`, and
+ActivateMissionLargeScene's / IsRunningMissionLargeScene's DSMissionSystem, lookup, FactDatabase, context and bool set, and
+IsRunning -> `0x1433A84B0` -> `0x1433A6F30`) and the streaming manager's vtable `+0x10` (70 checks), checked on the first
 use (verified against the on-disk ds.exe with `tools/re/dsre.py`). One summary line: `[story] story jump tools: N/M byte checks
 ok; save on|OFF, area on|OFF, order on|OFF (lab on|OFF, fail on|OFF), episode on|OFF, census on|OFF, cut on|OFF (play fact
-on|OFF), movie on|OFF`.
+on|OFF), movie on|OFF, scene on|OFF` (round 35 rematch: `scene` is `story_scene`, feature `kFScene`).
 A failed site: `[story] jump byte check FAILED: <site>`; only the tools that use it go off (`story jump: <site>` on the page;
 the busy predicate or RequestAreaChange off: every write tool off). `story_save` also needs save_guard's own checks: when
 save_guard is not installed (no riding together, no hidden run) they run on the first `story_save`, without hooks:
@@ -384,6 +393,8 @@ census, "Loaded only"), **Play cutscene**, **Stop**, **Restore Sam**, **Log row*
 | `story-order-start` | story point 12, Order 4: log, start, then (lab) complete |
 | `story-order-linear` | story point 13, `story_order 1 39`: does the order's graph change the area? |
 | `boss-probe-higgs-order-id` | story point 14, `story_order_id 0 / 5 / 1 20615`: does the post-game Higgs mission start by its id, and is a DSHiggsGameActor there after it (the census at 5 / 15 / 30 s)? |
+| `boss-probe-higgs-rematch` | round 35 rematch, route 1: story point 14, `story_area 600 b01`, then `story_order_id 1 20615` in area 600 and `story_scene 1 20615` (ActivateMissionLargeScene): does BossBattle hold, does the mission's large scene run, and is a DSHiggsGameActor there (the census at 5 / 15 / 30 s, tags 151-153; tag 154 at the fight scene's origin)? |
+| `boss-puppet-probe-higgs` | round 35 puppet Higgs, probe 1: the rematch's route, then `boss_puppet 0` (his model against Sam's 77-joint BE39C83F skeleton, the ground under him), the attack probe, `enemy_attack` / `enemy_ctx 0x58`, body 12 by Sam and 40 s of the fight with `boss_probe_zero_amount=1`: does body 12's pose map onto him by index, what are his rounds (U1s), does he melee (U1m)? |
 | `story-cut-play` | story point 13, `story_cut 4 16`: the scene not streamed and its distance from Sam (out of range: `story_cut 1` would be refused), `story_cut 5 16`, the network spawned in its wait loop, `story_cut 1 16` (its play fact), the wait loop left and the fact back, the skip (scene 2 / 4), the end line, `story_cut 3` |
 
 The order complete is in `story-order-start` only: never in a non-probe scenario.

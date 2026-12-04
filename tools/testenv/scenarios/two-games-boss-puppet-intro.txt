@@ -1,0 +1,98 @@
+# Round 35 puppet Higgs, phase 2: the cut follow never follows a boss-fight cutscene on the guest (design-final 4.2 and 9.7;
+# docs/coop-session.md "Cutscenes together", docs/enemy-sync.md section 33 "Phase 2", docs/hidden-testing.md "Round 35 puppet
+# Higgs: phase 2, two games"). Two games, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-puppet-intro -SeedSaves story-pack -GuestSeed profile-only -Id round35
+# Story point 14, the Beach at b01 (the guest follows by section follow). The host goes to the cs07_00800 scene origin (row 36,
+# mission 615's fight cutscene; story_cut 5 36), the guest teleports to him, and the host plays the network (story_cut 1 36: his
+# cut follow sends the CUTPLAN). Required on the guest: "[scene] cut follow: held: refused: cs07_00800 is mission 615's
+# boss-fight cutscene" (the hold sits before anything moves Sam or starts the network). Never on the guest: a cut played or
+# followed (a network asked to start, the play fact set, a cut follow start or teleport, "[story] cut follow: the host's ..."),
+# a story order / scene line, game state BossBattle / BeatBoss / HiggsFight / bit42.
+# Open (runs 20261203-184329 and the rerun with the rematch order running): the host's story_cut 1 36 is refused, "its condition
+# is false here", so the CUTPLAN never goes out and the guest's hold is not reached. The refusal is unit-tested (scene_rules).
+# covers: cut-follow cutscene enemies story section-follow
+# select: probe
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini boss_shared_classes=cliff,higgs
+ini boss_puppet_classes=higgs
+ini boss_probe=1
+ini shots_sync=1
+@host ini boss_probe_zero_amount=1
+@guest ini section_intro_link=0
+start story 14 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitplayer 60
+@guest waitlog 60 \[boss\] gs bits now BossBattle 0
+waitlog 10 \[config\] boss_puppet_classes=higgs
+@guest waitlog 10 \[config\] boss_puppet_classes=higgs
+@guest waitlog 10 \[bpup\] phase 2 on \(the guest\)
+wait 3000
+action dev_god 2
+action story_order_id 0 20615
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order id 20615:
+# ---- the host to the Beach at b01; the guest follows
+log HOST: AREA JUMP TO 600 AT b01
+action story_area 600 b01
+waitlog 10 \[story\] area jump: arrival set to ch_area_locator_b01_from_04_m00610
+waitlog 90 \[story\] area jump: in area 600 after
+@guest waitlog 150 \[story\] area jump: in area 600 after
+wait 5000
+# ---- the rematch on the host only (run 20261203-184329: without it the cutscene's condition is false and story_cut 1 refuses)
+log HOST: ORDER ID 20615 START
+untilnew 60 5000 \[story\] order id 20615: .*; start gate free => action story_order_id 0 20615
+action story_order_id 1 20615
+waitlog 40 \[story\] order id 20615 started: attempt 4 after
+# ---- the host at the fight cutscene's origin; the guest to him
+log HOST: STORY_CUT 5 36 (TO THE SCENE)
+action story_cut 5 36
+waitlog 10 \[story\] cut go cs07_00800 \(row 36\)
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+log GUEST: TELEPORT TO THE HOST
+@guest action teleport_to_partner
+@guest waitlog 5 \[debug\] action #[0-9]+ Teleport to partner: to the partner
+@guest waitplayer 60
+wait 10000
+action story_cut 4 36
+waitlog 5 \[story\] cut row 36: cs07_00800
+screenshot 00-host-near
+@guest screenshot 00-guest-near
+# ---- the host plays it; the guest holds
+log HOST: STORY_CUT 1 36 (MISSION 615'S FIGHT CUTSCENE)
+?action story_cut 1 36
+waitlog 15 \[scene\] cut follow: host started network .*: CUTPLAN sent
+@guest waitlog 15 \[scene\] cut follow: held: refused: cs07_00800 is mission 615's boss-fight cutscene
+wait 8000
+screenshot 01-host-playing
+@guest screenshot 01-guest-held
+@guest nolog \[story\] cut (play|follow: the host)
+@guest nolog \[story\] cut follow refused
+@guest nolog \[boss\] .*byte check FAILED
+nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe (FAULT|stopped after a fault)
+@guest nolog \[boss\] probe (FAULT|stopped after a fault)
+nolog \[story\].*FAULTED
+nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] gs bits now .*(BossBattle 1|BeatBoss 1|HiggsFight 1|bit42 1)
+@guest nolog \[story\] (order id|scene id)
+@guest nolog \[story\] cut (play .* set|.*asked to start)
+@guest nolog \[scene\] cut follow: (this game starts the same network|teleported to the ground at the scene)
+@guest nolog \[bpup\] puppet off
+@guest nolog \[bpup\] spawn (refused|failed)
+@guest nolog \[bpup\] .*faults [1-9]
+@guest nolog \[bpup\].*FAULT
+nolog \[seh\] absorbed
+@guest nolog \[seh\] absorbed
+nolog \[phit\] PHIT FAULT
+@guest nolog \[phit\] PHIT FAULT
+@guest quit
+wait 2000
+quit

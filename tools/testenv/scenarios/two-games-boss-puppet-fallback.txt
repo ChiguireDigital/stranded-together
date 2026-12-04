@@ -1,0 +1,88 @@
+# Round 35 puppet Higgs, phase 2: the fallback (docs/enemy-sync.md section 33 "Phase 2", docs/hidden-testing.md "Round 35 puppet
+# Higgs: phase 2, two games"). two-games-boss-puppet-higgs with the guest's boss_puppet_classes=none: her BST1 byte 18 stays 0 (as
+# an older guest's), so puppet_ok never holds and the pair's mode is host_only on both games, as before phase 2. Two games, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-puppet-fallback -SeedSaves story-pack -GuestSeed profile-only -Id round35
+# Required: the host's "[boss] status: puppet mask none -> higgs (can feed)" (he offers; the fallback is hers), her gs bits
+# watcher alive, the host's zero amount on, and "[boss] mode host_only id 28000 higgs" on both games. Never: a puppet mode on
+# either game, her byte 18 set, the host sending for a puppet, a puppet in her world, a story tool's line, a cut played or
+# followed or BossBattle / BeatBoss / HiggsFight / bit42 on the guest, a byte check failure, a probe fault, an absorbed fault.
+# covers: enemies story section-follow
+# select: probe
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini boss_shared_classes=cliff,higgs
+@host ini boss_puppet_classes=higgs
+@guest ini boss_puppet_classes=none
+ini boss_probe=1
+@host ini boss_probe_zero_amount=1
+ini shots_sync=1
+@guest ini section_intro_link=0
+start story 14 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitplayer 60
+@guest waitlog 60 \[boss\] gs bits now BossBattle 0
+waitlog 10 \[config\] boss_puppet_classes=higgs
+@guest waitlog 10 \[config\] boss_puppet_classes=none
+waitlog 30 \[boss\] zero amount on \(boss_probe_zero_amount=1\)
+# the host offers byte 18 (so host_only below is her byte 18 = 0, not his)
+waitlog 60 \[boss\] status: puppet mask none -> higgs \(can feed\)
+wait 3000
+action dev_god 2
+?@guest action dev_god 2
+action story_order_id 0 20615
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order id 20615:
+# ---- the host to the Beach at b01; the guest follows
+log HOST: AREA JUMP TO 600 AT b01
+action story_area 600 b01
+waitlog 10 \[story\] area jump: arrival set to ch_area_locator_b01_from_04_m00610
+waitlog 90 \[story\] area jump: in area 600 after
+@guest waitlog 150 \[story\] area jump: in area 600 after
+wait 5000
+# ---- the rematch and its scene on the host only
+log HOST: ORDER ID 20615 START, SCENE ON
+untilnew 60 5000 \[story\] order id 20615: .*; start gate free => action story_order_id 0 20615
+action story_order_id 1 20615
+waitlog 40 \[story\] order id 20615 started: attempt 4 after
+wait 8000
+action story_scene 1 20615
+waitnew 10 \[story\] scene id 20615 on: ActivateMissionLargeScene
+# ---- the mode: host_only on both games (no puppet: her byte 18 is 0)
+log MODE HOST_ONLY
+waitlog 30 \[boss\] census \(host\): .*higgs:[0-9A-F]{5}:
+waitlog 20 \[boss\] mode host_only id 28000 higgs
+@guest waitlog 20 \[boss\] mode host_only id 28000 higgs
+wait 10000
+screenshot 00-host-higgs
+@guest screenshot 00-guest-none
+@both action boss_share
+wait 1000
+nolog \[boss\] mode puppet
+@guest nolog \[boss\] mode puppet
+@guest nolog \[bpup\] puppet live
+@guest nolog \[bpup\] phase 2 on
+@guest nolog \[boss\] status: puppet mask
+nolog \[boss\] share: host sending .*for her puppet
+nolog \[boss\] gs bits now .*bit42 1
+nolog \[boss\] .*byte check FAILED
+@guest nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe (FAULT|stopped after a fault)
+@guest nolog \[boss\] probe (FAULT|stopped after a fault)
+nolog \[boss\] zero amount FAULT
+nolog \[story\].*FAULTED
+nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] gs bits now .*(BossBattle 1|BeatBoss 1|HiggsFight 1|bit42 1)
+@guest nolog \[story\] (order id|scene id)
+@guest nolog \[story\] cut (play .* set|.*asked to start)
+@guest nolog \[scene\] cut follow: (this game starts the same network|teleported to the ground at the scene)
+nolog \[seh\] absorbed
+@guest nolog \[seh\] absorbed
+@guest quit
+wait 2000
+quit

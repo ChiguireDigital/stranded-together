@@ -90,6 +90,9 @@ Config LoadConfig(const std::wstring& dir) {
             c.boss_probe = ParseBool(v);
             continue;
         }
+        if (cfgval::SetBossZeroKey(c.boss_probe_zero_amount, k, ParseBool(v))) continue;  // round 35 puppet probe 1 (boss_probe.cpp)
+        if (cfgval::SetBossPuppetHitsKey(c.boss_puppet_hits, k, ParseBool(v))) continue;  // round 35 puppet phase 3 (boss_puppet.cpp)
+        if (cfgval::SetBossPuppetLifeLineKey(c.boss_puppet_life_line, k, ParseBool(v))) continue;  // round 35 puppet (boss_puppet.cpp)
         if (k == "enemy_hits_lethal_section") {  // round 34 E (erules::LethalAllowed)
             c.enemy_hits_lethal_section = ParseBool(v);
             continue;
@@ -113,6 +116,19 @@ Config LoadConfig(const std::wstring& dir) {
                     : k == "boss_buff" ? c.boss_buff : k == "boss_share" ? c.boss_share : c.boss_buff_test_partner;
             f = ParseBool(v);
             continue;
+        }
+        {
+            unsigned bad = 0;
+            std::uint32_t dropped = 0;
+            if (cfgval::SetBossPuppetClassesKey(c.boss_puppet_classes, k, v, &bad, &dropped)) {  // round 35 puppet phase 2
+                if (bad) Log("[config] boss_puppet_classes: %u unknown class name(s) ignored", bad);
+                if (dropped) {
+                    char t[64];
+                    boss::ClassesText(dropped, t, sizeof(t));
+                    Log("[config] boss_puppet_classes: %s cannot be a puppet (only higgs): ignored", t);
+                }
+                continue;
+            }
         }
         if (k == "boss_shared_classes" || k == "boss_buff_classes") {
             unsigned bad = 0;
@@ -746,7 +762,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] enemy_phit_probe=%d", c.enemy_phit_probe ? 1 : 0);
     Log("[config] enemy_partner_melee=%d enemy_melee_face=%d", c.enemy_partner_melee, c.enemy_melee_face ? 1 : 0);
     Log("[config] odradek_probe=%d", c.odradek_probe ? 1 : 0);
-    Log("[config] boss_probe=%d", c.boss_probe ? 1 : 0);
+    Log("[config] boss_probe=%d boss_probe_zero_amount=%d", c.boss_probe ? 1 : 0, c.boss_probe_zero_amount ? 1 : 0);
     {
         char sh[64], bc[64];
         boss::ClassesText(c.boss_shared_classes, sh, sizeof(sh));
@@ -755,6 +771,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.boss_shared_classes ? sh : "(none)", c.boss_status_banner ? 1 : 0, c.boss_hits_lethal ? 1 : 0, c.boss_share ? 1 : 0);
         Log("[config] boss_buff=%d boss_health_mult=%.2f boss_buff_classes=%s boss_buff_when=%d boss_buff_test_partner=%d", c.boss_buff ? 1 : 0,
             c.boss_health_mult, bc, c.boss_buff_when, c.boss_buff_test_partner ? 1 : 0);
+        char pc[64];
+        boss::ClassesText(c.boss_puppet_classes, pc, sizeof(pc));
+        Log("[config] boss_puppet_classes=%s boss_puppet_hits=%d boss_puppet_life_line=%d", pc, c.boss_puppet_hits ? 1 : 0,
+            c.boss_puppet_life_line ? 1 : 0);
     }
     Log("[config] enemy_hits_lethal_section=%d boss_watch=%d boss_fallback=%d", c.enemy_hits_lethal_section ? 1 : 0, c.boss_watch ? 1 : 0,
         c.boss_fallback ? 1 : 0);

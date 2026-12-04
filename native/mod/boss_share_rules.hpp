@@ -598,4 +598,22 @@ inline double LifeCoef(float c34, float c38) noexcept {
     return m;
 }
 
+// Round 35 puppet phase 3 (review fix: pure and tested). The host: her BHT1 is a hit on the puppet when we send this boss
+// (ours) in puppet mode and the view is a puppet, not a shared copy; it is taken (shared) only with boss_puppet_hits=1.
+struct PuppetHitTake {
+    bool puppet = false;  // a hit on her puppet of our boss
+    bool shared = false;  // taken as on a shared copy (HitArgs.shared)
+};
+inline PuppetHitTake PuppetHitTaken(bool ours, bool sending_puppet, bool view_have, bool view_puppet, bool view_shared, bool puppet_hits) noexcept {
+    PuppetHitTake r;
+    r.puppet = ours && sending_puppet && view_have && view_puppet && !view_shared;
+    r.shared = ours && view_have && (view_shared || (r.puppet && puppet_hits));
+    return r;
+}
+// The guest: send her hit on the puppet only while the view is a puppet (not a shared copy) of the host we are linked to.
+inline bool PuppetSendOk(bool view_have, bool view_puppet, bool view_shared, std::uint32_t view_peer_id, std::uint32_t host_id) noexcept {
+    if (!view_have || !view_puppet || view_shared || !host_id) return false;
+    return (view_peer_id & 0x1FFFFFu) == (host_id & 0x1FFFFFu);
+}
+
 }  // namespace st::bshare

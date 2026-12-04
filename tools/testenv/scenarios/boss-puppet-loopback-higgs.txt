@@ -1,0 +1,113 @@
+# Round 35 puppet Higgs, Build 1 (docs/enemy-sync.md section 33 "Build 1", docs/hidden-testing.md "Round 35 puppet Higgs: Build 1,
+# the solo loopback"): solo, hidden, probe 1's route to the post-game Higgs (boss-puppet-probe-higgs), then the loopback puppet:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-puppet-loopback-higgs -SeedSaves story-pack -Id r35-puppet-b1
+# Story point 14 (postgame-ep15). Sam invulnerable (dev_god 2) and boss_probe_zero_amount=1 (a Higgs round on our Sam does 0;
+# hidden runs only, solo / host). The same required gates as the rematch (area 600, the order 20615 started, BossBattle 1, the
+# scene on); then, once boss_sync's census has Higgs:
+#   * boss_puppet 0: his model (required: 77 joints, layout BE39C83F, names match, order 0, and the fit).
+#   * boss_puppet 1 3: his SBS1 built here as the host's sender builds it, moved 3 m sideways, decoded and fed to the puppet
+#     (body 12 spawned hidden below his place, placed, posed through a kPuppet pose slot, shown). Required: the loopback on, the
+#     puppet live, shown; after 20 s the status line with visible 1 (asked again each second for 15 s: a brief jump hide passes),
+#     applies, a small place error (0.xx m) and faults 0 / absorbed 0; the loopback's line with a lag err under 5 m (the set
+#     place from his live place moved the 3 m offset).
+#   * a screenshot of the two of them (the puppet 3 m to his side), boss_puppet 3: the puppet removed.
+# Never: a puppet fault ("puppet off", faults above 0), an absorbed fault, a remove other than boss_puppet 3, a spawn refused or
+# failed, a second spawn, an orphan, a leaked spawner, Sam's death, a kill, a complete or a fail, no story_scene 2; the run ends
+# with quit (no return, no save). The variant boss-puppet-loopback-higgs-body12 adds a second body 12 (real_spawn 12) beside it.
+# covers: enemies story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+ini boss_probe=1
+ini boss_probe_zero_amount=1
+ini pose_hook=1
+start story 14
+waitworld 120
+action dev_god 2
+waitlog 10 \[dev\] god mode: .*-> 2
+waitlog 10 \[config\] boss_probe=1
+waitlog 30 \[boss\] probe on: byte checks 2/2 ok; amount detour in, stun detour in
+waitlog 10 \[config\] boss_probe=1 boss_probe_zero_amount=1
+waitlog 30 \[boss\] zero amount on \(boss_probe_zero_amount=1\)
+wait 3000
+# ---- baseline: the census, the mission (logged)
+log BASELINE
+action enemy_census 150 0 13
+waitlog 30 \[enemy\] census done tag=150
+action story_order_id 0 20615
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+?waitlog 5 \[story\] story jump tools: .*scene on
+waitlog 10 \[story\] order id 20615:
+# ---- onto the Beach (area 600) at the b01 arrival, then stand 5 s
+log AREA JUMP TO 600 AT b01
+action story_area 600 b01
+waitlog 10 \[story\] area jump: arrival set to ch_area_locator_b01_from_04_m00610
+waitlog 10 \[story\] area jump [0-9]+ -> 600 requested
+waitlog 90 \[story\] area jump: in area 600 after
+?waitlog 10 \[story\] area jump: 5 s later in area 600 .* - standing
+wait 2000
+# ---- the rematch by its id, in area 600 (required: the start, attempt 4, BossBattle 1)
+log ORDER ID 20615 START IN AREA 600
+untilnew 60 5000 \[story\] order id 20615: .*; start gate free => action story_order_id 0 20615
+action story_order_id 1 20615
+waitnew 10 \[story\] order id 20615 start requested
+waitlog 40 \[story\] order id 20615 started: attempt 4 after
+waitlog 10 \[boss\] gs bits now BossBattle 1
+wait 10000
+action story_order_id 0 20615
+waitnew 10 \[story\] order id 20615: .*attempt 0x2C=(4|2048) flags
+# ---- the mission's large scene on
+log SCENE ON
+action story_scene 1 20615
+waitnew 10 \[story\] scene id 20615 on: ActivateMissionLargeScene
+?waitlog 5 \[story\] scene watch id 20615: 1 Hz for 60 s
+# ---- the census has Higgs (boss_sync, 1 Hz; hidden solo runs only)
+log HIGGS IN THE CENSUS
+waitlog 30 \[boss\] census \(solo\): .*higgs:[0-9A-F]{5}:
+# ---- his model (probe 1, read only)
+log BOSS PUPPET 0
+action boss_puppet 0
+waitlog 10 \[bpup\] his model: actor [0-9A-F]{5} entity .*: 77 joints, layout BE39C83F, names match, order 0
+waitlog 5 \[bpup\] model check: fit for the puppet
+# ---- the loopback puppet, 3 m to his side
+log BOSS PUPPET 1 3
+action boss_puppet 1 3
+waitnew 10 \[bpup\] loopback on: Higgs [0-9A-F]{5} entity
+?waitlog 10 \[bpup\] loopback: his pose captured in enemy pose slot [0-6]
+?waitlog 30 \[bpup\] spawning body 12
+waitlog 60 \[bpup\] puppet live: body 12 entity
+waitlog 30 \[bpup\] puppet shown
+wait 20000
+# ---- the status line
+log BOSS PUPPET 4
+untilnew 15 1000 \[bpup\] status: state live visible 1 applies [1-9][0-9]* place err 0\.[0-9]+ m \(sets [1-9][0-9]*, jumps [0-9]+\) pose slot [0-6] pushes [1-9][0-9]* forced [0-9]+ game-drove [0-9]+ faults 0 absorbed 0 => action boss_puppet 4
+waitnew 5 \[bpup\]   loopback on: [1-9][0-9]* SBS1 built .*lag err [0-4]\.[0-9]+ m
+screenshot 00-puppet-beside-him
+# ---- removed
+log BOSS PUPPET 3
+action boss_puppet 3
+waitnew 15 \[bpup\] puppet removed: boss_puppet 3
+wait 2000
+screenshot 01-puppet-removed
+# ---- quit (no story_scene 2; no return, no save)
+log QUIT
+nolog \[boss\] gs bits now .*bit42 1
+nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe FAULT
+nolog \[boss\] zero amount FAULT
+nolog \[bpup\] .*faults [1-9]
+nolog \[bpup\] puppet off
+nolog \[bpup\] body 12 refused
+nolog \[bpup\] puppet removed: (?!boss_puppet 3)
+nolog \[bpup\] spawn (refused|failed)
+nolog \[bpup\] spawning body 12 .*\(spawn [23] of 3
+nolog \[bpup\] orphan
+nolog \[bpup\].*spawner LEAKED
+nolog \[phit\] PHIT FAULT
+nolog \[enemy\] census byte check FAILED
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+nolog \[seh\] absorbed
+quit

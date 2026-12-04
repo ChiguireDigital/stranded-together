@@ -2,8 +2,11 @@
 // value, or `keep` (the default already in Config) when the text is out of range or malformed.
 #pragma once
 
+#include <cstdint>
 #include <cstdlib>
 #include <string>
+
+#include "boss_rules.hpp"
 
 namespace st::cfgval {
 
@@ -143,6 +146,40 @@ inline bool SetProbeKey(bool& on, const std::string& key, bool v) {
 // Round 28 P1: session.ini enemy_phit_probe (the attack probe, enemy_tgt 14). SetPhitKey: true when `key` is it.
 inline bool SetPhitKey(bool& on, const std::string& key, bool v) {
     if (key != "enemy_phit_probe") return false;
+    on = v;
+    return true;
+}
+// Round 35 puppet probe 1: session.ini boss_probe_zero_amount (boss_probe.cpp; the gate is bpup::ZeroGateRefusal). True when
+// `key` is it.
+inline bool SetBossZeroKey(bool& on, const std::string& key, bool v) {
+    if (key != "boss_probe_zero_amount") return false;
+    on = v;
+    return true;
+}
+// Round 35 puppet phase 2: session.ini boss_puppet_classes (boss::ParseClasses; "none" and empty: 0). Only the classes that can be
+// a puppet (kPuppetClasses: higgs) are kept; *bad counts unknown names, *dropped the known classes that cannot be a puppet. True
+// when `key` is it.
+inline constexpr std::uint32_t kPuppetClasses = 1u << static_cast<unsigned>(boss::Class::higgs);
+inline bool SetBossPuppetClassesKey(std::uint32_t& mask, const std::string& key, const std::string& v, unsigned* bad = nullptr,
+                                    std::uint32_t* dropped = nullptr) {
+    if (key != "boss_puppet_classes") return false;
+    unsigned nbad = 0;
+    const std::uint32_t m = boss::ParseClasses(v.c_str(), &nbad);
+    mask = m & kPuppetClasses;
+    if (bad) *bad = nbad;
+    if (dropped) *dropped = m & ~kPuppetClasses;
+    return true;
+}
+// Round 35 puppet phase 3: session.ini boss_puppet_hits (her hits on the puppet; the gate is bpup::HitsKeyRefusal). True when
+// `key` is it.
+inline bool SetBossPuppetHitsKey(bool& on, const std::string& key, bool v) {
+    if (key != "boss_puppet_hits") return false;
+    on = v;
+    return true;
+}
+// Round 35 puppet: session.ini boss_puppet_life_line (the guest's health line on the banner). True when `key` is it.
+inline bool SetBossPuppetLifeLineKey(bool& on, const std::string& key, bool v) {
+    if (key != "boss_puppet_life_line") return false;
     on = v;
     return true;
 }

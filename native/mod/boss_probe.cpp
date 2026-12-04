@@ -12,6 +12,8 @@
 
 #include "MinHook.h"
 #include "automation.hpp"
+#include "boss_puppet_rules.hpp"
+#include "boss_sync.hpp"
 #include "enemy_census.hpp"
 #include "game_actions.hpp"
 #include "log.hpp"
@@ -59,6 +61,9 @@ Slot g_slots[2][kSites];
 std::atomic<std::uint32_t> g_overflow[2] = {};
 std::atomic<bool> g_on{false};
 std::atomic<std::uint32_t> g_faults{0};
+// Round 35 puppet probe 1 (boss_probe_zero_amount, docs/enemy-sync.md section 33): a Higgs round's amount on our Sam returns 0
+std::atomic<bool> g_zero_on{false};
+std::atomic<std::uint32_t> g_zero_n{0}, g_zero_window{0}, g_zero_logged{0};
 
 using AmountFn = float (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t);
 using StunFn = float (*)(std::uintptr_t);  // DI only (Ghidra: rdx is never read)
@@ -134,15 +139,61 @@ void DetourFault(const char* where) noexcept {
     if (g_faults.fetch_add(1, std::memory_order_relaxed) == 0) {
         g_on.store(false);
         LogLater("[boss] probe FAULT in %s: the probe stopped (the detours pass through)", where);
+        // the zero amount stops with the probe: its 10 s count (Summaries) stops too
+        if (g_zero_on.exchange(false)) LogLater("[boss] zero amount FAULT: stopped with the probe (the amount passes through)");
+    }
+}
+
+// Round 35 puppet probe 1: the zero amount's test (hidden runs only, solo or host; bpup::ZeroAmountFor). Only the call
+// from Sam's damage receiver (the return 0x14271C0A1 [V c3]) is looked at. The DamageInfo's context as LogNewSite reads it: cref =
+// [[DI+0x28]+0x18], ctx = cref - 0x20, P = ctx + 0x120: the attack P+0x0C [V], the attacker's actor id P+0x20 (enemy_phit's
+// FillQuery [V for melee queries; U for a round]), the attacker's entity + 0x20 at ctx+0x68 (sam_damage.hpp [V for melee; U for a
+// round]). Read without a fault (ReadProcessMemory); boss_sync's census through its lock-free accessors. True: return 0.
+bool ZeroThis(std::uintptr_t ret, std::uintptr_t di, float result) noexcept {
+    if (!ret || !mem::InImage(ret) || !bpup::IsSamReceiverSite(ret, mem::Base())) return false;
+    std::uint16_t attack = 0;
+    std::uint32_t attacker = 0x1FFFFF;
+    std::uintptr_t att_e = 0;
+    const std::uintptr_t holder = di ? mem::Q(di + 0x28) : 0;
+    const std::uintptr_t cref = holder ? mem::Q(holder + 0x18) : 0;
+    if (cref > 0x20) {
+        const std::uintptr_t ctx = cref - 0x20, p = ctx + 0x120;
+        mem::Rd(p + 0x0C, attack);
+        mem::Rd(p + 0x20, attacker);
+        const std::uintptr_t r68 = mem::Q(ctx + 0x68);
+        att_e = r68 > 0x20 ? r68 - 0x20 : 0;
+    }
+    std::uint32_t eid = 0;
+    int ecls = 0;
+    const bool his = bosssync::BossOfActor(attacker, 2) || (att_e && bosssync::BossOfEntity(att_e, &eid, &ecls) && ecls == 2);
+    const bpup::Zero z = bpup::ZeroAmountFor(true, true, his, attack, bosssync::AnyBoss(2, nullptr, nullptr));
+    if (z == bpup::Zero::no) return false;
+    g_zero_n.fetch_add(1, std::memory_order_relaxed);
+    g_zero_window.fetch_add(1, std::memory_order_relaxed);
+    if (g_zero_logged.fetch_add(1, std::memory_order_relaxed) < bpup::kZeroLines)
+        LogLater("[boss] zero amount: attack 0x%X %.2f -> 0 (by %s; attacker id %05X entity %p)", static_cast<unsigned>(attack),
+                 std::isfinite(result) ? static_cast<double>(result) : -1.0, bpup::ZeroName(z), attacker & 0x1FFFFFu, reinterpret_cast<void*>(att_e));
+    return true;
+}
+int ZeroGuarded(std::uintptr_t ret, std::uintptr_t di, float result) noexcept {
+    __try {
+        return ZeroThis(ret, di, result) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
     }
 }
 
 float H_Amount(std::uintptr_t di, std::uintptr_t cls, std::uintptr_t mode) {
     const float r = o_amount(di, cls, mode);
+    const std::uintptr_t ret = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
     if (g_on.load(std::memory_order_relaxed)) {
-        const std::uintptr_t ret = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
         if (NoteGuarded(kFnAmount, ret, di, static_cast<int>(static_cast<std::uint32_t>(cls)), static_cast<int>(static_cast<std::uint32_t>(mode)), r) < 0)
             DetourFault("the amount detour");
+    }
+    if (g_zero_on.load(std::memory_order_relaxed)) {
+        const int z = ZeroGuarded(ret, di, r);
+        if (z > 0) return 0.0f;
+        if (z < 0 && g_zero_on.exchange(false)) LogLater("[boss] zero amount FAULT: the zero amount stopped (the amount passes through)");
     }
     return r;
 }
@@ -192,6 +243,11 @@ void Summaries() {
             Log("[boss] %s sites: the table is full (%d sites): %u calls from other sites not counted so far", FnName(fn), kSites, over);
         }
     }
+    const std::uint32_t z = g_zero_window.exchange(0, std::memory_order_relaxed);
+    if (z)
+        Log("[boss] zero amount: %u amounts on our Sam zeroed in 10 s (%u since the start; a Higgs attacker, or attack 0x%X with a Higgs in the "
+            "census)",
+            z, g_zero_n.load(std::memory_order_relaxed), static_cast<unsigned>(bpup::kHiggsRoundAttack));
 }
 
 void Vitals(game::Entity* local) {
@@ -259,7 +315,10 @@ void TickBody(double now, game::Entity* local) {
 }  // namespace
 
 void Install(const Config& cfg) noexcept {
-    if (!cfg.boss_probe) return;
+    if (!cfg.boss_probe) {
+        if (cfg.boss_probe_zero_amount) Log("[boss] boss_probe_zero_amount=1 ignored: it needs boss_probe=1");
+        return;
+    }
     if (!cfg.dev_tools && !automation::Enabled()) {
         Log("[boss] probe OFF: boss_probe=1 needs dev_tools=1 (or a hidden run)");
         return;
@@ -279,6 +338,20 @@ void Install(const Config& cfg) noexcept {
     if (stun_ok) g_stun_in = Hook(kStun, reinterpret_cast<void*>(&H_Stun), reinterpret_cast<void**>(&o_stun), "stun");
     g_on.store(g_amount_in || g_stun_in);
     g_installed = true;
+    // round 35 puppet probe 1: the zero amount (hidden runs only, solo or host; dev_tools=1 alone never turns it on)
+    if (cfg.boss_probe_zero_amount) {
+        const char* why = bpup::ZeroGateRefusal(true, true, static_cast<int>(cfg.role), automation::Enabled());
+        if (!why && !g_amount_in) why = "the amount detour is out";
+        if (why) {
+            Log("[boss] boss_probe_zero_amount=1 ignored: %s", why);
+        } else {
+            g_zero_on.store(true);
+            Log("[boss] zero amount on (boss_probe_zero_amount=1): a Higgs round's amount on our Sam (the return 0x%llX in Sam's damage "
+                "receiver; his attacker id or entity, else attack 0x%X while the census has a Higgs) returns 0; the first %u logged, then a "
+                "10 s count",
+                static_cast<unsigned long long>(bpup::kSamReceiverSite), static_cast<unsigned>(bpup::kHiggsRoundAttack), bpup::kZeroLines);
+        }
+    }
     Log("[boss] probe on: byte checks %d/2 ok; amount detour %s, stun detour %s; vitals at 1 Hz within 300 m, gs bits 15/16/32/34/42 on change "
         "(read only)",
         ok, g_amount_in ? "in" : "OUT", g_stun_in ? "in" : "OUT");

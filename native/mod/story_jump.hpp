@@ -31,7 +31,12 @@ void Tick(double now_ms, const devrules::Session& session) noexcept;
 //   story_movie   row      play movie `row` of the catalogue
 //   story_order_id op id   round 35 S2: a mission by its id (0 log, 5 go to its order point, 1 start; never complete / fail;
 //                          never on the guest; the same gates as story_order 1; never sets the episode)
-enum class Op : std::uint8_t { save, area, order, episode, cut, movie, order_id };
+//   story_area    area p   round 35 rematch: p an arrival preset (storyrules::ArrivalPresetPoint; 1 b01 on the Beach); 0 none
+//   story_scene   op id    round 35 rematch: a mission's large scene (ActivateMissionLargeScene 0x1433C7010): 0 log, 1 on,
+//                          2 off; then a 1 Hz watch for 60 s (BossBattle, the order's attempt / state, the scene fact, running).
+//                          Never on the guest; every op sandbox tier; 1 / 2 only 615 / 20615 / 20610: on only inside the
+//                          mission's running order in its area with BossBattle, off never in a cutscene, an order or a fight
+enum class Op : std::uint8_t { save, area, order, episode, cut, movie, order_id, scene };
 bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
 // Round 32 E, section follow into a flashback (scene_sync.cpp, the guest of a host-held save session only: its saves are

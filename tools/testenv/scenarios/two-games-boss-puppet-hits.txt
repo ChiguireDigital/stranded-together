@@ -1,0 +1,149 @@
+# Round 35 puppet Higgs, phase 3 (docs/enemy-sync.md section 33 "Phase 3", docs/hidden-testing.md "Round 35 puppet Higgs: phase 3,
+# her hits"): her hits on the puppet reach the host's real Higgs. Two games, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-puppet-hits -SeedSaves story-pack -GuestSeed profile-only -Id round35
+# two-games-boss-puppet-higgs's setup and route (the host's story point 14, the Beach at b01, the rematch's order 20615 and its
+# large scene, all on the host; the guest never runs a story tool), with boss_puppet_hits at its default 1. Required on the
+# guest: "[phit] puppet hits on (the guest)" (the sphere / capsule detours at start-up), the puppet live and shown, then
+# boss_puppet 2 0x117 3 (three test hits of her punch, PlayerComboA_0, at the puppet's chest): "[bpup] hits test i/3 ... sent"
+# and "[boss] her hit #n on higgs 28000 attack 0x117: sent (BHT1, a test, ... from his puppet's root)". Required on the host:
+# "[boss] her hit #n on the puppet's higgs 28000 attack 0x117: from her puppet" and the apply's "[boss] her hit #n on higgs
+# 28000 attack 0x117: applied|no change" (his handler takes the amount from the attack's entry: no change is possible [U]). Back
+# on the guest: the result "... on the host" and the life line's " - hit". Optional: six pad X punches (her real queries; the
+# puppet is where his Higgs is, so they are expected to miss: "[bpup] her swing missed the puppet" only while armed within
+# 30 m) and the status line's hits counts. The template's never-lines stand (no gs bits 15/16 or story tool on the guest, no
+# cut follow, no puppet fault or removal, no absorbed fault, no byte check failure, no PHIT fault); also never a refused test
+# op, a stopped test or "puppet hits off" on the guest.
+# covers: enemies enemy-melee story section-follow
+# select: probe
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini boss_shared_classes=cliff,higgs
+ini boss_puppet_classes=higgs
+ini boss_probe=1
+@host ini boss_probe_zero_amount=1
+ini shots_sync=1
+@guest ini section_intro_link=0
+start story 14 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitplayer 60
+@guest waitlog 60 \[boss\] gs bits now BossBattle 0
+waitlog 10 \[config\] boss_puppet_classes=higgs
+@guest waitlog 10 \[config\] boss_puppet_classes=higgs
+@guest waitlog 10 \[bpup\] phase 2 on \(the guest\)
+waitlog 30 \[boss\] zero amount on \(boss_probe_zero_amount=1\)
+?waitlog 30 \[boss\] status: puppet mask none -> higgs \(can feed\)
+?@guest waitlog 30 \[bpup\] link: can show higgs
+wait 3000
+action dev_god 2
+?@guest action dev_god 2
+action story_order_id 0 20615
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order id 20615:
+# ---- the host to the Beach at b01; the guest follows
+log HOST: AREA JUMP TO 600 AT b01
+action story_area 600 b01
+waitlog 10 \[story\] area jump: arrival set to ch_area_locator_b01_from_04_m00610
+waitlog 90 \[story\] area jump: in area 600 after
+@guest waitlog 150 \[story\] area jump: in area 600 after
+wait 5000
+# ---- the rematch and its scene on the host only
+log HOST: ORDER ID 20615 START, SCENE ON
+untilnew 60 5000 \[story\] order id 20615: .*; start gate free => action story_order_id 0 20615
+action story_order_id 1 20615
+waitlog 40 \[story\] order id 20615 started: attempt 4 after
+?waitlog 10 \[boss\] gs bits now BossBattle 1
+wait 8000
+action story_scene 1 20615
+waitnew 10 \[story\] scene id 20615 on: ActivateMissionLargeScene
+# ---- the mode: puppet on both games
+log MODE PUPPET
+waitlog 30 \[boss\] census \(host\): .*higgs:[0-9A-F]{5}:
+?@guest waitlog 10 \[boss\] census \(guest\): none
+waitlog 20 \[boss\] mode puppet id 28000 higgs
+@guest waitlog 20 \[boss\] mode puppet id 28000 higgs
+?waitlog 10 \[boss\] share: host sending [Hh]iggs 28000 for her puppet
+?@guest waitlog 10 \[bpup\] link: puppet mode on for the host's Higgs 28000
+# the life line is posted when her mode turns puppet (6 s on screen; it changes only with his life)
+@guest waitlog 15 \[bpup\] life line: .*Higgs: ([0-9]+%|down)
+@guest screenshot 01-guest-life-line
+# ---- the puppet in her world
+log PUPPET LIVE ON THE GUEST
+@guest waitlog 60 \[bpup\] puppet live: body 12 entity
+@guest waitlog 30 \[bpup\] puppet shown
+wait 10000
+log BOSS PUPPET 4 ON THE GUEST
+@guest untilnew 15 1000 \[bpup\] status: state live visible 1 applies [1-9][0-9]* place err 0\.[0-9]+ m => action boss_puppet 4
+?@guest waitnew 5 \[bpup\]   link: mode puppet \(host's Higgs 28000, same area 1\), can show higgs, [1-9][0-9]* SBS1 fed
+@guest waitlog 30 \[bpup\] life line: .*Higgs: ([0-9]+%|down)
+# ---- phase 3: her hits
+log PUPPET HITS ON THE GUEST
+@guest waitlog 5 \[phit\] puppet hits on \(the guest\): sphere on capsule on; byte checks [0-9]+/[0-9]+ ok
+?@guest waitlog 10 \[bpup\] hits armed \(the puppet [0-9.]+ m away
+?waitlog 5 \[boss\] share: host sending [Hh]iggs 28000 for her puppet \(SBS1 10 Hz; her hits on it taken
+@guest action boss_puppet 2 0x117 3
+@guest waitlog 5 \[bpup\] hits test: 3 hit\(s\) of attack 0x117 at the puppet's chest
+@guest waitlog 10 \[bpup\] hits test 3/3: attack 0x117 at the puppet's chest: sent
+@guest waitlog 5 \[boss\] her hit #[0-9]+ on higgs 28000 attack 0x117: sent \(BHT1, a test, [0-9.]+ m from his puppet's root\)
+waitlog 10 \[boss\] her hit #[0-9]+ on the puppet's higgs 28000 attack 0x117: from her puppet
+waitlog 10 \[boss\] her hit #[0-9]+ on higgs 28000 attack 0x117: (applied|no change)
+@guest waitlog 10 \[boss\] her hit #[0-9]+ on higgs 28000 attack 0x117: (applied|no change) on the host
+@guest waitlog 10 \[bpup\] life line: .*Higgs: ([0-9]+%|down) - hit
+@guest screenshot 02-guest-life-line-hit
+# ---- optional: her real punches (pad X); the puppet stands where his Higgs is, so a miss is the expected answer
+log GUEST PUNCHES (PAD X)
+@guest pad X 150
+@guest pad none 600
+@guest pad X 150
+@guest pad none 600
+@guest pad X 150
+@guest pad none 600
+@guest pad X 150
+@guest pad none 600
+@guest pad X 150
+@guest pad none 600
+@guest pad X 150
+@guest pad none 600
+?@guest waitlog 5 \[bpup\] her (swing missed|hit on) the puppet: attack 0x117
+?@guest untilnew 10 1000 \[bpup\]   hits: .*; [1-9][0-9]* queries tested => action boss_puppet 4
+screenshot 00-host-higgs
+@guest screenshot 00-guest-puppet
+@both action boss_share
+wait 1000
+nolog \[boss\] gs bits now .*bit42 1
+nolog \[boss\] .*byte check FAILED
+@guest nolog \[boss\] .*byte check FAILED
+@guest nolog \[phit\] byte check FAILED
+nolog \[boss\] probe (FAULT|stopped after a fault)
+@guest nolog \[boss\] probe (FAULT|stopped after a fault)
+nolog \[boss\] zero amount FAULT
+nolog \[story\].*FAULTED
+nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] gs bits now .*(BossBattle 1|BeatBoss 1|HiggsFight 1|bit42 1)
+@guest nolog \[story\] (order id|scene id)
+@guest nolog \[story\] cut (play .* set|.*asked to start)
+@guest nolog \[scene\] cut follow: (this game starts the same network|teleported to the ground at the scene)
+@guest nolog \[bpup\] link: puppet mode off
+@guest nolog \[bpup\] puppet (off|removed)
+@guest nolog \[bpup\] puppet hidden: host down
+@guest nolog \[bpup\] spawn (refused|failed)
+@guest nolog \[bpup\] .*faults [1-9]
+@guest nolog \[bpup\].*FAULT
+nolog \[seh\] absorbed
+@guest nolog \[seh\] absorbed
+nolog \[phit\] PHIT FAULT
+@guest nolog \[phit\] PHIT FAULT
+@guest nolog \[bpup\] boss_puppet 2 refused
+@guest nolog \[bpup\] hits test stopped
+@guest nolog \[phit\] puppet hits off
+@guest nolog \[boss\] her hit #[0-9]+ on higgs 28000 attack 0x117: (not an attack|NOT sent|refused on the host)
+nolog \[boss\] her hit #[0-9]+ on the puppet's higgs .*refused here
+@guest quit
+wait 2000
+quit

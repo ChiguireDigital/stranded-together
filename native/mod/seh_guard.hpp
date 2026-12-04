@@ -33,6 +33,10 @@ struct Stats {
     std::uint32_t last_code = 0;
 };
 Stats Get() noexcept;
+// Faults absorbed on the CALLING thread so far (a thread_local count the detour keeps on the faulting thread). Round 35 puppet
+// Build 1 review: the puppet's guard compares this around its own calls, so a fault absorbed on a job or worker thread meanwhile
+// (another module's detour) does not turn the puppet off.
+std::uint64_t ThreadAbsorbed() noexcept;
 // Game thread, once a frame (dllmain): logs "[seh] absorbed ..." when the count moved (at most once a second).
 void LogIfChanged() noexcept;
 

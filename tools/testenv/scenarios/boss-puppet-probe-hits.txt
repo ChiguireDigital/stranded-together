@@ -1,0 +1,132 @@
+# Round 35 puppet phase 3, probe 3 (scratchpad puppet/design-final.md "Phase 3", design.md probe 3): her own unarmed attacks.
+# Solo, hidden, any area (no Higgs needed):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-puppet-probe-hits -SeedSaves story-pack -Id round35
+# The attack probe (enemy_phit_probe=1, enemy_tgt 14 1 30) logs every sphere / capsule hit query with its attacker, attack id,
+# shape and radius. Body 12 stands 1.2 m ahead of Sam (real_spawn 12 1.2), then Sam presses each candidate button about 6 times:
+# RT (rt=255), RB, X, B, Y, with a log marker per button so the rows can be told apart. The questions (all optional, logs only):
+# her attacker id, the attack ids of her punch / kick / tackle (are they in HiggsAttackOk?), sphere or capsule and radii, the gap
+# to body 12, and whether a punch at the air queries at all (U3: the last block punches with body 12 removed).
+# Never: a story tool, a save, a return; the run ends with quit.
+# covers: enemies
+# select: probe
+role solo
+timeout 300
+ini dev_tools=1
+ini enemy_phit_probe=1
+ini enemy_hits=1
+ini pose_hook=1
+start story 14
+waitworld 120
+action dev_god 2
+waitlog 10 \[dev\] god mode: .*-> 2
+waitlog 10 \[enemy\] hits installed
+wait 3000
+log ATTACK PROBE
+action enemy_tgt 14 1 120
+?waitlog 10 \[phit\] hooks: sphere on capsule on grab on
+?waitlog 5 \[phit\] watch on: 120 s
+log BODY 12
+?action real_spawn 12 1.2
+?waitnew 60 \] '[^']+' is live: entity
+wait 2000
+screenshot 00-body12
+log BUTTON RT
+pad none 150 rt=255
+pad none 600
+pad none 150 rt=255
+pad none 600
+pad none 150 rt=255
+pad none 600
+pad none 150 rt=255
+pad none 600
+pad none 150 rt=255
+pad none 600
+pad none 150 rt=255
+pad none 600
+wait 1500
+log BUTTON RB
+pad RB 150
+pad none 600
+pad RB 150
+pad none 600
+pad RB 150
+pad none 600
+pad RB 150
+pad none 600
+pad RB 150
+pad none 600
+pad RB 150
+pad none 600
+wait 1500
+log BUTTON X
+pad X 150
+pad none 600
+pad X 150
+pad none 600
+pad X 150
+pad none 600
+pad X 150
+pad none 600
+pad X 150
+pad none 600
+pad X 150
+pad none 600
+wait 1500
+log BUTTON B
+pad B 150
+pad none 600
+pad B 150
+pad none 600
+pad B 150
+pad none 600
+pad B 150
+pad none 600
+pad B 150
+pad none 600
+pad B 150
+pad none 600
+wait 1500
+log BUTTON Y
+pad Y 150
+pad none 600
+pad Y 150
+pad none 600
+pad Y 150
+pad none 600
+pad Y 150
+pad none 600
+pad Y 150
+pad none 600
+pad Y 150
+pad none 600
+wait 1500
+screenshot 01-after-buttons
+log AIR PUNCHES (body 12 removed)
+?action real_remove
+wait 1500
+log AIR RT
+pad none 150 rt=255
+pad none 600
+pad none 150 rt=255
+pad none 600
+pad none 150 rt=255
+pad none 600
+pad none 150 rt=255
+pad none 600
+log AIR X
+pad X 150
+pad none 600
+pad X 150
+pad none 600
+pad X 150
+pad none 600
+pad X 150
+pad none 600
+wait 1500
+action enemy_tgt 14 0
+?waitnew 5 \[phit\] summary \(off\):
+?waitlog 5 \[phit\].*attacker id=[0-9A-F]{5}
+log QUIT
+nolog \[phit\] PHIT FAULT
+nolog \[seh\] absorbed
+quit

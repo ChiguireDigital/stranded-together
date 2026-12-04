@@ -225,6 +225,8 @@ native/mod/boss_sync.*                 enemies
 native/mod/boss_buff.*                 enemies
 native/mod/boss_share.*                enemies
 native/mod/boss_share_rules.hpp        enemies
+native/mod/boss_puppet.*               enemies
+native/mod/boss_puppet_rules.hpp       enemies
 native/mod/rescue_rules.hpp            section-follow
 native/mod/boss_watch.*                enemy-section
 native/mod/enemy_sync.*                enemy-mirror
@@ -344,6 +346,7 @@ native/mod/scene_rules.hpp  ~[Ss]ection|AreaMsg|Moment|kGs|LinearArea|OpenArea  
 native/mod/scene_sync.*     ~Follow|g_af\b|PartnerNewestPose                                  section-follow
 native/mod/scene_rules.hpp  ~Follow|RegionName|RegionPhrase|AreaLabel                         section-follow
 native/mod/story_jump.*     ~Follow                                                           section-follow
+native/mod/story_jump.*     ~AreaCmd|preset|\bplaced\b|\bgiven\b|ArrivalPoint|ArrivalPose|ArrivalSet|ArrivalClear   section-follow
 native/mod/player_sync.*    ~PartnerNewestPose|g_rx_rot|g_rx_ms                               section-follow
 native/mod/coop_session.*   ~HostSaveIncoming                                                 section-follow story-follow
 native/mod/coop_session.*   ~[Ss]ection                                                        section-follow
@@ -377,6 +380,10 @@ native/mod/enemy_sync.*     ~[Ss]ection|g_sec_|g_far_entr|g_dead_due|FireTick|g_
 native/mod/enemy_combat.*   ~SectionTag|InSectionNow|LethalAllowed|HitEvent|NoEffect|no\seffect|kWarriorDmgVt|DmgVtOk  enemy-section
 native/mod/player_sync.*    ~bosswatch::                                                      enemy-section
 native/mod/dllmain.cpp      ~bosswatch::                                                      enemy-section
+native/mod/player_sync.*    ~bpuppet::                                                        enemies
+native/mod/dllmain.cpp      ~bpuppet::                                                        enemies
+native/mod/debug_actions.*  ~bpuppet::|DoBossPuppet|boss_puppet                               enemies
+native/mod/seh_guard.*      ~ThreadAbsorbed|t_absorbed                                        enemies
 native/mod/enemy_sync.*     ~TakeFirst|take_first|close_since|OwnOn                           enemy-target
 native/mod/enemy_wire.*     ~Hit|Outcome|Resync|Scb                                           enemy-hits
 native/mod/enemy_wire.*     ~Own                                                              enemy-own

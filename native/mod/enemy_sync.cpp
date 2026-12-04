@@ -6385,5 +6385,26 @@ void ReturnBossSlot(int k) noexcept {
     realbody::SetEnemySlot(static_cast<unsigned>(k), 0, realbody::EnemySlotMode::off);
     g_palloc.Free(k);
 }
+// Round 35 puppet Build 1: the puppet's apply slot (erules::PoseAlloc::kPuppet: a free one below slot 7 only; it never yields).
+int BorrowPuppetSlot(std::uintptr_t sm) noexcept {
+    if (!sm) return -1;
+    const int k = g_palloc.Take(erules::PoseAlloc::kPuppet, 1);
+    if (k < 0) return -1;
+    if (!realbody::SetEnemySlot(static_cast<unsigned>(k), sm, realbody::EnemySlotMode::apply)) {
+        g_palloc.Free(k);
+        return -1;
+    }
+    return k;
+}
+bool PuppetSlotHeld(int k, std::uintptr_t sm) noexcept {
+    return k >= 0 && g_palloc.At(k) == erules::PoseAlloc::kPuppet && realbody::EnemySlotModel(static_cast<unsigned>(k)) == sm;
+}
+void ReturnPuppetSlot(int k) noexcept {
+    if (k < 0 || g_palloc.At(k) != erules::PoseAlloc::kPuppet) return;
+    realbody::SetEnemySlot(static_cast<unsigned>(k), 0, realbody::EnemySlotMode::off);  // the slot off first, then free
+    g_palloc.Free(k);
+}
+// Round 35 puppet Build 1: XfFromYaw for the puppet (its own rotation turned about the up axis to the wanted yaw).
+game::WorldTransform PlaceWithYaw(const game::WorldTransform& cur, const double (&pos)[3], float yaw) noexcept { return XfFromYaw(cur, pos, yaw); }
 
 }  // namespace st::esync

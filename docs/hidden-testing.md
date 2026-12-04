@@ -454,6 +454,8 @@ waitready <s>                until automation\out\ready.txt exists
 waitlog <s> <regex>          until a stranded_together.log line matches (ECMAScript)
 nolog <regex>                fails at once if any log line so far matches (a negative check; @guest too)
 until <s> <ms> <regex> => <mod command>   repeat the command until the log matches
+untilnew <s> <ms> <regex> => <mod command>
+                             as until, but only lines written since this step started (an older match never ends it)
 sleep <ms> / note <text>     supervisor side
 start [continue | load <type> <index> | story <n>] [control <s>]
                              quickstart: into the world with no menu step (below). Expands where it stands to
@@ -2384,6 +2386,186 @@ Both start with a 1.5 s walk (`pad none 1500 ly=32761`) to wake the pad: in run 
 - The order sweep has no scenario: b35b logged every order (16 -> 20130 area 1100, 46 -> 20430 area 1200, 54 -> 500 area 510,
   64 -> 20610 area 1400, 65 -> 615 area 600, 67 -> 630 area 520, 68 -> 20640 area 100, 69 -> 650 area 600).
 - `boss-buff-ww1` takes the same gear, reach and bursts as optional steps, so its optional scaled-hit lines can pass.
+
+## Round 35 puppet Higgs: probe 1 ([enemy-sync.md](enemy-sync.md) section 33)
+
+`# select: probe`, solo, from the story pack's story point 14 (postgame-ep15), by the rematch's route (the section below):
+
+    pwsh -File tools\testenv\Story-Library.ps1 -Pack
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-puppet-probe-higgs -SeedSaves story-pack -Id r35-puppet-probe
+
+- `boss-puppet-probe-higgs` (solo; `dev_tools=1`, `boss_probe=1`, `boss_probe_zero_amount=1`, `enemy_phit_probe=1`, `enemy_hits=1`,
+  `pose_hook=1`; timeout 360 s): the rematch's required steps and gates up to the scene (`dev_god 2`, the probe's byte checks, the
+  baseline, `story_area 600 b01`, `story_order_id 1 20615` started with attempt 4 and BossBattle 1, still so 10 s later,
+  `story_scene 1 20615`), plus `[config] boss_probe=1 boss_probe_zero_amount=1`, `[boss] zero amount on (boss_probe_zero_amount=1)`
+  and `[enemy] hits installed` (enemy_ctx needs the hits). Then required: `[boss] census (solo): ...higgs:<id>:` (boss_sync's census
+  has him; about 4 s after the scene in the rematch run) and `boss_puppet 0`'s `[bpup] his model: actor <id> entity`. Then
+  `enemy_tgt 14 1 30` (the attack probe for 30 s), `enemy_attack 0x58`, optional `enemy_ctx 0x58 3` (owner Sam; made and
+  inspected, nothing delivered), optional `real_spawn 12 4 1` (body 12, demo_hgs_body_def_new, 4 m ahead of Sam mirroring him;
+  real_spawn places by Sam, not by Higgs) and, once it is live, optional `enemy_ctx 0x58 1` (owner the body), a screenshot, 40 s of
+  the fight and a screenshot. Optional (each a question): `[shots] boss round diag on`; the fit `[bpup] his model: ...: 77 joints,
+  layout BE39C83F, names match, order 0` and `[bpup] model check: fit for the puppet`; `[bpup] ground under him: <gap> m`; `[phit]
+  hooks: sphere on capsule on grab on`; `[enemy] ctx attack 0x58 owner sam` and `owner body`; the body's `is live` line (`waitnew`);
+  `[shots] boss round: owner` and `[shots] boss rounds:` (his rounds' weapon, magazine, speed, origin and rec+0x5C); a `[phit]` line
+  with an attacker id (does he also melee; read the id against the census' higgs id, 28000 in the rematch run); `[boss] zero
+  amount: attack 0x58`. nolog: Sam's death (`bit42 1`), any boss / census / story byte check FAILED, a probe / zero amount / shots
+  diag / bpup / PHIT FAULT, a story FAULTED, `[seh] absorbed` (a fault inside the mod's guards). Ends with `quit` (no story_scene
+  2, no return, no save). The `[boss] amount site 0x14271C0A1` summaries count the amounts before the zero (80 a hit), not what
+  Sam took.
+- Read: `names differ` or `order` above 0 means body 12's pose cannot be written by index (Build 1's check refuses him); the
+  `[shots] boss round:` lines answer U1s (his weapon / magazine for the relay), a `[phit]` line with his attacker id (the census'
+  higgs id) answers U1m.
+
+## Round 35 puppet Higgs: Build 1, the solo loopback ([enemy-sync.md](enemy-sync.md) section 33 "Build 1")
+
+`# select: probe`, solo, from the story pack's story point 14 (postgame-ep15), by probe 1's route:
+
+    pwsh -File tools\testenv\Story-Library.ps1 -Pack
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-puppet-loopback-higgs -SeedSaves story-pack -Id r35-puppet-b1
+
+- `boss-puppet-loopback-higgs` (solo; `dev_tools=1`, `boss_probe=1`, `boss_probe_zero_amount=1`, `pose_hook=1`; timeout 360 s): the
+  rematch's required steps and gates up to the scene as in probe 1 (`dev_god 2`, the probe's byte checks, the zero amount on, the
+  baseline, `story_area 600 b01`, `story_order_id 1 20615` started with attempt 4 and BossBattle 1, `story_scene 1 20615`), then
+  required: `[boss] census (solo): ...higgs:<id>:`, `boss_puppet 0`'s `[bpup] his model: actor <id> entity ...: 77 joints, layout
+  BE39C83F, names match, order 0` and `[bpup] model check: fit for the puppet`, `boss_puppet 1 3`'s `[bpup] loopback on: Higgs <id>
+  entity`, `[bpup] puppet live: body 12 entity` (60 s), `[bpup] puppet shown` (30 s); after 20 s `boss_puppet 4` asked each second
+  for up to 15 s (`untilnew`) until `[bpup] status: state live visible 1 applies <1..> place err 0.<..> m (sets <1..>, jumps <n>)
+  pose slot <0..6> pushes <1..> forced <n> game-drove <n> faults 0 absorbed 0`, then its `[bpup]   loopback on: <1..> SBS1 built
+  ... lag err <0..4>.<..> m` (`waitnew`: the puppet within 5 m of his live place moved 3 m sideways); a screenshot (the puppet 3 m
+  to his side); `boss_puppet 3`'s `[bpup] puppet removed: boss_puppet 3` (`waitnew`) and a screenshot. Optional: `[bpup] loopback:
+  his pose captured in enemy pose slot <k>`, `[bpup] spawning body 12`. nolog: Sam's death (`bit42 1`), any boss / census / story
+  byte check FAILED, a probe / zero amount FAULT, `[bpup] .*faults [1-9]`, `[bpup] puppet off`, `[bpup] body 12 refused`, any
+  `[bpup] puppet removed:` but `boss_puppet 3`'s (no SBS1 10 s, Sam asleep, a load timeout, the entity gone, a forget), `[bpup]
+  spawn refused|failed`, a second or third spawn (`spawning body 12 ... (spawn 2|3 of 3`), `[bpup] orphan`, a `spawner LEAKED`,
+  `[phit] PHIT FAULT`, a story FAULTED, `[seh] absorbed`. Ends with `quit` (no story_scene 2, no return, no save).
+- `boss-puppet-loopback-higgs-body12` (design 9.1's second run: two body 12 instances at once): the same steps to the status and
+  its screenshot, then `real_spawn 12 4 1` (required `[real] 'higgs' is live: entity`, 60 s), 5 s, the status again (`untilnew`,
+  live, visible 1, faults 0), a screenshot of both, `real_remove` (required `[real] teardown (debug remove): body 'higgs': entity
+  removed; spawner released`), 5 s, the status and the loopback line again (the puppet unharmed by the other instance's teardown),
+  a screenshot, then `boss_puppet 3` as above; the same nologs plus `[real] ... spawner LEAKED`.
+- Read: `game-drove` 0 with `forced` counting means the game stopped updating body 12 and the forced update drove it; a large
+  `place err` means the game moves the body between our sets; `jumps` above 0 is his teleports (or an offset change); `applies` 0
+  with `pushes` counting means the slot's model is not animated at all; `lag err` is the distance from his live place moved the
+  offset, including the 150 ms render delay (his speed times 0.15 s while he walks). The body12 variant answers whether two body
+  12 instances share the spawner and resource counts cleanly (the debug real body takes the partner body's path, as the phase-2
+  guest's `partner_body=12` would).
+
+## Round 35 puppet Higgs: phase 2, two games ([enemy-sync.md](enemy-sync.md) section 33 "Phase 2")
+
+`# select: probe`, two games, from the story pack's story point 14 (postgame-ep15), by the rematch's two-games route
+(`two-games-boss-probe-higgs-rematch`): the host jumps to the Beach at b01 (the guest follows by section follow), starts the
+order 20615 and turns its large scene on; the guest never runs a story tool:
+
+    pwsh -File tools\testenv\Story-Library.ps1 -Pack
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-puppet-higgs,two-games-boss-puppet-fallback -SeedSaves story-pack -GuestSeed profile-only -Id round35
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-puppet-leave,two-games-boss-puppet-host-dies,two-games-boss-puppet-intro -SeedSaves story-pack -GuestSeed profile-only -Id round35
+
+Every one of them requires the guest's game-state watcher alive (`@guest waitlog [boss] gs bits now BossBattle 0`, its first
+line) and nologs, on the guest: game state BossBattle / BeatBoss / HiggsFight / bit42 set, `[story] order id` / `scene id`, a
+cut played or followed (`[story] cut play ... set`, a network `... asked to start`, `[scene] cut follow: this game starts the
+same network` / `teleported to the ground at the scene`); on either game a boss byte check FAILED, a probe FAULT or `probe
+stopped after a fault`, a share FAULTED, `[seh] absorbed`, `[phit] PHIT FAULT`. A missed optional (`?`) step still marks the
+run failed, so only steps that this route reaches are optional.
+
+- `two-games-boss-puppet-higgs` (role host, `launcherini local-test`; both games `boss_shared_classes=cliff,higgs`,
+  `boss_puppet_classes=higgs`, `boss_probe=1`, `shots_sync=1`; the host `boss_probe_zero_amount=1`; the guest
+  `section_intro_link=0`; timeout 360 s): required: both games' `[config] boss_puppet_classes=higgs`, the guest's `[bpup] phase 2
+  on (the guest)`, the host's zero amount on (Sam lives through the run), the rematch's host steps (`story_order_id 1 20615`
+  started with attempt 4, `story_scene 1 20615` on), the host's census with Higgs, `[boss] mode puppet id 28000 higgs` on both
+  games, the guest's `[bpup] life line: ...Higgs: N%|down` (15 s) with a screenshot while the notice is up, then on the guest
+  `[bpup] puppet live: body 12 entity` (60 s), `[bpup] puppet shown` (30 s), after 10 s `boss_puppet 4` asked each second for up
+  to 15 s (`untilnew`) until `[bpup] status: state live visible 1 applies <1..> place err 0.<..> m`, and the life line again; a
+  screenshot of each game. Optional: `[boss] status: puppet mask none -> higgs (can feed)`, `[bpup] link: can show higgs`, the
+  host's BossBattle 1, her census none, `[boss] share: host sending higgs 28000 for her puppet`, `[bpup] link: puppet mode on
+  for the host's Higgs 28000`, the status's `[bpup]   link: mode puppet (host's Higgs 28000, same area 1), can show higgs, <1..>
+  SBS1 fed`. nolog on the guest also: `[bpup] puppet off|removed`, `[bpup] link: puppet mode off` (a mode flap),
+  `[bpup] puppet hidden: host down`, `[bpup] spawn refused|failed`, `[bpup] ...faults [1-9]`, any `[bpup] ...FAULT`; on the
+  host Sam's death (`bit42 1`), a zero amount FAULT and a story FAULTED. (The cut follow's boss-fight hold is not on this route:
+  the rematch's network 20615 is not catalogued; `two-games-boss-puppet-intro` tests it.)
+- `two-games-boss-puppet-fallback`: the same route with the guest's `boss_puppet_classes=none` (her BST1 byte 18 stays 0, as an
+  older guest's): required `[config] boss_puppet_classes=higgs` (host) / `=none` (guest), the host's zero amount on and his
+  `[boss] status: puppet mask none -> higgs (can feed)` (he offers: the fallback is hers), and `[boss] mode host_only id 28000
+  higgs` on both games; nolog `[boss] mode puppet` on both, the host's `share: host sending ... for her puppet`, and on the guest
+  `[bpup] puppet live`, `[bpup] phase 2 on` and `[boss] status: puppet mask` (her byte 18 never set).
+- `two-games-boss-puppet-leave` (design 9.5): the higgs route to the puppet shown, then a 20 s link outage (`@both action
+  coop_session 1 20000`) stands for the host leaving: required on the guest `[coop] guest: the link to the host is lost`,
+  `[bpup] puppet hidden: no SBS1 for 1 s`, `[bpup] puppet removed: no SBS1 for 10 s|the mode is not puppet for 2 s`, `[bpup]
+  link: puppet mode off`, then `[coop] guest: the link is back after`; screenshots before, during and after.
+- `two-games-boss-puppet-host-dies` (design 9.6): the higgs route without the host's zero amount and god mode: required the
+  host's `[boss] share: host down: SBS1 of higgs 28000 sent hidden` (120 s) and the guest's `[bpup] puppet hidden: host down`.
+  A probe: if Sam dies before her puppet is live the hide line may not come (read the log). Phase 3's hit refusal and the Retry
+  check (no two Higgs after it) are not in this phase.
+- `two-games-boss-puppet-intro` (design 9.7, the prerequisite): story point 14 at b01, the host to the `cs07_00800` scene origin
+  (`story_cut 5 36`), the guest teleported to him, the host plays row 36 (`story_cut 1 36`; his `[scene] cut follow: host
+  started network ...: CUTPLAN sent` required); required on the guest `[scene] cut follow: held: refused: cs07_00800 is mission
+  615's boss-fight cutscene`; nolog on the guest `[story] cut play|follow: the host` and `[story] cut follow refused` (the second
+  guard never needed).
+- Read: the status's `place err` over the link (the host's frames are 10 Hz with the link's delay: a larger error than the
+  loopback's means the render delay is short for the link); `filtered` counts frames of another boss and the frames that came
+  before her mode turned puppet (the host already sends in his own puppet mode), so a small count is normal; the life line's text
+  and how often it changed are in `[bpup] life line:` (the notice itself is in the guest's `01-guest-life-line` screenshot).
+
+## Round 35 puppet Higgs: phase 3, her hits ([enemy-sync.md](enemy-sync.md) section 33 "Phase 3")
+
+`# select: probe`, two games, phase 2's route and setup (`two-games-boss-puppet-higgs`), `boss_puppet_hits` at its default 1:
+
+    pwsh -File tools\testenv\Story-Library.ps1 -Pack
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-puppet-hits -SeedSaves story-pack -GuestSeed profile-only -Id round35
+
+- `two-games-boss-puppet-hits` (role host, `launcherini local-test`; the same ini lines as `two-games-boss-puppet-higgs`; timeout
+  360 s): everything `two-games-boss-puppet-higgs` requires up to the status line and the second life line, then on the guest
+  `[phit] puppet hits on (the guest): sphere on capsule on` (the detours went in at start-up), `boss_puppet 2 0x117 3` (three
+  test hits of her punch at the puppet's chest) with `[bpup] hits test: 3 hit(s) of attack 0x117 ...`, `[bpup] hits test 3/3:
+  ... sent` and `[boss] her hit #<n> on higgs 28000 attack 0x117: sent (BHT1, a test, <m> m from his puppet's root)`; on the host
+  `[boss] her hit #<n> on the puppet's higgs 28000 attack 0x117: from her puppet` and `[boss] her hit #<n> on higgs 28000 attack
+  0x117: applied|no change`; back on the guest `... applied|no change on the host` and `[bpup] life line: ...Higgs: N%|down - hit`
+  (a screenshot, `02-guest-life-line-hit`). Then six pad X punches (her real queries) with optional `[bpup] her swing missed|hit on
+  the puppet: attack 0x117` (only while armed: the puppet shown within 30 m; it stands where his Higgs is, so a miss or nothing is
+  the expected answer) and the status's `[bpup]   hits: ...` line. Optional also: `[bpup] hits armed (the puppet <d> m away`,
+  the host's `[boss] share: host sending higgs 28000 for her puppet (SBS1 10 Hz; her hits on it taken`. nolog: the template's,
+  plus on the guest `[bpup] boss_puppet 2 refused`, `[bpup] hits test stopped`, `[phit] puppet hits off`, `[boss] her hit #<n> on
+  higgs 28000 attack 0x117: not an attack|NOT sent|refused on the host`, and on the host `... on the puppet's higgs ... refused
+  here` (boss_puppet_hits=0 on his side).
+- Read: `no change` (his handler takes the amount from the attack's entry: 0x117 may not hurt him) against `applied` (life a ->
+  b); the gap in her miss lines (how far her punch was from the 0.45 x 1.90 m capsule); the status's queries tested and lost.
+- `two-games-boss-puppet-defaults` (v0.50.0): `two-games-boss-puppet-hits` without the `boss_shared_classes` and
+  `boss_puppet_classes` lines, so the defaults decide (cliff shared, higgs puppet, hits on, life line off). Also required on the
+  guest: `[config] boss_puppet_classes=higgs boss_puppet_hits=1 boss_puppet_life_line=0` and a life line logged `(not shown:
+  boss_puppet_life_line=0)`.
+
+## Round 35 rematch: the post-game Higgs by route 1 (area, order, mission scene)
+
+`# select: probe`, solo, from the story pack's story point 14 (postgame-ep15). The order-id run (`boss-probe-higgs-order-id`,
+run 20261129-133903) started 20615 but landed 600 m from the arena with BossBattle dropped at the area jump and no Higgs; this
+one jumps first, at the arena's own arrival, then starts the order there and turns the mission's large scene on with the
+game's own command (docs/debug-actions.md `story_area <area> <preset>`, `story_scene`):
+
+    pwsh -File tools\testenv\Story-Library.ps1 -Pack
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-probe-higgs-rematch -SeedSaves story-pack -Id r35-higgs-rematch
+
+- `boss-probe-higgs-rematch` (solo; `dev_tools=1`, `boss_probe=1`; timeout 360 s): required: `dev_god 2` (Sam invulnerable,
+  `[dev] god mode: ... -> 2`), the boss probe's byte checks, a
+  baseline census (tag 150), `story_order_id 0 20615` with the story jump tools' summary line and `[story] order id 20615:`;
+  `story_area 600 b01` with `[story] area jump: arrival set to ch_area_locator_b01_from_04_m00610`, `area jump N -> 600
+  requested` and `area jump: in area 600 after`; then in area 600 the order's gates (`untilnew` on `order id 20615: ...; start
+  gate free`, so the baseline's line from area 200 never counts; `story_order_id 1 20615` with `start requested`, `started:
+  attempt 4`, the boss probe's `gs bits now BossBattle 1`; after 10 s `story_order_id 0` with `attempt 0x2C=4` (or 2048) and
+  `story_scene 0` with `BossBattle 1` and `order attempt 4`), then `story_scene 1 20615` (`scene id 20615 on:
+  ActivateMissionLargeScene(...) called; scene fact F0 -> F1 ...`; it refuses by itself unless the order runs in area 600 with
+  BossBattle): a failed gate ends the run (quit) before any scene write; the censuses at 5 / 15 / 30 s after the scene (tags 151-153) and at the fight
+  scene's origin (tag 154), each with `story_cut 4 36` before it. Optional (each a question): the summary's `scene on`,
+  `story_scene 0 20615` (`[story] scene id 20615 now:`) before the jump, after it, before and after the scene goes on and at
+  the origin; the landing check `5 s later in area 600 ... - standing`; `scene watch id 20615: 1 Hz for 60
+  s` (the watch's 1 Hz lines say whether BossBattle holds, the scene runs and the order moves); `cut row 36: cs07_00800`;
+  `DSHiggsGameActor` in the census's class line, `[boss] vitals DSHiggsGameActor actor` and `HiggsFight 1`; `story_cut 5 36`
+  (`cut go cs07_00800 (row 36)`); at the end `quit` (no `story_scene 2`: it would unload the scene under the order or the
+  fight, and refuses there; no return, no save). nolog: Sam's death (`gs bits now ... bit42 1`), any boss / census / story
+  byte check FAILED, a probe FAULT, a story FAULTED.
+- Never in it: Sam's death, a kill, a complete or a fail (no `story_order 2` / `4`, never NotifyBeatBoss / NotifyBossBattle).
+  Read the scene facts against route.md section 3: the scene fact 1 with `running 0` for the whole watch means the mission
+  scene entry is not there in an area entered without a mission (route 2: start before the load); row 36's condition still
+  false with the scene running means the second ConditionGraph's facts (`ldfn_00615_check_mission_scene_active`,
+  `ldfp_00610_success`) are missing.
 
 ## Round 35 S2: the profile table and the shared Higgs ([enemy-sync.md](enemy-sync.md) section 32)
 

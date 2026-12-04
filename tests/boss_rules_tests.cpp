@@ -91,6 +91,94 @@ void TestDecide() {
     CHECK(std::strcmp(ModeName(Mode::local), "local") == 0 && std::strcmp(ModeName(Mode::none), "none") == 0);
 }
 
+// Round 35 puppet phase 2: Mode::puppet (Decide's puppet_ok, the names, Authoritative, Forced, PuppetMask, HostMode), BST1 byte
+// 18 (the puppet mask) and the watchdog's B2 in puppet mode.
+void TestPuppetMode() {
+    // puppet only where she has none and puppet_ok; host_only without it; never where she has the class
+    CHECK(Decide(true, false, false, 0, true, true) == Mode::puppet);
+    CHECK(Decide(true, false, false, 0, false, true) == Mode::puppet);  // boss_shared_classes plays no part
+    CHECK(Decide(true, false, false, 0, true, false) == Mode::host_only);
+    CHECK(Decide(true, false, false, 0, true) == Mode::host_only);  // the default: puppet_ok false
+    CHECK(Decide(true, true, true, 1, true, true) == Mode::shared);
+    CHECK(Decide(true, true, false, 1, true, true) == Mode::local);
+    CHECK(Decide(false, false, false, 0, true, true) == Mode::none);
+    // names both ways
+    CHECK(std::strcmp(ModeName(Mode::puppet), "puppet") == 0);
+    for (Mode m : {Mode::none, Mode::shared, Mode::host_only, Mode::local, Mode::puppet}) CHECK(ModeFromName(ModeName(m)) == m);
+    CHECK(ModeFromName(nullptr) == Mode::none && ModeFromName("") == Mode::none && ModeFromName("pup") == Mode::none);
+    CHECK(ModeFromName("puppets") == Mode::none && ModeFromName("?") == Mode::none && ModeFromName("Puppet") == Mode::none);
+    // the host's boss: authoritative on the host only; the watchdog's F2 pins it local
+    CHECK(Authoritative(Mode::puppet, true) && !Authoritative(Mode::puppet, false));
+    CHECK(Forced(Mode::puppet, true) == Mode::local && Forced(Mode::puppet, false) == Mode::puppet);
+    // PuppetMask: config, own capability, the partner's byte 18, fresh
+    const std::uint32_t higgs = Bit(Class::higgs), cliff = Bit(Class::cliff);
+    CHECK(PuppetMask(higgs, higgs, higgs, true) == higgs);
+    CHECK(PuppetMask(higgs, higgs, higgs, false) == 0);   // the partner's BST1 is stale
+    CHECK(PuppetMask(0, higgs, higgs, true) == 0);        // not configured here
+    CHECK(PuppetMask(higgs, 0, higgs, true) == 0);        // not capable here
+    CHECK(PuppetMask(higgs, higgs, 0, true) == 0);        // the partner cannot (an old peer: byte 18 zero, or its BST1 dropped)
+    CHECK(PuppetMask(higgs | cliff, higgs, higgs | cliff, true) == higgs);
+    CHECK(PuppetMask(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, true) == kBstPuppetMaskKnown);
+    // HostMode / GuestMode with the mask: the host's Higgs, her census empty
+    {
+        const Ref h[] = {{Class::higgs, 0x28000}};
+        CHECK(HostMode(h, 1, 0, nullptr, 0, 0, higgs) == Mode::puppet);
+        CHECK(HostMode(h, 1, 0, nullptr, 0, 0, cliff) == Mode::host_only);
+        CHECK(HostMode(h, 1, 0, nullptr, 0, 0) == Mode::host_only);
+        const Ref g[] = {{Class::higgs, 0x28000}};
+        CHECK(HostMode(h, 1, 0, g, 1, 0, higgs) == Mode::local);  // her census gained a Higgs: never a puppet
+        CHECK(GuestMode(g, 1, 0, h, 1, 0) == Mode::local);
+    }
+    // BST1 byte 18
+    CHECK(PuppetMaskOk(0) && PuppetMaskOk(0x04) && PuppetMaskOk(0x3E) && !PuppetMaskOk(0x01) && !PuppetMaskOk(0x40) && !PuppetMaskOk(0x80));
+    StatusMsg m;
+    m.area = 600, m.puppet_mask = static_cast<std::uint8_t>(higgs);
+    std::uint8_t buf[kBstMaxSize];
+    const std::size_t n = EncodeStatus(m, buf, sizeof(buf));
+    StatusMsg d;
+    CHECK(n == kBstHeader && buf[18] == 0x04 && buf[19] == 0 && DecodeStatus(buf, n, d) && d.puppet_mask == 0x04 && d.area == 600);
+    // no share flag needed (byte 7's rule is its own)
+    CHECK(d.flags == 0 && d.share_mask == 0);
+    m.puppet_mask = 0x41;  // a non-boss bit: not encoded
+    CHECK(EncodeStatus(m, buf, sizeof(buf)) == 0);
+    m.puppet_mask = 0;
+    CHECK(EncodeStatus(m, buf, sizeof(buf)) == kBstHeader && buf[18] == 0 && DecodeStatus(buf, kBstHeader, d) && d.puppet_mask == 0);
+    buf[18] = 0x80;
+    CHECK(!DecodeStatus(buf, kBstHeader, d));
+    buf[18] = 0x04, buf[19] = 0x04;  // byte 19 stays reserved
+    CHECK(!DecodeStatus(buf, kBstHeader, d));
+    // an older decoder (round 35 S2: bytes 18..19 strictly zero; its predicate copied here) drops a BST1 with the mask, keeps one
+    // without it: the fallback is host_only
+    auto old_rejects = [](const std::uint8_t* d) { return d[18] != 0 || d[19] != 0; };
+    buf[19] = 0;
+    CHECK(old_rejects(buf) && DecodeStatus(buf, kBstHeader, d));
+    m.puppet_mask = 0;
+    CHECK(EncodeStatus(m, buf, sizeof(buf)) == kBstHeader && !old_rejects(buf));
+    // PuppetCap (byte 18 as sent): 0 unless configured; the forced classes left out; the guest's only what the host's fresh BST1 offers
+    CHECK(PuppetCap(0, false, higgs, higgs, true, 0) == 0 && PuppetCap(0, true, higgs, higgs, true, 0) == 0);  // the default: never set
+    CHECK(PuppetCap(higgs, false, higgs, 0, false, 0) == higgs);  // the host offers first, whatever her byte is
+    CHECK(PuppetCap(higgs, false, 0, higgs, true, 0) == 0);        // he cannot feed
+    CHECK(PuppetCap(higgs, false, higgs, higgs, true, higgs) == 0);  // his Higgs forced local (F2): the guest drops to host_only
+    CHECK(PuppetCap(higgs, false, higgs | cliff, 0, true, cliff) == higgs);
+    CHECK(PuppetCap(higgs, true, higgs, 0, true, 0) == 0);         // an older (or unconfigured) host: her byte stays 0
+    CHECK(PuppetCap(higgs, true, higgs, higgs, false, 0) == 0);    // his BST1 stale
+    CHECK(PuppetCap(higgs, true, higgs, higgs, true, 0) == higgs);
+    CHECK(PuppetCap(higgs, true, higgs, higgs, true, higgs) == 0);  // her watchdog forced his Higgs local
+    CHECK(PuppetCap(0xFFFFFFFFu, false, 0xFFu, 0, false, 0) == kBstPuppetMaskKnown);
+    // B2 in puppet mode: her census has the class while the puppet is up: BROKEN (F2)
+    CHECK(SeverityOf(Verdict::b2, Mode::puppet) == Severity::broken && SeverityOf(Verdict::b2, Mode::local) == Severity::note);
+    Watch w;
+    WatchIn in;
+    in.both_ready = true, in.host_has = true, in.guest_has = true, in.mirrored = false, in.mode = Mode::puppet;
+    WatchOut o;
+    for (double t = 0; t <= 5000; t += 1000) in.now_ms = t, o = w.Step(in);
+    CHECK(o.Fired(Verdict::b2) && o.sev[2] == Severity::broken && FallbackFor(Verdict::b2, o.sev[2]) == Fallback::f2);
+    Watch w2;
+    in.guest_has = false;  // the puppet alone: no B2
+    for (double t = 0; t <= 10000; t += 1000) in.now_ms = t, o = w2.Step(in);
+    CHECK(!o.Active(Verdict::b2));
+}
+
 void TestScale() {
     BuffCfg c;  // the defaults: on, 1.25, cliff + higgs, when 1
     CHECK(std::fabs(Scale(c, Class::cliff, true, true, Mode::shared) - 0.8) < 1e-6);
@@ -924,6 +1012,7 @@ int main() {
     TestClassOf();
     TestParseClasses();
     TestDecide();
+    TestPuppetMode();
     TestScale();
     TestScaleValue();
     TestReentry();

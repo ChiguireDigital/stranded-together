@@ -466,6 +466,11 @@ struct Config {
     // read-only, pass-through detours on the damage amount 0x14298C710 and stun 0x14298C3D0 (each call site logged once, a 10 s
     // summary per site), the boss vitals at 1 Hz within 300 m and the DSGameState boss bits on change ("[boss]" lines)
     bool boss_probe = false;
+    // boss_probe_zero_amount=1 (round 35 puppet probe 1; default 0; the launcher writes none): hidden runs only, role solo or host,
+    // with boss_probe=1 only (bpup::ZeroGateRefusal; else one "[boss] boss_probe_zero_amount=1 ignored" line). The boss probe's
+    // amount detour returns 0 for a Higgs round's damage on our Sam (his attacker id or entity, else his attack 0x58 while the census has a
+    // Higgs, at Sam's receiver site 0x14271C0A1), so a test fight runs past the ~16 s he needs to kill an idle Sam
+    bool boss_probe_zero_amount = false;
     // boss_watch=1 (round 34 H; default 1): the boss / section enemy watchdog (boss_watch.hpp): 1 Hz on the game thread, both games,
     // the verdicts B1..B5 ("[enemy] boss watch: ..." lines; suppressed in a cutscene and its 2 s tail). boss_fallback=1 (default 1):
     // let it act: F1 release a statue mirror, F2 that boss / id local, F3 enemy sync off for the section with a banner (until the
@@ -667,6 +672,22 @@ struct Config {
     // (the host's). Cliff is proven shared in WW1, WW2 and Vietnam (runs 20261129-105739 / 110200 / 110523, 133349) and the guest is
     // safe in his sections (run 20261129-134939); higgs is built but unproven (opt in: boss_shared_classes=cliff,higgs); "none": off.
     std::uint32_t boss_shared_classes = 1u << 1;  // boss::Bit(boss::Class::cliff)
+    // boss_puppet_classes=<classes> (default higgs since v0.50.0; round 35 puppet phase 2, docs/enemy-sync.md section 33; both games; the launcher
+    // writes none): the classes shown in the guest's world as a puppet (body 12 driven by the host's SBS1) when only the host has
+    // that boss. Only higgs can be a puppet (cfgval::SetBossPuppetClassesKey drops any other class with one line). Needs
+    // boss_sync and boss_share. Set, the BST1 carries byte 18 (the puppet mask): a peer without this build drops such a BST1 and
+    // both sides stay host_only. Her hits on him go to the host (boss_puppet_hits); his rounds stay his (the AI is unchanged: he
+    // aims at the host's Sam only). Proven in hidden two-game runs (20261203-182753 and the teardown runs); "none": off.
+    std::uint32_t boss_puppet_classes = 1u << 2;  // boss::Bit(boss::Class::higgs)
+    // boss_puppet_hits=1 (default 1; round 35 puppet phase 3, docs/enemy-sync.md section 33; the launcher writes none): with higgs
+    // in boss_puppet_classes, the guest's own melee queries (enemy_phit's sphere / capsule detours, put in at start-up) that reach
+    // the shown puppet go to the host as hits on his Higgs (BHT1; his Higgs path applies them). 0: no detours for it, show only.
+    // The host reads it too: 0 there refuses her puppet hits.
+    bool boss_puppet_hits = true;
+    // boss_puppet_life_line=0 (default 0; round 35 puppet; the launcher writes none): 1 shows the guest his health on the co-op banner
+    // ("<host>'s Higgs: N%", " - hit" after her hit landed) in place of "<host> is in a boss battle". 0: logs only (the user: the
+    // guest needs no UI for it).
+    bool boss_puppet_life_line = false;
     // boss_status_banner=1 (default 1): the guest sees the host's boss health ("<host>'s Cliff: 80%") through the co-op banner while
     // that boss is local or host_only, at most every 20 s and on big changes. 0: logs only.
     bool boss_status_banner = true;

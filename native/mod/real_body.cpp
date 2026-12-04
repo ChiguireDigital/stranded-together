@@ -2743,6 +2743,9 @@ struct EnemySlot {
     std::atomic<int> mode{0};
     std::atomic<std::uint32_t> calls{0}, writes{0}, rejects{0}, faults{0}, captures{0}, applies{0}, no_frame{0};
     std::atomic<std::uint32_t> err_mdeg{0};  // probe_sam: the largest rotation error since the last reset (millidegrees)
+    // round 35 puppet Build 1: the game's own updates of this model (the detour outside a forced update, t_forcing false), so a
+    // forced update is made only for a model the game stopped updating (DriveModel's rule); taken by TakeEnemySlotGameUpdates
+    std::atomic<std::uint32_t> game_updates{0};
     std::atomic<int> busy{0};                // the detour inside this slot now (SetEnemySlot waits on it alone)
     SeqLock<EnemyCap> cap;
     SeqLock<EnemyPush> push;
@@ -2902,6 +2905,7 @@ bool EnemyDetour(std::uintptr_t s) {
         e.busy.fetch_add(1, std::memory_order_seq_cst);
         if (e.sm.load(std::memory_order_seq_cst) == s) {
             e.calls.fetch_add(1, std::memory_order_relaxed);
+            if (!t_forcing) e.game_updates.fetch_add(1, std::memory_order_relaxed);
             switch (static_cast<EnemySlotMode>(e.mode.load(std::memory_order_relaxed))) {
                 case EnemySlotMode::capture: CaptureEnemyPose(e, s); break;
                 case EnemySlotMode::apply: ApplyEnemyFrame(e, s); break;
@@ -6433,6 +6437,26 @@ bool ReadJointModelAny(game::Entity* e, unsigned j, unsigned* count, float (&m)[
     return true;
 }
 
+bool ReadModelJoints(std::uintptr_t entity, unsigned max_names, ModelJoints* out) noexcept {
+    if (!out) return false;
+    try {
+        *out = ModelJoints{};
+        out->sm = entity ? ModelOf(entity) : 0;
+        if (!out->sm) return false;
+        const SkelInfo s = PoseSkeleton(out->sm);
+        if (!s.skel) return false;
+        out->skel = s.skel;
+        out->count = s.count;
+        out->layout = s.layout;
+        const unsigned n = s.count > 0 ? (static_cast<unsigned>(s.count) < max_names ? static_cast<unsigned>(s.count) : max_names) : 0u;
+        out->names.reserve(n);
+        for (unsigned j = 0; j < n; ++j) out->names.push_back(JointName(s, j));
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 void ConfigureSelf(const bodies::Body* body) noexcept {
     g_self_body = body;
     g_self_look = nullptr;
@@ -6716,6 +6740,23 @@ EnemySlotStats GetEnemySlotStats(unsigned k, bool reset) noexcept {
 }
 
 bool EnemyPoseFaulted() noexcept { return g_et_faulted.load(); }
+
+std::uint32_t TakeEnemySlotGameUpdates(unsigned k) noexcept {
+    return k < kEnemySlots ? g_es[k].game_updates.exchange(0, std::memory_order_relaxed) : 0u;
+}
+
+int ForceEnemySlotUpdate(unsigned k, std::uintptr_t e) noexcept {
+    if (k >= kEnemySlots || !e || !g_fn_forced || g_et_faulted.load()) return 0;
+    const std::uintptr_t sm = g_es[k].sm.load(std::memory_order_acquire);
+    if (!sm) return 0;
+    // DriveModel's pre-call checks: our SkinnedModel vtable and its back pointer to the entity (the caller checked the entity)
+    std::uintptr_t id[2] = {};
+    if (!mem::Read(sm, id, sizeof(id)) || id[0] != g_sm_vt || Q(sm + kSmEntity) != e || Q(e + kEntModel) != sm) return 0;
+    t_forcing = true;
+    const bool ok = CallForced(sm);
+    t_forcing = false;
+    return ok ? 1 : -1;
+}
 
 // The P1-0 probe's single slot (slot 7): mode 1 count, 3 our Sam's pose (probe_sam), 0 off.
 bool SetEnemyPoseSlot(std::uintptr_t sm, int mode) noexcept {

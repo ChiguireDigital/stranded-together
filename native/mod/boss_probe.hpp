@@ -15,7 +15,13 @@
 //     "[boss] vitals <class> actor <id>: <values>"; and every 100 ms the DSGameState bits 15 (BossBattle), 16 (BeatBoss), 32 (WW1),
 //     34 (HiggsFight), 42 (the catcher no-damage bit, its name unproven), current | requested, logged on change:
 //     "[boss] gs bits now <bits>".
-// Nothing calls a game function; nothing is written to the game.
+//   * round 35 puppet probe 1 (docs/enemy-sync.md section 33), boss_probe_zero_amount=1 (default 0; hidden runs only, role
+//     solo or host; else "[boss] boss_probe_zero_amount=1 ignored: <why>"): the amount detour returns 0 for a Higgs round on
+//     our Sam (the return 0x14271C0A1 in Sam's damage receiver; his attacker id / entity in boss_sync's census, else attack 0x58
+//     while the census has a Higgs): "[boss] zero amount: attack 0x<id> <amount> -> 0 (by <rule>; ...)" for the first 8, then
+//     "[boss] zero amount: <n> amounts on our Sam zeroed in 10 s (<total> since the start; ...)". The only change this probe
+//     makes to the game, and only in hidden runs. The site summaries count the amounts before the zero.
+// Nothing calls a game function; nothing is written to the game (but the zero amount's return value above).
 #pragma once
 
 #include "config.hpp"

@@ -1,0 +1,73 @@
+# Round 35 H2 (design35b 2.2 P-H3, route 1 of scratchpad rematch/route.md): does the guest's world have Higgs when the host
+# reaches his rematch? Two games, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-probe-higgs-rematch -SeedSaves story-pack -GuestSeed profile-only -Id round35
+# The launcher's Local test files plus boss_shared_classes=cliff,higgs. The host loads story point 14 (post-game); the host jumps
+# to the Beach at the b01 arrival (story_area 600 b01) and the guest follows by section follow; only then the host starts the
+# rematch (story_order_id 1 20615) and turns its large scene on (story_scene 1 20615); the guest never runs a story tool. Solo
+# (run 20261129-150641) Higgs 28000 spawned 4 s after the scene was on, 17 m from b01, and killed Sam about 16 s later (god
+# mode 2 does not stop it): this run ends 14 s after the scene is on. The questions (all optional): the host's census has Higgs,
+# the guest's census has Higgs (her world spawns him with no story tool: shared / mirror possible) or not (host_only), the mode
+# lines, the share capability and her copy frozen.
+# covers: enemies story section-follow
+# select: probe
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini boss_shared_classes=cliff,higgs
+ini shots_sync=1
+@guest ini section_intro_link=0
+start story 14 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitplayer 60
+wait 3000
+action dev_god 2
+?@guest action dev_god 2
+action story_order_id 0 20615
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order id 20615:
+# ---- the host to the Beach at b01; the guest follows
+log HOST: AREA JUMP TO 600 AT b01
+action story_area 600 b01
+waitlog 10 \[story\] area jump: arrival set to ch_area_locator_b01_from_04_m00610
+waitlog 90 \[story\] area jump: in area 600 after
+@guest waitlog 150 \[story\] area jump: in area 600 after
+wait 5000
+?@guest action enemy_census 160 0 13
+?@guest waitlog 30 \[enemy\] census done tag=160
+# ---- the rematch and its scene on the host only
+log HOST: ORDER ID 20615 START, SCENE ON
+untilnew 60 5000 \[story\] order id 20615: .*; start gate free => action story_order_id 0 20615
+action story_order_id 1 20615
+waitlog 40 \[story\] order id 20615 started: attempt 4 after
+wait 8000
+action story_scene 0 20615
+waitnew 10 \[story\] scene id 20615 now: .*; BossBattle 1, 
+action story_scene 1 20615
+waitnew 10 \[story\] scene id 20615 on: ActivateMissionLargeScene
+?waitnew 20 \[boss\] census \(host\): .*higgs:[0-9A-F]{5}:
+?@guest waitlog 10 \[boss\] census \(guest\): .*higgs:[0-9A-F]{5}:
+?waitlog 5 \[boss\] mode .*higgs
+?@guest waitlog 5 \[boss\] mode .*higgs
+?waitlog 5 \[boss\] share higgs [0-9A-F]{5}: (on|off)
+?@guest waitlog 5 \[boss\] share higgs [0-9A-F]{5}: (on|off)
+?@guest waitlog 5 \[boss\] share: her Higgs [0-9A-F]{5} frozen
+action enemy_census 161 0 13
+?@guest action enemy_census 161 0 13
+?waitlog 30 \[enemy\] census tag=161: actor classes: .*DSHiggsGameActor
+?@guest waitlog 30 \[enemy\] census tag=161: actor classes: .*DSHiggsGameActor
+screenshot 00-host-higgs
+@guest screenshot 00-guest-higgs
+@both action boss_share
+wait 1000
+nolog \[boss\] .*byte check FAILED
+@guest nolog \[boss\] .*byte check FAILED
+nolog \[story\].*FAULTED
+nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] share: .*FAULTED
+@guest quit
+wait 2000
+quit

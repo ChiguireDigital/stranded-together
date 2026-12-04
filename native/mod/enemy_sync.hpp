@@ -262,5 +262,13 @@ int BossStopKind() noexcept;
 int BorrowBossSlot(std::uintptr_t sm, bool capture) noexcept;
 bool BossSlotHeld(int k, std::uintptr_t sm) noexcept;
 void ReturnBossSlot(int k) noexcept;
+// Round 35 puppet Build 1 (boss_puppet.cpp; docs/enemy-sync.md section 33): the puppet's apply slot on `sm` (PoseAlloc::kPuppet:
+// a free slot below slot 7 only, never yields to a MULE); -1 none. PuppetSlotHeld: still ours on `sm`. ReturnPuppetSlot: the slot
+// off (SetEnemySlot(k, 0, off): waits out a detour in it), then free. PlaceWithYaw: `cur` turned about the up axis to `yaw`, at
+// `pos` (the boss lever's XfFromYaw; keeps the game's row convention and any tilt).
+int BorrowPuppetSlot(std::uintptr_t sm) noexcept;
+bool PuppetSlotHeld(int k, std::uintptr_t sm) noexcept;
+void ReturnPuppetSlot(int k) noexcept;
+game::WorldTransform PlaceWithYaw(const game::WorldTransform& cur, const double (&pos)[3], float yaw) noexcept;
 
 }  // namespace st::esync

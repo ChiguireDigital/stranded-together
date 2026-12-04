@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "dev_tools.hpp"
+#include "boss_puppet.hpp"
 #include "boss_share.hpp"
 #include "bt_sync.hpp"
 #include "enemy_census.hpp"
@@ -231,6 +232,7 @@ bool DoEnemyStallTest(const Request& r, char* msg, std::size_t cap) { return esy
 bool DoBossHit(const Request& r, char* msg, std::size_t cap) { return bossshare::HitTest(r.v, msg, cap); }
 bool DoBossHitSend(const Request& r, char* msg, std::size_t cap) { return bossshare::HitSend(r.v, msg, cap); }
 bool DoBossShare(const Request& r, char* msg, std::size_t cap) { return bossshare::Status(r.v, msg, cap); }
+bool DoBossPuppet(const Request& r, char* msg, std::size_t cap) { return bpuppet::Command(r.v, msg, cap); }
 bool DoOdra(const Request& r, char* msg, std::size_t cap) { return odra::Command(r.v, msg, cap); }
 bool DoOdraReplay(const Request& r, char* msg, std::size_t cap) { return odra::Replay(r.v, msg, cap); }
 bool DoAudioProbe(const Request& r, char* msg, std::size_t cap) { return game::AudioProbeCommand(static_cast<int>(r.v[0]), r.v, msg, cap); }
@@ -260,6 +262,7 @@ bool DoStorySave(const Request& r, char* msg, std::size_t cap) { return storyjum
 bool DoStoryArea(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::area, r.v, msg, cap); }
 bool DoStoryOrder(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::order, r.v, msg, cap); }
 bool DoStoryOrderId(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::order_id, r.v, msg, cap); }
+bool DoStoryScene(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::scene, r.v, msg, cap); }
 bool DoStoryEpisode(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::episode, r.v, msg, cap); }
 bool DoStoryCut(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::cut, r.v, msg, cap); }
 bool DoStoryMovie(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::movie, r.v, msg, cap); }
@@ -389,12 +392,16 @@ constexpr Row kRows[] = {
      &DoStoryLoad},
     {{Action::story_save, Tab::dev, "Story save", "Save here: a manual save (1, default) or autosave (4) of this world as a new story point, once Sam stands 3 s (sandboxed saves only).", false},
      &DoStorySave},
-    {{Action::story_area, Tab::dev, "Story area", "Jump to area <n> at its start (0 100 200 400 500 510 520 600 700 1100 1200 1400); -1 back to the area and pose before the jump; -2 log the area manager (sandboxed saves only).", false},
+    {{Action::story_area, Tab::dev, "Story area", "Jump to area <n> at its start (0 100 200 400 500 510 520 600 700 1100 1200 1400); -1 back to the area and pose before the jump; -2 log the area manager; <n> <preset>: land at a named arrival instead (1 = b01, area 600: ch_area_locator_b01_from_04_m00610 near the Higgs arena; scenarios may write b01) (sandboxed saves only).", false},
      &DoStoryArea},
     {{Action::story_order, Tab::dev, "Story order", "Order <op> <N>: 0 log it, 5 go to its order point, 1 start it; lab tier (hidden runs, story_lab=1): 2 [N] complete the running one, 4 N fail it.", false},
      &DoStoryOrder},
     {{Action::story_order_id, Tab::dev, "Story order id", "Round 35 S2: a mission by its id <op> <id>: 0 log it, 5 go to its order point, 1 start it (e.g. 1 20615, the Higgs rematch); never complete or fail, never on the guest, the same gates as story_order 1, the episode never set (sandboxed saves only).", false},
      &DoStoryOrderId},
+    {{Action::story_scene, Tab::dev, "Story scene", "Round 35 rematch: a mission's large scene <op> <id>: 0 log it (the scene fact in DSMissionSceneContext, IsRunningMissionLargeScene), 1 turn it on (ActivateMissionLargeScene; then a 1 Hz watch for 60 s), 2 off (e.g. 1 20615, the Higgs rematch); never on the guest, sandboxed saves only, never while a load runs. 1 / 2 only for 615 / 20615 / 20610: on only while that mission's order runs in its area with BossBattle; off never in a cutscene, an order or a boss fight.", false},
+     &DoStoryScene},
+    {{Action::boss_puppet, Tab::tools, "Boss puppet", "Round 35 puppet Higgs. 0 (the host or solo, never on the guest, read only): this world's Higgs (the boss census) and his model at entity +0xB8 against Sam's 77-joint BE39C83F skeleton ('[bpup] his model: actor <id> entity <p> sm <p>: <n> joints, layout <hash>, names match|differ, order <n> (<k> differ)'), then '[bpup] ground under him: <gap> m'. Build 1, solo only, hidden runs or dev_tools: 1 <dx> the loopback puppet (his SBS1 encoded and decoded here, moved <dx> m sideways, fed to body 12: '[bpup] puppet live: body 12 entity <p> (spawn <t> s)', '[bpup] puppet shown', '[bpup] puppet hidden: <why>'); Phase 3, the guest only, puppet live and shown, hidden runs or dev_tools: 2 <attack> [n] n test hits (default 1, at most 20, one per 400 ms) on the host's Higgs at the puppet's chest, sent as BHT1 like her real punches ('[bpup] hits test <i>/<n>: attack 0x<a> at the puppet's chest: sent'; the host: '[boss] her hit #<n> on higgs <id> attack 0x<a>: applied|no change'). 3 the loopback off and the puppet removed ('[bpup] puppet removed: <why>'); 4 the status line ('[bpup] status: state <s> visible <0|1> applies <n> place err <m> m (sets <n>, jumps <n>) pose slot <k> pushes <n> forced <n> game-drove <n> faults <n> absorbed <n>'). A fault in a puppet path: '[bpup] puppet off: <why>', nothing more this session.", false},
+     &DoBossPuppet},
     {{Action::story_episode, Tab::dev, "Story episode", "Set the episode <0..15> (SetEpisode: the story facts only; sandboxed saves only).", false},
      &DoStoryEpisode},
     {{Action::story_cut, Tab::dev, "Story cut", "Cutscene <op> <row>: 0 census of the loaded demo scenes, 1 play demo-scene row, 2 stop it, 3 restore Sam's pose, 4 log a row, 5 take Sam to a row's scene (play and go: sandboxed saves only).", false},

@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -15,6 +16,7 @@
 
 #include "automation.hpp"
 #include "boss_buff.hpp"
+#include "boss_puppet.hpp"
 #include "boss_rules.hpp"
 #include "boss_share.hpp"
 #include "boss_share_rules.hpp"
@@ -53,6 +55,7 @@ struct Config0 {
     bool banner = true;
     bool test_partner = false;
     std::uint32_t shared_mask = 0;
+    std::uint32_t puppet_mask = 0;  // round 35 puppet phase 2: boss_puppet_classes (0: BST1 byte 18 always 0, never puppet)
     B::BuffCfg buff;
     const char* role = "solo";
 } g_c;
@@ -70,6 +73,9 @@ struct Mine {
 };
 Mine g_mine[kMine];
 unsigned g_mine_n = 0;
+// Round 35 puppet probe 1: g_mine as the hooks see it (BossOfEntity / BossOfActor / AnyBoss; key = cls << 32 | id, 0 empty)
+std::atomic<std::uintptr_t> g_pub_entity[kMine] = {};
+std::atomic<std::uint64_t> g_pub_key[kMine] = {};
 std::map<std::uint32_t, float> g_max;  // the highest life seen per boss id (this area)
 
 int g_area = -1;  // this game's area (-1 unknown)
@@ -187,6 +193,16 @@ void Census(double now, bool ready) {
     }
 }
 
+// Round 35 puppet probe 1: the census for the hooks (lock free; an empty census clears every slot).
+void PublishBosses() noexcept {
+    for (unsigned i = 0; i < kMine; ++i) {
+        const bool have = i < g_mine_n && g_mine[i].entity && g_mine[i].id;
+        const std::uint64_t key = have ? (static_cast<std::uint64_t>(static_cast<std::uint32_t>(g_mine[i].cls)) << 32) | g_mine[i].id : 0;
+        g_pub_key[i].store(key, std::memory_order_relaxed);
+        g_pub_entity[i].store(have ? g_mine[i].entity : 0, std::memory_order_release);
+    }
+}
+
 // ---------------------------------------------------------------- BST1 in
 void NewSession(std::uint32_t gen) {
     g_gen = gen;
@@ -260,6 +276,25 @@ void Drain(double now) {
 }
 
 // ---------------------------------------------------------------- BST1 out
+// Round 35 puppet phase 2: this game's puppet capability (BST1 byte 18): the host can feed, the guest can show (B::PuppetCap: 0
+// unless boss_puppet_classes is set; a class the watchdog forced local left out; the guest's only once the host's byte offers it).
+std::uint32_t ForcedClasses(double now) {
+    std::uint32_t m = 0;
+    for (unsigned i = 0; i < g_mine_n; ++i)
+        if (g_forced.count(g_mine[i].id)) m |= B::Bit(g_mine[i].cls);
+    if (PeerFresh(now))
+        for (unsigned i = 0; i < g_peer.msg.n; ++i)
+            if (g_forced.count(g_peer.msg.s[i].actor_id & 0x1FFFFFu)) m |= B::Bit(g_peer.msg.s[i].cls);
+    return m;
+}
+std::uint8_t OwnPuppetCap(double now) {
+    if (!g_c.puppet_mask) return 0;
+    const std::uint8_t cap = g_c.guest ? bpuppet::ShowMask() : bossshare::PuppetFeedMask();
+    return B::PuppetCap(g_c.puppet_mask, g_c.guest, cap, g_peer.msg.puppet_mask, PeerFresh(now), ForcedClasses(now));
+}
+std::uint8_t g_puppet_sent = 0;  // the last byte 18 sent (a change goes out at once)
+unsigned g_sent_n = 0;           // the last BST1's census count (empty <-> not empty goes out at once)
+
 void Send(double now, bool ready, bool connected) {
     if (!g_c.linked || !connected || !ready || g_area < 0) return;
     shotw::Beacon b;
@@ -271,14 +306,26 @@ void Send(double now, bool ready, bool connected) {
         }
         return;
     }
+    const std::uint8_t puppet = OwnPuppetCap(now);
+    if (puppet != g_puppet_sent) g_next_send_ms = 0;  // round 35 puppet phase 2: the capability's change at once (n 0 sends every 5 s)
+    if ((g_mine_n != 0) != (g_sent_n != 0)) g_next_send_ms = 0;  // review fix: a census gaining or losing its bosses at once too
     if (now < g_next_send_ms) return;
     g_next_send_ms = now + (g_mine_n ? kCensusMs : kEmptyMs) - 50.0;
+    g_sent_n = g_mine_n;
     std::uint64_t cur = 0, req = 0;
     game::ReadGameState(&cur, &req);
     const std::uint8_t gs = B::GsBitsOf(cur | req);  // the logs only: the partner never sets them in its world
     B::StatusMsg m;
     m.flags = static_cast<std::uint8_t>((g_c.guest ? B::kBstFromGuest : 0) | bossshare::AdvertiseFlag());  // round 35 S1: 0 unless capable
     m.share_mask = (m.flags & (B::kBstShareReady | B::kBstShareHost)) ? bossshare::AdvertiseMask() : std::uint8_t{0};  // round 35 S2: byte 7
+    m.puppet_mask = puppet;  // round 35 puppet phase 2: byte 18
+    if (puppet != g_puppet_sent) {
+        char was[32], now_t[32];
+        B::ClassesText(g_puppet_sent, was, sizeof(was));
+        B::ClassesText(puppet, now_t, sizeof(now_t));
+        Log("[boss] status: puppet mask %s -> %s (%s)", was, now_t, g_c.guest ? "can show" : "can feed");
+    }
+    g_puppet_sent = puppet;
     m.seq = ++g_seq;
     m.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(now));
     m.area = static_cast<std::uint16_t>(g_area);
@@ -356,6 +403,7 @@ void ShareViewOf(double now, B::Class cls, std::uint32_t our_id, std::uint32_t p
     v.have = true;
     v.cls = static_cast<int>(cls);
     v.shared = m == B::Mode::shared && !forced;
+    v.puppet = m == B::Mode::puppet && !forced;  // round 35 puppet phase 2
     v.host_side = g_c.host_side;
     v.our_id = our_id, v.peer_id = peer_id;
     for (unsigned i = 0; i < g_mine_n; ++i)
@@ -366,6 +414,7 @@ void ShareViewOf(double now, B::Class cls, std::uint32_t our_id, std::uint32_t p
                 for (int k = 0; k < 3; ++k) v.peer_pos[k] = g_peer.msg.s[i].pos[k];
                 v.peer_pos_ok = true;
             }
+    if (our_id == 0) v.actor = 0, v.entity = 0;  // a guest's puppet view: no boss of hers
     v.area = g_area;
     v.same_area = PeerFresh(now) && g_peer.msg.area != B::kBstAreaUnknown && static_cast<int>(g_peer.msg.area) == g_area;
     v.at_ms = now;
@@ -384,9 +433,12 @@ void Modes(double now) {
     const unsigned ng = g_c.host_side ? np : nm;
     std::map<std::uint32_t, B::Mode> next;
     bool viewed[B::kClasses] = {};
+    // round 35 puppet phase 2: the classes puppet_ok holds for (the same rule on both games: ours, our capability, the partner's
+    // BST1 byte 18, fresh)
+    const std::uint32_t puppet_mask = g_c.linked ? B::PuppetMask(g_c.puppet_mask, OwnPuppetCap(now), g_peer.msg.puppet_mask, PeerFresh(now)) : 0u;
     for (unsigned i = 0; i < nh; ++i) {
         const int j = B::PairOf(H, nh, i, G, ng);
-        B::Mode m0 = B::HostMode(H, nh, i, G, ng, g_c.shared_mask);
+        B::Mode m0 = B::HostMode(H, nh, i, G, ng, g_c.shared_mask, puppet_mask);
         // round 35 S1 / S2: a pair of a shareable class (cliff, higgs) is shared only while both games can share it (else local,
         // round 34's)
         const unsigned ci = static_cast<unsigned>(H[i].cls);
@@ -398,6 +450,11 @@ void Modes(double now) {
         if (share_pair && !viewed[ci] && g_c.linked) {
             viewed[ci] = true;
             ShareViewOf(now, H[i].cls, g_c.host_side ? H[i].id : G[j].id, g_c.host_side ? G[j].id : H[i].id, m, forced);
+        } else if (j < 0 && m0 == B::Mode::puppet && ci < B::kClasses && !viewed[ci] && g_c.linked) {
+            // round 35 puppet phase 2: her world has none: the host's view names his boss (ours), the guest's names the host's
+            // (our_id 0, no actor here)
+            viewed[ci] = true;
+            ShareViewOf(now, H[i].cls, g_c.host_side ? H[i].id : 0u, g_c.host_side ? 0u : H[i].id, m, forced);
         }
     }
     for (unsigned c = 0; c < B::kClasses; ++c)
@@ -436,7 +493,8 @@ void Banner(double now) {
     const B::Status* pick = nullptr;
     for (unsigned i = 0; i < g_peer.msg.n && !pick; ++i) {
         const B::Mode m = ModeOf(g_peer.msg.s[i].actor_id);
-        if (m == B::Mode::local || m == B::Mode::host_only) pick = &g_peer.msg.s[i];
+        // review fix: puppet mode with no live SBS1 feed (not in his area yet, a boss lever, his actor not realized) keeps the banner
+        if (m == B::Mode::local || m == B::Mode::host_only || (m == B::Mode::puppet && !bpuppet::FeedLive(now))) pick = &g_peer.msg.s[i];
     }
     if (!pick) {
         if (g_banner_shown) g_banner.Reset(), g_banner_shown = false;
@@ -511,6 +569,7 @@ void TickBody(double now) {
     const bool connected = g_c.linked && link::GetInfo().connected;
     if (g_c.linked) Drain(now);
     Census(now, ready);
+    PublishBosses();
     Send(now, ready, connected);
     Modes(now);
     Banner(now);
@@ -534,12 +593,49 @@ bool BothWorldsReady(double now_ms) noexcept {
 
 bool ClassShare(int cls, ShareView* out, const char** why) noexcept {
     const unsigned c = cls > 0 && static_cast<unsigned>(cls) < B::kClasses ? static_cast<unsigned>(cls) : 0u;
-    if (why) *why = bshare::CapWhyText(c ? g_view_why[c] : bshare::CapWhy::config);
+    // No boss class in view (mode none): say so, not a config reason.
+    if (why) *why = c ? bshare::CapWhyText(g_view_why[c]) : "no boss in view";
     if (!out || !g_on || !c) return false;
     *out = g_views[c];
     return g_views[c].have;
 }
 bool CliffShare(ShareView* out, const char** why) noexcept { return ClassShare(static_cast<int>(B::Class::cliff), out, why); }
+
+bool BossOfEntity(std::uintptr_t entity, std::uint32_t* id, int* cls) noexcept {
+    if (!entity) return false;
+    for (unsigned i = 0; i < kMine; ++i) {
+        if (g_pub_entity[i].load(std::memory_order_acquire) != entity) continue;
+        const std::uint64_t key = g_pub_key[i].load(std::memory_order_relaxed);
+        if (!key) continue;
+        if (id) *id = static_cast<std::uint32_t>(key & 0x1FFFFFu);
+        if (cls) *cls = static_cast<int>(key >> 32);
+        return true;
+    }
+    return false;
+}
+
+bool BossOfActor(std::uint32_t id, int cls) noexcept {
+    id &= 0x1FFFFFu;
+    if (!id) return false;
+    for (unsigned i = 0; i < kMine; ++i) {
+        const std::uint64_t key = g_pub_key[i].load(std::memory_order_relaxed);
+        if (key && (key & 0x1FFFFFu) == id && (cls == 0 || static_cast<int>(key >> 32) == cls)) return true;
+    }
+    return false;
+}
+
+bool AnyBoss(int cls, std::uint32_t* id, std::uintptr_t* entity) noexcept {
+    for (unsigned i = 0; i < kMine; ++i) {
+        const std::uint64_t key = g_pub_key[i].load(std::memory_order_relaxed);
+        if (!key || (cls != 0 && static_cast<int>(key >> 32) != cls)) continue;
+        const std::uintptr_t e = g_pub_entity[i].load(std::memory_order_acquire);
+        if (!e) continue;
+        if (id) *id = static_cast<std::uint32_t>(key & 0x1FFFFFu);
+        if (entity) *entity = e;
+        return true;
+    }
+    return false;
+}
 
 bool PartnerArea(double now_ms, std::uint16_t* area) noexcept {
     if (!area || !g_on || !PeerFresh(now_ms) || g_peer.msg.area == B::kBstAreaUnknown) return false;
@@ -586,6 +682,7 @@ void Install(const Config& cfg) noexcept {
     g_c.role = cfg.role == Role::host ? "host" : cfg.role == Role::guest ? "guest" : "solo";
     g_c.banner = cfg.boss_status_banner;
     g_c.shared_mask = cfg.boss_shared_classes;
+    g_c.puppet_mask = linked ? (cfg.boss_puppet_classes & B::kBstPuppetMaskKnown) : 0u;  // round 35 puppet phase 2
     g_c.buff.on = cfg.boss_buff;
     g_c.buff.health_mult = B::ClampMult(cfg.boss_health_mult);
     g_c.buff.classes = cfg.boss_buff_classes;
@@ -608,6 +705,9 @@ void Tick(double now_ms) noexcept {
     try {
         TickBody(now_ms);
     } catch (...) {
+        // out of memory mid-census: publish an empty census, so the hooks never match a stale entity (the next tick re-counts)
+        g_mine_n = 0;
+        PublishBosses();
     }
 }
 

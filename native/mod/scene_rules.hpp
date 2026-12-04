@@ -1597,4 +1597,30 @@ inline CatchUpOut CatchUp(const CatchUpIn& in) {
     return o;
 }
 
+// ---------------------------------------------------------------- round 35 puppet phase 2: the boss-fight cutscenes
+// cut_follow on the guest (and storyjump::FollowCutscene) refuses the host's cutscene of a boss-fight mission in every boss mode:
+// its network sets the mission's facts (ldfp_00615_start, higgs_gunmode, demo_finished_*) in her FactDatabase (design-final 4.2;
+// the guest never runs a story or mission step). The mission comes from the catalogue row's play fact name
+// ("ldfn_00615_demo_playing_Cs07s00800": ldfn_ / ldfp_ then five digits then '_'). 615 (Higgs, order 65), 20615 (his rematch)
+// and 20610 (its nightmare area 1400). 0: not one of them (or not parsed).
+inline constexpr int kBossFightMissions[] = {615, 20615, 20610};
+inline int BossFightCutMission(const char* play_name) noexcept {
+    if (!play_name || std::strncmp(play_name, "ldf", 3) != 0 || (play_name[3] != 'n' && play_name[3] != 'p') || play_name[4] != '_') return 0;
+    int id = 0;
+    for (int i = 5; i < 10; ++i) {
+        const char c = play_name[i];
+        if (c < '0' || c > '9') return 0;
+        id = id * 10 + (c - '0');
+    }
+    if (play_name[10] != '_') return 0;
+    for (int m : kBossFightMissions)
+        if (m == id) return id;
+    return 0;
+}
+// The refusal's text: "<name> is mission <id>'s boss-fight cutscene (never followed on the guest)".
+inline void BossFightCutText(const char* name, int mission, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return;
+    std::snprintf(out, cap, "%s is mission %d's boss-fight cutscene (never followed on the guest)", name && name[0] ? name : "?", mission);
+}
+
 }  // namespace st::scenerules

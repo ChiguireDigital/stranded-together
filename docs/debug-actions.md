@@ -402,6 +402,105 @@ opt-in only):
 
 Scenarios (probes, hidden): `boss-hit-ww1` (solo: the host's apply on Cliff), `two-games-boss-share-ww1` (the shared Cliff).
 
+### Boss puppet (`boss_puppet`; round 35 puppet Higgs probe 1, Build 1 and phase 3, [enemy-sync.md](enemy-sync.md) section 33)
+
+`native/mod/boss_puppet.cpp` (the pure rules in `boss_puppet_rules.hpp`, unit-tested by `st_boss_puppet_rules_tests`). Tab Tools,
+"Boss puppet". Ops 0 (probe 1), 1, 3 and 4 (Build 1), 2 (phase 3); any other op: `[bpup] boss_puppet <op> refused: no such op (0
+the model probe, 1 the loopback, 2 test hits, 3 off, 4 status)`.
+
+* `action boss_puppet 0`: read only, the host's or a solo game (refused on the guest: `[bpup] boss_puppet 0 refused: never on the
+  guest (the host's or a solo game only)`; no co-op role at all: `the host or solo only (no co-op role here)`). Nothing is written; the
+  only game call is one static-layer ray (the dev tools' `dev::GroundUnder`).
+  * Higgs: the first `higgs` in boss_sync's census (1 Hz; it runs for linked roles and hidden solo runs), else the nearest Higgs by the
+    census's own walk (`enemy::NearestBoss`). None: `[bpup] boss_puppet 0 refused: no Higgs in this world's census`.
+  * His model by the ModelOf rule (entity `+0xB8`, the SkinnedModel's vtable and its back pointer `sm+0x48`), its Skeleton (RTTI;
+    count `+0x20`, joints `+0x28`, layout `+0x70`) and up to 128 joint names, all ReadProcessMemory reads. Not readable:
+    `[bpup] boss_puppet 0 refused: actor <id> entity <p>: no SkinnedModel at +0xB8 (vtable / back pointer)` (or `his model has
+    no Skeleton (RTTI)`).
+  * Compared with our Sam's skeleton (77 joints, layout BE39C83F) name by name: a name missing or empty counts in `differ`, a name
+    found at another index in `order` (the puppet's pose is written by index), a shorter skeleton's missing joints in `differ`:
+    `[bpup] his model: actor <id> entity <p> sm <p>: <n> joints, layout <hash>, names match|differ|unknown, order <m> (<k> differ)`,
+    then `[bpup]   found by <the boss census | the census walk (boss sync off here)>; his skeleton <p>, Sam's <p> (<n> joints, layout
+    <hash>)[ (the same object)]` and, when one differs, `[bpup]   his joint <i> '<name>' is not on Sam's skeleton (the first
+    of <k>)`.
+  * `[bpup] ground under him: <gap> m` (his root z minus the ground's, the ray from 3 m above him to 200 m below), `n/a (no ground
+    within 200 m below)` or `n/a (the ray was not cast)`.
+  * The verdict: `[bpup] model check: fit for the puppet (77 joints, BE39C83F, names match, order 0: body 12's pose maps by index)`
+    or `[bpup] model check refused: <his skeleton is not a 77-joint skeleton | his skeleton layout is not BE39C83F | Sam's
+    skeleton is not available (77 joints, BE39C83F) | his joint names differ from Sam's | his joints are in another order than
+    Sam's (the pose is written by index)>`.
+* `action boss_puppet 1 <dx>` (Build 1, the solo loopback puppet; solo only, hidden runs or `dev_tools`; refused otherwise:
+  `[bpup] boss_puppet 1 refused: <solo only in this build (...) | never on the guest (...) | hidden runs or dev_tools only | no
+  realized Higgs in this world's census | dx must be within 50 m | the puppet is off for this session (...)>`): this game's Higgs
+  (`enemy::NearestBoss`) encoded every 100 ms as the host's SBS1 sender encodes him (`bossshare::EncodeLoopback`, his pose from one
+  borrowed capture slot: `[bpup] loopback: his pose captured in enemy pose slot <k>`), moved `<dx>` metres sideways of his facing,
+  decoded and fed to the puppet: `[bpup] loopback on: Higgs <id> entity <p>, his SBS1 encoded and decoded here, <dx> m sideways, at
+  10 Hz`. Again while on: the offset changes (`[bpup] loopback: offset now <dx> m sideways`). The puppet (enemy-sync.md section 33
+  "Build 1"): `[bpup] spawn waits: <why>` while the gate does not hold, `[bpup] spawning body 12 'higgs' 30 m below his place
+  (<x>, <y>, <z>), hidden (spawn <n> of 3 in area <a>)`, `[bpup]   body 12 entity <p>: path '<path>', model <p>, <n> joints, layout
+  <hash>, names match|differ, order <m> (<k> differ)`, then `[bpup] puppet live: body 12 entity <p> (spawn <t> s)` and `[bpup]
+  model <p>, pose slot <k>, destroy guard <state>, hidden until placed and posed`, or `[bpup] body 12 refused: <why> (held off
+  for this area)` / `[bpup] spawn refused: <why>` / `[bpup] spawn failed: <why>`. Then `[bpup] puppet shown`, `[bpup] puppet
+  hidden: <why>` (no SBS1 for 1 s, he is hidden / asleep / dead, his phase 3, a cutscene, Sam is asleep or down, a jump of 10 m,
+  the place guard's reason, no free pose slot, no pose in his SBS1 (none, or none for 500 ms)), `[bpup] puppet removed: <why>
+  (<the teardown step> | forgotten without game calls ... | entity <p> not removed: <why>; <entity already gone; spawner released>)`,
+  after a forget of a live puppet `[bpup] orphan <p> still there after the load: hidden and torn down (<step>)` or `[bpup] orphan
+  <p> dropped: <why> (gone with its world; nothing called)`, and, after a fault in a puppet path, `[bpup] puppet off: <why> (no
+  puppet call any more this session; entity <p> left as it is)`. After a fault elsewhere in the mod's tick: `[bpup] puppet off: the
+  mod's tick stopped outside the puppet (...)`, then `[bpup] after the stop: the puppet torn down (...)` (or `... forgotten (...)`). Not realized any more: `[bpup] loopback: Higgs <id> is not realized now (...)`, `[bpup] loopback:
+  Higgs <id> found again`.
+* `action boss_puppet 2 <attack> [n]` (phase 3: test hits on the host's Higgs through the puppet; the guest only, hidden runs or
+  `dev_tools`, with `boss_puppet_classes=higgs`, `boss_puppet_hits=1` and boss_share on, the puppet live and shown in puppet mode;
+  refused otherwise: `[bpup] boss_puppet 2 refused: <the guest only (...) | hidden runs or dev_tools only | her hits are off here
+  (...) | not an attack Higgs takes | not in puppet mode (no live SBS1 feed) | no live puppet | the puppet is hidden | the attack
+  must be 0x1..0xFFFF>`): n hits (default 1, at most 20, one per 400 ms) of `<attack>` at the puppet's chest (its rendered root
+  + 1.2 m), each a BHT1 of kind 4 (test: the host's tools needed) through the same send as her real punches
+  (`bossshare::SendPuppetHit`): `[bpup] hits test: <n> hit(s) of attack 0x<a> at the puppet's chest (BHT1 kind 4 to the host's
+  Higgs <id>, one per 400 ms)`, then per hit `[bpup] hits test <i>/<n>: attack 0x<a> at the puppet's chest: sent|NOT sent (see the
+  [boss] line)` and boss_share's `[boss] her hit #<k> on higgs <id> attack 0x<a>: sent (BHT1, a test, <m> m from his puppet's
+  root)`. On the host: `[boss] her hit #<k> on the puppet's higgs <id> attack 0x<a>: from her puppet (...)` and `[boss] her hit
+  #<k> on higgs <id> attack 0x<a>: applied|no change (life a -> b)` (or `refused (<why>)`); back on the guest `... applied|no
+  change on the host (life a -> b)` and the life line with ` - hit`. A test running stops when it is no longer allowed: `[bpup]
+  hits test stopped after <i> of <n>: <why>`. Her attack 0x117 is pad X's punch (PlayerComboA_0).
+* `action boss_puppet 3`: the loopback off (its capture slot returned) and the puppet removed: `[bpup] puppet removed: boss_puppet 3
+  (<the teardown step>)`, or `(none was spawned)` / `(the puppet is off)`.
+* `action boss_puppet 4`: `[bpup] status: state <idle|loading|live|off> visible <0|1> applies <n> place err <m|n/a> m (sets <n>,
+  jumps <n>) pose slot <k> pushes <n> forced <n> game-drove <n> faults <n> absorbed <n>` (applies: the slot's pose writes after
+  the model's animates; place err: the mean step from where the puppet was set to where the next tick found it; sets: its
+  `TrySetTransform`s; jumps: the 10 m jump rule; pushes: frames pushed to its slot; forced: forced model updates; game-drove: the
+  game's own updates of its model; faults: the puppet-off causes; absorbed: faults absorbed in puppet calls, on their own
+  thread); on the guest with phase 3's key also `[bpup]   hits: armed|not armed (<why>); <n> queries tested (<n> lost), <n>
+  drained (<n> dropped unarmed, <n> stale), <n> hits (<n> sent, <n> not), <n> misses, <n> repeats; results <n> landed, <n>
+  refused`; then `[bpup]   loopback on|off: <n> SBS1 built (<n> failed), <n> fed (<n> with his pose), capture slot <k>, offset <dx>
+  m, lag err <m|n/a> m (<n> shown sets: the set place from his live place moved the offset)` (lag err: the mean distance, while
+  shown, from where the puppet was set to his live place moved `<dx>` sideways; it includes the 150 ms render delay).
+* Phase 2 (two games, `boss_puppet_classes=higgs` on both; [enemy-sync.md](enemy-sync.md) section 33 "Phase 2"): on the guest the
+  puppet is fed by the host's SBS1 in puppet mode, with no op (ops 0 and 1 stay refused on the guest; op 3 removes it, and it
+  comes back while the gate holds, within the spawn cap). There `boss_puppet 4` adds `[bpup]   link: mode puppet|not puppet (host's Higgs <id>, same
+  area <0|1>), can show higgs|none, <n> SBS1 fed, <n> filtered, <n> life lines` (fed: the host's frames given to the puppet;
+  filtered: frames of another boss or class, or out of puppet mode; life lines: `[bpup] life line: <host>'s Higgs: N%|down`).
+* With `boss_probe=1` (and the dev tools or a hidden run), the shots diag in `shot_sync`'s Enqueue hook (log only; the hook reads
+  boss_sync's census through lock-free atomics and takes no lock): `[shots] boss round diag on (boss_probe=1): ...` at start-up, then
+  for the first 12 records whose owner is a census boss `[shots] boss round: owner <p> actor <id> weapon <id> magazine <id> speed
+  <v> origin-to-owner <d> m rec5C 0x<x> (#<n>, higgs|cliff)` (the record's weapon `+0x58`, magazine `+0x59`, the speed of the
+  velocity `+0x70`, the origin `+0x60` to the owner's root, the attack field `+0x5C`), and every 5 s while any came `[shots] boss
+  rounds: <n> in the last 5 s, <total> since the start; the newest: owner <p> actor <id> weapon <id> magazine <id>`. A fault in
+  the diag: `[shots] boss round diag FAULT: the diag stopped (the Enqueue passes through)`. Silent where boss_sync's census does
+  not run (a solo game outside a hidden run).
+* session.ini `boss_probe_zero_amount=1` (default 0; hidden runs only, `boss_probe=1`, role solo or host; `dev_tools=1` alone
+  never turns it on; else `[boss] boss_probe_zero_amount=1 ignored: <it needs boss_probe=1 | hidden runs only | the host or solo
+  only | the amount detour is out>`): the boss probe's amount detour returns 0 for a Higgs attack on our Sam (the call from Sam's
+  damage receiver, return 0x14271C0A1; the attacker id or entity is a census Higgs, else attack 0x58, his round, while the census
+  has a Higgs). `[boss] zero amount on (boss_probe_zero_amount=1): ...`, the first 8 `[boss] zero amount: attack 0x<id> <amount>
+  -> 0 (by <his attacker id or entity | his round's attack, a Higgs in the census>; attacker id <id> entity <p>)`, then every
+  10 s `[boss] zero amount: <n> amounts on our Sam zeroed in 10 s (<total> since the start; a Higgs attacker, or attack 0x58
+  with a Higgs in the census)`; a fault: `[boss] zero amount FAULT: the zero amount stopped (the amount passes through)`, or
+  after a probe fault `[boss] zero amount FAULT: stopped with the probe (the amount passes through)`. The probe's site summaries
+  (`[boss] amount site 0x14271C0A1: <n> calls, sum <s>`) count the amounts before the zero (80 a hit), not what Sam took. The
+  only game change of probe 1, for hidden runs. `[config] boss_probe=<0|1> boss_probe_zero_amount=<0|1>`.
+
+Scenario (probe, hidden, solo): `boss-puppet-probe-higgs` ([hidden-testing.md](hidden-testing.md) "Round 35 puppet Higgs: probe 1").
+
 ### Bt probe (`bt_probe`; round 28 P3, [enemy-sync.md](enemy-sync.md) section 18; hidden runs or session.ini bt_probe)
 
 `action bt_probe <op> [seconds]`: the BT field census, read only, logged as "[bt]".
@@ -2259,7 +2358,7 @@ The place list and the page's view are refreshed once a second on the game threa
 awake, nothing loading, no stopping game event): `GetCurrentArea`'s slow path, called during a load, held the game thread for
 200 s (runs `20261120-040412` / `040828`, the guest's load).
 
-### Story jump tools (`story_save`, `story_area`, `story_order`, `story_order_id`, `story_episode`, `story_cut`, `story_movie`; round 32; docs/dev-tools.md "Story jump tools")
+### Story jump tools (`story_save`, `story_area`, `story_order`, `story_order_id`, `story_scene`, `story_episode`, `story_cut`, `story_movie`; round 32; docs/dev-tools.md "Story jump tools")
 
 Code: `native/mod/story_jump.{hpp,cpp}` (`st::storyjump`, ticked from `story::Tick`), the rules in `native/mod/story_rules.hpp`
 (`DecideJump`, the area table, `OrderStartCheck`; `st_story_rules_tests`), the catalogue in `native/mod/story_catalogue.{hpp,inc}`
@@ -2279,12 +2378,14 @@ None of these is proven in a game run yet: the probe scenarios `story-*` (`# sel
 | `story_save` | `[type]` | 1 (default) a manual save, 4 an autosave of this world, once Sam stands 3 s (save_guard's `CallCreateSave`, the game's `DSCreateSaveGame`). `[story] save here: type 1 requested (episode E, area A, crc 0x..)`, `[story] save here: posted after T s (pending (holder type 1, id 0x..))`, `[story] save here: written to manualsave<n> after T s` (or `autosave<n>`; `slot unknown` when the save system's slot fields are unchecked), then the slot list is read again. Refusals: `[story] save here: refused: <why>` (the world gate, `refused: pending ...`, the save system's mask / cooldown / queue). |
 | `story_area` | `area` | The game's own area change (`RequestAreaChange 0x1426368A0(session, area, -1, -1)`), to the area's own start (the arrival transform cleared, `0x1432C7060`). Areas: 0 100 200 400 500 (WW1) 510 (WW2) 520 (Vietnam) 600 (the Beach) 700 1100 1200 1400; 300 is a stub world. `[story] area jump 200 -> 500 requested (origin pose x y z)`, `[story] area jump: in area 500 after T s at x y z (gs 0x..; player entity changed yes\|no) - a linear world entered this way has no mission: use story_area -1 to return`. 60 s without arriving: `[story] area jump 200 -> 500 timed out (state: +0x28 S +0x48 A +0x4C P; gs 0x..)`. Refusals: `[story] area jump refused: busy (save/load)`, `area manager mid-change`, `same area (already in area A)`, `not a known area (N)`, `area 300 is a stub world (300)`. |
 | `story_area` | `-1` | Back to the area and pose before the first jump of the chain (the arrival transform `0x1432C86C0` set to the kept pose): `[story] area jump 500 -> 200 requested (return) ...`, `[story] area jump: in area 200 after T s at ... ; back at the origin`. |
+| `story_area` | `area preset` | Round 35 rematch: the same jump, landing at a named arrival instead of the area's own (`storyrules::ArrivalPresetPoint`, set through the arrival transform `0x1432C86C0`). Preset 1 (`b01`; a scenario may write `story_area 600 b01`, the automation parser turns the name into 1; the menu takes the number): `ch_area_locator_b01_from_04_m00610` (-694.44, 165.39, 102.98 + 1 m, Col0 (-0.998, -0.061)), the private room's Sleep-graph arrival on the Beach, about 133 m from the `cs07_00800` origin. Area 600 only. `[story] area jump: arrival set to ch_area_locator_b01_from_04_m00610 (-694.4 165.4 104.0); read back flag 1 at ...`, then the usual lines; refused: `[story] area jump refused: preset b01 is a Beach01 locator: area 600 only (preset 1)`, `unknown arrival preset (1 b01) (preset N)`, `an arrival preset is for a forward jump only (preset N)`. Without a preset (0) `story_area` is unchanged. |
 | `story_area` | `-2` | The area manager to the log (read only): `[story] area: area manager valid V, area A, pending P, state (+0x28) S, a/b A B, arrival flag F; gs 0x..; origin held\|none`. |
 | `story_order` | `0 N` | Order N to the log (read only): `[story] order N: id I main\|sub ep E area A; open 0x28=.. 0x29=.. order 0x2A=.. attempt 0x2C=.. flags 0x30=0x..; order point area A2 at x y z; start gate free` (or `start gate: <why>`: scenarios repeat this op until the start may go). |
 | `story_order` | `5 N` | Sam to Order N's order point (`dev_goto`) when it is in this area; else `Order N starts in area A2 (you are in A): story_area A2 first, or a story point there`. |
 | `story_order` | `1 N` | The game's own order start (`0x1433B80A0(MS, id, 0, 0)`: CanStart, then the start queued). `storyrules::OrderStartCheck` first: `Order N is completed in this save; load an earlier story point`, `Order N is already running (attempt state S)`, `Order M is in progress; complete it or load a point`, `Order N starts in area A; story_area A first`. The episode is set first when it is behind (`[story] order N: episode set E0 -> E first (SetEpisode)`; when the start then does not happen: `[story] order N: the start did not happen; episode E -> E0 restored|NOT restored`; with SetEpisode off: `order N start refused: it needs episode E (now E0) and SetEpisode is off`). `[story] order N start requested (id I, episode E)`, `[story] order N attempt X -> Y, order state .. -> .. (T s)`, `[story] order N started: attempt 4 after T s: running`; 30 s without: `[story] order N stalled at X after 30 s`. The game's refusal: `the game refused the start (CanStart: pending op or capacity)`. |
 | `story_order` | `2 [N]` | Lab tier. The game's order success (`0x1433B82D0(MS, id, 0, 0)`) for the running order (N 0: the only running main order; `no order running`, `two orders run, give N`). The attempt must be 4 or 0x800. `[story] order N complete requested (id I, attempt A)`, `[story] order N completed by request after T s (done_crc 0x.. -> 0x..; menu open yes\|no; gs 0x..). graph tail skipped: no end cutscene, no next order opened, no episode change`. `the game refused (pending op)`; 15 s without: `complete not seen within 15 s`. |
 | `story_order_id` | `0 id` / `5 id` / `1 id` | Round 35 S2 (route C): a mission by its id instead of its Order No. (the post-game ones; `1 20615` the Higgs rematch). The info is the game's own lookup `0x14333B210(MS+0xA8, id, 0xFF)`; the main / sub list's resource with that id, when there is one, adds its Order No., order point and episode. 0 (read only): `[story] order id I: in the Order list\|not in the Order list; order N: id I ...; start gate free\|: <why>` (or `no mission with that id in this world`). 5: Sam to its order point in this area (`[story] order id I: go to its order point x y z: <goto>`; `order id I: no readable order point`, `order id I starts in area A2 (you are in A): ...`). 1: `storyrules::OrderStartCheck` (as `story_order 1`), then `0x1433B80A0(MS, id, 0, 0)`: `[story] order id I start requested (Order N, attempt A, order state S)`, `[story] order id I attempt X -> Y, order state .. -> .. (T s)`, `[story] order id I started: attempt 4 after T s: running`, `[story] order id I stalled at X after 30 s`; `order id I: the game refused the start (CanStart: its conditions, a pending op or capacity)`. It never sets the episode (`order id I start refused: it needs episode E (now E0); story_order_id never sets the episode`), never completes or fails (ops 2 / 4 refused: `story_order_id: 0 id log, 5 id go to its order point, 1 id start (no complete, no fail)`), and is refused on the guest (`story_order_id: never on the guest (the host's or a solo sandbox only)`). The same sandbox gate as `story_order 1` / `5`. |
+| `story_scene` | `0 id` / `1 id` / `2 id` | Round 35 rematch (route 1): a mission's large scene by its mission id. The mission's GUID is its Order list resource's ObjectUUID (+8), else `storyrules::MissionGuidOf`'s table (615, 20615, 20610); the game's own lookup `0x14333B970(MS+0xA8, &guid)` must find a resource whose id (+0x38) is `id`. Read: its vtable +0x148 SceneActivationFact / +0x150 SceneUnloadingFact / +0x158 LargeScene GUID (const getters the game calls itself, called only when the slot is in .text), the facts' values through the bool get `0x141AFCC10` with the **DSMissionSceneContext** GUID `0x144DD95F0` (182b9aef-...; not the Global context), `IsRunningMissionLargeScene 0x1433CFCE0(&guid)`, called only when the game's mission-scene list 1 (`[[MS+8]+0x30]`) already has a count: else its `0x1433A84B0` -> `0x1433A6F30` would fill that lazy cache, so running reads `-2` (not read). 0 (log, not strictly read only: the getters and the bool get run game code; the sandbox tier, also during a cutscene): `[story] scene id I: mission <guid> (from its Order list resource +8\|the table ...), resource 0x.. (id I); activation fact 0x.., unloading fact 0x.., large scene <guid>\|none (DSMissionSceneContext)`, `[story] scene id I now: scene fact F, unloading fact U, running R; BossBattle B, HiggsFight H; order attempt A state S flags 0x..; area A pending P; gs 0x..` (-1: no fact / unreadable; running -2: the scene list is still empty, not read). 1 / 2: `ActivateMissionLargeScene 0x1433C7010(&guid, 1\|0)`, the sandbox tier, never during a cutscene, and only for 615 / 20615 / 20610 (`storyrules::SceneWriteRefusal`; never a ranking 25xxx mission): 1 only while that mission's own order runs (attempt 4 / 0x800, `story_order_id 1` first) in its scene's area (600; 1400 for 20610) with BossBattle (gs bit 15) set, so the scene fact 615 and 20615 share (`ldfp_00615_mission_scene_condition`) is never set with no mission running; 2 never while the order runs or BossBattle / HiggsFight is set (it would unload the scene under the live boss or its cutscene: end a run with `quit` instead): `[story] scene id I before on\|off: ...`, `[story] scene id I on\|off: ActivateMissionLargeScene(<guid>, 1\|0) called; scene fact F0 -> F1, unloading fact U0 -> U1, running R0 -> R1`, `[story] scene id I after on\|off: ...`. Refused: `scene id I: refused: <why> (order attempt A, area N, BossBattle B, HiggsFight H)` (the rule above), `scene id I: refused: ActivateMissionLargeScene would do nothing (...)` (no activation fact, the same as the unloading one, or no large scene: the game would skip the set), `scene id I (<guid> from ...): the resource that GUID finds is mission M, not I`, `... has no mission resource for that GUID`, `scene id I: no GUID known (...)`, `story_scene: never on the guest (the host's or a solo sandbox only)`, the world gate (`the game is loading`, `busy (save/load)`, `area manager mid-change`). After 1, a 1 Hz watch for 60 s: `[story] scene watch id I: 1 Hz for 60 s`, `[story] scene watch id I +T s: <the same state>`, `... done (60 s)` (or `ended by story_scene 2`; `no world now (a load or off)` while loading). Never writes a fact itself, never NotifyBeatBoss / NotifyBossBattle, never a mission result. A FAULTED `ActivateMissionLargeScene` or scene-fact read is not recovered: the fault may leave the FactDatabase's SRW lock (db+0x18) or its listener critical section (db+0x30) held, so the game may hang at its next fact access; `[story] ... FAULTED: the FactDatabase lock may still be held ...` turns `story_scene` and `story_cut`'s play fact off: restart the game. |
 | `story_order` | `4 N` | Lab tier. The game's order fail (`0x1433B75E0(MS, info)`): `[story] order N fail requested ...`, `[story] order N failed by request after T s (attempt A, order state S)`. |
 | `story_episode` | `E` | `SetEpisode 0x14335F3A0(&Episodes[E] +8)`: the story facts only. `[story] episode set E0 -> E (index fact F, hash 0x..; matched M)`. `no mission goals (not in a world)`, `episode E is not in the Episodes array (0..15)`. |
 | `story_cut` | `0` | Census (read only): the scene array (`0x147BC9218` +0x20 / +0x28) against `demo-scenes.txt`: `[story] cut census: N scenes, M demo scenes known: cs01_s00300 (row R, active A startable S forced F) ...` (the whole list; the page shows `cut census: N scenes, M demo scenes known (the list is in the log)`), `[story] cut census: K scenes not in demo-scenes.txt; first: <guid> ...`. |

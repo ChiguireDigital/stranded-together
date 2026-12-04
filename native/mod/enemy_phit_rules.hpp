@@ -81,6 +81,25 @@ inline double CapsuleGap(const V3& qa, const V3& qb, double radius, const V3& fe
     BodyAxis(feet, &a, &b);
     return SegSegDist(qa, qb, a, b) - kBodyRadius - radius;
 }
+// Round 35 puppet phase 3: the same two gaps against a standing body of another size (body_r, body_h: the puppet Higgs' capsule).
+// SphereGapR(c, r, f, kBodyRadius, kBodyHeight) == SphereGap(c, r, f).
+inline void BodyAxisR(const V3& feet, double body_r, double body_h, V3* a, V3* b) noexcept {
+    *a = {feet.x, feet.y, feet.z + body_r};
+    *b = {feet.x, feet.y, feet.z + (body_h > 2 * body_r ? body_h - body_r : body_r)};
+}
+inline bool BodyOk(double body_r, double body_h) noexcept { return std::isfinite(body_r) && std::isfinite(body_h) && body_r >= 0 && body_h > 0; }
+inline double SphereGapR(const V3& centre, double radius, const V3& feet, double body_r, double body_h) noexcept {
+    if (!Finite(centre) || !Finite(feet) || !std::isfinite(radius) || radius < 0 || !BodyOk(body_r, body_h)) return std::nan("");
+    V3 a, b;
+    BodyAxisR(feet, body_r, body_h, &a, &b);
+    return PointSegDist(centre, a, b) - body_r - radius;
+}
+inline double CapsuleGapR(const V3& qa, const V3& qb, double radius, const V3& feet, double body_r, double body_h) noexcept {
+    if (!Finite(qa) || !Finite(qb) || !Finite(feet) || !std::isfinite(radius) || radius < 0 || !BodyOk(body_r, body_h)) return std::nan("");
+    V3 a, b;
+    BodyAxisR(feet, body_r, body_h, &a, &b);
+    return SegSegDist(qa, qb, a, b) - body_r - radius;
+}
 inline bool Overlaps(double gap) noexcept { return std::isfinite(gap) && gap <= 0.0; }
 inline bool Near(double gap) noexcept { return std::isfinite(gap) && gap <= kNearMargin; }
 

@@ -7,6 +7,7 @@
 #include <string>
 
 #include "story_catalogue.hpp"
+#include "scene_rules.hpp"
 #include "story_rules.hpp"
 
 using namespace st::storyrules;
@@ -234,6 +235,86 @@ void TestOrderStart() {
     CHECK(!OrderIdOpOk(2) && !OrderIdOpOk(3) && !OrderIdOpOk(4) && !OrderIdOpOk(-1) && !OrderIdOpOk(6));
     CHECK(OrderIdOk(20615) && OrderIdOk(1) && OrderIdOk(4294967295.0));
     CHECK(!OrderIdOk(0) && !OrderIdOk(-5) && !OrderIdOk(20615.5) && !OrderIdOk(4294967296.0));
+    // round 35 rematch, story_scene: ops 0 log / 1 on / 2 off; 1 and 2 write
+    CHECK(SceneOpOk(0) && SceneOpOk(1) && SceneOpOk(2) && !SceneOpOk(3) && !SceneOpOk(-1) && !SceneOpOk(4) && !SceneOpOk(5));
+    CHECK(!SceneOpWrites(0) && SceneOpWrites(1) && SceneOpWrites(2));
+    {  // review: the ids 1 / 2 may write and the state they need (the order running, its area, BossBattle; off never under a fight)
+        CHECK(SceneWriteArea(20615) == 600 && SceneWriteArea(615) == 600 && SceneWriteArea(20610) == 1400);
+        CHECK(SceneWriteArea(25610) == -1 && SceneWriteArea(25615) == -1 && SceneWriteArea(610) == -1 && SceneWriteArea(0) == -1);
+        SceneWriteIn on;
+        on.op = 1, on.id = 20615, on.info_ok = true, on.attempt = 4, on.current_area = 600, on.boss_battle = true;
+        CHECK(SceneWriteRefusal(on) == nullptr);
+        SceneWriteIn x = on;
+        x.attempt = 0x800;
+        CHECK(SceneWriteRefusal(x) == nullptr);
+        x = on, x.attempt = 1;
+        CHECK(SceneWriteRefusal(x) && std::strstr(SceneWriteRefusal(x), "not running"));
+        x = on, x.attempt = 0;
+        CHECK(SceneWriteRefusal(x) != nullptr);
+        x = on, x.current_area = 200;
+        CHECK(SceneWriteRefusal(x) && std::strstr(SceneWriteRefusal(x), "(600)"));
+        x = on, x.boss_battle = false;
+        CHECK(SceneWriteRefusal(x) && std::strstr(SceneWriteRefusal(x), "BossBattle"));
+        x = on, x.info_ok = false;
+        CHECK(SceneWriteRefusal(x) != nullptr);
+        x = on, x.id = 25610;
+        CHECK(SceneWriteRefusal(x) && std::strstr(SceneWriteRefusal(x), "ranking"));
+        x = on, x.id = 20610, x.current_area = 1400;
+        CHECK(SceneWriteRefusal(x) == nullptr);
+        SceneWriteIn off;
+        off.op = 2, off.id = 20615, off.info_ok = true, off.attempt = 1, off.current_area = 600;
+        CHECK(SceneWriteRefusal(off) == nullptr);
+        x = off, x.attempt = 4;
+        CHECK(SceneWriteRefusal(x) && std::strstr(SceneWriteRefusal(x), "running"));
+        x = off, x.boss_battle = true;
+        CHECK(SceneWriteRefusal(x) != nullptr);
+        x = off, x.higgs_fight = true;
+        CHECK(SceneWriteRefusal(x) && std::strstr(SceneWriteRefusal(x), "HiggsFight"));
+        x = off, x.info_ok = false;
+        CHECK(SceneWriteRefusal(x) != nullptr);
+        x = off, x.op = 0;
+        CHECK(SceneWriteRefusal(x) != nullptr);
+    }
+    {  // the mission GUID table in memory order, and its text form (the ds/mission data's GUID strings)
+        std::uint8_t g[16] = {};
+        char t[40];
+        CHECK(MissionGuidOf(20615, g) && g[0] == 0xC2 && g[3] == 0xD2 && g[15] == 0x50);
+        GuidText(g, t, sizeof(t));
+        CHECK(std::strcmp(t, "d2dc90c2-d7c8-6a4e-b170-12f286b9ad50") == 0);
+        CHECK(MissionGuidOf(615, g));
+        GuidText(g, t, sizeof(t));
+        CHECK(std::strcmp(t, "8043b3b9-8b87-d543-82ae-8977a0c80d7b") == 0);
+        CHECK(MissionGuidOf(20610, g));
+        GuidText(g, t, sizeof(t));
+        CHECK(std::strcmp(t, "5ac2a802-ddcd-e842-ba55-761c68e6625c") == 0);
+        CHECK(!MissionGuidOf(610, g) && !MissionGuidOf(25610, g) && !MissionGuidOf(0, g));
+        // the DSMissionSceneContext GUID bytes story_jump checks at 0x144DD95F0 read as the data's 182b9aef-6257-af4d-9840-...
+        const std::uint8_t ctx[16] = {0xEF, 0x9A, 0x2B, 0x18, 0x57, 0x62, 0x4D, 0xAF, 0x98, 0x40, 0xE1, 0xF4, 0x26, 0xC1, 0xA1, 0xC2};
+        GuidText(ctx, t, sizeof(t));
+        CHECK(std::strcmp(t, "182b9aef-6257-af4d-9840-e1f426c1a1c2") == 0);
+    }
+    {  // story_area's arrival presets: b01 on the Beach only; none keeps ArrivalPoint
+        CHECK(ArrivalPresetId("b01") == 1 && ArrivalPresetId("none") == 0 && ArrivalPresetId("0") == 0);
+        CHECK(ArrivalPresetId("B01") == -1 && ArrivalPresetId("b02") == -1 && ArrivalPresetId("") == -1 && ArrivalPresetId(nullptr) == -1);
+        CHECK(std::strcmp(ArrivalPresetName(1), "b01") == 0 && std::strcmp(ArrivalPresetName(0), "none") == 0);
+        ArrivalPose p{};
+        const char* w = nullptr;
+        CHECK(ArrivalPresetPoint(600, 1, &p, &w) && !w);
+        CHECK(std::strcmp(p.locator, "ch_area_locator_b01_from_04_m00610") == 0);
+        CHECK(p.pos[0] == -694.44 && p.pos[1] == 165.39 && p.pos[2] > 103.97 && p.pos[2] < 103.99);
+        CHECK(p.rot[0] < -0.99f && p.rot[1] < -0.06f && p.rot[1] > -0.062f && p.rot[8] == 1.0f);
+        const double len0 = static_cast<double>(p.rot[0]) * p.rot[0] + static_cast<double>(p.rot[1]) * p.rot[1];
+        CHECK(len0 > 0.9999 && len0 < 1.0001);  // Col0 unit length
+        CHECK(p.rot[3] == -p.rot[1] && p.rot[4] == p.rot[0]);  // Col1 = Col0 turned +90 degrees
+        // ~133 m (horizontal) from the cs07_00800 origin (-596, 75), inside its 250 m radius
+        const double dx = p.pos[0] - -596.0, dy = p.pos[1] - 75.0;
+        CHECK(dx * dx + dy * dy > 125.0 * 125.0 && dx * dx + dy * dy < 140.0 * 140.0);
+        CHECK(!ArrivalPresetPoint(500, 1, &p, &w) && w && std::strstr(w, "area 600 only"));
+        CHECK(!ArrivalPresetPoint(600, 2, &p, &w) && w && std::strstr(w, "unknown"));
+        CHECK(!ArrivalPresetPoint(600, 0, &p, &w) && w);  // 0 is "none": not a preset pose (AreaCmd uses ArrivalPoint then)
+        ArrivalPose a{};
+        CHECK(ArrivalPoint(600, &a) && std::strcmp(a.locator, "locator_00650_knot_space_sam_position") == 0);  // unchanged without a preset
+    }
     // a mission not in the Order list (order_no -1): its own start checks as story_order 1's
     OrderStartIn x;
     x.order_no = -1;
@@ -337,6 +418,20 @@ void TestSlotText() {
 
 }  // namespace
 
+// Round 35 puppet phase 2: the cut follow's boss-fight refusal (scenerules::BossFightCutMission) holds for every catalogued row of
+// mission 615 (Higgs: cs07_00800 / 00850 / 00900) and for no other row.
+void TestBossFightRows() {
+    int n = 0;
+    for (int i = 0; i < st::storycat::kDemoCount; ++i) {
+        const st::storycat::DemoRow* d = st::storycat::Demo(i);
+        const int m = st::scenerules::BossFightCutMission(d->play_name);
+        if (!m) continue;
+        ++n;
+        CHECK(m == 615 && d->order == 65 && d->area == 600 && std::strncmp(d->name, "cs07_00", 7) == 0);
+    }
+    CHECK(n == 3);
+}
+
 int main() {
     TestEpisodes();
     TestCrc();
@@ -349,6 +444,7 @@ int main() {
     TestOrderStart();
     TestCatalogue();
     TestSlotText();
+    TestBossFightRows();
     std::printf("story_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

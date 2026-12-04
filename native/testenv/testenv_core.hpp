@@ -111,6 +111,8 @@ const Place* FindPlace(const std::vector<Place>& places, const std::string& name
 //   waitlog <s> <regex>          until a stranded_together.log line matches (ECMAScript)
 //   until <s> <every_ms> <regex> => <mod command>
 //                                send the command every N ms until the log matches
+//   untilnew <s> <every_ms> <regex> => <mod command>
+//                                as until, but only log lines written since THIS step started (an older match never ends it)
 //   sleep <ms>                   supervisor-side pause
 //   start [continue | load <type> <index> | story <n>] [control <s>]
 //                                quickstart (docs/hidden-testing.md "start"): no menu steps. The supervisor writes
@@ -136,6 +138,7 @@ struct Step {
     bool optional = false;
     std::string text;           // mod command / regex / note
     std::string command;        // until: the mod command
+    bool fresh = false;         // untilnew: only lines written since the step started
     std::uint32_t seconds = 0;  // waitready / waitlog / until
     std::uint32_t ms = 0;       // sleep / until interval
     int target = 0;             // 0 the first game, 1 the second (guest), 2 both (mod commands, waitready)

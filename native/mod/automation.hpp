@@ -49,6 +49,8 @@
 #include <string>
 #include <vector>
 
+#include "story_rules.hpp"  // ArrivalPresetId: story_area's named arrival (pure, no game memory)
+
 namespace st::automation {
 
 // Bootstrap thread, BEFORE st::LoadConfig consumes session.ini.
@@ -296,6 +298,12 @@ inline bool ParseCommand(const std::string& raw, Command* out, std::string* erro
         out->text = detail::Lower(w[1]);
         for (std::size_t i = 2; i < w.size(); ++i) {
             double v = 0;
+            // round 35 rematch: story_area's second number may be an arrival preset's name ("story_area 600 b01")
+            const int preset = i == 3 && out->text == "story_area" ? storyrules::ArrivalPresetId(detail::Lower(w[i]).c_str()) : -1;
+            if (preset >= 0) {  // "none" / "0" -> 0 (no preset), "b01" -> 1
+                out->numbers.push_back(preset);
+                continue;
+            }
             if (!detail::Number(w[i], -1e9, 1e9, &v)) return *error = "action: argument '" + w[i] + "' is not a number", false;
             out->numbers.push_back(v);
         }

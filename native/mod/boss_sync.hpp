@@ -55,6 +55,7 @@ void ForceLocal(std::uint32_t id) noexcept;
 struct ShareView {
     int cls = 1;  // round 35 S2: boss::Class of the pair (1 cliff, 2 higgs)
     bool have = false, shared = false, host_side = true;
+    bool puppet = false;  // round 35 puppet phase 2: Mode::puppet (her world has none; the host feeds her puppet: host our_id his, guest peer_id his)
     std::uint32_t our_id = 0, peer_id = 0;
     std::uintptr_t actor = 0, entity = 0;
     double peer_pos[3] = {};
@@ -64,6 +65,15 @@ struct ShareView {
     double at_ms = 0;
 };
 bool CliffShare(ShareView* out, const char** why) noexcept;
+// Round 35 puppet probe 1 (docs/enemy-sync.md section 33; shot_sync's boss-round diag, boss_probe's zero amount, boss_puppet 0):
+// this game's own census bosses as its last 1 Hz step published them, lock free (atomics only: any thread, a hook included; no
+// lock, no game read). Empty with boss sync off, before the first census, or with the world not ready. A slot's entity and its
+// id / class are two atomics (a census step between the two reads can pair them wrongly once: log-only and test-only users).
+// BossOfEntity: `entity` is one of them (its actor id, masked 0x1FFFFF, and boss::Class out). BossOfActor: the same by actor id
+// (cls 0 any). AnyBoss: the first of class cls (0 any) with its id and entity.
+bool BossOfEntity(std::uintptr_t entity, std::uint32_t* id, int* cls) noexcept;
+bool BossOfActor(std::uint32_t id, int cls) noexcept;
+bool AnyBoss(int cls, std::uint32_t* id, std::uintptr_t* entity) noexcept;
 // Round 35 S2: the same for any shareable class (bshare::ProfileOf; CliffShare is ClassShare(1, ...)).
 bool ClassShare(int cls, ShareView* out, const char** why) noexcept;
 // Bootstrap thread, after MH_Initialize (dllmain): the buff's byte checks and detours (boss_buff.hpp), the one "[boss] sync"

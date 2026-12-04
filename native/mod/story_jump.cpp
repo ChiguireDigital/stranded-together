@@ -127,6 +127,21 @@ constexpr std::uintptr_t kOnPressAccept = 0x143258EB0, kLoadBusy = 0x14324EE40, 
 constexpr std::uintptr_t kUiLoadingScreen = 0x2C8;       // ls = [UI root] + 0x2C8; ls +0x18 shown
 constexpr std::uintptr_t kSessionLoadPending = 0x44C;    // session +0x44C (the wait node's check)
 constexpr std::uint64_t kGsLoading = 0x400000, kGsWaitCloseLs = 1ull << 41;
+// Round 35 rematch, story_scene: a mission's large scene. ActivateMissionLargeScene 0x1433C7010(const GGUUID* mission, u8 on)
+// (the export 0x1433C98E0 jumps there): res = 0x14333B970(MS+0xA8, uuid) (the game's mission-by-GUID hash lookup; res +0x38
+// the mission id); then, only when vt+0x148 (SceneActivationFact) != vt+0x150 (SceneUnloadingFact), the LargeScene GUID
+// (*vt+0x158) is not zero and the activation fact is not null: the bool set 0x141AFD260([0x145794720], &0x144DD95F0, act, on)
+// and, with an unloading fact, the same with !on. 0x144DD95F0 is the DSMissionSceneContext GUID (182b9aef-6257-af4d-9840-
+// e1f426c1a1c2), not the Global one. IsRunningMissionLargeScene 0x1433CFCE0(uuid): 0x1433A84B0([MS+8], 1, *vt+0x158) +0x2E8
+// == 1. The three virtuals are const getters the game itself calls on the same resource here (called only when the slot
+// points into .text).
+constexpr std::uintptr_t kActivateScene = 0x1433C7010, kSceneRunning = 0x1433CFCE0, kResByGuid = 0x14333B970, kSceneCtx = 0x144DD95F0;
+constexpr std::uintptr_t kVtSceneFact = 0x148, kVtSceneUnload = 0x150, kVtLargeScene = 0x158, kResGuid = 0x8;
+// 0x1433A84B0(q = [MS+8], 1, guid) starts with 0x1433A6F30(q, 1), which FILLS q+0x30 (a count, then the array at +0x38) from
+// the scene list [0x147BC9218] when the count is 0: a lazy cache the game rebuilds itself (0x1433AFDE0 / 0x1433B9B40). The
+// log reads IsRunning only when that count is already nonzero, so story_scene never runs the fill.
+constexpr std::uintptr_t kSceneEntry = 0x1433A84B0, kSceneListFill = 0x1433A6F30, kMsScenes = 0x8, kSceneList1 = 0x30;
+constexpr std::uint64_t kGsBossBattle = 1ull << 15, kGsHiggsFight = 1ull << 34;
 
 enum Feature : unsigned {
     kFGate = 1u << 0,      // the world gate: busy predicate, the area manager global
@@ -141,8 +156,9 @@ enum Feature : unsigned {
     kFMovie = 1u << 9,
     kFAccept = 1u << 10,   // the area jump presses the loading screen's Accept
     kFCutFact = 1u << 11,  // story_cut sets an AutoStart network's play fact (the FactDatabase bool setter)
+    kFScene = 1u << 12,    // round 35 rematch: story_scene (ActivateMissionLargeScene, IsRunningMissionLargeScene, the bool get)
 };
-constexpr unsigned kFWrites = kFSave | kFArea | kFOrder | kFOrderLab | kFOrderFail | kFEpisode | kFCut | kFMovie | kFAccept | kFCutFact;
+constexpr unsigned kFWrites = kFSave | kFArea | kFOrder | kFOrderLab | kFOrderFail | kFEpisode | kFCut | kFMovie | kFAccept | kFCutFact | kFScene;
 struct Site {
     std::uintptr_t va;
     const char* sig;
@@ -179,11 +195,21 @@ constexpr Site kSites[] = {
      "DSNotifyEndSequence 0x1433CA170", kFCut},
     {kCanStartCut, "48 83 EC 28 48 8B 05 ?? ?? ?? ?? 48 B9 40 22 06 08 00 04 00 00 48 85 48 08 75 43", "CanStartCutscene 0x1433CB250", kFCut},
     {kBoolSet, "40 53 55 56 41 56 48 83 EC 58 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 40 48 8D 59 18 44 88 4C 24 38", "FactDatabase bool set 0x141AFD260",
-     kFCutFact},
-    {kBoolSet + 0x5F, "48 8D 88 90 00 00 00 0F B6 46 30", "the bool set's table (+0x90) and DefaultValue (+0x30)", kFCutFact},
+     kFCutFact | kFScene},
+    {kBoolSet + 0x5F, "48 8D 88 90 00 00 00 0F B6 46 30", "the bool set's table (+0x90) and DefaultValue (+0x30)", kFCutFact | kFScene},
     {kBoolGet, "48 89 5C 24 20 55 56 57 48 83 EC 20 48 8D 59 18 48 8B F9 48 8B CB 49 8B F0 48 8B EA FF 15 ?? ?? ?? ??", "FactDatabase bool get 0x141AFCC10",
-     kFCutFact},
-    {kBoolGet + 0x69, "48 81 C7 B0 00 00 00", "the bool get's table (+0xB0)", kFCutFact},
+     kFCutFact | kFScene},
+    {kBoolGet + 0x69, "48 81 C7 B0 00 00 00", "the bool get's table (+0xB0)", kFCutFact | kFScene},
+    {kActivateScene, "40 53 57 41 56 48 83 EC 40 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 30 48 8B F9 0F B6 DA 48 8B 0D ?? ?? ?? ?? 48 8B D7 48 81 C1 A8 00 00 00 "
+     "E8 ?? ?? ?? ??", "ActivateMissionLargeScene 0x1433C7010", kFScene},
+    {kActivateScene + 0x94, "FF 90 50 01 00 00 49 8B 16 49 8B CE 48 8B F8 FF 92 48 01 00 00 49 8B 16 49 8B CE 48 8B F0 FF 92 58 01 00 00",
+     "ActivateMissionLargeScene's resource vtable +0x150 / +0x148 / +0x158", kFScene},
+    {kSceneRunning, "40 53 48 83 EC 40 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 30 48 8B D9 48 8B 0D ?? ?? ?? ?? 48 81 C1 A8 00 00 00 48 8B D3 E8 ?? ?? ?? ??",
+     "IsRunningMissionLargeScene 0x1433CFCE0", kFScene},
+    {kSceneRunning + 0x93, "48 8B 00 FF 90 58 01 00 00 48 8B 0D ?? ?? ?? ?? B2 01 4C 8B C0 48 8B 49 08 E8 ?? ?? ?? ?? 48 85 C0 74 C8 80 B8 E8 02 00 00 01 0F 94 C0",
+     "IsRunningMissionLargeScene's vtable +0x158 and +0x2E8 == 1", kFScene},
+    {kResByGuid, "40 53 48 83 EC 20 48 8D 99 48 66 06 00 48 8B CB E8 ?? ?? ?? ?? 83 F8 FF 75 07", "mission resource by GUID 0x14333B970", kFScene},
+    {kSceneListFill + 0xB4, "83 79 30 00 48 8D 69 30 0F 85", "the mission-scene list fill 0x1433A6F30: list 1 at +0x30, filled when its count is 0", kFScene},
     {kGlobalCtxGetter, "48 8D 05 ?? ?? ?? ?? C3", "GetGlobalFactContext 0x141B0A700", kFCutFact},
     {0x1424EDE40, "48 89 5C 24 18 48 89 6C 24 20 56 57 41 56 48 83 EC 40 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 30",
      "the BooleanFact node's successors 0x1424EDE40", kFCutFact},
@@ -227,6 +253,15 @@ constexpr Rip kRips[] = {
     {0x143258EBD, 1, 5, kUiRootGetter, "OnPressAccept calls the UI root getter", kFAccept},
     {0x143258ECC, 1, 5, kLoadBusy, "OnPressAccept calls LoadBusy", kFAccept},
     {0x143258EE3, 1, 5, 0x142DCF960, "OnPressAccept calls SetWaitCloseLoadingScreen", kFAccept},
+    {0x1433C702E, 3, 7, kMissionSystem, "ActivateMissionLargeScene names the DSMissionSystem global", kFScene},
+    {0x1433C703F, 1, 5, kResByGuid, "ActivateMissionLargeScene calls the mission-by-GUID lookup", kFScene},
+    {0x1433C70DF, 3, 7, kFactDbGlobal, "ActivateMissionLargeScene names the FactDatabase global", kFScene},
+    {0x1433C70E9, 3, 7, kSceneCtx, "ActivateMissionLargeScene names the DSMissionSceneContext GUID", kFScene},
+    {0x1433C70FD, 1, 5, kBoolSet, "ActivateMissionLargeScene calls the bool set 0x141AFD260", kFScene},
+    {0x1433CFCF8, 3, 7, kMissionSystem, "IsRunningMissionLargeScene names the DSMissionSystem global", kFScene},
+    {0x1433CFD09, 1, 5, kResByGuid, "IsRunningMissionLargeScene calls the mission-by-GUID lookup", kFScene},
+    {0x1433CFD8C, 1, 5, kSceneEntry, "IsRunningMissionLargeScene calls the scene entry lookup 0x1433A84B0", kFScene},
+    {kSceneEntry + 0x27, 1, 5, kSceneListFill, "the scene entry lookup calls the list fill 0x1433A6F30", kFScene},
 };
 // clang-format on
 
@@ -411,15 +446,22 @@ void CheckOnce() {
         if (mem::Read(A(kGlobalCtx), got, sizeof(got)) && std::memcmp(got, kGlobalGuid, sizeof(got)) == 0) ++ok;
         else fail(kFCutFact, "the Global fact context GUID 0x1448887B0");
     }
+    {  // round 35 rematch: the DSMissionSceneContext GUID (182b9aef-6257-af4d-9840-e1f426c1a1c2) ActivateMissionLargeScene sets in
+        static constexpr std::uint8_t kSceneCtxGuid[16] = {0xEF, 0x9A, 0x2B, 0x18, 0x57, 0x62, 0x4D, 0xAF, 0x98, 0x40, 0xE1, 0xF4, 0x26, 0xC1, 0xA1, 0xC2};
+        std::uint8_t got[16] = {};
+        ++total;
+        if (mem::Read(A(kSceneCtx), got, sizeof(got)) && std::memcmp(got, kSceneCtxGuid, sizeof(got)) == 0) ++ok;
+        else fail(kFScene, "the DSMissionSceneContext GUID 0x144DD95F0");
+    }
     ++total;
     if (mem::Q(A(kMgrVtable) + 0x10) == A(kRefRegister)) ++ok;
     else fail(kFMovie, "the streaming manager's vtable +0x10 is not its register 0x141DE3F30");
     if (!(features & kFWrites & ~kFSave)) features &= ~kFGate;
     g_features = features;
-    Log("[story] story jump tools: %d/%d byte checks ok; save %s, area %s, order %s (lab %s, fail %s), episode %s, census %s, cut %s (play fact %s), movie %s%s%s", ok, total,
-        (features & kFSave) ? "on" : "OFF", (features & kFArea) ? "on" : "OFF", (features & kFOrder) ? "on" : "OFF", (features & kFOrderLab) ? "on" : "OFF",
+    Log("[story] story jump tools: %d/%d byte checks ok; save %s, area %s, order %s (lab %s, fail %s), episode %s, census %s, cut %s (play fact %s), movie %s, scene %s%s%s",
+        ok, total, (features & kFSave) ? "on" : "OFF", (features & kFArea) ? "on" : "OFF", (features & kFOrder) ? "on" : "OFF", (features & kFOrderLab) ? "on" : "OFF",
         (features & kFOrderFail) ? "on" : "OFF", (features & kFEpisode) ? "on" : "OFF", (features & kFCensus) ? "on" : "OFF", (features & kFCut) ? "on" : "OFF",
-        (features & kFCutFact) ? "on" : "OFF", (features & kFMovie) ? "on" : "OFF", g_off[0] ? "; " : "", g_off);
+        (features & kFCutFact) ? "on" : "OFF", (features & kFMovie) ? "on" : "OFF", (features & kFScene) ? "on" : "OFF", g_off[0] ? "; " : "", g_off);
 }
 void Check() { std::call_once(g_check_once, CheckOnce); }
 bool Has(unsigned f, char* msg, std::size_t cap) {
@@ -530,6 +572,45 @@ bool CallBoolSet(std::uintptr_t db, std::uintptr_t fact, std::uint8_t v) noexcep
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
+    }
+}
+// round 35 rematch (story_scene)
+int CallBoolGetCtx(std::uintptr_t db, std::uintptr_t ctx, std::uintptr_t fact) noexcept {  // 0 / 1, -1 fault
+    __try {
+        return reinterpret_cast<std::uint8_t (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t)>(A(kBoolGet))(db, ctx, fact) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+bool CallResByGuid(std::uintptr_t msdb, const std::uint8_t* guid, std::uintptr_t* out) noexcept {
+    __try {
+        *out = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t, const std::uint8_t*)>(A(kResByGuid))(msdb, guid);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallGetter(std::uintptr_t fn, std::uintptr_t self, std::uintptr_t* out) noexcept {  // a resource's const virtual getter
+    __try {
+        *out = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(fn)(self);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallActivateScene(const std::uint8_t* guid, std::uint8_t on) noexcept {
+    __try {
+        reinterpret_cast<void (*)(const std::uint8_t*, std::uint8_t)>(A(kActivateScene))(guid, on);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+int CallSceneRunning(const std::uint8_t* guid) noexcept {  // 0 / 1, -1 fault
+    __try {
+        return reinterpret_cast<std::uint8_t (*)(const std::uint8_t*)>(A(kSceneRunning))(guid) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
     }
 }
 bool CallForced(std::uintptr_t scene, std::uint8_t v) noexcept {
@@ -751,11 +832,20 @@ void LogMgr(const char* head) {
         Log("[story] %s: origin area %d at %.1f %.1f %.1f", head, g_origin.area, p[0], p[1], p[2]);
     }
 }
-bool AreaCmd(int target, char* msg, std::size_t cap) {
+// preset (round 35 rematch): 0 the area's own ArrivalPoint (as before), else a named arrival (sr::ArrivalPresetPoint) for a
+// forward jump only.
+bool AreaCmd(int target, char* msg, std::size_t cap, int preset = 0) {
     if (target == -2) {
         if (!Has(kFGate, msg, cap)) return false;
         LogMgr("area");
         return Put(msg, cap, "area %d (pending %d)", CurrentArea(), ReadMgr().pending), true;
+    }
+    sr::ArrivalPose preset_pose{};
+    if (preset != 0) {
+        const char* pwhy = nullptr;
+        if (target < 0) pwhy = "an arrival preset is for a forward jump only";
+        else sr::ArrivalPresetPoint(target, preset, &preset_pose, &pwhy);
+        if (pwhy) return Say(g_area_line, sizeof(g_area_line), "area jump refused: %s (preset %d)", pwhy, preset), Put(msg, cap, "%s", g_area_line), false;
     }
     if (!Has(kFArea | kFGate, msg, cap)) return false;
     char b[200];
@@ -788,7 +878,8 @@ bool AreaCmd(int target, char* msg, std::size_t cap) {
         std::memcpy(ap.rot, g_follow_pose.rot, sizeof(ap.rot));
         ap.locator = "the host's position";
     }
-    const bool placed = given || (!back && sr::ArrivalPoint(target, &ap));
+    if (!given && preset != 0) ap = preset_pose;  // story_area <area> <preset>: the named locator instead of the area's own
+    const bool placed = given || (!back && (preset != 0 || sr::ArrivalPoint(target, &ap)));
     if (back) {
         if (!CallArrivalSet(mgr, g_origin.tf)) {
             g_features &= ~kFArea;
@@ -1138,6 +1229,221 @@ bool OrderIdCmd(int op, double idv, char* msg, std::size_t cap) {
     g_order.ostate = o.ostate;
     Say(g_order_line, sizeof(g_order_line), "order id %llu start requested (Order %d, attempt %u, order state %u)", idl, o.order, o.attempt, o.ostate);
     return Put(msg, cap, "%s", g_order_line), true;
+}
+
+// ---------------------------------------------------------------- story_scene (round 35 rematch, route 1)
+// A mission's large scene by its mission id: 0 log, 1 on (ActivateMissionLargeScene(&guid, 1)), 2 off (.., 0). The mission's
+// GUID is its resource's ObjectUUID (+8) when the Order list has it, else storyrules::MissionGuidOf's table; either way the
+// game's own GUID lookup must find a resource whose id (+0x38) is the one asked for. Never on the guest; every op on a sandboxed
+// save only (story_order_id's tier), never while a load runs. 1 / 2 only for 615 / 20615 / 20610 (sr::SceneWriteRefusal): on
+// only while the mission's own order runs in its area with BossBattle; off never during a cutscene, an order or a boss fight.
+// Op 1 starts a 1 Hz watch for 60 s. The log is not strictly read only: it calls the resource's getters and the game's bool get,
+// and IsRunning only when the game's scene list is already filled (see kSceneEntry).
+char g_scene_line[240] = {};
+struct SceneFacts {
+    std::uintptr_t res = 0, act = 0, unload = 0;
+    std::uint8_t large[16] = {};
+    int act_v = -1, unload_v = -1, running = -1;  // -1 none / unreadable
+};
+struct SceneWatch {
+    bool on = false;
+    std::uint64_t id = 0;
+    std::uint8_t guid[16] = {};
+    double t0 = 0, next = 0;
+};
+SceneWatch g_scene_watch;
+std::uintptr_t ResOfId(std::uint64_t id) {  // the Order list's resource with this id, 0 none (memory reads only)
+    static std::uintptr_t list[1024];
+    const int count = ReadList(list, 1024);
+    for (int i = 0; i < count; ++i) {
+        std::uint64_t rid = 0;
+        if (list[i] && mem::Rd(list[i] + kResId, rid) && rid == id) return list[i];
+    }
+    return 0;
+}
+// The mission's GUID; `src` names where it came from. false: none known.
+bool SceneGuid(std::uint64_t id, std::uint8_t (&g)[16], const char** src) {
+    const std::uintptr_t res = ResOfId(id);
+    if (res && mem::Read(res + kResGuid, g, sizeof(g))) {
+        bool zero = true;
+        for (std::uint8_t b : g) zero = zero && b == 0;
+        if (!zero) return *src = "its Order list resource +8", true;
+    }
+    if (sr::MissionGuidOf(id, g)) return *src = "the table (not in the Order list)", true;
+    return false;
+}
+// A virtual getter of the resource, called only when its vtable slot points into ds.exe's .text. false: not called / faulted.
+bool ResGetter(std::uintptr_t res, std::uintptr_t off, std::uintptr_t* out) {
+    const std::uintptr_t vt = mem::Q(res);
+    const std::uintptr_t fn = vt ? mem::Q(vt + off) : 0;
+    *out = 0;
+    return fn && mem::InText(fn) && CallGetter(fn, res, out);
+}
+// A fault inside the game's FactDatabase code: the bool get 0x141AFCC10 holds the SRW lock at db+0x18 shared, the bool set
+// 0x141AFD260 (and so ActivateMissionLargeScene, whose listeners run under it) holds it exclusive, then the critical section
+// at db+0x30 around the listeners. The SEH unwind skips their release, so the lock may stay held and the game thread's next
+// fact access may hang. Not a recovery: every fact-writing tool goes off and the log says to restart the game.
+void FactDbFaulted(const char* what) {
+    g_features &= ~(kFScene | kFCutFact);
+    Put(g_off, sizeof(g_off), "story jump: %s faulted (the FactDatabase may still be locked: restart the game)", what);
+    Log("[story] %s FAULTED: the FactDatabase lock may still be held (the game may hang at its next fact access); story_scene and "
+        "story_cut's play fact are off for this run: restart the game",
+        what);
+}
+// The scene's facts now. false: `why` (no resource for the GUID, a wrong id, a getter not callable, a fault).
+bool ReadSceneFacts(std::uint64_t id, const std::uint8_t (&g)[16], SceneFacts* f, char* why, std::size_t cap) {
+    *f = SceneFacts{};
+    const std::uintptr_t ms = Ms();
+    if (!ms) return Put(why, cap, "no mission system (not in a world)"), false;
+    if (!CallResByGuid(ms + kMsDb, g, &f->res)) {
+        g_features &= ~kFScene;
+        Put(g_off, sizeof(g_off), "story jump: the mission-by-GUID lookup faulted");
+        return Put(why, cap, "the mission-by-GUID lookup FAULTED; story_scene is off for this run"), false;
+    }
+    if (!f->res) return Put(why, cap, "the game's GUID lookup (0x14333B970) has no mission resource for that GUID"), false;
+    std::uint64_t rid = 0;
+    if (!mem::Rd(f->res + kResId, rid)) return Put(why, cap, "the mission resource is unreadable"), false;
+    if (rid != id) return Put(why, cap, "the resource that GUID finds is mission %llu, not %llu", static_cast<unsigned long long>(rid), static_cast<unsigned long long>(id)), false;
+    std::uintptr_t large = 0;
+    if (!ResGetter(f->res, kVtSceneFact, &f->act) || !ResGetter(f->res, kVtSceneUnload, &f->unload) || !ResGetter(f->res, kVtLargeScene, &large))
+        return Put(why, cap, "the resource's scene getters (vtable +0x148 / +0x150 / +0x158) are not callable"), false;
+    if (large) mem::Read(large, f->large, sizeof(f->large));
+    const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
+    if (db && f->act) f->act_v = CallBoolGetCtx(db, A(kSceneCtx), f->act);
+    if (db && f->unload) f->unload_v = CallBoolGetCtx(db, A(kSceneCtx), f->unload);
+    if ((f->act && f->act_v < 0) || (f->unload && f->unload_v < 0)) {  // the bool get holds db+0x18 shared: a fault may leave it held
+        FactDbFaulted("the DSMissionSceneContext bool get");
+        return Put(why, cap, "the bool get FAULTED; the FactDatabase may be locked: story_scene and story_cut's play fact are off, restart the game"), false;
+    }
+    // IsRunning only when the game's scene list 1 ([MS+8]+0x30) is already filled: else 0x1433A6F30 would fill it (-2: not read)
+    const std::uintptr_t q = mem::Q(ms + kMsScenes);
+    std::int32_t n = 0;
+    f->running = q && mem::Rd(q + kSceneList1, n) && n > 0 ? CallSceneRunning(g) : -2;  // -1: faulted (logged as such)
+    return true;
+}
+bool LargeSet(const SceneFacts& f) {
+    for (std::uint8_t b : f.large)
+        if (b) return true;
+    return false;
+}
+// The order's info now (attempt +0x2C, order state +0x2A, flags +0x30); false when unreadable.
+bool OrderInfoNow(std::uint64_t id, std::uint16_t* attempt, std::uint8_t* ostate, std::uint32_t* flags) {
+    const std::uintptr_t ms = Ms();
+    std::uintptr_t info = 0;
+    if (!ms || !(g_features & kFOrder) || !CallInfo(ms + kMsDb, id, &info) || !info) return false;
+    return mem::Rd(info + kInfoState, *attempt) && mem::Rd(info + kInfoOrderState, *ostate) && mem::Rd(info + kInfoFlags, *flags);
+}
+void SceneStateText(std::uint64_t id, const SceneFacts& f, char* out, std::size_t cap) {
+    const std::uint64_t gs = Gs();
+    std::uint16_t attempt = 0;
+    std::uint8_t ostate = 0;
+    std::uint32_t flags = 0;
+    char ord[96] = "order info unreadable";
+    if (OrderInfoNow(id, &attempt, &ostate, &flags)) Put(ord, sizeof(ord), "order attempt %u state %u flags 0x%X", attempt, ostate, flags);
+    const MgrState m = ReadMgr();
+    Put(out, cap, "scene fact %d, unloading fact %d, running %d; BossBattle %d, HiggsFight %d; %s; area %d pending %u; gs 0x%llX", f.act_v, f.unload_v, f.running,
+        (gs & kGsBossBattle) ? 1 : 0, (gs & kGsHiggsFight) ? 1 : 0, ord, m.ok && m.valid ? static_cast<int>(m.area) : -1, m.pending, static_cast<unsigned long long>(gs));
+}
+bool SceneCmd(int op, double idv, char* msg, std::size_t cap) {
+    if (g_session.role == 2) return Put(msg, cap, "story_scene: never on the guest (the host's or a solo sandbox only)"), false;
+    if (!sr::SceneOpOk(op)) return Put(msg, cap, "story_scene: 0 id log, 1 id large scene on, 2 id off"), false;
+    if (!sr::OrderIdOk(idv)) return Put(msg, cap, "story_scene: a mission id (1 .. 4294967295)"), false;
+    if (!Has(kFScene | kFGate, msg, cap)) return false;
+    const std::uint64_t id = static_cast<std::uint64_t>(idv);
+    const unsigned long long idl = static_cast<unsigned long long>(id);
+    char b[200];
+    // every op: the sandbox tier (as story_order_id 1). The log calls the resource's scene getters (not decompiled) and may
+    // run during a cutscene; on / off never during one (off must not unload the scene under its own cutscene)
+    const char* w = Gate(sr::JumpTier::sandbox, op == 0, b, sizeof(b), true);
+    if (w) return Say(g_scene_line, sizeof(g_scene_line), "scene id %llu: refused: %s", idl, w), Put(msg, cap, "%s", w), false;
+    if (op != 0) {  // on only inside the mission's own running order, in its area, with BossBattle; off never under an order / a fight
+        sr::SceneWriteIn in;
+        in.op = op;
+        in.id = id;
+        std::uint8_t ostate = 0;
+        std::uint32_t flags = 0;
+        in.info_ok = OrderInfoNow(id, &in.attempt, &ostate, &flags);
+        in.current_area = CurrentArea();
+        const std::uint64_t gs = Gs();
+        in.boss_battle = (gs & kGsBossBattle) != 0;
+        in.higgs_fight = (gs & kGsHiggsFight) != 0;
+        if (const char* r = sr::SceneWriteRefusal(in))
+            return Say(g_scene_line, sizeof(g_scene_line), "scene id %llu: refused: %s (order attempt %u, area %d, BossBattle %d, HiggsFight %d)", idl, r,
+                       in.info_ok ? in.attempt : 0u, in.current_area, in.boss_battle ? 1 : 0, in.higgs_fight ? 1 : 0),
+                   Put(msg, cap, "%s", g_scene_line), false;
+    }
+    std::uint8_t g[16] = {};
+    const char* src = "";
+    if (!SceneGuid(id, g, &src))
+        return Say(g_scene_line, sizeof(g_scene_line), "scene id %llu: no GUID known (not in the Order list; the table has 615 20615 20610)", idl),
+               Put(msg, cap, "%s", g_scene_line), false;
+    char gt[40], why[200] = {};
+    sr::GuidText(g, gt, sizeof(gt));
+    SceneFacts f0;
+    if (!ReadSceneFacts(id, g, &f0, why, sizeof(why)))
+        return Say(g_scene_line, sizeof(g_scene_line), "scene id %llu (%s from %s): %s", idl, gt, src, why), Put(msg, cap, "%s", g_scene_line), false;
+    char lt[40], st[300];
+    sr::GuidText(f0.large, lt, sizeof(lt));
+    SceneStateText(id, f0, st, sizeof(st));
+    Log("[story] scene id %llu: mission %s (from %s), resource %p (id %llu); activation fact %p, unloading fact %p, large scene %s (DSMissionSceneContext)", idl, gt,
+        src, reinterpret_cast<void*>(f0.res), idl, reinterpret_cast<void*>(f0.act), reinterpret_cast<void*>(f0.unload), LargeSet(f0) ? lt : "none");
+    if (op == 0) {
+        Say(g_scene_line, sizeof(g_scene_line), "scene id %llu now: %s", idl, st);
+        return Put(msg, cap, "%s", g_scene_line), true;
+    }
+    if (!f0.act || f0.act == f0.unload || !LargeSet(f0))
+        return Say(g_scene_line, sizeof(g_scene_line), "scene id %llu: refused: ActivateMissionLargeScene would do nothing (activation fact %s, large scene %s)", idl,
+                   !f0.act ? "none" : f0.act == f0.unload ? "the same as the unloading fact" : "set", LargeSet(f0) ? "set" : "none"),
+               Put(msg, cap, "%s", g_scene_line), false;
+    const std::uint8_t on = op == 1 ? 1 : 0;
+    Log("[story] scene id %llu before %s: %s", idl, on ? "on" : "off", st);
+    HostNote();
+    if (!CallActivateScene(g, on)) {  // its fact set holds the FactDatabase lock and runs the listeners: not recoverable
+        FactDbFaulted("ActivateMissionLargeScene");
+        return Say(g_scene_line, sizeof(g_scene_line), "scene id %llu: ActivateMissionLargeScene FAULTED; the FactDatabase may be locked: restart the game", idl),
+               Put(msg, cap, "%s", g_scene_line), false;
+    }
+    SceneFacts f1;
+    if (!ReadSceneFacts(id, g, &f1, why, sizeof(why)))
+        return Say(g_scene_line, sizeof(g_scene_line), "scene id %llu: %s called; the read after: %s", idl, on ? "on" : "off", why), Put(msg, cap, "%s", g_scene_line), true;
+    SceneStateText(id, f1, st, sizeof(st));
+    Say(g_scene_line, sizeof(g_scene_line), "scene id %llu %s: ActivateMissionLargeScene(%s, %u) called; scene fact %d -> %d, unloading fact %d -> %d, running %d -> %d", idl,
+        on ? "on" : "off", gt, on, f0.act_v, f1.act_v, f0.unload_v, f1.unload_v, f0.running, f1.running);
+    Log("[story] scene id %llu after %s: %s", idl, on ? "on" : "off", st);
+    if (on) {
+        g_scene_watch = SceneWatch{};
+        g_scene_watch.on = true;
+        g_scene_watch.id = id;
+        std::memcpy(g_scene_watch.guid, g, sizeof(g));
+        g_scene_watch.t0 = g_now;
+        g_scene_watch.next = g_now + 1000;
+        Log("[story] scene watch id %llu: 1 Hz for 60 s", idl);
+    } else if (g_scene_watch.on && g_scene_watch.id == id) {
+        g_scene_watch.on = false;
+        Log("[story] scene watch id %llu: ended by story_scene 2", idl);
+    }
+    return Put(msg, cap, "%s", g_scene_line), true;
+}
+// 1 Hz after story_scene 1, for 60 s (the log's reads: no write, no lazy fill; skipped while no world or a load runs).
+void SceneWatchTick() {
+    if (!g_scene_watch.on || g_now < g_scene_watch.next) return;
+    g_scene_watch.next += 1000;
+    if (g_scene_watch.next < g_now) g_scene_watch.next = g_now + 1000;
+    const double t = Secs(g_scene_watch.t0);
+    const unsigned long long idl = static_cast<unsigned long long>(g_scene_watch.id);
+    if (t > 60.5) {
+        g_scene_watch.on = false;
+        Log("[story] scene watch id %llu: done (60 s)", idl);
+        return;
+    }
+    std::uint64_t state = 0;
+    std::uint32_t load = 0;
+    if (!(g_features & kFScene) || !Player() || !game::ReadStopGates(&state, &load) || load) return Log("[story] scene watch id %llu +%.0f s: no world now (a load or off)", idl, t);
+    SceneFacts f;
+    char why[200] = {}, st[300];
+    if (!ReadSceneFacts(g_scene_watch.id, g_scene_watch.guid, &f, why, sizeof(why))) return Log("[story] scene watch id %llu +%.0f s: %s", idl, t, why);
+    SceneStateText(g_scene_watch.id, f, st, sizeof(st));
+    Log("[story] scene watch id %llu +%.0f s: %s", idl, t, st);
 }
 
 bool OrderCmd(int op, int n, char* msg, std::size_t cap) {
@@ -2413,7 +2719,7 @@ void Tick(double now_ms, const devrules::Session& session) noexcept {
     g_now = now_ms;
     g_tick_ms = now_ms;
     g_session = session;
-    const bool busy = g_save.on || g_area.on || g_order.kind != OrderRun::none || g_cut.on || g_movie.phase != MovieRun::idle;
+    const bool busy = g_save.on || g_area.on || g_order.kind != OrderRun::none || g_cut.on || g_movie.phase != MovieRun::idle || g_scene_watch.on;
     if (!busy && !debug::MenuOpen() && now_ms < g_next_view) return;  // idle and the page closed: nothing to do (no reads)
     Check();
     // a load that is not ours (story_load, a death, a retry): the Return's origin and the cut pose belong to the old world
@@ -2425,6 +2731,7 @@ void Tick(double now_ms, const devrules::Session& session) noexcept {
     if (g_movie_ref_held && g_movie.phase == MovieRun::idle && now_ms >= g_next_view) MovieRelease();  // a kept ref, at 2 Hz
     if (!(g_features & kFGate)) {
         AbandonRuns();
+        g_scene_watch.on = false;
         if (now_ms >= g_next_view) g_next_view = now_ms + 500, FillView();
         return;
     }
@@ -2434,6 +2741,7 @@ void Tick(double now_ms, const devrules::Session& session) noexcept {
     OrderTick();
     CutTick();
     MovieTick();
+    SceneWatchTick();
     if (now_ms >= g_next_view) {
         g_next_view = now_ms + 500;
         FillView();
@@ -2449,7 +2757,8 @@ bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
     bool ok = false;
     switch (op) {
         case Op::save: ok = SaveCmd(a, msg, cap); break;
-        case Op::area: ok = AreaCmd(a, msg, cap); break;
+        case Op::area: ok = AreaCmd(a, msg, cap, b); break;
+        case Op::scene: ok = SceneCmd(a, v[1], msg, cap); break;
         case Op::order: ok = OrderCmd(a, b, msg, cap); break;
         case Op::order_id: ok = OrderIdCmd(a, v[1], msg, cap); break;
         case Op::episode: ok = EpisodeCmd(a, msg, cap); break;
@@ -2571,6 +2880,16 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
                         std::size_t cap) noexcept {
     g_now = now_ms;
     Put(how, how_cap, "%s", "-");
+    // round 35 puppet phase 2 (design-final 4.2): a boss-fight mission's cutscene (615 / 20615 / 20610) is never followed (cut_follow
+    // holds it first; this is the second guard): no fact set, no network started
+    if (const cat::DemoRow* d = cat::Demo(cat::FindDemoNet(net, play))) {
+        if (const int mission = scenerules::BossFightCutMission(d->play_name)) {
+            char t[200];
+            scenerules::BossFightCutText(d->name, mission, t, sizeof(t));
+            Log("[story] cut follow refused: %s", t);
+            return Put(msg, cap, "refused: %s", t), CutStart::refused;
+        }
+    }
     Check();
     if (!Has(kFCut | kFGate, msg, cap)) return CutStart::refused;
     if (g_cut.on)

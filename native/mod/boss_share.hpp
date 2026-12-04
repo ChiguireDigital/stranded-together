@@ -22,6 +22,10 @@
 
 #include "config.hpp"
 
+namespace st::ecombat {
+struct BossHit;
+}
+
 namespace st::bossshare {
 
 void Install(const Config& cfg) noexcept;  // bootstrap, after bosssync::Install: the keys, the byte checks
@@ -34,6 +38,19 @@ void AfterStop() noexcept;                 // game thread, every frame after the
 // after a give-up). ChecksOk(cls): for that boss::Class (1 cliff, 2 higgs). AdvertiseFlag: BST1's flag for this game (0 unless
 // a class is shared and both are true); AdvertiseMask: BST1 byte 7, the classes this game can share (bshare::AdvertiseMask).
 bool ShareOn() noexcept;
+// Round 35 puppet phase 2 (docs/enemy-sync.md section 33 "Phase 2"): the host's puppet capability, BST1 byte 18 (bit n = boss::Class
+// n): higgs while it is in boss_puppet_classes, boss_share is on, no hold-off and his reads' byte checks passed (can feed); 0 on the
+// guest and solo. The host then sends SBS1 for a puppet view (Mode::puppet) as for a shared one, with kSbsHidden while his player
+// is down. Phase 3 (boss_puppet_hits=1): her hits on the puppet (BHT1 for his id) are taken as on a shared copy; with 0 they
+// stay refused (not_shared).
+std::uint8_t PuppetFeedMask() noexcept;
+// The guest's side (review fix): her SBS1 drain hands frames to bpuppet::FeedLinkSbs (boss_puppet_classes=higgs with boss_share on,
+// not stopped). False: nothing would ever feed her puppet, so her show capability (BST1 byte 18) stays 0.
+bool PuppetDrainOn() noexcept;
+// Round 35 puppet phase 3 (the guest; boss_puppet's tick): one of her hits on the puppet sent to the host as BHT1 for his Higgs
+// host_id (the 20 m clamp measured from the puppet's rendered root; his allow-list refuses the rest, one line). Only in puppet
+// mode with his id the view's, boss_puppet_hits=1, not stopped. test: kind 4 (boss_puppet 2; the host's tools needed). True: sent.
+bool SendPuppetHit(const ecombat::BossHit& c, const double (&root)[3], std::uint32_t host_id, bool test) noexcept;
 bool ChecksOk(int cls = 1) noexcept;
 std::uint8_t AdvertiseFlag() noexcept;
 std::uint8_t AdvertiseMask() noexcept;
@@ -49,5 +66,19 @@ bool ReleaseId(std::uint32_t id, const char* why) noexcept;
 bool HitTest(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 bool HitSend(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 bool Status(const double (&v)[3], char* msg, std::size_t cap) noexcept;
+
+// Round 35 puppet Build 1 (boss_puppet 1, the solo loopback; docs/enemy-sync.md section 33): one SBS1 of this game's boss as the
+// host's sender builds it (the same code, EncodeHostSbs: his flags, place, velocity, life, max, stamina and, from `slot`'s newest
+// capture, his pose), into out. 0 when his reads fail or nothing encodes. Game thread, after Tick (now_ms the same frame's clock).
+struct LoopFeed {
+    int cls = 2;                    // boss::Class (2 Higgs)
+    std::uint32_t id = 0, seq = 0;  // his actor id; the last seq built
+    std::uintptr_t actor = 0, entity = 0;
+    int slot = -1;                  // his capture slot (esync::BorrowBossSlot(sm, true)); -1: frames without his pose
+    std::uint32_t pose_seq = 0;     // the encoder's state: the last capture sent, the last place (the velocity)
+    double last_pos[3] = {};
+    double last_pos_ms = -1;
+};
+std::size_t EncodeLoopback(LoopFeed& f, double now_ms, std::uint8_t* out, std::size_t cap) noexcept;
 
 }  // namespace st::bossshare

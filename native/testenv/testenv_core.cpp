@@ -382,7 +382,8 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "bt_weather", "bt_rain", "bt_tar", "bt_gazer_mirror", "bt_void", "bt_void_flash_m",
                                            "bt_catcher", "bt_crystals", "bt_respawn", "bt_sky", "bt_kill_look", "bt_test_real_save", "vehicle_mule_v3", "vehicle_mule_seat",
                                            "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link", "section_rescue",
-                                           "boss_shared_classes", "boss_share", "boss_hits_lethal"};  // round 35 S1: the shared Cliff's switches
+                                           "boss_shared_classes", "boss_share", "boss_hits_lethal",
+                                           "boss_probe_zero_amount", "boss_puppet_classes", "boss_puppet_hits", "boss_puppet_life_line"};  // round 35 S1: the shared Cliff's switches; round 35 puppet probe 1 / phase 2 / phase 3
     for (const char* k : kAllowed)
         if (key == k) return true;
     return false;
@@ -423,7 +424,8 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "bt_catcher", "bt_crystals", "bt_respawn", "bt_sky", "bt_kill_look", "bt_test_real_save", "vehicle_mule_v3", "vehicle_mule_seat",
                                            "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link", "section_rescue",
                                            "boss_sync", "boss_shared_classes", "boss_status_banner", "boss_buff", "boss_health_mult",
-                                           "boss_buff_classes", "boss_buff_when", "boss_buff_test_partner", "boss_share", "boss_hits_lethal"};
+                                           "boss_buff_classes", "boss_buff_when", "boss_buff_test_partner", "boss_share", "boss_hits_lethal",
+                                           "boss_probe_zero_amount", "boss_puppet_classes", "boss_puppet_hits", "boss_puppet_life_line"};
 
     for (const char* k : kAllowed)
         if (key == k) return true;
@@ -670,7 +672,7 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
         if (st.target != 0 && !verb2.empty() && verb2[0] == '@') return fail("one @ prefix per step");
         if (st.target != 0 && (verb2 == "role" || verb2 == "timeout" || verb2 == "graphics" || verb2 == "sleep" || verb2 == "note" || verb2 == "ini"))
             return fail(verb2 + " cannot take a @guest / @both prefix" + (verb2 == "ini" ? " (@both ini: write plain ini, it goes to both games)" : ""));
-        if (st.target == 2 && verb2 != "waitready" && (verb2 == "waitlog" || verb2 == "nolog" || verb2 == "until" || verb2 == "waitnew"))
+        if (st.target == 2 && verb2 != "waitready" && (verb2 == "waitlog" || verb2 == "nolog" || verb2 == "until" || verb2 == "untilnew" || verb2 == "waitnew"))
             return fail("@both: only mod commands, goto and waitready");
         if (st.target != 0) {
             // re-dispatch the rest of the line
@@ -744,12 +746,13 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
             } catch (const std::regex_error&) {
                 return fail("nolog: bad regex '" + st.text + "'");
             }
-        } else if (verb == "until") {
+        } else if (verb == "until" || verb == "untilnew") {
+            st.fresh = verb == "untilnew";
             const auto arrow = line.find("=>");
-            if (arrow == std::string::npos) return fail("until <s> <every_ms> <regex> => <mod command>");
+            if (arrow == std::string::npos) return fail(verb + " <s> <every_ms> <regex> => <mod command>");
             const auto head = automation::detail::Split(line.substr(0, arrow));
             if (head.size() < 4 || !ParseU(head[1], 1, 360, &st.seconds) || !ParseU(head[2], 100, 60000, &st.ms))
-                return fail("until <s> <every_ms 100..60000> <regex> => <mod command>");
+                return fail(verb + " <s> <every_ms 100..60000> <regex> => <mod command>");
             st.text = Trim(automation::detail::Rest(line.substr(0, arrow), 3));
             st.command = Trim(line.substr(arrow + 2));
             try {
@@ -810,7 +813,7 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
             for (const std::string& kv : *list)
                 if (!LauncherIniOverrideAllowed(kv.substr(0, kv.find('='))))
                     return *error = at + "plays the launcher's file: only test switches may be added (" + kv.substr(0, kv.find('=')) +
-                                    " is not one: fragile_suit_colour, fragile_textures, textures_send, textures_receive, textures_hot_reload, textures_free, textures_defaults, boots_look, boots_own_porter, held_items, room_outfit, fragile_hood, hood_hair, hood_colour, hood_fold_hide, shots_sync, shots_friendly_fire, enemy_*, odradek_probe, odradek_gear, odradek_pose, odradek_scan_sync, bt_sync, bt_trouble, bt_markers, bt_kill, bt_weather, bt_rain, bt_tar, bt_gazer_mirror, bt_void, bt_void_flash_m, bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_test_real_save, vehicle_mule_v3, vehicle_mule_seat, boss_probe, boss_watch, boss_fallback, boss_shared_classes, boss_share, boss_hits_lethal)",
+                                    " is not one: fragile_suit_colour, fragile_textures, textures_send, textures_receive, textures_hot_reload, textures_free, textures_defaults, boots_look, boots_own_porter, held_items, room_outfit, fragile_hood, hood_hair, hood_colour, hood_fold_hide, shots_sync, shots_friendly_fire, enemy_*, odradek_probe, odradek_gear, odradek_pose, odradek_scan_sync, bt_sync, bt_trouble, bt_markers, bt_kill, bt_weather, bt_rain, bt_tar, bt_gazer_mirror, bt_void, bt_void_flash_m, bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_test_real_save, vehicle_mule_v3, vehicle_mule_seat, boss_probe, boss_watch, boss_fallback, boss_shared_classes, boss_share, boss_hits_lethal, boss_probe_zero_amount, boss_puppet_classes, boss_puppet_hits, boss_puppet_life_line)",
                            false;
         if (out->guest_unredirected) return *error = at + "and guest unredirected do not go together", false;
         if (!out->low_graphics) return *error = at + "needs 'graphics low' (the launcher's file has appdir_settings=1)", false;

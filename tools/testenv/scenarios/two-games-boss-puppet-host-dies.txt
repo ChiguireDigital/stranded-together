@@ -1,0 +1,85 @@
+# Round 35 puppet Higgs, phase 2: the host's Sam dies in the fight (design-final 9.6; docs/enemy-sync.md section 33 "Phase 2",
+# docs/hidden-testing.md "Round 35 puppet Higgs: phase 2, two games"). Two games, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-puppet-host-dies -SeedSaves story-pack -GuestSeed profile-only -Id round35
+# two-games-boss-puppet-higgs's route without the host's zero amount and god mode: Higgs kills the host's Sam (about 16 s after
+# the scene in the rematch runs). While he is down his SBS1 go out hidden ("[boss] share: host down: SBS1 of higgs 28000 sent
+# hidden") and her puppet hides with "host down" (his kSbsHidden and his SEH1 beacon's down). Phase 3's hit refusal "host down"
+# and the Retry check (no two Higgs after it) are not in this phase. A probe: if Sam dies before her puppet is live, the hide line
+# may not come (read the log). Never on the guest: a story tool's line, a cut played or followed, game state BossBattle /
+# BeatBoss / HiggsFight / bit42, a puppet fault or off; on either game a byte check failure, an absorbed fault or a PHIT fault.
+# covers: enemies story section-follow
+# select: probe
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini boss_shared_classes=cliff,higgs
+ini boss_puppet_classes=higgs
+ini boss_probe=1
+ini shots_sync=1
+@guest ini section_intro_link=0
+start story 14 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitplayer 60
+@guest waitlog 60 \[boss\] gs bits now BossBattle 0
+waitlog 10 \[config\] boss_puppet_classes=higgs
+@guest waitlog 10 \[config\] boss_puppet_classes=higgs
+@guest waitlog 10 \[bpup\] phase 2 on \(the guest\)
+wait 3000
+action story_order_id 0 20615
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order id 20615:
+# ---- the host to the Beach at b01; the guest follows
+log HOST: AREA JUMP TO 600 AT b01
+action story_area 600 b01
+waitlog 10 \[story\] area jump: arrival set to ch_area_locator_b01_from_04_m00610
+waitlog 90 \[story\] area jump: in area 600 after
+@guest waitlog 150 \[story\] area jump: in area 600 after
+wait 5000
+# ---- the rematch and its scene on the host only
+log HOST: ORDER ID 20615 START, SCENE ON
+untilnew 60 5000 \[story\] order id 20615: .*; start gate free => action story_order_id 0 20615
+action story_order_id 1 20615
+waitlog 40 \[story\] order id 20615 started: attempt 4 after
+wait 8000
+action story_scene 1 20615
+waitnew 10 \[story\] scene id 20615 on: ActivateMissionLargeScene
+# ---- the mode: puppet on both games, the puppet live and shown in her world
+log MODE PUPPET
+waitlog 30 \[boss\] census \(host\): .*higgs:[0-9A-F]{5}:
+waitlog 20 \[boss\] mode puppet id 28000 higgs
+@guest waitlog 20 \[boss\] mode puppet id 28000 higgs
+@guest waitlog 60 \[bpup\] puppet live: body 12 entity
+@guest waitlog 30 \[bpup\] puppet shown
+# ---- the host's Sam dies (no god mode, no zero amount)
+log HOST DOWN
+waitlog 120 \[boss\] share: host down: SBS1 of higgs 28000 sent hidden
+@guest waitlog 15 \[bpup\] puppet hidden: host down
+wait 2000
+screenshot 00-host-down
+@guest screenshot 00-guest-puppet-hidden
+@guest nolog \[boss\] .*byte check FAILED
+nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe (FAULT|stopped after a fault)
+@guest nolog \[boss\] probe (FAULT|stopped after a fault)
+nolog \[story\].*FAULTED
+nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] gs bits now .*(BossBattle 1|BeatBoss 1|HiggsFight 1|bit42 1)
+@guest nolog \[story\] (order id|scene id)
+@guest nolog \[story\] cut (play .* set|.*asked to start)
+@guest nolog \[scene\] cut follow: (this game starts the same network|teleported to the ground at the scene)
+@guest nolog \[bpup\] puppet off
+@guest nolog \[bpup\] spawn (refused|failed)
+@guest nolog \[bpup\] .*faults [1-9]
+@guest nolog \[bpup\].*FAULT
+nolog \[seh\] absorbed
+@guest nolog \[seh\] absorbed
+nolog \[phit\] PHIT FAULT
+@guest nolog \[phit\] PHIT FAULT
+@guest quit
+wait 2000
+quit

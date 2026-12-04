@@ -5954,3 +5954,272 @@ path with `boss_shared_classes=higgs` on both) ([hidden-testing.md](hidden-testi
 * That Occupied{1} keeps her Higgs still while placed, and that his teleports show as SBS1's hidden flag.
 * That entity +0x88 bit 8 is the only drop in his hit handler (the gate reads it; it is not byte-checked).
 * Her copy's phase is never advanced: after a host phase change her max (and the life clamp) is the old phase's.
+
+## 33. Round 35: the puppet Higgs
+
+Fragile's world never loads its own Higgs (the post-game rematch's mission scene runs only in the host's world, and nothing runs
+story or mission tools on the guest), so the plan shows her a stand-in: Higgs' cutscene body, driven from the host's Higgs. The
+design is the round 35 research's final design (design-final.md, outside the repo); this section keeps its summary and the probes.
+
+### The design in short
+
+* Route A+: the puppet is the proven cutscene body `demo_hgs_body_def_new` (body id 12, `body_table.cpp`), placed and posed from
+  the SBS1 frames boss_share already sends (section 32), in a new `Mode::puppet`.
+* Her hits: her own melee queries tested against a capsule on the puppet, sent as BHT1 and applied by the host's unchanged hit gate
+  and boss apply.
+* His strikes are rounds: in the solo rematch run the census named actor 28000 DSHiggsGameActor, `[shots] enqueue` showed records
+  owned by his entity (attack field 0), and meanwhile attack 0x58 did 80 at Sam's receiver site 0x14271C0A1 while he stood about
+  17 m away [D, strong: 0x58 is his rounds' damage]. So his fire is to be relayed by the enemy-shot relay (SEN1, replayed in her
+  world), widened to one boss shooter whose mirror is the puppet; PHIT melee for Higgs only if probe 1 shows he melees.
+* Rejected: spawning a real Higgs on her side (CreateSpawner on higgs_character: no null check on his actor +0x150; Validate
+  refuses AI components). Deferred (needs the user): putting a Higgs in her census (it would load mission-scene content).
+* Plain language: she sees his cutscene body where the host's Higgs is, copying his position and movement ten times a second, with
+  his health and her hits on a line; her punches go to the host's real Higgs; his shots are copied into her world from the
+  stand-in; whether they can hit her (he aims at Sam) and whether they can kill her are the user's choices, off until then.
+  Proven already: the body spawns and poses, his health and place reach her, copied MULE shots hurt her. Not proven: her punches
+  registering, his copied shots' damage, a punch landing on his real Higgs. Nothing runs story or mission tools on her side.
+
+### Probe 1 (solo, read only or log only)
+
+Tools (docs/debug-actions.md "Boss puppet"; scenario `boss-puppet-probe-higgs`, docs/hidden-testing.md "Round 35 puppet Higgs:
+probe 1"):
+
+* `boss_puppet 0` (`boss_puppet.cpp`, pure rules in `boss_puppet_rules.hpp`; the host or solo only, refused on the guest): Higgs
+  from boss_sync's census (`bosssync::AnyBoss`, else `enemy::NearestBoss`), his model by the ModelOf rule (entity +0xB8), his
+  Skeleton's count, layout and names against our Sam's (77 joints, BE39C83F; `realbody::ReadModelJoints`), `diff_order` (names
+  found at another index: the pose is written by index), and `dev::GroundUnder` under his feet (how far he floats in a world
+  without the mission content). Lines: `[bpup] his model: actor <id> entity <p> sm <p>: <n> joints, layout <hash>, names
+  match|differ, order <m> (<k> differ)`, `[bpup] ground under him: <gap> m` (or `n/a ...`), `[bpup] model check: fit for the
+  puppet (...)` or `[bpup] model check refused: <why>`. Answers U4 (does body 12's pose map onto him by index).
+* The shots diag (`shot_sync`'s Enqueue hook, with `boss_probe=1`): the first 12 records owned by a census boss, `[shots] boss
+  round: owner <p> actor <id> weapon <id> magazine <id> speed <v> origin-to-owner <d> m rec5C 0x<x>`, then a 5 s summary. The
+  hook reads the census through lock-free atomics boss_sync publishes after each 1 Hz census (`bosssync::BossOfEntity`); no lock
+  in the hook. Answers U1s (what the relay must replay).
+* `boss_probe_zero_amount=1` (hidden runs only, solo or host): the boss probe's amount detour returns 0 for a Higgs
+  attack on our Sam (return 0x14271C0A1; the attacker id / entity is a census Higgs, else attack 0x58 while the census has a
+  Higgs, since the attacker field is [U] for rounds): `[boss] zero amount: attack 0x58 80.00 -> 0 (by ...)`. He killed Sam about
+  16 s after the scene in the rematch run; this keeps the probe running (with `dev_god 2`). The only game change of probe 1.
+* In the scenario too: `enemy_tgt 14 1 30` with `enemy_phit_probe=1` (does he also run sphere / capsule melee queries as attacker
+  28000: U1m), `enemy_attack 0x58` and, with `enemy_hits=1`, `enemy_ctx 0x58 3` and `0x58 1` (his round's context owned by Sam,
+  then by body 12; read only, nothing delivered), and `real_spawn 12 4 1` with a screenshot (body 12's looks; placed 4 m ahead of
+  Sam, since real_spawn places by Sam, not beside Higgs).
+* Open until the run: the names and order, his rounds' weapon / magazine, whether `rec5C` stays 0, whether he melees, and which
+  zero-amount rule fires (the fallback by attack 0x58 may be the one).
+* Probe 1's answers (run 20261129-173513-boss-puppet-probe-higgs): his model is 77 joints, layout BE39C83F, names match, order 0
+  (body 12's pose maps onto him by index); his rounds are weapon 60, magazine 106, speed 70; no melee query with his attacker
+  id; body 12 spawned with `real_spawn 12 4 1`.
+
+### Build 1: the solo loopback puppet (`boss_puppet 1 / 3 / 4`)
+
+Phase 1's build: the puppet's whole life in one game, fed by that game's own Higgs. No link, no wire change and no `Mode::puppet`
+yet (phase 2); off by default: nothing runs until `boss_puppet 1`. Tools in docs/debug-actions.md "Boss puppet"; scenario
+`boss-puppet-loopback-higgs` (docs/hidden-testing.md "Round 35 puppet Higgs: Build 1").
+
+* **The loopback** (`boss_puppet 1 <dx>`; solo only, `st::Role` 4, hidden runs or `dev_tools`): his actor by `enemy::NearestBoss`
+  once, then `esync::BossIsRealized` every frame (not realized: no frames, looked for again every 5 s). Every 100 ms one SBS1 built
+  by the host sender's own code (`bossshare::EncodeLoopback`; `HostSend`'s body moved into `EncodeHostSbs`, shared, so the frames
+  are the host's byte for byte: his flags, place, velocity, life, max, stamina and, from one `kBoss` capture slot on his model
+  (`esync::BorrowBossSlot(sm, true)`), his pose), moved dx metres sideways of his facing in the encoded bytes
+  (`bpup::OffsetSbsSideways`), decoded (`bshare::DecodeSbs`, `wire::DecodeJoints`) and fed to the puppet's one input path.
+* **The input path** (`FeedSbs`; phase 2's guest feeds the same): `erules::SenderClock` and `erules::Track` for his place, the
+  jump rule per frame, his four newest pose frames (`bpup::kPoseRing`) with when the newest came.
+* **The spawn-and-keep gate** (4.1): `esync::BossStopKind()` none, Sam up, his newest place within 200 m, and an SBS1 within 1 s,
+  held 2 s (the hold starts again at every `boss_puppet 1`); the link-only inputs (her area vs the host's, the host's cutscene hold, her own census) are supplied clear by the
+  loopback. Then the spawn cap (`bpup::SpawnCap`: 3 spawns per area, then 60 s after the last; a refused body holds the area off;
+  none after a `holo::Disable`). The area is the puppet's own `game::ReadArea` (its last valid read, kept while an area change
+  runs; review fix: `esync::AreaNow()` is only updated by enemy sync's section tick, which does not run solo with `enemy_sync=0`).
+  The spawn: `realbody::BeginByPathGuid` of body 12 (`demo_hgs_body_def_new`) 30 m below his
+  newest place, polled by `holo::SpawnPoll` (20 s, then torn down), hidden (`partner::SetVisible(false)`), woken.
+* **CheckBody** (`bpup::CheckBody`, pure, over facts read by RPM; real_body's Validate unchanged): known RTTI, not Humanoid /
+  DSPlayerEntity, body 12's GUID (`realbody::ResourceIdentity`), no AI / controller components, its model by the ModelOf rule
+  with a Skeleton (`realbody::ReadModelJoints`), 77 joints, BE39C83F, names match and `diff_order` 0 (`bpup::ModelRefusal`).
+* **Alive checks every tick before any call** (`bpup::AliveWhy`): `holo::SpawnAlive`, `Q(e)` its vtable at live, `Q(e+0xB8)` its
+  model, `Q(sm)` the model's vtable at live, `Q(sm+0x48) == e`, and the destroy guard (`rmhook::Install` when a puppet goes live,
+  watch slot `kWatchPuppet`). The first failure: the slot off and free, no call on the entity; with no unload, area change or
+  cutscene running its spawner reference is released (`holo::SpawnTeardown` with the entity cleared: "entity already gone", as
+  real_body's partner body does), else left to the world.
+* **The place guard** (`bpup::PlaceWhy`, before every `game::TrySetTransform`): finite, `|x|, |y| < kSbsCoordMax`, extrapolated
+  at most 300 ms past his newest frame, within 200 m of Sam; else hidden and not moved. The jump rule (`bpup::JumpGuard`): a frame
+  10 m or more from the one before hides until 2 frames each within 5 m of the one before. The place is `Track::At(now - 150
+  ms)`, set with his yaw (`esync::PlaceWithYaw`, the mirrors' XfFromYaw).
+* **The pose**: `PoseAlloc::kPuppet` (enemy_rules.hpp; `esync::BorrowPuppetSlot`): a free slot below slot 7 only, never slot 7
+  (the probe's), and it never yields (no MULE apply, capture or boss take gets it), unit-tested; the slot in apply mode on body
+  12's model. The pose at now - 150 ms (`bpup::PickPose`: of the four newest, the pair that brackets the render time,
+  `wire::BlendJoints` between them; before the oldest the oldest, past the newest the newest), `realbody::PushEnemyFrame`. Review
+  fix: two frames at 10 Hz rendered 150 ms behind held the older one half the time and jumped at every frame. A slot found no longer
+  held (a reset, another model) is returned before it is dropped (`esync::ReturnPuppetSlot` / `ReturnBossSlot`: no-ops when a MULE
+  took it), so the one-slot limit never locks out a new borrow.
+* **The drive** (c1 H3): `EnemySlot::game_updates` counts the game's own animate calls on the slot's model (not the forced ones,
+  `t_forcing`), taken each tick (`realbody::TakeEnemySlotGameUpdates`); `realbody::ForceEnemySlotUpdate` (DriveModel's call and
+  checks) only when none came for 100 ms, shown, Sam up (`bpup::ForceDue`).
+* **Show / hide** (`bpup::ShowOk`, `bpup::HideWhy`): shown once the slot is held, a frame pushed and the puppet placed with no hide
+  reason. Hidden (the rules that apply in solo): no SBS1 for 1 s, he is hidden or asleep (SBS1 flags), dead, his phase 3, a
+  cutscene, Sam asleep or down, the jump rule, the place guard, the stop kind or an area change, no pose slot, no pose frame in
+  the last 500 ms (`bpup::PoseFresh`: his frames without his pose never keep it shown in a frozen pose).
+* **Remove** (`bpup::RemoveWhy`): no SBS1 for 10 s, Sam asleep or down 1 s, `boss_puppet 3`: the slot off then free, the alive
+  checks, then `holo::SpawnTeardown` (a load in flight: cancelled). An unload or area change (`bpup::ForgetWhy`): forgotten
+  without game calls (the slot off and free; the entity and its spawner reference left to the world that is going). A live puppet
+  forgotten so is kept as the orphan (its destroy-guard watch kept): on the first tick with the stop kind none, Sam up, the same area
+  and every alive check holding (the world did not take it: a load that left it standing), it is hidden and torn down (`[bpup]
+  orphan <p> still there after the load: ...`); else dropped (`[bpup] orphan <p> dropped: ...`). No new spawn while one is
+  pending.
+* **Faults** (section 8 of the design): `sehguard::ThreadAbsorbed()` (the faults absorbed on the calling thread; a `thread_local`
+  count the detour keeps on the faulting thread) is compared around the loopback's tick, the puppet's tick (not run that frame when
+  the loopback's absorbed one) and every op; a fault absorbed on a job or worker thread meanwhile (another module's detour) is not
+  the puppet's. Any absorbed fault, a `TrySetTransform` or transform read that fails on a live puppet, `realbody::EnemyPoseFaulted`
+  (it may be the puppet's own model faulting in the animate detour: no call on it), a forced update that faults or a spawner fault
+  that disables the hologram spawner turns the puppet off for the session (`[bpup] puppet off: <why>`): the slot off, the loopback
+  off, the entity left as it is (no removal on an entity a faulted call may have left locked). The mod's EmergencyStop: a fault
+  inside a puppet tick or op forgets it without game calls; a fault elsewhere leaves it to `bpuppet::AfterStop` (dllmain, on the
+  game thread after the stop; once, waiting through a cutscene), which hides it and tears it down when the stop kind is none and
+  the alive checks hold, else forgets it (`[bpup] after the stop: ...`).
+* Lines: `[bpup] loopback on: Higgs <id> entity <p>, ...`, `[bpup] spawning body 12 ...`, `[bpup] puppet live: body 12 entity <p>
+  (spawn <t> s)`, `[bpup] puppet shown`, `[bpup] puppet hidden: <why>` (at a hide, and while hidden when the reason changes, at
+  most once a second), `[bpup] puppet removed: <why> (...)`, `[bpup] puppet off: <why>`, `[bpup] spawn waits: <why>`, and
+  `boss_puppet 4`'s `[bpup] status: state <s> visible <0|1> applies <n> place err <m> m (sets <n>, jumps <n>) pose slot <k> pushes
+  <n> forced <n> game-drove <n> faults <n> absorbed <n>` (`applies`: the slot's pose writes; `place err`: the mean step from where
+  it was set to where the next tick found it; `game-drove`: the game's own model updates seen), then the loopback's counts with
+  `lag err <m> m` (the mean distance, while shown, from where it was set to his live place moved the offset: the one number that
+  shows the puppet beside him, the render delay included).
+* Open until the run: whether the game keeps updating a hidden-then-shown cutscene body (else the forced update drives it), how
+  much it moves between our sets (the place error), body 12 beside his live Higgs (looks, and the lag err), and two body-12
+  instances at once (`boss-puppet-loopback-higgs-body12`: the debug real body 12 beside the puppet, torn down first; design 9.1's
+  second run).
+
+### Phase 2: the puppet over the link (show only)
+
+The host's Higgs is shown in her world as the Build 1 puppet, fed by the host's real SBS1 frames. Show only: her hits on the
+puppet are not relayed (BHT1 for a puppet view stays refused `not_shared`), his strikes are not copied. Off by default:
+`boss_puppet_classes=none` (both games; session.ini, `none|higgs`, a launcher-ini override key); only `higgs` can be a puppet
+(`[config] boss_puppet_classes: <class> cannot be a puppet (only higgs): ignored`). Both games need it, with `boss_share=1`
+(the host's feed and her SBS1 drain are boss_share's). Scenarios `two-games-boss-puppet-higgs`,
+`two-games-boss-puppet-fallback`, `two-games-boss-puppet-leave`, `two-games-boss-puppet-host-dies` and
+`two-games-boss-puppet-intro` (docs/hidden-testing.md "Round 35 puppet Higgs: phase 2, two games").
+
+* **The prerequisite** (cut follow, every boss mode): the guest never follows the cutscene rows of missions 615, 20615 or 20610
+  (the catalogue's `cs07_00800/850/900`, order 65, area 600; `scenerules::BossFightCutMission` parses the play name's `ldfn_` /
+  `ldfp_` mission, unit-tested). In `GuestStartTick`, after the cut follow gate: `[scene] cut follow: held: refused: <name> is
+  mission <id>'s boss-fight cutscene (never followed on the guest) (...)`; `storyjump::FollowCutscene` refuses it too (`[story]
+  cut follow refused: ...`, `CutStart::refused`). She waits behind his cutscene as before.
+* **The mode** (`boss_rules.hpp`): `Mode::puppet` (4). `boss::Decide(..., puppet_ok)`: the host has it and she does not, with
+  `puppet_ok`: puppet, else host_only (as before). `puppet_ok` holds for a class in `boss::PuppetMask(config, own capability,
+  the partner's BST1 byte 18, PeerFresh)`, the same rule on both games. `Authoritative`: the host. The watchdog's forced-local
+  applies (`ShareView.puppet` false while forced; B2 in puppet mode is BROKEN, so F2 forces local). `bosswatch::ModeOf` reads
+  `boss::ModeFromName` (it knows `puppet`). Lines: `[boss] mode puppet id <id> higgs (host <id>, guest none)`.
+* **BST1 byte 18** (was 0): the puppet mask (bit n = `boss::Class` n, known bits 0x3E). The host's byte is his feed capability
+  (`bossshare::PuppetFeedMask`: higgs in boss_puppet_classes, boss_share on, no hold-off, his reads' byte checks passed); hers is
+  her show capability (`bpuppet::ShowMask`: configured, boss_share's SBS1 drain on (`bossshare::PuppetDrainOn`: boss_share=1,
+  not stopped), the spawner and pose functions usable, body 12 not refused in this area; up after 2 s stable, held up while a
+  puppet exists: `bpup::ShowCap`; a check failing while held still restarts the 2 s). The byte as sent is `boss::PuppetCap`
+  (unit-tested): 0 unless boss_puppet_classes is set; a class whose boss the watchdog forced local (F2, either game) left out, so
+  the partner drops to host_only as well (no guest left in puppet mode with no feed); the guest's only for the classes the host's
+  fresh BST1 already offers. A change goes out at once, and so does a census turning empty or not empty (n 0 BST1 otherwise every
+  5 s): `[boss] status: puppet mask <old> -> <new> (can feed|can show)`. **An old peer** (or one with
+  boss_puppet_classes=none) sends byte 18 = 0, so `PuppetMask` is 0 on ours and the pair stays host_only
+  (`two-games-boss-puppet-fallback`). Mixed versions (critique P11): an old peer's strict decoder drops every BST1 with byte 18
+  set (not only the puppet's), so its boss status, boss_watch's `both_ready` and its banner go dark, as S1 / S2 did with byte 7.
+  The guest's byte waits for the host's, so an old host never sees hers (his default shared Cliff keeps her BST1); a configured
+  new host with an old guest still darkens hers (the byte is sent only while boss_puppet_classes is set, default none). The
+  decoder tests cover byte 18 and 19 and the old decoder's predicate.
+* **The views**: `ShareView.puppet` (puppet mode, not forced). With no pair (her world has none), the host's view names his boss
+  and hers names the host's (`our_id` 0: no actor or entity here). The host's `HostTick` sends SBS1 for a puppet view as for a
+  shared one: `[boss] share: host sending higgs <id> for her puppet (SBS1 10 Hz; show only: her hits are refused in this phase)`;
+  `DrainBht` is unchanged (a puppet hit: refused not_shared). Phase 3 changes both: the line ends `her hits on it taken
+  (boss_puppet_hits=1)` and `DrainBht` takes her puppet hits (below).
+* **Host down**: while his player is down (`bpup::HostDownNow`: `esync::OurDownNow()` or game state bit 42) his SBS1 carry
+  `kSbsHidden`: `[boss] share: host down: SBS1 of higgs <id> sent hidden (her puppet hides: host down)` / `... host up again: ...
+  sent as he is again`. Her puppet hides with `host down` when the frame is hidden and `esync::PeerDownNow()` (the SEH1 beacon)
+  says so, else `he is hidden` (`bpup::HideIn.host_down`).
+* **Her feed** (`bpuppet::FeedLinkSbs`, from `DrainSbs` after a decode): only in puppet mode, only the view's host boss of its
+  class (`bpup::PuppetFeedOk`: the 21-bit id and class 2; others counted as filtered, frames before her mode turns puppet too),
+  the pose decoded, then Build 1's `FeedSbs`. The loopback (solo) and the link never run together. A new puppet session (her
+  mode turning puppet with no puppet here) starts its own feed (no stale track, sender clock or jump guard from an earlier host or
+  link generation); a change of the host's Higgs id resets it only with no puppet here (a puppet keeps its feed's age until his
+  new id's first frame starts its own track, so it is not removed at once as "no SBS1 for 10 s").
+* **The gate** (Build 1's, with the link inputs now real): the stop kind none, Sam up, his place within 200 m, an SBS1 within 1 s,
+  her area the host's (`same_area`), not held behind his cutscene (`scene::GetView().hold`), her census without a Higgs
+  (`bosssync::AnyBoss(2)`), and the mode puppet (`[bpup] spawn waits: the mode is not puppet`). The destroy guard
+  (`rmhook`, `kWatchPuppet`) is installed on the guest as in Build 1.
+* **Removal** (`bpup::LinkRemoveWhy`): her census gains a Higgs: at once (`[bpup] puppet removed: her census gains a Higgs`); the
+  mode not puppet for 2 s (`... the mode is not puppet for 2 s`); then Build 1's rules.
+* **The life line**: `<host's name>'s Higgs: N%` (or `down` with his phase-2 latch, SBS1 stamina 1; `Host` without a name), through
+  the banner's notice (`coop::SetVehicleNotice`, 6 s), at most once a second and only on a 1 % change (`bpup::LifeLine`), never
+  over the watchdog's banner (`bosswatch::BannerUntil`): `[bpup] life line: <text>`. boss_sync's own banner skips puppet mode
+  while the feed is live (`bpuppet::FeedLive`: an SBS1 of the view's Higgs within 1 s); in puppet mode without it (she is not
+  in his area yet, a boss lever, his actor not realized, the watchdog's F2 on his side) the banner "<host>'s Higgs: N%" shows from
+  his BST1 as in host_only.
+* Lines on the guest: `[bpup] phase 2 on (the guest): ...`, `[bpup] link: puppet mode on for the host's Higgs <id> (his SBS1
+  feed the puppet here; show only)` / `[bpup] link: puppet mode off (<why>; <n> SBS1 fed, <n> filtered)`, `[bpup] link: can show
+  higgs|none (<why>)`, `[bpup] life line: ...`, and `boss_puppet 4`'s extra `[bpup]   link: mode puppet|not puppet (host's Higgs
+  <id>, same area <0|1>), can show higgs|none, <n> SBS1 fed, <n> filtered, <n> life lines`. On the host: `[boss] share on (...):
+  higgs is in boss_puppet_classes (... can feed|cannot feed ...)`.
+* Deviations from the design: the hit gate's `host_down` and a new hit result are left to phase 3 (a wire change, and phase 2
+  relays no hit); her show capability does not pre-check a free pose slot (no read for it: at live a missing slot hides the
+  puppet, `no free pose slot`); the life line refreshes only on a change (the notice lasts 6 s).
+* Not proven yet: the two-games runs (the mode on both games, the puppet live and shown in her world, its place error over the
+  link, the life line; the removal when the host leaves, the "host down" hide, the guest's hold of mission 615's fight cutscene:
+  `two-games-boss-puppet-leave`, `-host-dies`, `-intro`, none run yet).
+
+### Phase 3: her hits on the puppet (`boss_puppet_hits`, default 1)
+
+Her own melee on the puppet reaches the host's real Higgs. On by default with the puppet: `boss_puppet_hits=1` (session.ini, a
+launcher-ini override key; it only acts with `higgs` in `boss_puppet_classes`, `boss_share=1` and `boss_sync=1`;
+`bpup::HitsKeyRefusal`). `[config] boss_puppet_classes=<c> boss_puppet_hits=<0|1>`. Scenario `two-games-boss-puppet-hits`
+(docs/hidden-testing.md "Round 35 puppet Higgs: phase 3, her hits"). Probe 3 (`boss-puppet-probe-hits`, run 20261129-194405)
+found her punch: pad X, attack 0x117 (PlayerComboA_0), a sphere of r 0.20 m from a player-state site on a worker thread,
+attacker id 0, reach at most 0.75 m; a punch at the air queries too. 0x118 / 0x119 were never seen.
+
+* **The detours** (`enemy_phit.cpp`): the guest puts the attack sphere (0x1429934E0) and capsule (0x14298A3F0) detours in at
+  start-up (byte-checked, as on the host for the PHIT relay): `[phit] puppet hits on (the guest): sphere on capsule on; byte
+  checks n/n ok; ...` or `[phit] puppet hits off: <why>`. They do nothing until armed. A separate candidate path from the
+  host's MULE one (`PupCandidate`): not the mod's own query (`InModule`), the owner her Sam (ctx+0x68 == her entity + 0x20: her
+  attacker id is 0), an attack Higgs takes (`bshare::HiggsAttackOk` and `erules::AttackOk`; `bpup::CandidateOk`). The gap is
+  taken against a capsule standing at the puppet's rendered root (`bpup::PuppetGap`: `phrules::SphereGapR` / `CapsuleGapR` with
+  `kHitRadiusM` 0.45 x `kHitHeightM` 1.90 [U: the size is a guess]); every one, hit or miss, goes to a 64-slot lock-free ring
+  (fault-free reads, atomics, no lock, no log).
+* **Arming** (`bpup::ArmWhy`, every tick on the guest after the puppet's place is set): the key, a detour in, not stopped,
+  puppet mode with his feed live (`FeedLive`), the puppet live and shown, her Sam's place read, and the puppet within 30 m
+  (disarmed beyond 32 m). `ephit::SetPuppetTarget` publishes her Sam and the root (a seqlock) and the armed flag (an atomic).
+  `[bpup] hits armed (the puppet <d> m away; ...)` / `[bpup] hits disarmed: <why>`. A hidden puppet is never armed, so the hit
+  gate's `host_down` is not needed for her real punches.
+* **The drain** (game thread, `bpuppet::HitsTick`): a query older than 1 s is dropped; one hit per attack within 300 ms
+  (`phrules::PhitDedupe`, sliding; `bpup::HitVerdict`), a miss logged once per swing with its gap: `[bpup] her hit on the puppet:
+  attack 0x117 (sphere r 0.20, gap -0.05 m): sent` / `[bpup] her swing missed the puppet: attack 0x117 (sphere r 0.20, gap
+  0.42 m)`. A hit is one `ecombat::BossHit` (his host id, the attack, kind 2 OnHit, the contact point, v184 0x3F800000, amount 0,
+  mult 1, a20 1, part 0xFFFFFFFF) sent by `bossshare::SendPuppetHit`: `SendHerHit`'s body as `SendHit`, its allow-list refusal and
+  its 20 m clamp kept, measured from the puppet's root. Only in puppet mode with his id the view's. `[boss] her hit #<n> on higgs
+  <id> attack 0x117: sent (BHT1, her melee, <m> m from his puppet's root)`.
+* **The host** (`DrainBht`): a BHT1 for the Higgs he sends SBS1 for in puppet mode is taken as on a shared copy (`a.shared`), with
+  `boss_puppet_hits=1` on his side too; the rest is the shared Higgs path (`HitGate`: id, realized, 8 m, his allow-list, 10/s,
+  lethal by phase; `BossApply`). `[boss] her hit #<n> on the puppet's higgs <id> attack 0x117: from her puppet (BHT1, kind <k>,
+  <m> m from his root)` then the apply's `[boss] her hit #<n> on higgs <id> attack 0x117: applied|no change (life a -> b)` (his
+  handler takes the amount from the attack's entry: no change is possible). `[boss] share: host sending higgs <id> for her
+  puppet (SBS1 10 Hz; her hits on it taken (boss_puppet_hits=1))`.
+* **Her marker**: the result (`[boss] her hit #<n> ...: applied|no change on the host`) for a puppet hit calls
+  `bpuppet::OnHitResult`; one that landed adds ` - hit` to the life line for 1.5 s (`bpup::HitMarker`; a marker turning on
+  shows at once, past the 1 s rate): `[bpup] life line: <host>'s Higgs: 97% - hit`.
+* **The test op**: `boss_puppet 2 <attack> [n]` (the guest only, the puppet live and shown, hidden runs or dev_tools;
+  `bpup::HitTestRefusal`) sends n hits (default 1, at most 20, one per 400 ms) at the puppet's chest (root + 1.2 m) through the
+  same `SendPuppetHit`, kind 4 (the host's tools needed): `[bpup] hits test: 3 hit(s) of attack 0x117 ...`, `[bpup] hits test
+  i/n: attack 0x117 at the puppet's chest: sent`. `boss_puppet 4` adds `[bpup]   hits: armed|not armed (<why>); <n> queries
+  tested ...; <n> hits (<n> sent, <n> not), <n> misses, <n> repeats; results <n> landed, <n> refused`.
+* No story tool, no BeatBoss / BossBattle relay, no gs bit 15 / 16 on the guest; no save change.
+* Not proven yet [U]: the two-games run; whether 0x117 changes his life (Higgs takes the amount from the entry); the capsule's
+  size against his body; her combo's 0x118 / 0x119; the feel and the latency of a punch over the link. The solo loopback has no
+  hit path.
+
+### 33.x Proven and on by default (v0.50.0)
+
+* **Phase 3 proven** (run 20261203-182753-two-games-boss-puppet-hits, saves unchanged): the guest's `boss_puppet 2 0x117 3`
+  reached the host's real Higgs, `applied (life 12000 -> 11786 -> 11571 -> 11357)` (about 214 a hit: his handler takes the
+  amount from 0x117's entry); the guest got `applied on the host` and the ` - hit` marker. Her real pad X punches were tested
+  against the puppet (armed at 18 m) and missed, as expected at that range. Review fix: the host's take and the guest's send
+  gates are pure (`bshare::PuppetHitTaken`, `bshare::PuppetSendOk`, tests in `TestPuppetHits`).
+* **No phase 4 (the user, 2026-12-03)**: his AI stays as is. He aims at the host's Sam only; his rounds are not copied into
+  her world, and she is never shot by him. Phase 4 stays designed only.
+* **No guest UI (the user)**: `boss_puppet_life_line=0` by default. The life line is still worked out and logged
+  (`[bpup] life line: <host>'s Higgs: N% (not shown: boss_puppet_life_line=0)`), but nothing is posted, and her banner keeps
+  "<host> is in a boss battle". `boss_puppet_life_line=1` brings the banner line back.
+* **On by default**: `boss_puppet_classes` defaults to `higgs` (`none`: off). Both players need v0.50.0: an older peer drops
+  every BST1 with byte 18 and loses the boss status (section 5 of the design). `two-games-boss-puppet-defaults` runs with no
+  boss keys; `-leave`, `-host-dies` and `-intro` cover the teardown.

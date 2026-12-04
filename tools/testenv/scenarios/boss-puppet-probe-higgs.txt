@@ -1,0 +1,125 @@
+# Round 35 puppet Higgs, probe 1 (docs/enemy-sync.md section 33, docs/hidden-testing.md "Round 35 puppet Higgs: probe 1"): solo,
+# hidden, the rematch's route to the post-game Higgs (boss-probe-higgs-rematch), then the probe's read-only tools on him:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-puppet-probe-higgs -SeedSaves story-pack -Id r35-puppet-probe
+# Story point 14 (postgame-ep15). Sam invulnerable (dev_god 2) and boss_probe_zero_amount=1: the amount detour returns 0 for a
+# Higgs round on our Sam (the only change to the game; hidden runs only, solo / host). The same required gates as the
+# rematch (area 600, the order 20615 started, BossBattle 1, the scene on); then, once boss_sync's census has Higgs:
+#   * boss_puppet 0: his model (entity +0xB8) against Sam's 77-joint layout BE39C83F, and the ground under him. Required: the
+#     model line; optional: the fit (77 joints, BE39C83F, names match, order 0) and the ground line.
+#   * the attack probe (enemy_tgt 14 1 30, enemy_phit_probe=1), his round's attack entry (enemy_attack 0x58) and attack
+#     contexts made and inspected (enemy_hits=1 for them; optional: enemy_ctx 0x58 3 owner Sam, then enemy_ctx 0x58 1 owner
+#     body 12 once it is live; nothing delivered).
+#   * body 12 (demo_hgs_body_def_new) 4 m ahead of Sam, mirroring Sam (real_spawn places it by Sam, not by Higgs), a screenshot.
+#   * 40 s of the fight: optional the shots diag's "[shots] boss round:" lines, a "[phit]" line with an attacker id (read it
+#     against the census' higgs id; 28000 in the rematch run) and a zeroed amount.
+# Never: Sam's death, a kill, a complete or a fail, no story_scene 2; the run ends with quit (no return, no save).
+# covers: enemies story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+ini boss_probe=1
+ini boss_probe_zero_amount=1
+ini enemy_phit_probe=1
+ini enemy_hits=1
+ini pose_hook=1
+start story 14
+waitworld 120
+action dev_god 2
+waitlog 10 \[dev\] god mode: .*-> 2
+waitlog 10 \[config\] boss_probe=1
+waitlog 30 \[boss\] probe on: byte checks 2/2 ok; amount detour in, stun detour in
+waitlog 10 \[config\] boss_probe=1 boss_probe_zero_amount=1
+waitlog 30 \[boss\] zero amount on \(boss_probe_zero_amount=1\)
+waitlog 10 \[enemy\] hits installed
+?waitlog 30 \[shots\] boss round diag on
+wait 3000
+# ---- baseline: the census, the mission, its scene (logged; story_scene 0 does not run the game's lazy scene-list fill)
+log BASELINE
+action enemy_census 150 0 13
+waitlog 30 \[enemy\] census done tag=150
+action story_order_id 0 20615
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+?waitlog 5 \[story\] story jump tools: .*scene on
+waitlog 10 \[story\] order id 20615:
+?action story_scene 0 20615
+?waitnew 10 \[story\] scene id 20615 now:
+# ---- onto the Beach (area 600) at the b01 arrival, then stand 5 s
+log AREA JUMP TO 600 AT b01
+action story_area 600 b01
+waitlog 10 \[story\] area jump: arrival set to ch_area_locator_b01_from_04_m00610
+waitlog 10 \[story\] area jump [0-9]+ -> 600 requested
+waitlog 90 \[story\] area jump: in area 600 after
+?waitlog 10 \[story\] area jump: 5 s later in area 600 .* - standing
+wait 2000
+?action story_scene 0 20615
+?waitnew 10 \[story\] scene id 20615 now:
+# ---- the rematch by its id, in area 600 (required: the start, attempt 4, BossBattle 1, and both still so 10 s later)
+log ORDER ID 20615 START IN AREA 600
+untilnew 60 5000 \[story\] order id 20615: .*; start gate free => action story_order_id 0 20615
+action story_order_id 1 20615
+waitnew 10 \[story\] order id 20615 start requested
+waitlog 40 \[story\] order id 20615 started: attempt 4 after
+waitlog 10 \[boss\] gs bits now BossBattle 1
+wait 10000
+action story_order_id 0 20615
+waitnew 10 \[story\] order id 20615: .*attempt 0x2C=(4|2048) flags
+action story_scene 0 20615
+waitnew 10 \[story\] scene id 20615 now: .*; BossBattle 1, .*order attempt (4|2048) 
+screenshot 00-order-started
+# ---- the mission's large scene on (logged before / after; the watch runs 60 s)
+log SCENE ON
+action story_scene 1 20615
+waitnew 10 \[story\] scene id 20615 on: ActivateMissionLargeScene
+?waitlog 5 \[story\] scene watch id 20615: 1 Hz for 60 s
+?action story_scene 0 20615
+?waitnew 10 \[story\] scene id 20615 now:
+# ---- the census has Higgs (boss_sync, 1 Hz; hidden solo runs only)
+log HIGGS IN THE CENSUS
+waitlog 30 \[boss\] census \(solo\): .*higgs:[0-9A-F]{5}:
+# ---- probe 1: his model (read only) and the ground under him
+log BOSS PUPPET 0
+action boss_puppet 0
+waitlog 10 \[bpup\] his model: actor [0-9A-F]{5} entity
+?waitlog 5 \[bpup\] his model: .*: 77 joints, layout BE39C83F, names match, order 0
+?waitlog 5 \[bpup\] ground under him: -?[0-9]+\.[0-9]+ m
+?waitlog 5 \[bpup\] model check: fit for the puppet
+# ---- the attack probe and his round's attack entry / context (logs only)
+log ATTACK PROBE
+action enemy_tgt 14 1 30
+?waitlog 10 \[phit\] hooks: sphere on capsule on grab on
+action enemy_attack 0x58
+?action enemy_ctx 0x58 3
+?waitnew 5 \[enemy\] ctx attack 0x58 owner sam
+# ---- body 12 by Sam (mirroring his pose), the context owned by it, one screenshot
+log BODY 12
+?action real_spawn 12 4 1
+?waitnew 60 \] '[^']+' is live: entity
+?action enemy_ctx 0x58 1
+?waitnew 5 \[enemy\] ctx attack 0x58 owner body
+wait 2000
+screenshot 00-body12
+# ---- 40 s of the fight
+log FIGHT 40 S
+wait 40000
+?waitlog 5 \[shots\] boss round: owner
+?waitlog 5 \[shots\] boss rounds: [0-9]+ in the last 5 s
+?waitlog 5 \[phit\].*attacker id=[0-9A-F]{5}
+?waitlog 5 \[boss\] zero amount: attack 0x58
+screenshot 01-fight-40s
+?action real_remove
+# ---- quit (no story_scene 2; no return, no save)
+log QUIT
+nolog \[boss\] gs bits now .*bit42 1
+nolog \[boss\] .*byte check FAILED
+nolog \[boss\] probe FAULT
+nolog \[boss\] zero amount FAULT
+nolog \[shots\] boss round diag FAULT
+nolog \[bpup\].*FAULT
+nolog \[phit\] PHIT FAULT
+nolog \[enemy\] census byte check FAILED
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+nolog \[seh\] absorbed
+quit

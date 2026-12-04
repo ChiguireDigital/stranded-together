@@ -95,9 +95,16 @@ inline std::size_t ClassesText(std::uint32_t mask, char* out, std::size_t cap) n
 // shared: both worlds have it, the identity matches (the caller: the same GUID, else the only one of its class), she has exactly
 // one of its class, and the class is in boss_shared_classes. host_only: she has none (a marker and the host's hp bar from BST1).
 // local: both have it, not shared (each world runs its own). none: the host has none.
-enum class Mode : std::uint8_t { none = 0, shared = 1, host_only = 2, local = 3 };
-inline constexpr Mode Decide(bool host_has, bool guest_has, bool same_identity, unsigned guest_count_of_class, bool class_allowed) noexcept {
-    return !host_has ? Mode::none : !guest_has ? Mode::host_only : same_identity && guest_count_of_class == 1 && class_allowed ? Mode::shared : Mode::local;
+// Round 35 puppet phase 2 (docs/enemy-sync.md section 33): puppet: she has none and puppet_ok (PuppetMask: the class in
+// boss_puppet_classes on both, the host's BST1 puppet mask has it (can feed), the guest's has it (can show), both statuses fresh):
+// her world shows a puppet of the host's boss (bpuppet), driven by his SBS1. Without puppet_ok it stays host_only.
+enum class Mode : std::uint8_t { none = 0, shared = 1, host_only = 2, local = 3, puppet = 4 };
+inline constexpr Mode Decide(bool host_has, bool guest_has, bool same_identity, unsigned guest_count_of_class, bool class_allowed,
+                             bool puppet_ok = false) noexcept {
+    return !host_has  ? Mode::none
+         : !guest_has ? (puppet_ok ? Mode::puppet : Mode::host_only)
+         : same_identity && guest_count_of_class == 1 && class_allowed ? Mode::shared
+                                                                        : Mode::local;
 }
 inline const char* ModeName(Mode m) noexcept {
     switch (m) {
@@ -105,8 +112,21 @@ inline const char* ModeName(Mode m) noexcept {
         case Mode::shared: return "shared";
         case Mode::host_only: return "host_only";
         case Mode::local: return "local";
+        case Mode::puppet: return "puppet";
     }
     return "?";
+}
+// ModeName's inverse (boss_watch reads bosssync::ModeName back); none for anything else (null too).
+inline Mode ModeFromName(const char* s) noexcept {
+    if (!s) return Mode::none;
+    static constexpr Mode kNamed[4] = {Mode::shared, Mode::host_only, Mode::local, Mode::puppet};
+    for (Mode m : kNamed) {
+        const char* n = ModeName(m);
+        std::size_t i = 0;
+        while (n[i] && s[i] == n[i]) ++i;
+        if (!n[i] && !s[i]) return m;
+    }
+    return Mode::none;
 }
 
 // ---------------------------------------------------------------- the health buff (design G)
@@ -170,7 +190,7 @@ inline constexpr double kB5FarM = 30.0, kB5ForMs = 10000.0;
 // The severity a verdict has (B2 in local mode: expected, only noted).
 inline constexpr Severity SeverityOf(Verdict v, Mode m) noexcept {
     return v == Verdict::b1 || v == Verdict::b3 ? Severity::broken
-         : v == Verdict::b2                     ? (m == Mode::shared ? Severity::broken : Severity::note)
+         : v == Verdict::b2                     ? (m == Mode::shared || m == Mode::puppet ? Severity::broken : Severity::note)
          : v == Verdict::b4 || v == Verdict::b5 ? Severity::warning
                                                 : Severity::none;
 }
@@ -261,8 +281,10 @@ public:
         bool cond[kVerdicts] = {};
         // B1
         cond[1] = in.mirrored && in.frame_age_ms > kB1AgeMs;
-        // B2: the same class in both worlds, not mirrored, while shared (BROKEN) or local (a note)
-        cond[2] = in.host_has && in.guest_has && !in.mirrored && (in.mode == Mode::shared || in.mode == Mode::local);
+        // B2: the same class in both worlds, not mirrored, while shared (BROKEN) or local (a note); round 35 phase 2: or puppet
+        // (her census has the class and the puppet too: BROKEN, so F2 pins it local and the puppet goes)
+        cond[2] = in.host_has && in.guest_has && !in.mirrored &&
+                  (in.mode == Mode::shared || in.mode == Mode::local || in.mode == Mode::puppet);
         // B3: >= 5 HITs without a HITRES (each older than the grace) in 10 s and none applied, or a bad refusal
         while (nsent_ && sent_[0] <= now - kB3WindowMs) Drop1();
         unsigned graced = 0;
@@ -423,6 +445,12 @@ inline constexpr std::uint8_t kBstShareMaskKnown = 0x3E;
 inline constexpr bool ShareMaskOk(std::uint8_t flags, std::uint8_t mask) noexcept {
     return !(mask & ~kBstShareMaskKnown) && (mask == 0 || (flags & (kBstShareReady | kBstShareHost)) != 0);
 }
+// Round 35 puppet phase 2 (design-final 5.1): header byte 18 = the sender's puppet mask (bit n = boss::Class n, boss classes only,
+// 0x3E): the host's classes it can feed (SBS1 for a puppet), the guest's classes she can show. Sent nonzero only when
+// boss_puppet_classes is set: an older decoder (byte 18 strictly 0) drops such a BST1 whole, so a mixed pair never sees puppet_ok
+// and stays host_only (the older peer loses its boss status and banner while it does). Byte 19 stays zero.
+inline constexpr std::uint8_t kBstPuppetMaskKnown = 0x3E;
+inline constexpr bool PuppetMaskOk(std::uint8_t mask) noexcept { return !(mask & ~kBstPuppetMaskKnown); }
 inline constexpr std::uint16_t kBstAreaUnknown = 0xFFFF;
 // The DSGameState bits carried: 15 BossBattle, 16 BeatBoss, 32 WW1, 34 HiggsFight, 42 PlayerDied (round 35 S0: the player's
 // death state, set by 0x1428FD570; once misread as a catcher no-damage bit)
@@ -444,7 +472,8 @@ struct Status {
 };
 struct StatusMsg {
     std::uint8_t flags = 0;
-    std::uint8_t share_mask = 0;  // round 35 S2: header byte 7 (ShareMaskOk)
+    std::uint8_t share_mask = 0;   // round 35 S2: header byte 7 (ShareMaskOk)
+    std::uint8_t puppet_mask = 0;  // round 35 puppet phase 2: header byte 18 (PuppetMaskOk)
     std::uint32_t seq = 0, sender_ms = 0;
     std::uint16_t area = kBstAreaUnknown;
     std::uint8_t n = 0;
@@ -470,7 +499,8 @@ inline bool StatusOk(const Status& s) noexcept {
 // 0 when it does not encode (n over 8, flags beyond kBstFlagsKnown, a share mask ShareMaskOk refuses, an entry that would not
 // decode, cap short).
 inline std::size_t EncodeStatus(const StatusMsg& m, std::uint8_t* out, std::size_t cap) noexcept {
-    if (!out || m.n > kBstMax || (m.flags & ~kBstFlagsKnown) || !ShareMaskOk(m.flags, m.share_mask)) return 0;
+    if (!out || m.n > kBstMax || (m.flags & ~kBstFlagsKnown) || !ShareMaskOk(m.flags, m.share_mask) || !PuppetMaskOk(m.puppet_mask))
+        return 0;
     const std::size_t size = kBstHeader + kBstEntry * m.n;
     if (cap < size) return 0;
     for (unsigned i = 0; i < m.n; ++i)
@@ -480,7 +510,8 @@ inline std::size_t EncodeStatus(const StatusMsg& m, std::uint8_t* out, std::size
     out[4] = kBstVersion, out[5] = m.n, out[6] = m.flags, out[7] = m.share_mask;
     detail::Put32(out + 8, m.seq);
     detail::Put32(out + 12, m.sender_ms);
-    out[16] = static_cast<std::uint8_t>(m.area), out[17] = static_cast<std::uint8_t>(m.area >> 8);  // 18..19 zero
+    out[16] = static_cast<std::uint8_t>(m.area), out[17] = static_cast<std::uint8_t>(m.area >> 8);
+    out[18] = m.puppet_mask;  // 19 zero
     for (unsigned i = 0; i < m.n; ++i) {
         const Status& s = m.s[i];
         std::uint8_t* p = out + kBstHeader + kBstEntry * i;
@@ -496,10 +527,11 @@ inline std::size_t EncodeStatus(const StatusMsg& m, std::uint8_t* out, std::size
     }
     return size;
 }
-// Strict: the magic, the version, n 0..8, the flags, byte 7 (the share mask, ShareMaskOk), bytes 18..19 and each entry's reserved
-// bytes zero, the exact size, every entry as the encoder's rule. One bad entry rejects the message.
+// Strict: the magic, the version, n 0..8, the flags, byte 7 (the share mask, ShareMaskOk), byte 18 (the puppet mask, PuppetMaskOk),
+// byte 19 and each entry's reserved bytes zero, the exact size, every entry as the encoder's rule. One bad entry rejects the message.
 inline bool DecodeStatus(const std::uint8_t* d, std::size_t n, StatusMsg& out) noexcept {
-    if (!d || n < kBstHeader || d[0] != 'B' || d[1] != 'S' || d[2] != 'T' || d[3] != '1' || d[4] != kBstVersion || d[18] || d[19])
+    if (!d || n < kBstHeader || d[0] != 'B' || d[1] != 'S' || d[2] != 'T' || d[3] != '1' || d[4] != kBstVersion || !PuppetMaskOk(d[18]) ||
+        d[19])
         return false;
     const unsigned count = d[5];
     if (count > kBstMax || (d[6] & ~kBstFlagsKnown) || !ShareMaskOk(d[6], d[7]) || n != kBstHeader + kBstEntry * count) return false;
@@ -507,6 +539,7 @@ inline bool DecodeStatus(const std::uint8_t* d, std::size_t n, StatusMsg& out) n
     m.n = static_cast<std::uint8_t>(count);
     m.flags = d[6];
     m.share_mask = d[7];
+    m.puppet_mask = d[18];
     m.seq = detail::Get32(d + 8);
     m.sender_ms = detail::Get32(d + 12);
     m.area = detail::Get16(d + 16);
@@ -551,11 +584,26 @@ inline int PairOf(const Ref* h, unsigned nh, unsigned i, const Ref* g, unsigned 
         if (g[j].cls == h[i].cls) return static_cast<int>(j);
     return -1;
 }
-// Host boss h[i]'s mode (Decide over both censuses; shared_mask: boss_shared_classes).
-inline Mode HostMode(const Ref* h, unsigned nh, unsigned i, const Ref* g, unsigned ng, std::uint32_t shared_mask) noexcept {
+// Host boss h[i]'s mode (Decide over both censuses; shared_mask: boss_shared_classes; puppet_mask: PuppetMask's classes).
+inline Mode HostMode(const Ref* h, unsigned nh, unsigned i, const Ref* g, unsigned ng, std::uint32_t shared_mask,
+                     std::uint32_t puppet_mask = 0) noexcept {
     if (!h || i >= nh) return Mode::none;
     const unsigned cg = CountOf(g, ng, h[i].cls);
-    return Decide(true, cg > 0, PairOf(h, nh, i, g, ng) >= 0, cg, (shared_mask & Bit(h[i].cls)) != 0);
+    return Decide(true, cg > 0, PairOf(h, nh, i, g, ng) >= 0, cg, (shared_mask & Bit(h[i].cls)) != 0, (puppet_mask & Bit(h[i].cls)) != 0);
+}
+// Round 35 puppet phase 2: the classes puppet_ok holds for, the same rule on both games: this game's boss_puppet_classes, its own
+// capability (the host: can feed; the guest: can show, with bpup::ShowMask's hysteresis), the partner's BST1 byte 18 and that BST1
+// fresh (< 12 s, kPeerStatusMs). Boss classes only.
+inline constexpr std::uint32_t PuppetMask(std::uint32_t config, std::uint32_t own_cap, std::uint32_t peer_mask, bool peer_fresh) noexcept {
+    return peer_fresh ? (config & own_cap & peer_mask & kBstPuppetMaskKnown) : 0u;
+}
+// This game's BST1 byte 18 (its own puppet capability as sent; review fixes): 0 unless boss_puppet_classes is set (config 0: an
+// older peer's strict decoder drops a BST1 with byte 18 set); a class with a boss the watchdog forced local (F2: forced_classes)
+// left out, so the partner drops to host_only too; the guest's only for the classes the host's fresh BST1 already offers (an
+// older host, which never sets byte 18, never sees hers, and his shared Cliff keeps her BST1).
+inline constexpr std::uint8_t PuppetCap(std::uint32_t config, bool guest, std::uint32_t cap, std::uint32_t peer_mask, bool peer_fresh,
+                                        std::uint32_t forced_classes) noexcept {
+    return static_cast<std::uint8_t>(config ? (cap & config & kBstPuppetMaskKnown & ~forced_classes & (guest ? (peer_fresh ? peer_mask : 0u) : ~0u)) : 0u);
 }
 // The guest's boss g[j]: its host pair's mode; unpaired: local while the host has its class (each world its own), else none.
 inline Mode GuestMode(const Ref* g, unsigned ng, unsigned j, const Ref* h, unsigned nh, std::uint32_t shared_mask) noexcept {
@@ -567,8 +615,10 @@ inline Mode GuestMode(const Ref* g, unsigned ng, unsigned j, const Ref* h, unsig
 // A boss pinned local (bosssync::ForceLocal, the watchdog's F2) until the next section edge: any mode but none becomes local.
 inline constexpr Mode Forced(Mode m, bool forced) noexcept { return forced && m != Mode::none ? Mode::local : m; }
 // Whether this game's own copy of a boss is the authoritative one: shared and host_only bosses are the host's; in local mode (and
-// none) each world runs, and so owns, its own copy.
-inline constexpr bool Authoritative(Mode m, bool is_host) noexcept { return m == Mode::shared || m == Mode::host_only ? is_host : true; }
+// none) each world runs, and so owns, its own copy. A puppet's boss is the host's (her world has none).
+inline constexpr bool Authoritative(Mode m, bool is_host) noexcept {
+    return m == Mode::shared || m == Mode::host_only || m == Mode::puppet ? is_host : true;
+}
 // The partner is present for the buff: the link up, the partner's world ready (its BST1, sent only in a ready world, < 12 s old),
 // both in the same known area, its SEH1 beacon < 20 s old (age -1: none).
 inline constexpr double kPeerStatusMs = 12000.0, kPartnerBeaconMs = 20000.0;

@@ -27,7 +27,7 @@ constexpr std::uintptr_t kWorldSite = 0x14237B634, kWorldGlobal = 0x147BC4E70, k
 
 using FnRen = void (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t);
 FnRen o_ren = nullptr;
-std::atomic<std::uintptr_t> g_watch[2]{}, g_removed[2]{};
+std::atomic<std::uintptr_t> g_watch[kWatchSlots]{}, g_removed[kWatchSlots]{};
 std::atomic<unsigned> g_calls{0}, g_matched{0};
 std::atomic<std::uint32_t> g_tid{0};
 std::atomic<bool> g_sim{false};
@@ -39,7 +39,7 @@ char g_state[112] = "not installed";
 // the match (any thread): no lock, no allocation, no log. `only` >= 0: that slot alone (op 12)
 void Match(std::uintptr_t e, bool sim, int only) noexcept {
     if (!e) return;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kWatchSlots; ++i) {
         if (only >= 0 && i != only) continue;
         // (review) seq_cst: the store-load pair with Make (it stores the watch, then loads the removed mark; this stores the
         // removed mark, then loads the watch): at least one side sees the other
@@ -119,13 +119,13 @@ void Counts(unsigned* ok, unsigned* total) noexcept {
     if (total) *total = g_total;
 }
 void Watch(int slot, std::uintptr_t e) noexcept {
-    if (slot < 0 || slot > 1) return;
+    if (slot < 0 || slot >= kWatchSlots) return;
     if (g_watch[slot].load(std::memory_order_relaxed) == e) return;
     g_removed[slot].store(0, std::memory_order_seq_cst);
     g_watch[slot].store(e, std::memory_order_seq_cst);  // (review) seq_cst (an xchg): Match's store-load pair
 }
 bool Removed(int slot, std::uintptr_t e) noexcept {
-    return slot >= 0 && slot <= 1 && e && g_removed[slot].load(std::memory_order_seq_cst) == e;
+    return slot >= 0 && slot < kWatchSlots && e && g_removed[slot].load(std::memory_order_seq_cst) == e;
 }
 Stats Snapshot() noexcept {
     Stats s;

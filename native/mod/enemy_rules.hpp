@@ -1458,9 +1458,13 @@ inline constexpr Guard FollowerGuard(double frame_age_ms, double bad_for_ms) noe
 // the probe's while it runs. Round 35 S1: kBoss is boss_share's one borrowed slot (the host's capture of Cliff or the guest's apply
 // on her mirror): it takes a free slot only and gives it up to any MULE take that finds none free (before an apply steals a
 // capture), so the MULE slots never starve; boss_share sees At(k) != kBoss and forgets it (esync::BossSlotHeld).
+// Round 35 puppet Build 1 (docs/enemy-sync.md section 33): kPuppet is the puppet Higgs' apply slot (boss_puppet.cpp, through
+// esync::BorrowPuppetSlot): a free slot only, never slot 7 (the P1-0 probe writes slot 7 regardless of this allocator), and it
+// never yields: no MULE take, apply or capture, gets it while the puppet holds it (the puppet is the only show of the host's boss).
 class PoseAlloc {
 public:
-    enum Use : std::uint8_t { kFree = 0, kApply = 1, kCapture = 2, kBoss = 3 };
+    enum Use : std::uint8_t { kFree = 0, kApply = 1, kCapture = 2, kBoss = 3, kPuppet = 4 };
+    static constexpr unsigned kProbeSlot = kPoseSlots - 1;
     void Reset() noexcept {
         for (unsigned k = 0; k < kPoseSlots; ++k) use_[k] = kFree;
     }
@@ -1469,6 +1473,11 @@ public:
     int Take(Use u, unsigned limit, bool* stolen = nullptr) noexcept {
         if (stolen) *stolen = false;
         if (u == kFree || Count(u) >= limit) return -1;
+        if (u == kPuppet) {  // a free slot below the probe's, else none (it takes nothing from anyone)
+            for (unsigned k = 0; k < kProbeSlot; ++k)
+                if (use_[k] == kFree) return use_[k] = u, static_cast<int>(k);
+            return -1;
+        }
         const unsigned n = probing_ ? kPoseSlots - 1 : kPoseSlots;
         for (unsigned k = 0; k < n; ++k)
             if (use_[k] == kFree) return use_[k] = u, static_cast<int>(k);

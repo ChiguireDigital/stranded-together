@@ -1,17 +1,18 @@
 // Round 27 M4, the destroy guard (docs/enemy-sync.md 16.2): a detour on World::RemoveEntityNow (0x14237B390; rcx the world, rdx the
 // entity, r8d a flag), the game's own removal of an entity, which marks it (+0x88 bit 31) and then appends it to the destroy list
-// (0x14237B7AB): the hook runs before either, so a watched entity is seen BEFORE it can be freed. Two watch slots: real_body's
-// partner entity (kWatchBody) and the partner stimulus' body (kWatchStim, enemy_target: its stimulus parked from the detour).
+// (0x14237B7AB): the hook runs before either, so a watched entity is seen BEFORE it can be freed. Three watch slots: real_body's
+// partner entity (kWatchBody), the partner stimulus' body (kWatchStim, enemy_target: its stimulus parked from the detour) and,
+// round 35 puppet Build 1, the puppet Higgs' body (kWatchPuppet, boss_puppet.cpp: dropped without game calls once seen).
 // The detour runs on any thread, possibly with the world's lock held: atomics, a TEB read and etarget::GameRemoving (lock-free,
-// SEH reads and atomic stores only) -- no lock, no allocation, no logging, no ReadProcessMemory. Installed on the host only (the
-// caller decides), once, after its byte checks.
+// SEH reads and atomic stores only) -- no lock, no allocation, no logging, no ReadProcessMemory. Installed by its callers (the
+// host's enemy_target; boss_puppet wherever the puppet is used), once, after its byte checks.
 #pragma once
 
 #include <cstdint>
 
 namespace st::rmhook {
 
-enum : int { kWatchBody = 0, kWatchStim = 1 };
+enum : int { kWatchBody = 0, kWatchStim = 1, kWatchPuppet = 2, kWatchSlots = 3 };
 bool Install() noexcept;       // game thread; the byte checks, then MinHook; idempotent (one try per run)
 bool Ready() noexcept;         // hooked, enabled, and every byte check passed
 const char* State() noexcept;  // "on", "off (byte checks: <name>)", "off (MinHook <status>)", "not installed"

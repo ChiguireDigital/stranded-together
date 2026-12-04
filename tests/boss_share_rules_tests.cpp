@@ -545,6 +545,34 @@ void TestHiggsHitGate() {
     CHECK(HitGate(k) == HitR::not_shared);
 }
 
+void TestPuppetHits() {
+    // the host: ours, sending a puppet, a puppet view (not shared), boss_puppet_hits on -> a puppet hit, taken
+    PuppetHitTake r = PuppetHitTaken(true, true, true, true, false, true);
+    CHECK(r.puppet && r.shared);
+    r = PuppetHitTaken(true, true, true, true, false, false);  // boss_puppet_hits=0: seen, refused
+    CHECK(r.puppet && !r.shared);
+    r = PuppetHitTaken(false, true, true, true, false, true);  // not our sending boss
+    CHECK(!r.puppet && !r.shared);
+    r = PuppetHitTaken(true, false, true, true, false, true);  // we are not sending a puppet
+    CHECK(!r.puppet && !r.shared);
+    r = PuppetHitTaken(true, true, false, true, false, true);  // no view
+    CHECK(!r.puppet && !r.shared);
+    r = PuppetHitTaken(true, true, true, false, false, true);  // the view is not a puppet
+    CHECK(!r.puppet && !r.shared);
+    r = PuppetHitTaken(true, true, true, true, true, false);  // a shared copy: the shared path, not the puppet one
+    CHECK(!r.puppet && r.shared);
+    r = PuppetHitTaken(true, false, true, false, true, false);
+    CHECK(!r.puppet && r.shared);
+    // the guest
+    CHECK(PuppetSendOk(true, true, false, 0x12345u, 0x12345u));
+    CHECK(PuppetSendOk(true, true, false, 0xE12345u, 0x12345u));  // the 21-bit id
+    CHECK(!PuppetSendOk(true, true, false, 0x12345u, 0x12346u));  // another host
+    CHECK(!PuppetSendOk(true, true, false, 0, 0));               // no host id
+    CHECK(!PuppetSendOk(false, true, false, 0x12345u, 0x12345u));
+    CHECK(!PuppetSendOk(true, false, false, 0x12345u, 0x12345u));
+    CHECK(!PuppetSendOk(true, true, true, 0x12345u, 0x12345u));  // a shared copy
+}
+
 int main() {
     TestYaw();
     TestSbs();
@@ -558,6 +586,7 @@ int main() {
     TestProfiles();
     TestHiggsGuest();
     TestHiggsHitGate();
+    TestPuppetHits();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

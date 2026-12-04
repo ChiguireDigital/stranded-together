@@ -13,6 +13,8 @@
 
 #include "automation.hpp"
 #include "boss_buff.hpp"
+#include "boss_puppet.hpp"
+#include "boss_puppet_rules.hpp"
 #include "boss_rules.hpp"
 #include "boss_share_rules.hpp"
 #include "boss_sync.hpp"
@@ -22,6 +24,7 @@
 #include "enemy_rules.hpp"
 #include "enemy_sync.hpp"
 #include "enemy_wire.hpp"
+#include "game_actions.hpp"
 #include "link.hpp"
 #include "log.hpp"
 #include "partner_source.hpp"
@@ -104,11 +107,13 @@ struct Cfg {
     bool lethal = false;      // boss_hits_lethal
     bool class_in = false;    // cliff in boss_shared_classes
     std::uint32_t classes = 0;  // round 35 S2: the shareable classes in boss_shared_classes (bshare::ProfileMask)
+    std::uint32_t puppet = 0;   // round 35 puppet phase 2: boss_puppet_classes (higgs only; cfgval::SetBossPuppetClassesKey)
+    bool puppet_hits = false;   // round 35 puppet phase 3: boss_puppet_hits (her hits on the puppet go to his Higgs)
     const char* role = "solo";
 } g_c;
 bool g_installed = false, g_stopped = false;
 bool g_static_ok = false, g_gauge_ok = false;
-bool g_higgs_ok = false;  // round 35 S2: esync::BossHiggsCheck (run only with higgs in boss_shared_classes)
+bool g_higgs_ok = false;  // round 35 S2: esync::BossHiggsCheck (run only with higgs in boss_shared_classes or boss_puppet_classes)
 double g_now = 0;
 double g_holdoff_until = -1e18;  // after a give-up: not capable until then (the pair is local meanwhile)
 bool g_holdoff_area = false;     // ... or until the area changes
@@ -117,6 +122,12 @@ int g_holdoff_at_area = -1;
 const S::Profile* g_p = kCliffP;
 int Cls(const S::Profile* p) noexcept { return static_cast<int>(p ? p->cls : B::Class::cliff); }
 
+// The host's SBS1 encoder state (one per boss followed): the last place for the velocity, the last capture's seq.
+struct EncState {
+    std::uint32_t pose_seq = 0;
+    double last_pos[3] = {};
+    double last_pos_ms = -1;
+};
 // the host's sender
 struct Host {
     bool sending = false;
@@ -125,10 +136,10 @@ struct Host {
     std::uintptr_t actor = 0, entity = 0, sm = 0;
     int slot = -1;
     double next_ms = 0, last_send_ms = -1e18, next_borrow_ms = 0;
-    std::uint32_t pose_seq = 0;
-    double last_pos[3] = {};
-    double last_pos_ms = -1;
+    EncState enc;  // the encoder's state (round 35 puppet Build 1: EncodeHostSbs, shared with the loopback)
     bool pose_none_logged = false;
+    bool puppet = false;     // round 35 puppet phase 2: sending for her puppet (Mode::puppet), not a shared copy
+    bool down = false;       // ... and his player is down (bpup::HostDownNow): the frames go out with kSbsHidden
 } g_h;
 unsigned g_sbs_sent = 0, g_sbs_pose = 0, g_sbs_unsent = 0;
 wire::JointFrame g_jf_tx, g_jf_rx;
@@ -225,6 +236,9 @@ std::uint32_t g_sbs_seq_tx = 0;  // the host's SBS1 seq: kept across sender rest
 // BHT1
 std::uint32_t g_hit_seq = 0;
 unsigned g_bht_sent = 0, g_bht_unsent = 0, g_bht_bad = 0, g_her_sent = 0, g_her_lines = 0, g_res_lines = 0, g_stray_hits = 0, g_her_refused = 0;
+// round 35 puppet phase 3: her puppet hits (the guest: the hit_seqs sent from the puppet, for the life line's marker; the host: taken)
+std::uint32_t g_pup_seqs[32] = {};
+unsigned g_pup_seq_n = 0, g_pup_sent = 0, g_pup_taken = 0, g_pup_lines = 0;
 
 // ---------------------------------------------------------------- small helpers
 double Dist(const double (&a)[3], const double (&b)[3]) noexcept {
@@ -479,39 +493,64 @@ void HostStop(const char* why) noexcept {
         Log("[boss] share: host stopped sending %s %05X (%s; %u SBS1 sent, %u with his pose)", g_h.p ? g_h.p->name : "cliff", g_h.id, why, g_sbs_sent, g_sbs_pose);
     g_h = Host{};
 }
-void HostSend() noexcept {
-    const S::Profile* p = g_h.p ? g_h.p : kCliffP;
-    const Layout& L = LayoutOf(p);
+// One SBS1 of the boss (actor, entity, id) as the host sends it: his flags and place read now, the velocity from the last place,
+// his pose from slot `slot`'s newest capture when it is new (none: the frame without it). 0 when his reads fail or nothing
+// encodes. *info (optional): the frame's fields (pose nullptr); *phase_out / *state_out: the raw reads (the log line).
+// Round 35 puppet Build 1: the loopback (boss_puppet 1) encodes through this same code (EncodeLoopback).
+// Round 35 puppet phase 2: host_down (puppet mode only) adds kSbsHidden (no new SBS1 bit: an unknown one is refused).
+std::size_t EncodeHostSbs(const S::Profile* p, std::uint32_t id, std::uintptr_t actor, std::uintptr_t entity, int slot, std::uint32_t seq,
+                          EncState& st, std::uint8_t* out, std::size_t cap, S::Sbs* info, std::int32_t* phase_out, std::int32_t* state_out,
+                          bool host_down = false) noexcept {
     std::uint32_t f1F8 = 0, a88 = 0;
     std::int32_t state = 0, phase = -1;
     float life = -1;
     double pos[3] = {};
     float yaw = 0;
-    if (!esync::BossFlags(g_h.actor, &f1F8, &a88, &state, &phase, &life, Cls(p)) || !esync::BossReadPlace(g_h.entity, pos, &yaw)) return;
+    if (!esync::BossFlags(actor, &f1F8, &a88, &state, &phase, &life, Cls(p)) || !esync::BossReadPlace(entity, pos, &yaw)) return 0;
     S::Sbs s;
     s.cls = p->cls;
-    s.actor_id = g_h.id;
-    s.seq = ++g_sbs_seq_tx;
+    s.actor_id = id;
+    s.seq = seq;
     s.sender_ms = Ms32(g_now);
     s.f1F8 = f1F8;
     s.state = static_cast<std::uint8_t>(state >= 0 && state <= 15 ? state : 0);
     s.phase = static_cast<std::uint8_t>(phase >= 0 && phase <= 3 ? phase : 0xFF);
     for (int k = 0; k < 3; ++k) s.pos[k] = pos[k];
     s.yaw = yaw;
-    if (g_h.last_pos_ms > 0 && g_now > g_h.last_pos_ms)
+    if (st.last_pos_ms > 0 && g_now > st.last_pos_ms)
         for (int k = 0; k < 3; ++k) {
-            const double v = (pos[k] - g_h.last_pos[k]) * 1000.0 / (g_now - g_h.last_pos_ms);
+            const double v = (pos[k] - st.last_pos[k]) * 1000.0 / (g_now - st.last_pos_ms);
             s.vel[k] = static_cast<float>(v > S::kSbsVelMax ? S::kSbsVelMax : v < -S::kSbsVelMax ? -S::kSbsVelMax : v);
         }
-    for (int k = 0; k < 3; ++k) g_h.last_pos[k] = pos[k];
-    g_h.last_pos_ms = g_now;
+    for (int k = 0; k < 3; ++k) st.last_pos[k] = pos[k];
+    st.last_pos_ms = g_now;
     s.life = life >= 0.0f ? life : 0.0f;
-    const float mx = MaxLife(p, g_h.actor);
+    const float mx = MaxLife(p, actor);
     s.max = mx > 0.0f ? mx : (s.life > 1.0f ? s.life : 1.0f);
-    s.stamina = Stamina(p, g_h.actor);
-    s.flags = static_cast<std::uint8_t>((state == 2 ? S::kSbsDead : 0) | ((a88 & 2u) ? S::kSbsAsleep : 0) | ((a88 & 1u) ? S::kSbsHidden : 0));
-    // his pose: the borrowed capture slot's newest capture (none: sent without it)
+    s.stamina = Stamina(p, actor);
+    s.flags = static_cast<std::uint8_t>((state == 2 ? S::kSbsDead : 0) | ((a88 & 2u) ? S::kSbsAsleep : 0) | ((a88 & 1u) || host_down ? S::kSbsHidden : 0));
+    // his pose: the capture slot's newest capture (none: sent without it)
     static std::uint8_t pose[S::kSbsPoseMax];
+    double cms = 0;
+    if (slot >= 0 && realbody::CaptureEnemyFrame(static_cast<unsigned>(slot), &g_jf_tx, &cms) && g_jf_tx.seq != st.pose_seq) {
+        st.pose_seq = g_jf_tx.seq;
+        g_jf_tx.sender_ms = s.sender_ms;
+        const std::size_t pn = wire::EncodeJoints(g_jf_tx, pose, sizeof(pose));
+        if (pn >= S::kSbsPoseMin && pn <= S::kSbsPoseMax) s.pose = pose, s.pose_len = static_cast<std::uint16_t>(pn), s.flags |= S::kSbsPose;
+    }
+    std::size_t n = S::EncodeSbs(s, out, cap);
+    if (!n && (s.flags & S::kSbsPose)) {  // the pose would not encode: the frame without it
+        s.flags &= static_cast<std::uint8_t>(~S::kSbsPose), s.pose = nullptr, s.pose_len = 0;
+        n = S::EncodeSbs(s, out, cap);
+    }
+    if (info) *info = s, info->pose = nullptr;
+    if (phase_out) *phase_out = phase;
+    if (state_out) *state_out = state;
+    return n;
+}
+void HostSend() noexcept {
+    const S::Profile* p = g_h.p ? g_h.p : kCliffP;
+    const Layout& L = LayoutOf(p);
     if (g_h.slot >= 0 && !esync::BossSlotHeld(g_h.slot, g_h.sm)) {
         Log("[boss] share: host's pose slot %d given up (a MULE took it): SBS1 without his pose for now", g_h.slot);
         g_h.slot = -1, g_h.next_borrow_ms = g_now + kBorrowRetryMs;
@@ -525,26 +564,29 @@ void HostSend() noexcept {
             Log("[boss] share: no enemy pose slot for %s %05X (none free, or his model is not the 77-joint sam layout): SBS1 without his pose", p->name, g_h.id);
         }
     }
-    double cms = 0;
-    if (g_h.slot >= 0 && realbody::CaptureEnemyFrame(static_cast<unsigned>(g_h.slot), &g_jf_tx, &cms) && g_jf_tx.seq != g_h.pose_seq) {
-        g_h.pose_seq = g_jf_tx.seq;
-        g_jf_tx.sender_ms = s.sender_ms;
-        const std::size_t pn = wire::EncodeJoints(g_jf_tx, pose, sizeof(pose));
-        if (pn >= S::kSbsPoseMin && pn <= S::kSbsPoseMax) s.pose = pose, s.pose_len = static_cast<std::uint16_t>(pn), s.flags |= S::kSbsPose;
+    // round 35 puppet phase 2: his player down (GameOver / KnotSpace, or gs bit 42) while her puppet follows: hidden there
+    if (g_h.puppet) {
+        std::uint64_t cur = 0, req = 0;
+        game::ReadGameState(&cur, &req);
+        const bool down = bpup::HostDownNow(esync::OurDownNow(), cur);
+        if (down != g_h.down)
+            Log("[boss] share: host %s: SBS1 of %s %05X %s", down ? "down" : "up again", p->name, g_h.id,
+                down ? "sent hidden (her puppet hides: host down)" : "sent as he is again");
+        g_h.down = down;
     }
     std::uint8_t out[S::kSbsMaxSize];
-    std::size_t n = S::EncodeSbs(s, out, sizeof(out));
-    if (!n && (s.flags & S::kSbsPose)) {  // the pose would not encode: the frame without it
-        s.flags &= static_cast<std::uint8_t>(~S::kSbsPose), s.pose = nullptr, s.pose_len = 0;
-        n = S::EncodeSbs(s, out, sizeof(out));
-    }
+    S::Sbs s;
+    std::int32_t phase = -1, state = 0;
+    const std::size_t n =
+        EncodeHostSbs(p, g_h.id, g_h.actor, g_h.entity, g_h.slot, g_sbs_seq_tx + 1, g_h.enc, out, sizeof(out), &s, &phase, &state, g_h.puppet && g_h.down);
+    if (n) ++g_sbs_seq_tx;  // the next frame's seq (a frame that did not build takes none)
     if (n && link::SendCombatFrame(out, n)) {
         ++g_sbs_sent;
         if (s.flags & S::kSbsPose) ++g_sbs_pose;
         g_h.last_send_ms = g_now;
         if (g_sbs_sent == 1 || g_sbs_sent % 600 == 0)
             Log("[boss] share: SBS1 #%u sent (%s %05X at (%.1f, %.1f, %.1f), life %.0f/%.0f, phase %d, state %d, %s 0x%X, pose %s)", g_sbs_sent, p->name, g_h.id,
-                pos[0], pos[1], pos[2], static_cast<double>(s.life), static_cast<double>(s.max), phase, state, L.occ_name, f1F8,
+                s.pos[0], s.pos[1], s.pos[2], static_cast<double>(s.life), static_cast<double>(s.max), phase, state, L.occ_name, s.f1F8,
                 (s.flags & S::kSbsPose) ? "yes" : "no");
     } else {
         ++g_sbs_unsent;
@@ -554,19 +596,29 @@ void HostTick(const bosssync::ShareView& v, bool connected) noexcept {
     const int stop = esync::BossStopKind();
     const int cls = v.cls;
     const bool realized = v.have && esync::BossIsRealized(v.actor, v.our_id, v.entity, cls);
-    const bool active = g_c.on && connected && v.have && v.shared && v.same_area && realized && !esync::BossLeverRunning() &&
+    // round 35 puppet phase 2: a puppet view (her world has none: Mode::puppet) is fed the same SBS1 (show only: her hits stay refused)
+    const bool pair = v.shared || v.puppet;
+    const bool active = g_c.on && connected && v.have && pair && v.same_area && realized && !esync::BossLeverRunning() &&
                         stop != static_cast<int>(eprobe::BossStop::unload);
-    if (g_h.sending && (!active || g_h.id != v.our_id || g_h.actor != v.actor || g_h.entity != v.entity || Cls(g_h.p) != cls)) {
-        HostStop(!connected ? "the link is down" : !v.shared ? "not shared" : !v.same_area ? "the guest is not in this area" : !realized ? "his actor is not realized"
+    if (g_h.sending && (!active || g_h.id != v.our_id || g_h.actor != v.actor || g_h.entity != v.entity || Cls(g_h.p) != cls || g_h.puppet != v.puppet)) {
+        HostStop(!connected ? "the link is down"
+                 : !pair ? (g_h.puppet ? "the puppet is gone (not puppet mode)" : "not shared")
+                 : g_h.puppet != v.puppet ? (g_h.puppet ? "the puppet is gone (shared now)" : "not shared (puppet mode now)")
+                 : !v.same_area ? "the guest is not in this area" : !realized ? "his actor is not realized"
                  : stop == static_cast<int>(eprobe::BossStop::unload) ? "the world unloads" : esync::BossLeverRunning() ? "a boss lever runs" : "his actor changed");
     }
     if (active && !g_h.sending) {
         g_h = Host{};
         g_h.sending = true, g_h.p = S::ProfileOf(static_cast<B::Class>(cls)), g_h.id = v.our_id, g_h.actor = v.actor, g_h.entity = v.entity;
+        g_h.puppet = v.puppet;
         if (!g_h.p) g_h.p = kCliffP;
         g_h.sm = mem::Q(v.entity + kSkinnedModel);
         g_rate.Reset();
-        Log("[boss] share: host sending %s %05X (SBS1 10 Hz; her hits applied here, boss_hits_lethal %d)", g_h.p->name, g_h.id, g_c.lethal ? 1 : 0);
+        if (g_h.puppet)
+            Log("[boss] share: host sending %s %05X for her puppet (SBS1 10 Hz; her hits on it %s)", g_h.p->name, g_h.id,
+                g_c.puppet_hits ? "taken (boss_puppet_hits=1)" : "refused (boss_puppet_hits=0)");
+        else
+            Log("[boss] share: host sending %s %05X (SBS1 10 Hz; her hits applied here, boss_hits_lethal %d)", g_h.p->name, g_h.id, g_c.lethal ? 1 : 0);
     }
     if (g_h.sending && g_now >= g_h.next_ms) {
         g_h.next_ms = g_now + kSendMs;
@@ -847,6 +899,8 @@ void DrainSbs() noexcept {
             if (g_c.guest && (++g_sbs_dropped <= 3 || g_sbs_dropped % 100 == 0)) Log("[boss] share: a bad SBS1 dropped (%u so far)", g_sbs_dropped);
             continue;
         }
+        // round 35 puppet phase 2: her puppet's feed (bpuppet filters: puppet mode, the view's host id and class; its own track)
+        if (g_c.puppet) bpuppet::FeedLinkSbs(s, g_now);
         // a frozen copy follows the host's boss it was paired with: another id's (or class') frames are dropped (released after 3 s)
         if (g_m.frozen && g_m.host_id &&
             ((s.actor_id & 0x1FFFFFu) != (g_m.host_id & 0x1FFFFFu) || (g_m.p && s.cls != g_m.p->cls))) {
@@ -886,16 +940,13 @@ void DrainSbs() noexcept {
                 s.pos[1], s.pos[2], static_cast<double>(s.life), static_cast<double>(s.max), (s.flags & S::kSbsPose) ? "yes" : "no");
     }
 }
-// Her hit on the copy relayed to the host (point: world, from her copy's root).
-void SendHerHit(const ecombat::BossHit& c, bool test) noexcept {
-    const S::Profile* p = g_m.p ? g_m.p : kCliffP;
-    double root[3] = {};
-    float yaw = 0;
-    if (!esync::BossReadPlace(g_m.entity, root, &yaw)) return;
+// One of her hits relayed to the host as BHT1 (point: world, measured from root: her copy's root, or the puppet's rendered root).
+// puppet: from the puppet (round 35 phase 3; its line says so). True when it went out.
+bool SendHit(const S::Profile* p, const double (&root)[3], std::uint32_t actor_id, const ecombat::BossHit& c, bool test, bool puppet) noexcept {
     S::Bht h;
     h.type = S::kBhtHit;
     h.cls = p->cls;
-    h.actor_id = g_m.host_id ? g_m.host_id : g_m.id;
+    h.actor_id = actor_id;
     h.hit_seq = ++g_hit_seq;
     h.attack = c.attack;
     // Higgs takes only his allow-listed attacks (his handler drops the rest): refused here, never sent
@@ -903,7 +954,7 @@ void SendHerHit(const ecombat::BossHit& c, bool test) noexcept {
         ++g_her_refused;
         if (++g_her_lines <= kHitLines || g_her_lines % 50 == 0)
             Log("[boss] her hit #%u on %s %05X attack 0x%X: not an attack %s takes (not sent)", h.hit_seq, p->name, h.actor_id, static_cast<unsigned>(h.attack), p->title);
-        return;
+        return false;
     }
     h.flags = static_cast<std::uint8_t>((c.lethal ? S::kBhtLethal : 0) | (c.on_part ? S::kBhtOnPart : 0));
     h.kind = test ? ewire::kKindTest : (c.kind >= 1 && c.kind <= 4 ? c.kind : ewire::kKindJob);
@@ -920,10 +971,26 @@ void SendHerHit(const ecombat::BossHit& c, bool test) noexcept {
     }
     const bool sent = SendBht(h);
     if (sent) ++g_her_sent;
+    if (sent && puppet) ++g_pup_sent, g_pup_seqs[g_pup_seq_n++ % 32] = h.hit_seq;
+    const char* how = test ? "a test" : h.kind == ewire::kKindBullet ? "a bullet" : h.kind == ewire::kKindDirect ? "direct" : puppet ? "her melee" : "OnHit";
     if (++g_her_lines <= kHitLines || g_her_lines % 50 == 0)
-        Log("[boss] her hit #%u on %s %05X attack 0x%X: %s (BHT1, %s, %.1f m from his root)", h.hit_seq, p->name, h.actor_id, static_cast<unsigned>(h.attack),
-            sent ? "sent" : "NOT sent (channel 6 full or down)", test ? "a test" : h.kind == ewire::kKindBullet ? "a bullet" : h.kind == ewire::kKindDirect ? "direct" : "OnHit",
-            std::sqrt(static_cast<double>(h.point[0] * h.point[0] + h.point[1] * h.point[1] + h.point[2] * h.point[2])));
+        Log("[boss] her hit #%u on %s %05X attack 0x%X: %s (BHT1, %s, %.1f m from his %sroot)", h.hit_seq, p->name, h.actor_id, static_cast<unsigned>(h.attack),
+            sent ? "sent" : "NOT sent (channel 6 full or down)", how,
+            std::sqrt(static_cast<double>(h.point[0] * h.point[0] + h.point[1] * h.point[1] + h.point[2] * h.point[2])), puppet ? "puppet's " : "");
+    return sent;
+}
+// Her hit on the copy relayed to the host (point: world, from her copy's root).
+void SendHerHit(const ecombat::BossHit& c, bool test) noexcept {
+    const S::Profile* p = g_m.p ? g_m.p : kCliffP;
+    double root[3] = {};
+    float yaw = 0;
+    if (!esync::BossReadPlace(g_m.entity, root, &yaw)) return;
+    SendHit(p, root, g_m.host_id ? g_m.host_id : g_m.id, c, test, false);
+}
+bool PuppetSeq(std::uint32_t seq) noexcept {
+    for (std::uint32_t q : g_pup_seqs)
+        if (q && q == seq) return true;
+    return false;
 }
 void GuestTick(const bosssync::ShareView& v, bool connected) noexcept {
     const S::Profile* p = g_m.frozen && g_m.p ? g_m.p : g_p ? g_p : kCliffP;
@@ -1054,6 +1121,9 @@ void GuestResult(const S::Bht& h) noexcept {
             Log("[boss] her hit #%u on %s %05X attack 0x%X: refused on the host (%s)", h.hit_seq, name, h.actor_id, static_cast<unsigned>(h.attack),
                 S::HitRTextFor(h.result, h.cls));
     }
+    // round 35 puppet phase 3: a hit from her puppet that landed marks the life line (" - hit")
+    if (g_c.puppet && h.cls == B::Class::higgs && PuppetSeq(h.hit_seq))
+        bpuppet::OnHitResult(h.result == S::HitR::applied || h.result == S::HitR::no_change, g_now);
 }
 
 // ---------------------------------------------------------------- BHT1 in (both)
@@ -1096,8 +1166,19 @@ void DrainBht() noexcept {
             // X18: the kind (a test needs the host's tools) and the measured flag for the class, before HitGate
             a.pre = S::BhtKindGate(h.cls, h.kind, h.flags, g_c.tools);
             const bool ours = g_h.sending && g_h.p == p;
-            a.shared = ours && v.have && v.shared;
+            // round 35 puppet phase 3: her hit on the puppet (we feed it: puppet mode) is taken as on a shared copy (boss_puppet_hits)
+            const S::PuppetHitTake pt = S::PuppetHitTaken(ours, g_h.puppet, v.have, v.puppet, v.shared, g_c.puppet_hits);
+            const bool puppet = pt.puppet;
+            a.shared = pt.shared;
             a.id_ok = v.have && (h.actor_id & 0x1FFFFFu) == v.our_id;
+            if (puppet) {
+                ++g_pup_taken;
+                if (++g_pup_lines <= kHitLines || g_pup_lines % 50 == 0)
+                    Log("[boss] her hit #%u on the puppet's %s %05X attack 0x%X: from her puppet (BHT1, kind %u, %.1f m from his root)%s", h.hit_seq, p->name,
+                        h.actor_id & 0x1FFFFFu, static_cast<unsigned>(h.attack), static_cast<unsigned>(h.kind),
+                        std::sqrt(static_cast<double>(h.point[0] * h.point[0] + h.point[1] * h.point[1] + h.point[2] * h.point[2])),
+                        g_c.puppet_hits ? "" : ": refused here (boss_puppet_hits=0)");
+            }
             HostHit(p, a, v.have ? v.our_id : (h.actor_id & 0x1FFFFFu), ours ? g_h.actor : v.actor, ours ? g_h.entity : v.entity);
         } else if (h.type == S::kBhtResult && g_c.guest) {
             GuestResult(h);
@@ -1164,8 +1245,10 @@ const S::Profile* PickProfile(bosssync::ShareView* out) noexcept {
     for (const S::Profile& q : S::kProfiles) {
         bosssync::ClassShare(Cls(&q), &vs[i], nullptr);
         vs[i].cls = Cls(&q);
-        if (!pick && vs[i].have && vs[i].shared) pick = &q;
-        if (!have && vs[i].have) have = &q;
+        // round 35 puppet phase 2: the host sends for a puppet view as for a shared one; the guest never freezes for one (her world
+        // has no copy: the puppet is bpuppet's)
+        if (!pick && vs[i].have && (vs[i].shared || (g_c.host && vs[i].puppet))) pick = &q;
+        if (!have && vs[i].have && !(g_c.guest && vs[i].puppet)) have = &q;
         ++i;
     }
     if (!pick) pick = have ? have : kCliffP;
@@ -1190,11 +1273,15 @@ void Install(const Config& cfg) noexcept {
     g_c.lethal = cfg.boss_hits_lethal;
     g_c.class_in = (cfg.boss_shared_classes & B::Bit(B::Class::cliff)) != 0;
     g_c.classes = cfg.boss_shared_classes & S::ProfileMask();
+    g_c.puppet = g_c.linked ? (cfg.boss_puppet_classes & B::Bit(B::Class::higgs)) : 0u;
+    g_c.puppet_hits = cfg.boss_puppet_hits;
     g_c.on = cfg.boss_share && cfg.boss_sync && g_c.linked;
     g_installed = cfg.boss_sync && (g_c.linked || (hidden && cfg.role == Role::solo));
     if (!g_c.on) {
         if (g_c.linked)
-            Log("[boss] share off (%s): Cliff stays local in both games", !cfg.boss_sync ? "boss_sync=0" : "boss_share=0");
+            Log("[boss] share off (%s): Cliff stays local in both games%s", !cfg.boss_sync ? "boss_sync=0" : "boss_share=0",
+                g_c.puppet ? "; no puppet either (boss_puppet_classes needs boss_share)" : "");
+        g_c.puppet = 0;
         return;
     }
     if (!mem::Base()) {
@@ -1211,9 +1298,31 @@ void Install(const Config& cfg) noexcept {
         Log("[boss] share on (%s): higgs is in boss_shared_classes, byte checks %s, his applier detour %s (her copy's local damage skipped)", g_c.role,
             g_higgs_ok ? "ok" : "FAILED (not capable)", bossbuff::Hooked(2) ? "in" : "NOT in (not capable: boss_buff=0 or its byte check)");
     }
+    if (g_c.puppet) {  // round 35 puppet phase 2 (boss_puppet_classes=higgs): the host feeds her puppet from his reads
+        if (g_c.host && !(g_c.classes & B::Bit(B::Class::higgs))) g_higgs_ok = esync::BossHiggsCheck();
+        Log("[boss] share on (%s): higgs is in boss_puppet_classes (%s; her hits on it %s)", g_c.role,
+            g_c.host ? (g_higgs_ok ? "his reads' byte checks ok: can feed" : "his reads' byte checks FAILED: cannot feed") : "the guest shows his puppet",
+            g_c.puppet_hits ? "on (boss_puppet_hits=1)" : "off (boss_puppet_hits=0)");
+    }
 }
 
 bool ShareOn() noexcept { return g_c.on && !g_stopped; }
+
+bool PuppetDrainOn() noexcept { return g_installed && !g_stopped && g_c.linked && g_c.puppet != 0; }
+
+bool SendPuppetHit(const ecombat::BossHit& c, const double (&root)[3], std::uint32_t host_id, bool test) noexcept {
+    if (!g_installed || g_stopped || !g_c.on || !g_c.guest || !g_c.puppet_hits || !(g_c.puppet & B::Bit(B::Class::higgs))) return false;
+    bosssync::ShareView v;
+    if (!bosssync::ClassShare(static_cast<int>(B::Class::higgs), &v, nullptr) || !S::PuppetSendOk(v.have, v.puppet, v.shared, v.peer_id, host_id)) return false;
+    const S::Profile* p = S::ProfileOf(B::Class::higgs);
+    if (!p) return false;
+    return SendHit(p, root, host_id, c, test, true);
+}
+
+std::uint8_t PuppetFeedMask() noexcept {
+    if (!g_c.host || !g_c.linked || !CommonOk()) return 0;
+    return (g_c.puppet & B::Bit(B::Class::higgs)) && g_higgs_ok ? static_cast<std::uint8_t>(B::Bit(B::Class::higgs)) : std::uint8_t{0};
+}
 
 bool ChecksOk(int cls) noexcept {
     if (!CommonOk() || !S::Shareable(static_cast<B::Class>(cls))) return false;
@@ -1364,6 +1473,20 @@ bool Status(const double (&)[3], char* msg, std::size_t cap) noexcept {
                   RestorePending() ? ", a release pending" : "", p->cls == B::Class::cliff ? "" : ", class ", p->cls == B::Class::cliff ? "" : p->name, hid);
     Log("%s", line);
     return std::snprintf(msg, cap, "%s", line + 7), true;
+}
+
+std::size_t EncodeLoopback(LoopFeed& f, double now_ms, std::uint8_t* out, std::size_t cap) noexcept {
+    const S::Profile* p = S::ProfileOf(static_cast<B::Class>(f.cls));
+    if (!p || !out || !f.actor || !f.entity) return 0;
+    g_now = now_ms;  // the same frame's clock (Tick ran first): the frame's sender_ms
+    EncState st;
+    st.pose_seq = f.pose_seq, st.last_pos_ms = f.last_pos_ms;
+    for (int k = 0; k < 3; ++k) st.last_pos[k] = f.last_pos[k];
+    const std::size_t n = EncodeHostSbs(p, f.id, f.actor, f.entity, f.slot, f.seq + 1, st, out, cap, nullptr, nullptr, nullptr);
+    if (n) ++f.seq;
+    f.pose_seq = st.pose_seq, f.last_pos_ms = st.last_pos_ms;
+    for (int k = 0; k < 3; ++k) f.last_pos[k] = st.last_pos[k];
+    return n;
 }
 
 }  // namespace st::bossshare

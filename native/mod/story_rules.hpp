@@ -256,6 +256,34 @@ inline bool ArrivalPoint(int area, ArrivalPose* out) noexcept {
     for (int i = 0; i < 9; ++i) out->rot[i] = rot[i];
     return true;
 }
+// Round 35 rematch: story_area <area> <preset> lands at a named locator instead of ArrivalPoint's (scenarios write the name,
+// "story_area 600 b01"; the automation parser turns it into the preset number, the menu takes the number). 0 = none (the
+// area's own ArrivalPoint, unchanged). Preset 1 b01 = ch_area_locator_b01_from_04_m00610 (ds/resident/area_change_locators;
+// the private room's Sleep graph input 35 next to M20615): (-694.44, 165.39, 102.98), Col0 (-0.998, -0.061), Beach01 only,
+// ~133 m from the cs07_00800 origin (-596, 75, 60). +1 m on Z as ArrivalPoint's.
+inline constexpr int kArrivalPresetCount = 1;
+inline int ArrivalPresetId(const char* name) noexcept {  // "b01" -> 1, "none" / "0" -> 0, -1 unknown
+    if (!name) return -1;
+    if (std::strcmp(name, "none") == 0 || std::strcmp(name, "0") == 0) return 0;
+    if (std::strcmp(name, "b01") == 0) return 1;
+    return -1;
+}
+inline const char* ArrivalPresetName(int preset) noexcept { return preset == 1 ? "b01" : preset == 0 ? "none" : "?"; }
+// The pose of `preset` for a jump to `area`: true and *out; false when the preset is unknown or not for that area (`why`).
+inline bool ArrivalPresetPoint(int area, int preset, ArrivalPose* out, const char** why) noexcept {
+    if (why) *why = nullptr;
+    if (preset == 1) {
+        if (area != 600) {
+            if (why) *why = "preset b01 is a Beach01 locator: area 600 only";
+            return false;
+        }
+        constexpr float c = -0.99814f, s = -0.06101f;  // Col0 (-0.998, -0.061) normalised; Col1 = Col0 turned +90 degrees; Col2 up
+        *out = {{-694.44, 165.39, 102.98 + 1.0}, {c, s, 0, -s, c, 0, 0, 0, 1}, "ch_area_locator_b01_from_04_m00610"};
+        return true;
+    }
+    if (why) *why = "unknown arrival preset (1 b01)";
+    return false;
+}
 // After the 3 s stand: Sam fell (no ground at the pose) when he is more than 3 m under it.
 inline bool ArrivalFell(double target_z, double z) noexcept { return z < target_z - 3.0; }
 inline const char* AreaName(int area) noexcept {
@@ -320,6 +348,65 @@ inline bool OrderStartCheck(const OrderStartIn& in, char* why, std::size_t cap) 
 // only (never 2 complete or 4 fail: those fake a result the game may report online); the id a whole number 1 .. 2^32 - 1.
 inline constexpr bool OrderIdOpOk(int op) noexcept { return op == 0 || op == 1 || op == 5; }
 inline constexpr bool OrderIdOk(double id) noexcept { return id >= 1.0 && id <= 4294967295.0 && static_cast<double>(static_cast<std::uint64_t>(id)) == id; }
+
+// Round 35 rematch, story_scene <op> <id>: a mission's large scene by its mission id (ActivateMissionLargeScene 0x1433C7010:
+// the SceneActivationFact in DSMissionSceneContext). 0 log (read only), 1 on, 2 off. Same id rule as story_order_id.
+inline constexpr bool SceneOpOk(int op) noexcept { return op == 0 || op == 1 || op == 2; }
+// The ops that write (1 / 2): sandbox tier, never on the guest. 0 logs (also sandbox tier, never on the guest: its
+// IsRunningMissionLargeScene read is skipped while the game's scene list is still empty, so the game's lazy fill is not run).
+inline constexpr bool SceneOpWrites(int op) noexcept { return op == 1 || op == 2; }
+// The missions whose large scene story_scene 1 / 2 may write, with the area that scene is in (ds/mission data: 615 and 20615
+// Beach01, 600; 20610 Nm04, 1400). -1: never (every other id, so every ranking 25xxx / category-3 mission).
+inline constexpr int SceneWriteArea(std::uint64_t id) noexcept { return id == 615 || id == 20615 ? 600 : id == 20610 ? 1400 : -1; }
+struct SceneWriteIn {
+    int op = 0;                 // 1 on, 2 off
+    std::uint64_t id = 0;
+    bool info_ok = false;       // the order's info read (attempt +0x2C)
+    std::uint16_t attempt = 0;
+    int current_area = -1;      // the area manager's +0x48, -1 unknown
+    bool boss_battle = false;   // gs bit 15
+    bool higgs_fight = false;   // gs bit 34
+};
+// Why story_scene 1 / 2 is refused in this state, or nullptr. On: only inside the mission's own running order (attempt 4 /
+// 0x800), in the scene's area, with BossBattle held (route 1 step 3), so the shared scene fact (615 and 20615 share
+// ldfp_00615_mission_scene_condition) is never set with no mission running. Off: never under a running order or a boss
+// fight (the scene would unload under a live boss actor or cutscene); scenarios end with quit instead.
+inline const char* SceneWriteRefusal(const SceneWriteIn& in) noexcept {
+    const int area = SceneWriteArea(in.id);
+    if (area < 0) return "story_scene 1 / 2 writes only 615, 20615 or 20610 (never a ranking 25xxx mission)";
+    if (!in.info_ok) return "the order's info is unreadable";
+    if (in.op == 1) {
+        if (!AttemptRunning(in.attempt)) return "its order is not running (story_order_id 1 first: attempt 4 or 0x800)";
+        if (in.current_area != area) return area == 600 ? "not in its scene's area (600)" : "not in its scene's area (1400)";
+        if (!in.boss_battle) return "BossBattle (gs bit 15) is not set: the order does not hold its boss fight";
+        return nullptr;
+    }
+    if (in.op == 2) {
+        if (in.boss_battle || in.higgs_fight) return "a boss fight is on (BossBattle / HiggsFight): never unload the scene under it; quit instead";
+        if (AttemptRunning(in.attempt)) return "its order is running: never unload the scene under it; quit instead (no save)";
+        return nullptr;
+    }
+    return "story_scene: 1 on or 2 off";
+}
+// The mission's ObjectUUID in memory order (GGUUID: data1..3 little-endian, data4 as is), the fallback when the mission is not
+// in the Order list (the resource's own +8 is used first). ds/mission data (names and GUIDs only): 615 8043b3b9-8b87-d543-
+// 82ae-8977a0c80d7b, 20615 d2dc90c2-d7c8-6a4e-b170-12f286b9ad50, 20610 5ac2a802-ddcd-e842-ba55-761c68e6625c. Every use is
+// checked by the game's own GUID lookup (0x14333B970) and the found resource's id (+0x38).
+inline bool MissionGuidOf(std::uint64_t id, std::uint8_t (&out)[16]) noexcept {
+    static constexpr std::uint8_t k615[16] = {0xB9, 0xB3, 0x43, 0x80, 0x87, 0x8B, 0x43, 0xD5, 0x82, 0xAE, 0x89, 0x77, 0xA0, 0xC8, 0x0D, 0x7B};
+    static constexpr std::uint8_t k20615[16] = {0xC2, 0x90, 0xDC, 0xD2, 0xC8, 0xD7, 0x4E, 0x6A, 0xB1, 0x70, 0x12, 0xF2, 0x86, 0xB9, 0xAD, 0x50};
+    static constexpr std::uint8_t k20610[16] = {0x02, 0xA8, 0xC2, 0x5A, 0xCD, 0xDD, 0x42, 0xE8, 0xBA, 0x55, 0x76, 0x1C, 0x68, 0xE6, 0x62, 0x5C};
+    const std::uint8_t* g = id == 615 ? k615 : id == 20615 ? k20615 : id == 20610 ? k20610 : nullptr;
+    if (!g) return false;
+    std::memcpy(out, g, 16);
+    return true;
+}
+// "d2dc90c2-d7c8-6a4e-b170-12f286b9ad50" from the memory-order bytes (out at least 37 bytes).
+inline void GuidText(const std::uint8_t (&g)[16], char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return;
+    std::snprintf(out, cap, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9],
+                  g[10], g[11], g[12], g[13], g[14], g[15]);
+}
 
 // ---------------------------------------------------------------- the [Slot] text of a checkpoint.dat
 // Three 8-byte decimal sizes (ini, PNG, data), then the ini ("Key = Value" lines, values URL-encoded: %22, %0A).

@@ -13,6 +13,8 @@
 #include <cstring>
 
 #include "automation.hpp"
+#include "boss_puppet_rules.hpp"
+#include "boss_sync.hpp"
 #include "game_actions.hpp"
 #include "link.hpp"
 #include "log.hpp"
@@ -576,6 +578,65 @@ void CountOwner(std::uintptr_t owner, std::uintptr_t rec) noexcept {
     ReleaseSRWLockExclusive(&g_cap_lock);
 }
 
+// Round 35 puppet probe 1 (docs/enemy-sync.md section 33; boss_probe=1 with dev_tools=1 or a hidden run): a record whose owner is
+// a boss entity of this world's census (boss_sync's lock-free BossOfEntity: Cliff or Higgs). Log only: the first 12 one by one
+// (LogLater), then BossRoundTick's 5 s summary. The record's fields as BuildEnemyShot reads them: weapon +0x58 and magazine +0x59
+// (u8, the fire path's [V]), origin +0x60 and velocity +0x70 (3 floats each [V]), attack +0x5C (u16; 0 for his rounds, solo run
+// :6155 [V]); the owner's root entity +0xC8 (3 doubles [V]).
+std::atomic<bool> g_br_on{false};
+std::atomic<unsigned> g_br_seen{0}, g_br_window{0};
+std::atomic<std::uintptr_t> g_br_owner{0};
+std::atomic<std::uint32_t> g_br_actor{0}, g_br_wm{0};  // the newest's actor id; weapon << 8 | magazine
+double g_br_next_ms = 0;
+void BossRound(std::uintptr_t owner, std::uintptr_t rec) noexcept {
+    std::uint32_t id = 0;
+    int cls = 0;
+    if (!bosssync::BossOfEntity(owner, &id, &cls)) return;
+    const unsigned n = g_br_seen.fetch_add(1, std::memory_order_relaxed) + 1;
+    g_br_window.fetch_add(1, std::memory_order_relaxed);
+    std::uint8_t wm[2] = {};
+    mem::Read(rec + 0x58, wm, sizeof(wm));
+    g_br_owner.store(owner, std::memory_order_relaxed);
+    g_br_actor.store(id, std::memory_order_relaxed);
+    g_br_wm.store(static_cast<std::uint32_t>(wm[0]) << 8 | wm[1], std::memory_order_relaxed);
+    if (!bpup::BossRoundLogged(n)) return;
+    float ov[6] = {NAN, NAN, NAN, NAN, NAN, NAN};  // origin +0x60, velocity +0x70
+    std::uint8_t raw[0x20] = {};
+    if (mem::Read(rec + 0x60, raw, sizeof(raw))) std::memcpy(ov, raw, 12), std::memcpy(ov + 3, raw + 0x10, 12);
+    double root[3] = {NAN, NAN, NAN};
+    mem::Read(owner + 0xC8, root, sizeof(root));
+    std::uint16_t rec5C = 0;
+    mem::Rd(rec + 0x5C, rec5C);
+    const double speed = bpup::Norm3(ov[3], ov[4], ov[5]);
+    const double d = bpup::Norm3(ov[0] - root[0], ov[1] - root[1], ov[2] - root[2]);
+    LogLater("[shots] boss round: owner %p actor %05X weapon %u magazine %u speed %.1f origin-to-owner %.2f m rec5C 0x%X (#%u, %s)",
+             reinterpret_cast<void*>(owner), id, static_cast<unsigned>(wm[0]), static_cast<unsigned>(wm[1]), std::isfinite(speed) ? speed : -1.0,
+             std::isfinite(d) ? d : -1.0, static_cast<unsigned>(rec5C), n, cls == 2 ? "higgs" : cls == 1 ? "cliff" : "boss");
+}
+void BossRoundGuarded(std::uintptr_t owner, std::uintptr_t rec) noexcept {
+    __try {
+        BossRound(owner, rec);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_br_on.store(false, std::memory_order_relaxed);
+        LogLater("[shots] boss round diag FAULT: the diag stopped (the Enqueue passes through)");
+    }
+}
+// Game thread (TickBody): the summary every 5 s while boss rounds came.
+void BossRoundTick(double now) {
+    if (now < g_br_next_ms) return;
+    const unsigned w = g_br_window.load(std::memory_order_relaxed);
+    if (!bpup::BossRoundSummaryDue(w, now, g_br_next_ms)) {
+        g_br_next_ms = now + bpup::kBossRoundSummaryMs;
+        return;
+    }
+    g_br_window.fetch_sub(w, std::memory_order_relaxed);
+    g_br_next_ms = now + bpup::kBossRoundSummaryMs;
+    const std::uint32_t wm = g_br_wm.load(std::memory_order_relaxed);
+    Log("[shots] boss rounds: %u in the last 5 s, %u since the start; the newest: owner %p actor %05X weapon %u magazine %u", w,
+        g_br_seen.load(std::memory_order_relaxed), reinterpret_cast<void*>(g_br_owner.load(std::memory_order_relaxed)),
+        g_br_actor.load(std::memory_order_relaxed), wm >> 8, wm & 0xFFu);
+}
+
 int H_Enqueue(std::uintptr_t sys, std::uintptr_t rec) {
     if (t_replaying) {
         // our replay (CreateBullet built the record on its stack): make it the original field for field but its owner, then
@@ -622,6 +683,7 @@ int H_Enqueue(std::uintptr_t sys, std::uintptr_t rec) {
     }
     const std::uintptr_t sam = g_sam.load(std::memory_order_relaxed);
     if (g_own_armed.load(std::memory_order_relaxed) && owner) CountOwner(owner, rec);
+    if (owner && g_br_on.load(std::memory_order_relaxed)) BossRoundGuarded(owner, rec);  // round 35 puppet probe 1, log only
     // ours: the record's owner is our Sam (the fire path writes [weapon instance + 0x300] + 0x20), or an object whose +0x300 is
     // our Sam (a weapon instance), or a weapon entity whose instance's (+0x338) +0x300 is
     int how = 0;
@@ -2256,6 +2318,7 @@ void TickBody(const TickIn& in, double now) {
         }
     }
     RegistryLog();
+    if (g_br_on.load(std::memory_order_relaxed)) BossRoundTick(now);  // round 35 puppet probe 1
     g_have_body_xf = in.body && ReadXf(reinterpret_cast<std::uintptr_t>(in.body), g_body_xf);
     g_body_ent.store(in.body ? reinterpret_cast<std::uintptr_t>(in.body) : 0, std::memory_order_relaxed);
     // a steered aim at enemy_look's enemy needs no partner body (P2-0, solo: her rifle at a MULE)
@@ -2473,6 +2536,13 @@ void Install(const Config& config) noexcept {
         on ? "ON" : "off (enemy sync only)", g_filter_registered ? "on" : "OFF", g_npc_hooked ? "on" : config.shots_npc_drop ? "OFF (checks)" : "off (shots_npc_drop=0)",
         g_hit_hooked ? "on" : config.shots_hit_drop ? "OFF" : "off (shots_hit_drop=0)", g_bt_hooked ? "on" : "off", config.shots_muzzle ? 1 : 0,
         g_cfg.shots_sound ? 1 : 0, config.shots_friendly_fire ? 1 : 0);
+    // round 35 puppet probe 1: the boss-round diag rides the Enqueue detour (in by here; boss_probe's own gate: dev tools or a
+    // hidden run)
+    g_br_on.store(config.boss_probe && (config.dev_tools || automation::Enabled()), std::memory_order_relaxed);
+    if (g_br_on.load(std::memory_order_relaxed))
+        Log("[shots] boss round diag on (boss_probe=1): records owned by a boss of this world's census, the first %u logged, then a summary every "
+            "5 s while any come (log only)",
+            bpup::kBossRoundLines);
 }
 
 bool Active() noexcept { return g_on.load(); }

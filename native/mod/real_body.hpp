@@ -23,6 +23,8 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #include "body_table.hpp"
 #include "game_api.hpp"
@@ -189,6 +191,15 @@ bool CaptureEnemyFrame(unsigned k, wire::JointFrame* out, double* captured_ms) n
 bool PushEnemyFrame(unsigned k, const wire::JointFrame& f) noexcept;                     // game thread: the frame to apply
 EnemySlotStats GetEnemySlotStats(unsigned k, bool reset) noexcept;
 bool EnemyPoseFaulted() noexcept;
+// Round 35 puppet Build 1 (boss_puppet.cpp; docs/enemy-sync.md section 33). Game thread.
+// TakeEnemySlotGameUpdates: the game's own animate calls on slot k's model since the last take (the detour outside a forced
+//   update), then 0: a model the game still updates is never forced (DriveModel's rule).
+// ForceEnemySlotUpdate: the forced model update (0x14239D890, DriveModel's call) on slot k's model, after DriveModel's checks
+//   (our SkinnedModel vtable, its +0x48 back pointer to `e`, `e`'s +0xB8 the model). The caller checks the entity alive first and
+//   decides when (bpup::ForceDue: stalled 100 ms, shown, Sam up). 1 forced, 0 refused (checks, no slot, the pose faults), -1 the
+//   call faulted (the caller stops every puppet call).
+std::uint32_t TakeEnemySlotGameUpdates(unsigned k) noexcept;
+int ForceEnemySlotUpdate(unsigned k, std::uintptr_t e) noexcept;
 // Joint `sam_joint` (as JointWorld) as a world frame: position and rotation rows (right, forward, up; normalised).
 bool JointFrameWorld(game::Entity* e, unsigned sam_joint, double (&p)[3], float (&r)[3][3]) noexcept;
 // Joint j of an entity whose skeleton has n joints (any layout: the boots' 10), position in world space (row 3 only).
@@ -398,6 +409,17 @@ bool PartnerFrameFresh(unsigned max_age_ms) noexcept;
 // Any entity with a SkinnedModel: joint j's model matrix (rows: the three axes, then the position, in the entity's frame),
 // the joint count and (optional) its name. Fault-free reads only.
 bool ReadJointModelAny(game::Entity* e, unsigned j, unsigned* count, float (&m)[4][4], char* name, std::size_t name_cap) noexcept;
+// Round 35 puppet probe 1 (boss_puppet 0, docs/enemy-sync.md section 33): the SkinnedModel at an entity's +0xB8 by Validate's
+// rule (ModelOf: its vtable and its +0x48 back pointer to the entity), its pose's Skeleton (RTTI "Skeleton"), the joint count,
+// the layout hash and the first max_names joint names (Validate's JointName reader). Read only (ReadProcessMemory reads; no game
+// call, no hook state). Game thread. False: no model (sm 0) or no Skeleton (skel 0; sm still filled).
+struct ModelJoints {
+    std::uintptr_t sm = 0, skel = 0;
+    std::int32_t count = -1;
+    std::uint32_t layout = 0;
+    std::vector<std::string> names;
+};
+bool ReadModelJoints(std::uintptr_t entity, unsigned max_names, ModelJoints* out) noexcept;
 
 // ---- smooth animation above 60 fps (docs/real-partner-body.md section 3.5; session.ini smooth_pose)
 // kSmoothBoost: our bodies and gear props are moved to the game's 240 Hz update group (Entity

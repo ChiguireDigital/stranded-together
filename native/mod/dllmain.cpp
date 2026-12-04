@@ -51,6 +51,7 @@
 #include "scene_sync.hpp"
 #include "cut_follow.hpp"
 #include "boss_probe.hpp"
+#include "boss_puppet.hpp"
 #include "boss_share.hpp"
 #include "boss_sync.hpp"
 #include "boss_watch.hpp"
@@ -132,7 +133,8 @@ bool GuardedEmergencyStop() noexcept {
     const bool suit = GuardedStop(&st::suitcol::PutBack);        // her Sam's suit colour byte: the world's own back (section 40)
     const bool coop = GuardedStop(&CoopStopAfterFault);
     const bool boss = GuardedStop(&st::bossshare::EmergencyStop);  // round 35 S1: her Cliff copy given back, no more SBS1 / BHT1 or boss applies
-    return l1 && tgt && phit && trk && odr && bts && save && coll && body && gear && veh && share && drive && ride && hit && world && suit && coop && boss;
+    const bool pup = GuardedStop(&st::bpuppet::EmergencyStop);  // round 35 puppet Build 1: off; torn down by AfterStop unless it faulted itself
+    return l1 && tgt && phit && trk && odr && bts && save && coll && body && gear && veh && share && drive && ride && hit && world && suit && coop && boss && pup;
 }
 
 // frame_cap=<fps> (session.ini; the launcher's local two-instance test and hidden two-game
@@ -193,6 +195,7 @@ void HookedRunCallbacks() {
             GuardedStop(&st::l1probe::AfterStop);  // round 27 M1: her parked probe stimulus removed
             GuardedStop(&st::etarget::AfterStop);  // round 27 M2: the parked partner stimulus removed
             GuardedStop(&st::bossshare::AfterStop);  // round 35 S1: her Cliff copy's pending Occupied{0} (a stop in a cutscene)
+            GuardedStop(&st::bpuppet::AfterStop);    // round 35 puppet Build 1 review: the puppet a fault elsewhere left, torn down once
         }
         return;
     }
@@ -345,6 +348,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::bosssync::Install(cfg);   // round 34 F / G (boss_sync=1, host or guest or a hidden run): the boss buff's byte checks and applier detours
     st::bossshare::Install(cfg);  // round 35 S1 (boss_share=1, host or guest): the shared Cliff's byte checks (nothing hooked)
     st::bossprobe::Install(cfg);  // round 34 P0a (boss_probe=1 with dev tools): the read-only amount / stun detours, byte-checked
+    st::bpuppet::Install(cfg);    // round 35 puppet Higgs, probe 1 and Build 1 (boss_puppet 0 / 1 / 3 / 4): the role and the tools gate (nothing hooked)
     st::bosswatch::Install(cfg);  // round 34 H (boss_watch=1): the watchdog's keys (no game address, nothing hooked)
     // Real partner body (docs/real-partner-body.md): the pose hook goes in at start-up, never
     // mid-game (enabling a hook suspends every thread while job threads may be inside it).
