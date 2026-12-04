@@ -26,6 +26,7 @@
 #include "ride_together.hpp"
 #include "scene_rules.hpp"
 #include "boss_puppet.hpp"
+#include "boss_sync.hpp"
 #include "shot_sync.hpp"
 #include "shot_wire.hpp"
 #include "story_catalogue.hpp"
@@ -416,6 +417,8 @@ struct GuestSection {
     double left_since = 0;        // the host left the section with this game still in it: since
     bool fresh = false;           // the host's AREA was fresh last tick
     std::uint8_t p_mom = 0;       // the host's moment last tick
+    bool boss_quiet = false;      // round 35: the boss-battle banner dropped (she is in the same synced fight)
+    double synced_ms = 0;         // round 35: her last tick in a synced fight (the 2 s hold over feed gaps)
     R::SectionHoldOut out;
     char banner[200] = {};
 } g_gx;
@@ -2219,8 +2222,26 @@ void GuestSectionTick(double now, const Local& l) {
     char name[64];
     PeerName(name, sizeof(name));
     R::SectionText(name, o, g_gx.banner, sizeof(g_gx.banner));
-    // Round 35 puppet Higgs: in a boss battle with her puppet fed, the moment banner is the life line ("<host>'s Higgs: N%")
-    if (o.text == R::SecText::moment && o.moment == R::kMomBoss) bpuppet::LifeText(now, g_gx.banner, sizeof(g_gx.banner));
+    // Round 35: the host's boss battle with her in the same synced fight (the shared Cliff, the puppet Higgs fed) shows no
+    // banner: she is in it. The puppet's life line, when boss_puppet_life_line=1, takes the slot instead.
+    // Held 2 s past the last synced tick (review fix: a short SBS1 gap would flash the banner and log a pair of lines).
+    bool quiet = false;
+    const bool boss_moment = o.text == R::SecText::moment && o.moment == R::kMomBoss;
+    if (boss_moment && bosssync::GuestInSyncedFight(now)) g_gx.synced_ms = now;
+    const bool synced = g_gx.synced_ms > 0 && now - g_gx.synced_ms < 2000.0;
+    const bool life = boss_moment && bpuppet::LifeText(now, g_gx.banner, sizeof(g_gx.banner));
+    if (boss_moment && !life && !R::MomentBannerShows(o.moment, synced)) {
+        g_gx.banner[0] = 0;
+        quiet = true;
+    }
+    if (quiet != g_gx.boss_quiet) {
+        // review fix: "back" only when the boss-battle text really shows again; else the hide just ended (the battle over, the
+        // life line in the slot)
+        if (quiet) Log("[scene] host boss battle banner hidden: this game is in the same synced fight");
+        else if (boss_moment && !life) Log("[scene] host boss battle banner back: no synced fight here any more");
+        else Log("[scene] host boss battle banner hide over (%s)", boss_moment ? "the life line shows" : "the battle is over");
+        g_gx.boss_quiet = quiet;
+    }
 }
 
 }  // namespace

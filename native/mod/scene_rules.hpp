@@ -890,6 +890,9 @@ inline std::uint8_t MomentOf(std::uint64_t gs) {
     return kMomNone;
 }
 inline bool MomentHolds(std::uint8_t m) { return m == kMomGameOver || m == kMomKnotSpace || m == kMomStaffRoll; }
+// Round 35: the moment's banner on the guest. The host's boss battle shows none while she is in the same synced fight
+// (bosssync::GuestInSyncedFight: the shared Cliff, or the puppet Higgs fed): she is there, the banner says nothing new.
+inline bool MomentBannerShows(std::uint8_t m, bool guest_in_synced_fight) { return m != kMomNone && !(m == kMomBoss && guest_in_synced_fight); }
 inline const char* MomentName(std::uint8_t m) {
     switch (m) {
         case kMomGameOver: return "Game Over";

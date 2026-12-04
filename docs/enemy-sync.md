@@ -6218,8 +6218,14 @@ attacker id 0, reach at most 0.75 m; a punch at the air queries too. 0x118 / 0x1
 * **No phase 4 (the user, 2026-12-03)**: his AI stays as is. He aims at the host's Sam only; his rounds are not copied into
   her world, and she is never shot by him. Phase 4 stays designed only.
 * **No guest UI (the user)**: `boss_puppet_life_line=0` by default. The life line is still worked out and logged
-  (`[bpup] life line: <host>'s Higgs: N% (not shown: boss_puppet_life_line=0)`), but nothing is posted, and her banner keeps
-  "<host> is in a boss battle". `boss_puppet_life_line=1` brings the banner line back.
+  (`[bpup] life line: <host>'s Higgs: N% (not shown: boss_puppet_life_line=0)`), but nothing is posted. `boss_puppet_life_line=1`
+  brings the banner line back.
+* **No "<host> is in a boss battle" in a synced fight (the user, v0.51.0)**: the guest's moment banner for the host's boss battle
+  is hidden while she is in the same fight: a shared boss (Cliff) with both games in the same area, or the puppet Higgs with his
+  SBS1 feed live (`bosssync::GuestInSyncedFight`, pure `boss::SyncedFight` and `scenerules::MomentBannerShows`), held 2 s over a
+  feed gap. Lines: `[scene] host boss battle banner hidden: this game is in the same synced fight`, `... back: no synced fight
+  here any more` (the text shows again), `... hide over (the battle is over | the life line shows)`. A local pair (each game its
+  own boss), a shared pair across two areas, or a boss only in his world without a puppet keeps it.
 * **On by default**: `boss_puppet_classes` defaults to `higgs` (`none`: off). Both players need v0.50.0: an older peer drops
   every BST1 with byte 18 and loses the boss status (section 5 of the design). `two-games-boss-puppet-defaults` runs with no
   boss keys; `-leave`, `-host-dies` and `-intro` cover the teardown.

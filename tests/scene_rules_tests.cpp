@@ -1016,6 +1016,10 @@ void TestSectionHold() {
     CHECK(MomentOf(kGsStaySubspace) == kMomSubspace && MomentOf(kGsBossBattle | kGsSubspace) == kMomSubspace);
     CHECK(MomentOf(kGsWW1 | kGsNight | kGsAreaChanging) == kMomNone);
     CHECK(MomentHolds(kMomGameOver) && MomentHolds(kMomStaffRoll) && !MomentHolds(kMomSubspace) && !MomentHolds(kMomBoss));
+    // round 35: the boss battle's banner is dropped only while the guest is in the same synced fight; no other moment is
+    CHECK(MomentBannerShows(kMomBoss, false) && !MomentBannerShows(kMomBoss, true));
+    CHECK(MomentBannerShows(kMomGameOver, true) && MomentBannerShows(kMomSubspace, true) && MomentBannerShows(kMomKnotSpace, true));
+    CHECK(!MomentBannerShows(kMomNone, false));
 }
 
 void TestSectionText() {

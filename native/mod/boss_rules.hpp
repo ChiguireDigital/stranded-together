@@ -106,6 +106,12 @@ inline constexpr Mode Decide(bool host_has, bool guest_has, bool same_identity, 
          : same_identity && guest_count_of_class == 1 && class_allowed ? Mode::shared
                                                                         : Mode::local;
 }
+// The guest fights this boss with the host (the host's "<host> is in a boss battle" banner is then noise): shared (one boss, the
+// host's) with both games in the same area (review fix: a pair by class alone can be shared across two areas, and boss_share then
+// sends nothing), or puppet with his SBS1 feed live (she sees and hits his boss). local / host_only: not the same fight.
+inline constexpr bool SyncedFight(Mode m, bool same_area, bool puppet_feed_live) noexcept {
+    return (m == Mode::shared && same_area) || (m == Mode::puppet && puppet_feed_live);
+}
 inline const char* ModeName(Mode m) noexcept {
     switch (m) {
         case Mode::none: return "none";

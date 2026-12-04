@@ -8384,7 +8384,7 @@ AREA for 10 s lets its section hold go. scene_rules.hpp is a wire file (a new bu
 | back in the open world | still in a linear area | held: "<host> is back in the open world: you follow at their next save" | free |
 | the section ended, this game was held through it (no save inside) | open world | held 10 s: "<host> is back in the open world: you go on in N s", then free (the host's exit save follows) | free |
 | Game Over / Knot Space / the staff roll | any | held: "<host>'s game is over: you wait for the retry", "<host> is in Knot Space: you wait until they are back", "<host> watches the staff roll: you wait until it ends" | banner |
-| Subspace (StaySubspace) / a boss battle | any | banner "<host> is in Subspace" / "<host> is in a boss battle", only when no row above holds or shows (a boss inside WW1 keeps the section's hold and text) | banner (the same) |
+| Subspace (StaySubspace) / a boss battle | any | banner "<host> is in Subspace" / "<host> is in a boss battle" (round 35: none while the guest is in the same synced boss fight, shared or puppet), only when no row above holds or shows (a boss inside WW1 keeps the section's hold and text) | banner (the same) |
 
 Names: WW1, WW2, Vietnam ("a flashback (...)"), the Beach, Frange ("Frange (the firing range)"), nightmare 1 / 2 / 4 ("a
 nightmare"). Held = input blocked (the co-op view's `block_input`, as the cutscene hold); never at the title, in a load or

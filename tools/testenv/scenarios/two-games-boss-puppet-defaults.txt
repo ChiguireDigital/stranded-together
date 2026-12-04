@@ -3,7 +3,8 @@
 # default 0). Hidden, two games:
 #   pwsh -File tools	estenv\Run-Batch.ps1 -Scenarios two-games-boss-puppet-defaults -SeedSaves story-pack -GuestSeed profile-only -Id round35
 # Required as in the template: the puppet live on the guest, three test hits applied on the host. The life line is logged with
-# "(not shown: boss_puppet_life_line=0)" and the banner keeps "<host> is in a boss battle".
+# "(not shown: boss_puppet_life_line=0)". v0.51.0: the guest's "<host> is in a boss battle" banner is hidden while she is in
+# the same synced fight (the puppet fed): "[scene] host boss battle banner hidden".
 # covers: enemies enemy-melee story section-follow
 # select: probe
 role host
@@ -66,6 +67,7 @@ waitlog 20 \[boss\] mode puppet id 28000 higgs
 log PUPPET LIVE ON THE GUEST
 @guest waitlog 60 \[bpup\] puppet live: body 12 entity
 @guest waitlog 30 \[bpup\] puppet shown
+@guest waitlog 30 \[scene\] host boss battle banner hidden: this game is in the same synced fight
 wait 10000
 log BOSS PUPPET 4 ON THE GUEST
 @guest untilnew 15 1000 \[bpup\] status: state live visible 1 applies [1-9][0-9]* place err 0\.[0-9]+ m => action boss_puppet 4

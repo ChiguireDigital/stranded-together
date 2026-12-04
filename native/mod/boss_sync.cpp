@@ -484,6 +484,19 @@ B::Mode ModeOf(std::uint32_t id) {
     return it == g_mode.end() ? B::Mode::none : it->second;
 }
 
+}  // namespace
+
+bool GuestInSyncedFight(double now_ms) noexcept {
+    if (!g_c.guest || !PeerFresh(now_ms)) return false;
+    const bool same_area = g_peer.msg.area != B::kBstAreaUnknown && static_cast<int>(g_peer.msg.area) == g_area;  // as ShareViewOf
+    const bool fed = bpuppet::FeedLive(now_ms);
+    for (unsigned i = 0; i < g_peer.msg.n; ++i)
+        if (B::SyncedFight(ModeOf(g_peer.msg.s[i].actor_id), same_area, fed)) return true;
+    return false;
+}
+
+namespace {
+
 void Banner(double now) {
     if (!g_c.guest || !g_c.banner) return;
     if (!PeerFresh(now)) {

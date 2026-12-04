@@ -76,6 +76,10 @@ bool BossOfActor(std::uint32_t id, int cls) noexcept;
 bool AnyBoss(int cls, std::uint32_t* id, std::uintptr_t* entity) noexcept;
 // Round 35 S2: the same for any shareable class (bshare::ProfileOf; CliffShare is ClassShare(1, ...)).
 bool ClassShare(int cls, ShareView* out, const char** why) noexcept;
+// Round 35, game thread (scene_sync's boss-battle banner): the guest, the host's newest BST1 fresh, and one of his bosses is in a
+// synced fight with her (B::SyncedFight: shared with both in the same area, or puppet with bpuppet::FeedLive). False on the host
+// and solo.
+bool GuestInSyncedFight(double now_ms) noexcept;
 // Bootstrap thread, after MH_Initialize (dllmain): the buff's byte checks and detours (boss_buff.hpp), the one "[boss] sync"
 // line. Nothing for role none, or role solo outside a hidden run.
 void Install(const Config&) noexcept;

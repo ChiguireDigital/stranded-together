@@ -64,6 +64,14 @@ void TestParseClasses() {
     CHECK(ClassesText(Bit(Class::cliff), nullptr, 8) == 0);
 }
 
+void TestSyncedFight() {
+    CHECK(SyncedFight(Mode::shared, true, false) && SyncedFight(Mode::shared, true, true));
+    CHECK(!SyncedFight(Mode::shared, false, true));  // review fix: a pair by class in two areas is not one fight
+    CHECK(SyncedFight(Mode::puppet, true, true) && SyncedFight(Mode::puppet, false, true));
+    CHECK(!SyncedFight(Mode::puppet, true, false));  // a puppet not fed: she does not see his boss
+    CHECK(!SyncedFight(Mode::local, true, true) && !SyncedFight(Mode::host_only, true, true) && !SyncedFight(Mode::none, true, true));
+}
+
 void TestDecide() {
     // (host_has, guest_has, same_identity, guest_count_of_class, class_allowed)
     CHECK(Decide(true, true, true, 1, true) == Mode::shared);
@@ -1012,6 +1020,7 @@ int main() {
     TestClassOf();
     TestParseClasses();
     TestDecide();
+    TestSyncedFight();
     TestPuppetMode();
     TestScale();
     TestScaleValue();
