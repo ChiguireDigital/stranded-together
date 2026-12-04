@@ -122,6 +122,7 @@ add_library(st_mod SHARED
   native/mod/config.cpp
   native/mod/game_api.cpp
   native/mod/steam_owner.cpp
+  native/mod/steam_stats.cpp
   native/mod/link.cpp
   native/mod/pose_wire.cpp
   native/mod/player_sync.cpp
@@ -452,6 +453,12 @@ target_include_directories(st_boss_puppet_rules_tests PRIVATE native/mod)
 target_compile_options(st_boss_puppet_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_boss_puppet_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_boss_puppet_rules_tests COMMAND st_boss_puppet_rules_tests)
+# M1 G03: the guest's Steam achievements / stats guard (native/mod/steam_stats_rules.hpp)
+add_executable(st_steam_stats_rules_tests tests/steam_stats_rules_tests.cpp)
+target_include_directories(st_steam_stats_rules_tests PRIVATE native/mod)
+target_compile_options(st_steam_stats_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_steam_stats_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_steam_stats_rules_tests COMMAND st_steam_stats_rules_tests)
 
 # Round 35 S0: the guest's safety in the sections and dev_goto's ground check (native/mod/rescue_rules.hpp)
 add_executable(st_rescue_rules_tests tests/rescue_rules_tests.cpp)
@@ -544,6 +551,12 @@ target_include_directories(st_world_wire_tests PRIVATE native/mod)
 target_compile_options(st_world_wire_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_world_wire_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_world_wire_tests COMMAND st_world_wire_tests)
+# ---- The Net census's pure part (native/mod/net_census_rules.hpp, milestone M1 gap G04).
+add_executable(st_net_census_tests tests/net_census_tests.cpp)
+target_include_directories(st_net_census_tests PRIVATE native/mod)
+target_compile_options(st_net_census_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_net_census_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_net_census_tests COMMAND st_net_census_tests)
 
 # ---- Fragile's textures (docs/textures.md): st_textures = the pure pixel code, PNG (WIC), hashes, the slot table and
 # the manifest (the launcher now; the mod's loader later); st_textures_extract = the read-only Decima archive reader,

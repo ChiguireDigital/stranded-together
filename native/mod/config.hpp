@@ -237,6 +237,10 @@ struct Config {
     // games must have it on (HELLO parts bit3); off on either side = each world keeps its own.
     bool world_ziplines = true;
     std::string world_test_fail;
+    // gate_test_late=1: hidden runs only (M1, round 36): the road manager's create-road request is not dropped up front, so
+    // its urn:otgc_create_road reaches the late drop at the request task send (the gate's real-game test). Ignored outside
+    // a hidden run.
+    bool gate_test_late = false;
     // Riding together (design M3; docs/real-partner-body.md section 24), with vehicle_sync=5: hold X (pad) / F (keyboard) 0.6 s
     // beside the partner's vehicle to ride as its passenger (the trike: a pillion). Default on; 0 = off on this game (its
     // driver's game denies requests, nothing is offered).
@@ -642,6 +646,10 @@ struct Config {
     // in its dummy folder. The co-op session's own loads and checkpoint file writes are not game saves and still run. 0:
     // the game saves into the dummy folder as before (hidden tests that make a guest save on purpose).
     bool guest_save_refuse = true;
+    // guest_stats=0|1 (M1 G03, steam_stats.cpp; default 1 until decided): on a host-held save guest (role=guest, host_save=1)
+    // the game's ISteamUserStats012 SetAchievement / SetStat / IndicateAchievementProgress / StoreStats are logged; 1 passes
+    // them to Steam (her account), 0 blocks them (returns true without calling Steam). Hidden runs (automation=1) always block.
+    bool guest_stats = true;
     // coop_test_build=<text> (hidden tests only, the version scenario): this game reports that game build instead of its
     // own in the co-op save session's version check. Ignored outside a hidden run (automation=1).
     std::string coop_test_build;

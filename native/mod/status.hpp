@@ -16,6 +16,9 @@ struct Snapshot {
     char code[96] = {};
     char features_off[240] = {};  // the co-op features off on this game, with the reason ("" = all on)
     std::uint32_t rtt_ms = 0;
+    // M1 (round 36): the online gate is in, and the game-server writes it failed locally (a host_save guest: all of hers)
+    bool gate_on = false;
+    std::uint32_t server_writes_blocked = 0;
     std::uint64_t rx = 0, tx = 0;
     bool local_valid = false;
     double local_pos[3] = {};

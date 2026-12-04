@@ -301,18 +301,46 @@ inline bool GateDrops(const GateIn& g) noexcept {
     if (g.cp_known && (g.cp_offline || g.cp_mod)) return true;
     return false;
 }
+// M1 (round 36): the real-use rule for a whole structure call (RegisterNew, drain, telemetry, upload) outside a hidden
+// run: GateDrops with automation off. A hidden run drops everything anyway; it logs "would send" where this says pass,
+// so the host's real-use rules run in every hidden run (G05).
+inline bool GateDropsRealUse(GateIn g) noexcept {
+    g.automation = false;
+    return GateDrops(g);
+}
+
+// M1 (round 36): whether an OTGC WRITE request (OtgcWriteName) is stopped at the game's request send (0x1432B3CC0).
+// Real use: a host_save guest's game never writes (her world is a copy of the host's save and her account must not carry
+// the host's progress, rankings, wasted cargo, highway devotes, ...): guest_locked is set at install for every
+// host_save=1 guest, with or without world sync. The host and a solo game stay vanilla (the game's own writes for its own
+// save). A hidden run drops every write (its games are signed in with the player's real account).
+struct OtgcIn {
+    int role = 0;              // 0 solo, 1 host, 2 guest
+    bool automation = false;   // a hidden run
+    bool guest_locked = false; // a host_save guest (or a world-sync guest): locked for the whole process
+};
+inline bool OtgcWriteDropsRealUse(const OtgcIn& g) noexcept { return g.role == 2 && g.guest_locked; }
+inline bool OtgcWriteDrops(const OtgcIn& g) noexcept { return g.automation || OtgcWriteDropsRealUse(g); }
+// Whether the gate must be installed: every hidden run, a world-sync game, and every host_save guest (G02: before round 36
+// a guest with world_sync=0 got no gate at all).
+inline bool GateNeeded(bool automation, bool sync_wanted, int role, bool host_save) noexcept {
+    return automation || sync_wanted || (role == 2 && host_save);
+}
+// The guest lock (GateIn::guest_locked, OtgcIn::guest_locked): a guest whose world is a copy of the host's save.
+inline bool GuestLocked(int role, bool sync_wanted, bool host_save) noexcept { return role == 2 && (sync_wanted || host_save); }
+
 // The OTGC request names that write to the game server. The game names its requests "urn:otgc_<verb>_<object>" (run
 // 20261121-150217-world-census: urn:otgc_find_qpid_objects, urn:otgc_lookup, urn:otgc_get_highway_resources, ...); the
 // endpoint strings are "otgc://gateway/createObject". A name counts as a write when its verb (after the last ':' or '/',
-// without "otgc_") starts with a writing verb: create, update, delete, set, send, devote, add, remove, post, put, upload,
-// register, like (both spellings). Everything else (get, find, lookup, reverse_lookup, refresh, ...) is a read.
+// without "otgc_") starts with a writing verb: create, re_create (urn:otgc_re_create_object, the builder 0x142CADA10),
+// update, delete, set, send, devote, add, remove, post, put, upload, register, like (both spellings), or ends in "_upload". Everything else (get, find, lookup, reverse_lookup, refresh, ...) is a read.
 inline bool OtgcWriteName(const char* n) noexcept {
     if (!n || !n[0]) return false;
     const char* last = n;
     for (const char* p = n; *p; ++p)
         if (*p == '/' || *p == ':') last = p + 1;
     if (last[0] == 'o' && last[1] == 't' && last[2] == 'g' && last[3] == 'c' && last[4] == '_') last += 5;
-    static constexpr const char* kVerbs[] = {"create", "update", "delete", "set", "send", "devote", "add", "remove", "post", "put", "upload", "register", "like"};
+    static constexpr const char* kVerbs[] = {"create", "re_create", "update", "delete", "set", "send", "devote", "add", "remove", "post", "put", "upload", "register", "like"};
     for (const char* v : kVerbs) {
         std::size_t i = 0;
         while (v[i] && last[i] == v[i]) ++i;
@@ -320,6 +348,16 @@ inline bool OtgcWriteName(const char* n) noexcept {
         // the verb must end there: "_" (snake case), an upper-case letter (camel case) or the end
         const char c = last[i];
         if (c == 0 || c == '_' || (c >= 'A' && c <= 'Z')) return true;
+    }
+    // round 36: a noun-first upload ("urn:otgc_road_upload", the road manager's state 2) ends in "_upload"
+    std::size_t len = 0;
+    while (last[len]) ++len;
+    static constexpr char kUpload[] = "_upload";
+    constexpr std::size_t kU = sizeof(kUpload) - 1;
+    if (len > kU) {
+        bool same = true;
+        for (std::size_t i = 0; i < kU && same; ++i) same = last[len - kU + i] == kUpload[i];
+        if (same) return true;
     }
     return false;
 }

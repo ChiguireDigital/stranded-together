@@ -67,8 +67,16 @@ the title page is up without the label for 2 s or no title page came 45 s after 
   while the host already plays: the host's newest save, then **Teleport to host** is offered once (F9 menu header).
 * **Versions:** both games must be the same game version (build string, save version and flags). Otherwise both
   screens say "Game versions differ: <host> vs <guest>. Update both games." and nothing is loaded or written.
-* **Unverified:** achievements, Steam stats and online features (likes, shared structures) on the guest's Steam account
-  may still react to events in the host's world (D1-8).
+* **The guest never writes to the game server** (round 36, M1; docs/world-sync.md "Round 36 (M1)"): the online gate goes
+  in for every host-save guest (world sync on or off) and fails every OTGC write her game builds locally, through the
+  game's own no-response path. Likes, create-road, structure uploads and the materials upload are dropped before they are
+  built. `link-status.json`: `"online_gate"`, `"server_writes_blocked"`.
+* **Achievements and Steam stats on the guest** (M1 G03, `steam_stats.cpp`): ds.exe sets them through ISteamUserStats012
+  on whatever account it runs as, so the guest's game playing the host's story would unlock the host's progress on her
+  account. The guard hooks steamclient's SetAchievement / SetStat / IndicateAchievementProgress / StoreStats on a
+  host-save guest and logs each (`[stats] SetAchievement <name> (...)`). `guest_stats=1` (default, until decided) passes
+  them to her account; `guest_stats=0` blocks them (Steam can still unlock an achievement tied to a stat threshold when
+  stats pass). Hidden runs always block.
 
 ## 2. Launcher (native/launcher/core) - stage 1
 

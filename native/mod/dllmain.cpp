@@ -57,6 +57,7 @@
 #include "boss_watch.hpp"
 #include "seh_guard.hpp"
 #include "steam_owner.hpp"
+#include "steam_stats.hpp"
 #include "vehicle_sync.hpp"
 #include "winhttp_forwards.inc"
 
@@ -187,6 +188,7 @@ void HookedRunCallbacks() {
     g_original();
     FrameCap();
     st::sehguard::LogIfChanged();
+    st::steamstats::Tick();  // M1 G03: installs the stats guard once steam_api is ready; then only its counts once a minute
     if (!g_sync_enabled.load(std::memory_order_acquire)) {
         // after a whole-mod stop: the real vehicles' followers let go on the game thread, once (guarded; no-op otherwise)
         if (g_faulted.load()) {
@@ -329,6 +331,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     if (st::ride::Active() || st::automation::Enabled()) st::saveguard::Install(cfg);
     // round 33: the guest never has a save: on a host-held save guest the game's own saves are refused by its no-save rule
     st::saveguard::InstallGuestRefuse(cfg);
+    st::steamstats::Install(cfg);  // M1 G03: the guest's achievements / stats guard (hooks go in from the frame pump once steam_api is ready)
     st::vhit::Install(cfg);    // vehicle hits: the partner's vehicle knocks our Sam down (section 25; its damage-handler detour goes in now)
     st::shots::Install(cfg);   // the players' shots (docs/enemy-sync.md P3a): the bullet Enqueue detour, the replay damage filters
     st::esync::Install(cfg);   // enemy sync P1a (docs/enemy-sync.md 8): byte checks, the mirrors' Sam / NPC damage filters (after the shots')

@@ -105,6 +105,10 @@ void Write(const Snapshot& s) noexcept {
         j += ",\"features_off\":";
         AppendEscaped(j, s.features_off);
     }
+    j += ",\"online_gate\":";
+    j += s.gate_on ? "true" : "false";
+    j += ",\"server_writes_blocked\":";
+    j += std::to_string(s.server_writes_blocked);
     j += ",\"rx\":";
     j += std::to_string(s.rx);
     j += ",\"tx\":";

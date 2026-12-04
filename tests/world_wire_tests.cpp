@@ -450,6 +450,43 @@ void TestRules() {
     CHECK(wr::GateDrops(g));
     g.role = 1;
     CHECK(!wr::GateDrops(g));                // the host falls back to vanilla after a stop
+    // round 36 (M1, G02): every host_save guest gets the gate and the guest lock, world sync on or off
+    CHECK(wr::GateNeeded(false, false, 2, true));
+    CHECK(!wr::GateNeeded(false, false, 1, true));    // the host without world sync: not needed (vanilla)
+    CHECK(!wr::GateNeeded(false, false, 2, false));   // a plain guest without the host-held save: its own save, vanilla
+    CHECK(wr::GateNeeded(true, false, 0, false) && wr::GateNeeded(false, true, 1, true));
+    CHECK(wr::GuestLocked(2, false, true) && wr::GuestLocked(2, true, false) && !wr::GuestLocked(1, true, true) && !wr::GuestLocked(2, false, false));
+    g = wr::GateIn{};
+    g.role = 2, g.guest_locked = wr::GuestLocked(2, false, true), g.sync_on = false;
+    CHECK(wr::GateDrops(g));                 // GateDrops(role 2, sync off, host_save) true
+    // the real-use rule of a hidden run (G05): the host's own structure would be sent, the guest's would not
+    g = wr::GateIn{};
+    g.automation = true, g.role = 1, g.sync_on = true, g.cp_known = true;
+    CHECK(wr::GateDrops(g) && !wr::GateDropsRealUse(g));
+    g.cp_offline = true;
+    CHECK(wr::GateDropsRealUse(g));          // a mod structure: dropped in real use too
+    g = wr::GateIn{};
+    g.automation = true, g.role = 2, g.guest_locked = true;
+    CHECK(wr::GateDrops(g) && wr::GateDropsRealUse(g));
+    // OTGC writes (G01): a host_save guest never writes; the host and solo stay vanilla; a hidden run drops all
+    wr::OtgcIn o;
+    o.role = 2, o.guest_locked = true;
+    CHECK(wr::OtgcWriteDrops(o) && wr::OtgcWriteDropsRealUse(o));
+    o.guest_locked = false;
+    CHECK(!wr::OtgcWriteDrops(o));           // a guest without the host-held save plays its own save
+    o.role = 1, o.guest_locked = true;
+    CHECK(!wr::OtgcWriteDrops(o));           // the host's own writes for its own save
+    o.automation = true;
+    CHECK(wr::OtgcWriteDrops(o) && !wr::OtgcWriteDropsRealUse(o));  // hidden run: dropped, "would be sent in real use"
+    o = wr::OtgcIn{};
+    CHECK(!wr::OtgcWriteDrops(o));           // solo
+    // the write names the audit found in real and hidden logs
+    for (const char* wn : {"urn:otgc_set_mission_progress", "urn:otgc_put_ranking_records", "urn:otgc_put_wasted_baggages", "urn:otgc_set_recycle_materials",
+                          "urn:otgc_devote_highway_resources", "urn:otgc_set_strand", "urn:otgc_add_mission_order", "urn:otgc_create_road",
+                          "urn:otgc_road_upload", "urn:otgc_re_create_object", "urn:otgc_reserve_road_upload"})
+        CHECK(wr::OtgcWriteName(wn));
+    for (const char* r : {"urn:otgc_get_wasted_baggages", "urn:otgc_find_missions", "urn:otgc_get_ranking_records", "urn:otgc_reverse_lookup",
+                          "urn:otgc_refresh"}) CHECK(!wr::OtgcWriteName(r));
     // the pick-up needs positive circumstances
     wr::PickupIn pi;
     pi.census_has_world = true, pi.vanished_lr = 1, pi.have_body = true, pi.dist_m = 3;

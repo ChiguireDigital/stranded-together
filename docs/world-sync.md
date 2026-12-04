@@ -4,7 +4,8 @@ Structures either player builds with the PCC appear in both worlds, with the gam
 screens, and stay in the host's save. The host's world decides everything; the guest's world is a disposable mirror (the
 host-held save, docs/coop-session.md). Code: `native/mod/world_share.*` (game side), `native/mod/world_wire.*` (the
 messages, pure), `native/mod/world_rules.hpp` (the rules, pure), `native/mod/online_gate.*` (never uploading). Tests:
-`tests/world_wire_tests.cpp` (ctest `st_world_wire_tests`), `tests/dev_rules_tests.cpp`, `native/testenv/testenv_tests.cpp`.
+`tests/world_wire_tests.cpp` (ctest `st_world_wire_tests`), `tests/net_census_tests.cpp` (ctest `st_net_census_tests`),
+`tests/dev_rules_tests.cpp`, `native/testenv/testenv_tests.cpp`.
 
 Status: **W1**: PCC structures, both directions, the build-up and printer, dismantles both ways, persistence. **W2**
 (section "Contributions"): both players pay into the same structure (upgrades, the first build of one that needs
@@ -131,6 +132,40 @@ requests n (write n)` (action `world_sync 3`).
    host's by STATE. The hidden-test supervisor also requires `[gate] online gate ON` in every modded game's log (summary
    `online_gate`, `online_gate_ok`; a game whose mod stopped at start-up on an unsupported ds.exe counts as inactive), and
    the world-changing world tools refuse in a hidden run without the gate.
+
+### Round 36 (M1): the guest never writes to the game server
+
+* **G02, every host-save guest.** The gate goes in for every guest with `host_save=1`, world sync on or off
+  (`world_rules::GateNeeded`), and is locked for the session (`GuestLocked`): `[gate] online gate ON (guest, locked for the
+  session...)`. The materials upload, likes, create-road and RegisterNew drops apply to her whether or not structures are
+  shared.
+* **G01, the late drop: every OTGC write a locked guest builds fails locally.** The request task send 0x1432B3CC0 (55 callers;
+  the task in rcx, its request at +0x38) asks an optional local responder at +0x50 for the answer before it goes to the
+  network. For a write the rules drop, the gate lends the task a fake responder for that one call (its vt+8 leaves the
+  response null) and clears +0x50 again: the send takes the game's own failure path 0x1432B3E0A (task vt+0x20(task, 0),
+  error 0xC739 at +0x48, done byte +0x30 = 1) and the owner's state machine takes its error branch (the road manager
+  0x1434A2B10 case 4). `[gate] dropped OTGC write: <name> (failed locally; ...)`. A task that already has a responder is
+  left to the game. Byte-checked: the send's entry, its responder test (0x1432B3CE2), its request read (0x1432B3CFA), the
+  failure path, the generic send's body and the request ctor's vtable `lea` (0x143BC7CB8).
+* **Backstop.** The generic request send 0x141B91050 (the retry list 0x1432B3EF0 and 24 other senders) drops an OTGC write
+  that arrives outside the task send: `[gate] dropped OTGC write: <name> (other send path: its task never completes)`.
+* **What counts as a write:** `world_rules::OtgcWriteName` (create / re_create (`urn:otgc_re_create_object`, the builder
+  0x142CADA10) / update / delete / set / send / devote / add / remove /
+  post / put / upload / register / like, and a noun-first `..._upload` such as `urn:otgc_road_upload`). The ctor logger
+  now only notes `[gate] OTGC write built: <name> (first of its kind; the send decides)`; the send decides and logs.
+* **G05, the host's real-use rules in hidden runs.** A hidden run drops everything as before, but logs what real use would
+  do: `[gate] would send <call> of structure <id> in real use (host; dropped: hidden run)` and `[gate] OTGC WRITE request:
+  <name> would be sent in real use (host); dropped: hidden run`. The supervisor counts the latter as `game_server_writes`
+  (a write the player's game would send fails the run, as before), the guest's drops as `game_server_writes_blocked`
+  (listed, not a failure), and a write built but never seen at a known send as a `game_server_writes` entry `(built, never
+  seen at a send)`. Every modded game must also log `[stats] guard ON:` (`steam_stats_guard_ok`).
+* **`gate_test_late=1`** (hidden runs only): the create-road request is not dropped up front, so entering the private room
+  builds `urn:otgc_create_road` and the late drop is exercised in the real game (scenario `two-games-gate-writes`).
+* **Status:** `link-status.json` gains `"online_gate"` and `"server_writes_blocked"` (the late drops so far).
+* **G03, Steam achievements / stats** (`steam_stats.cpp`, docs/coop-session.md): on a host-save guest the game's
+  ISteamUserStats012 SetAchievement / SetStat / IndicateAchievementProgress / StoreStats are logged (`[stats] ...`);
+  `guest_stats=1` (default) passes them to her account, `0` blocks them. Hidden runs always block; the supervisor's
+  `game_steam_stat_writes` lists the SetAchievement calls and fails a run where one passed.
 
 ### Round 5: robustness of the session
 
@@ -363,7 +398,7 @@ Rope". A START tap opens the pause menu.
 ## Debug and automation actions
 
 See docs/debug-actions.md "World sync": `world_dump`, `world_sync <op>`, `dev_build`, `dev_build_remove`,
-`dev_build_decay`, `dev_build_mats` (W2), `dev_ladder`, `dev_rope`, `world_sync 12 / 14 / 15` (W3), `world_sync 16` (W4: zipline links; `dev_build 22` builds a zipline). The dev tools (`Tool::structure`, dev_rules.hpp) run only on sandboxed saves; on a co-op guest they
+`dev_build_decay`, `dev_build_mats` (W2), `dev_ladder`, `dev_rope`, `world_sync 12 / 14 / 15` (W3), `world_sync 16` (W4: zipline links; `dev_build 22` builds a zipline), `world_sync 17` (G04: the Net census). The dev tools (`Tool::structure`, dev_rules.hpp) run only on sandboxed saves; on a co-op guest they
 ask the host (a dev `GBUILD`, created only if the host's own saves are sandboxed).
 
 ## Byte checks
@@ -549,6 +584,37 @@ Regressions on this build: `two-games-world-ladders`, `two-games-world-contrib`,
 `two-games-world-off`, `two-games-launcher-local-test`, `two-games-hostsave-continue`, `two-games-ride-truck`
 (`20261121-195208`, `195412`, `195631`, `195839`, `195949`, `200159`, `200401`: all pass). Batch `round5-w4`: 11 / 11.
 Every run: saves unchanged, game folder restored, no violation, 0 cloud uploads, 0 game server writes, both games exit 0.
+
+## Net census (G04)
+
+Milestone M1 gap G04: how far the guest's online world (other players' structures, pulled from the game server under her
+own account) differs from the host's. Each game logs the other players' structures in its world ("Net" structures) as one
+line, and the two lines compare by eye:
+
+    [world] net census: 41 net structures (by type: postbox 6, watchtower 2, ladder 14, climbing rope 9, bridge 45 m 3, cargo pod 7), crc 0x1A2B3C4D
+    [world] net census: ...; why join, host world 2, login state 7 (online), all 812: stage 640, own 131 (uploaded 0, offline bit 131), net 41; no server id 0, duplicate keys 0
+
+* **When:** in every host-held save session (both games, world sync on or off), 5 s after each world's load ("why
+  join"), 5 s after a new link session starts in that world ("why link": the partner joined, so both games log within
+  seconds of each other), then every 10 minutes ("why 10 min", the game's own refresh of others' structures runs on a
+  600 s timer by default: online config +0x74, read in 0x14347FED0). `world_sync 17` logs one now ("why asked").
+* **What counts as Net** (decompiled, ds.exe DC): the net type cp+0xB2 == 2 (TypeToNetType 0x142CCF1D0: 0 Stage,
+  1 Player, 2 Net). Player structures split by the offline bit cp+0xAB bit 7 (record +0x62E; the mod's structures carry
+  it) and the server id cp+0xB8 (record +0x68, set when the game's own upload is answered). Net structures are created
+  only by 0x142C47D80 (the online object's server id goes to record +0x68, its owner account to +0x50, the local id is
+  `100000 + ++[mgr+0x572D38]`); type 39 (the online cargo pods) also comes from 0x143342A60 / 0x14334FEF0.
+* **The key:** the server id ("s:<id>", the same object has the same id in both worlds); without one, the place on a
+  1 m grid ("p:x,y,z"). The local id is never a key: Net ids are numbered in the order each world created them. The
+  CRC (IEEE CRC-32) runs over the sorted keys and types, so the same set gives the same CRC in both games.
+* **Login state:** DSNetLoginManager ([0x144DF8D78]) +0x38: 0..6 logging in, 7 online (the test the game's online
+  managers use, 0x14346F680), 8 failed; -1 when there is no manager.
+* **Comparing:** same count and CRC = the same Net set. Otherwise `world_sync 17 1` in both games lists every Net
+  structure sorted by key (`[world] net k: s:<id> type T (name) at (x, y, z) id N`); diff the two lists.
+  `netcensus::Diff` (pure) counts only-host / only-guest items.
+* **Not counted:** signs (`DSNetSignboard`, a separate system, not in the construction pool) and lost cargo
+  (`OTGCWastedBaggageData`, otgc_get/put/delete_wasted_baggages): neither is a construction point.
+* Code: `NetCensusLog` / `NetCensusTick` in `native/mod/world_share.cpp` (guarded: a fault stops the census only), the pure
+  part in `native/mod/net_census_rules.hpp`, tests `tests/net_census_tests.cpp` (ctest `st_net_census_tests`).
 
 ## Not shared yet (after W4)
 

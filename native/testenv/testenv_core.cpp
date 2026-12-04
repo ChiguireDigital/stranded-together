@@ -12,6 +12,7 @@
 #include <sstream>
 
 #include "automation.hpp"
+#include "steam_stats_rules.hpp"
 
 namespace st::testenv {
 
@@ -383,7 +384,8 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "bt_catcher", "bt_crystals", "bt_respawn", "bt_sky", "bt_kill_look", "bt_test_real_save", "vehicle_mule_v3", "vehicle_mule_seat",
                                            "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link", "section_rescue",
                                            "boss_shared_classes", "boss_share", "boss_hits_lethal",
-                                           "boss_probe_zero_amount", "boss_puppet_classes", "boss_puppet_hits", "boss_puppet_life_line"};  // round 35 S1: the shared Cliff's switches; round 35 puppet probe 1 / phase 2 / phase 3
+                                           "boss_probe_zero_amount", "boss_puppet_classes", "boss_puppet_hits", "boss_puppet_life_line",
+                                           "gate_test_late"};  // round 35 S1: the shared Cliff's switches; round 35 puppet probe 1 / phase 2 / phase 3
     for (const char* k : kAllowed)
         if (key == k) return true;
     return false;
@@ -399,7 +401,7 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "boots_sync", "vehicle_sync", "vehicle_overlap_hide", "vehicle_look",
                                            "vehicle_packs", "vehicle_sound", "vehicle_real_native", "host_save", "guest_save_refuse", "coop_test_build", "coop_test_title_off",
                                            "guest_skip_logos", "ride_together", "ride_pose", "ride_camera", "ride_hide_pack", "fragile_suit_colour",
-                                           "world_sync", "world_anim", "world_contrib", "world_ladders", "world_ziplines", "world_test_fail",
+                                           "world_sync", "world_anim", "world_contrib", "world_ladders", "world_ziplines", "world_test_fail", "gate_test_late",
                                            "partner_vehicle_damage", "dev_tools", "dev_give", "dev_give_max_kg", "dev_give_per_frame",
                                            "dev_give_slot", "test_net_latency_ms", "test_net_jitter_ms",
                                            "test_net_loss_permille", "test_net_burst", "fragile_textures", "textures_send",
@@ -813,7 +815,7 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
             for (const std::string& kv : *list)
                 if (!LauncherIniOverrideAllowed(kv.substr(0, kv.find('='))))
                     return *error = at + "plays the launcher's file: only test switches may be added (" + kv.substr(0, kv.find('=')) +
-                                    " is not one: fragile_suit_colour, fragile_textures, textures_send, textures_receive, textures_hot_reload, textures_free, textures_defaults, boots_look, boots_own_porter, held_items, room_outfit, fragile_hood, hood_hair, hood_colour, hood_fold_hide, shots_sync, shots_friendly_fire, enemy_*, odradek_probe, odradek_gear, odradek_pose, odradek_scan_sync, bt_sync, bt_trouble, bt_markers, bt_kill, bt_weather, bt_rain, bt_tar, bt_gazer_mirror, bt_void, bt_void_flash_m, bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_test_real_save, vehicle_mule_v3, vehicle_mule_seat, boss_probe, boss_watch, boss_fallback, boss_shared_classes, boss_share, boss_hits_lethal, boss_probe_zero_amount, boss_puppet_classes, boss_puppet_hits, boss_puppet_life_line)",
+                                    " is not one: fragile_suit_colour, fragile_textures, textures_send, textures_receive, textures_hot_reload, textures_free, textures_defaults, boots_look, boots_own_porter, held_items, room_outfit, fragile_hood, hood_hair, hood_colour, hood_fold_hide, shots_sync, shots_friendly_fire, enemy_*, odradek_probe, odradek_gear, odradek_pose, odradek_scan_sync, bt_sync, bt_trouble, bt_markers, bt_kill, bt_weather, bt_rain, bt_tar, bt_gazer_mirror, bt_void, bt_void_flash_m, bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_test_real_save, vehicle_mule_v3, vehicle_mule_seat, boss_probe, boss_watch, boss_fallback, boss_shared_classes, boss_share, boss_hits_lethal, boss_probe_zero_amount, boss_puppet_classes, boss_puppet_hits, boss_puppet_life_line, gate_test_late)",
                            false;
         if (out->guest_unredirected) return *error = at + "and guest unredirected do not go together", false;
         if (!out->low_graphics) return *error = at + "needs 'graphics low' (the launcher's file has appdir_settings=1)", false;
@@ -1332,10 +1334,74 @@ std::vector<std::string> GameServerWrites(const std::string& log_text) {
         if (end == std::string::npos) end = log_text.size();
         std::string name = log_text.substr(at + key.size(), end - at - key.size());
         while (!name.empty() && (name.back() == '\r' || name.back() == ' ')) name.pop_back();
+        const std::size_t sp = name.find(' ');
+        if (sp != std::string::npos) name.resize(sp);
         out.push_back(name);
         at = end;
     }
     return out;
+}
+
+std::vector<std::string> SteamStatWrites(const std::string& log_text) { return st::steamstats::AchievementWrites(log_text); }
+
+std::string StatsGuardState(const std::string& log_text) {
+    if (log_text.find("[stats] guard ON:") != std::string::npos) return "on";
+    if (log_text.find("[mod] this ds.exe build is not supported") != std::string::npos)
+        return "inactive: the mod did not start (unsupported ds.exe build)";
+    for (const char* k : {"[stats] guard OFF: ", "[stats] guard not installed: "}) {
+        const std::size_t at = log_text.find(k);
+        if (at == std::string::npos) continue;
+        std::size_t end = log_text.find('\n', at);
+        if (end == std::string::npos) end = log_text.size();
+        std::string why = log_text.substr(at + std::char_traits<char>::length(k), end - at - std::char_traits<char>::length(k));
+        while (!why.empty() && (why.back() == '\r' || why.back() == ' ')) why.pop_back();
+        return std::string(std::string(k).find("OFF") != std::string::npos ? "off: " : "not installed: ") + why;
+    }
+    return "";
+}
+
+std::vector<std::string> GameServerWritesUnresolved(const std::string& log_text) {
+    std::vector<std::string> out;
+    const std::string key = "[gate] OTGC write built: ";
+    std::size_t at = 0;
+    while ((at = log_text.find(key, at)) != std::string::npos) {
+        std::size_t end = log_text.find('\n', at);
+        if (end == std::string::npos) end = log_text.size();
+        std::string name = log_text.substr(at + key.size(), end - at - key.size());
+        const std::size_t sp = name.find_first_of(" \r");
+        if (sp != std::string::npos) name.resize(sp);
+        at = end;
+        if (name.empty()) continue;
+        const bool seen = log_text.find("[gate] OTGC WRITE request: " + name + " ") != std::string::npos ||
+                          log_text.find("[gate] OTGC WRITE request: " + name + "\n") != std::string::npos ||
+                          log_text.find("[gate] OTGC WRITE request: " + name + "\r") != std::string::npos ||
+                          log_text.find("[gate] dropped OTGC write: " + name + " ") != std::string::npos ||
+                          log_text.find("[gate] OTGC write " + name + " has a local responder") != std::string::npos;
+        if (!seen) out.push_back(name + " (built, never seen at a send)");
+    }
+    return out;
+}
+
+std::vector<std::string> GameServerWritesBlocked(const std::string& log_text) {
+    std::vector<std::string> names;
+    std::vector<unsigned> counts;
+    const std::string key = "[gate] dropped OTGC write: ";
+    std::size_t at = 0;
+    while ((at = log_text.find(key, at)) != std::string::npos) {
+        std::size_t end = log_text.find('\n', at);
+        if (end == std::string::npos) end = log_text.size();
+        std::string name = log_text.substr(at + key.size(), end - at - key.size());
+        const std::size_t sp = name.find_first_of(" \r");
+        if (sp != std::string::npos) name.resize(sp);
+        bool found = false;
+        for (std::size_t i = 0; i < names.size() && !found; ++i)
+            if (names[i] == name) ++counts[i], found = true;
+        if (!found) names.push_back(name), counts.push_back(1);
+        at = end;
+    }
+    for (std::size_t i = 0; i < names.size(); ++i)
+        if (counts[i] > 1) names[i] += " x" + std::to_string(counts[i]);
+    return names;
 }
 
 std::string GateState(const std::string& log_text) {

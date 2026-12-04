@@ -1,0 +1,61 @@
+# M1 (round 36; docs/world-sync.md "Never uploading"): two-games-gate-writes with world sync OFF on the guest (G02), hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-gate-writes-nosync -SeedSaves complete-100 -GuestSeed profile-only -Id m1-gate-nosync
+# G02: the guest runs with world_sync=0: the gate still goes in, locked for the session (a host-save guest).
+# G01: gate_test_late=1 (hidden runs only) lets the guest's road manager build its create-road request instead of dropping it
+#      up front; entering the private room from the field builds urn:otgc_create_road (round 7), and the request task send
+#      fails it locally (the game's own no-response path): "[gate] dropped OTGC write: urn:otgc_create_road (failed locally".
+#      The manager takes its error branch: no urn:otgc_road_upload, no retry storm, the room is playable and the game still
+#      answers 60 s later.
+# G03: the Steam stats guard is armed in both games (hidden runs: block) and hooks steamclient's ISteamUserStats012.
+# Pass: the lines below; game_server_writes 0 (the supervisor: no "OTGC WRITE request", no write built but never sent),
+# game_server_writes_blocked lists the guest's create_road, both games exit 0.
+# covers: gate private-room
+role host
+graphics low
+timeout 360
+ini host_save=1
+ini world_sync=1
+@guest ini world_sync=0
+@guest ini gate_test_late=1
+start control 200
+waitlog 30 \[gate\] online gate ON \(host, hidden run\)
+@guest waitlog 30 \[gate\] online gate ON \(guest, locked for the session, hidden run\)
+@guest waitlog 90 \[coop\] guest: in the world after
+# G04: the Net census of both worlds at the join (compare count and crc in the logs; equal is not required yet)
+?waitlog 60 \[world\] net census: [0-9]+ net structure
+?@guest waitlog 60 \[world\] net census: [0-9]+ net structure
+?waitlog 120 \[stats\] guard ON: ISteamUserStats012
+?@guest waitlog 120 \[stats\] guard ON: ISteamUserStats012
+@guest goto south-knot
+@guest action teleport 1387.0 -1286.5 138.6
+wait 1500
+@guest pad none 1200 ly=32767
+wait 1200
+@guest pad none 1300 ly=-32767
+wait 2500
+@guest screenshot 00-guest-on-pad
+@guest log PRIVATE ROOM REQUEST
+@guest pad B 2500
+@guest waitlog 30 \[gate\] gate_test_late: the road manager's create-road request goes on to the late drop
+@guest waitlog 30 \[gate\] dropped OTGC write: urn:otgc_create_road \(failed locally; hidden run\)
+@guest until 45 700 \[auto\] \d+:1 screenshot room -> ok: .* mean=([2-9][0-9]|[1-9][0-9][0-9])\. => screenshot room
+@guest log PRIVATE ROOM VISIBLE
+@guest until 70 500 status: game state: \S+ \[PrivateRoom(\|bit39)?\] requested \S+ \[PrivateRoom(\|bit39)?\] phase 0 => action log_status
+@guest log PRIVATE ROOM PLAYABLE
+@guest screenshot r01-guest-room
+@both action world_sync 13
+wait 60000
+@guest log SIXTY SECONDS LATER
+@guest action log_status
+@guest waitnew 10 status: game state:
+@guest screenshot r02-guest-room-60s
+screenshot r02-host-60s
+@both action world_sync 13
+@guest nolog urn:otgc_road_upload
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+nolog \[gate\] OFF
+@guest nolog \[gate\] OFF
+@guest quit
+wait 3000
+quit

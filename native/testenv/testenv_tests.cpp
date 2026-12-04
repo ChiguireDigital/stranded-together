@@ -531,6 +531,29 @@ void SavesGuard(const std::wstring& work) {
     Check(writes.size() == 1 && writes[0] == "createObject", "the gate's OTGC WRITE lines");
     Check(te::OnlineBlocked(gate_log) == 7, "the gate's dropped total (the largest of its count lines, [gate] lines only)");
     Check(te::GameServerWrites("[gate] OTGC request (read): x\n").empty() && te::OnlineBlocked("") == 0, "no gate lines");
+    // round 36 (M1): a hidden run's "would be sent in real use" line counts as a write (name only); dropped writes are listed
+    const std::string m1_log =
+        "[ 1.0] [gate] OTGC write built: urn:otgc_set_mission_progress (first of its kind; the send decides)\r\n"
+        "[ 2.0] [gate] OTGC WRITE request: urn:otgc_set_mission_progress would be sent in real use (host); dropped: hidden run\r\n"
+        "[ 3.0] [gate] dropped OTGC write: urn:otgc_put_ranking_records (failed locally; hidden run)\r\n"
+        "[ 4.0] [gate] dropped OTGC write: urn:otgc_put_ranking_records (failed locally; hidden run)\n"
+        "[ 5.0] [gate] dropped OTGC write: urn:otgc_send_like (other send path: its task never completes)\n";
+    const auto m1_w = te::GameServerWrites(m1_log);
+    Check(m1_w.size() == 1 && m1_w[0] == "urn:otgc_set_mission_progress", "M1: a would-send line is a write, name only; built lines are not");
+    const auto m1_b = te::GameServerWritesBlocked(m1_log);
+    Check(m1_b.size() == 2 && m1_b[0] == "urn:otgc_put_ranking_records x2" && m1_b[1] == "urn:otgc_send_like", "M1: the blocked writes, once each with a count");
+    Check(te::GameServerWritesBlocked(gate_log).empty(), "M1: no blocked writes in an old log");
+    Check(te::GameServerWritesUnresolved(m1_log).empty(), "M1: a built write seen at a send is resolved");
+    const auto m1_u = te::GameServerWritesUnresolved(
+        "[ 1.0] [gate] OTGC write built: urn:otgc_road_upload (first of its kind; the send decides)\r\n"
+        "[ 1.0] [gate] OTGC write built: urn:otgc_road (first of its kind; the send decides)\r\n"
+        "[ 2.0] [gate] dropped OTGC write: urn:otgc_road (failed locally; hidden run)\r\n");
+    Check(m1_u.size() == 1 && m1_u[0] == "urn:otgc_road_upload (built, never seen at a send)", "M1: a built write never seen at a send (no prefix match)");
+    // M1 G03: the Steam stats guard must be in
+    Check(te::StatsGuardState("[ 9.0] [stats] guard ON: ISteamUserStats012 ...\r\n") == "on", "M1: the stats guard's ON line");
+    Check(te::StatsGuardState("[ 9.0] [stats] guard OFF: MinHook init failed (the game's ...)\r\n") == "off: MinHook init failed (the game's ...)", "M1: the stats guard's OFF line");
+    Check(te::StatsGuardState("[ 9.0] [stats] guard not installed: host (real use)\n") == "not installed: host (real use)", "M1: the stats guard not installed");
+    Check(te::StatsGuardState("[ 9.0] [stats] guard armed (block): hooks go in ...\r\n").empty(), "M1: armed only is not in");
     // round 5: the gate must be in for the writes check to mean anything
     Check(te::GateState("[ 1.0] [gate] online gate ON (host, hidden run): ...\r\n") == "on", "the gate's ON line");
     Check(te::GateState("[ 1.0] [world] byte check FAILED: x\r\n[ 1.0] [gate] OFF: this game build differs (x)\r\n") == "off: this game build differs (x)",

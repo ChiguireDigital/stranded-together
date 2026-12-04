@@ -30,6 +30,7 @@
 #include "log.hpp"
 #include "bt_markers.hpp"
 #include "nametags.hpp"
+#include "online_gate.hpp"
 #include "overlay/overlay_input.hpp"
 #include "partner_collision.hpp"
 #include "partner_gear.hpp"
@@ -864,6 +865,8 @@ void PublishStatus(double now) {
         s.transport = "";
     }
     FeaturesOff(s.features_off, sizeof(s.features_off));
+    s.gate_on = gate::Ok();
+    s.server_writes_blocked = gate::ServerWritesBlocked();
     status::Publish(s);
 }
 

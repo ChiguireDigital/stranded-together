@@ -51,6 +51,7 @@
 
 #include "automation.hpp"
 #include "sandbox.hpp"
+#include "steam_stats_rules.hpp"
 #include "testenv_core.hpp"
 
 namespace te = st::testenv;
@@ -1913,6 +1914,10 @@ int RunGame(Args& a) {
 
     // ---- the game server (docs/world-sync.md "The online gate"): no write request may be built by either game; what the gate dropped
     std::vector<std::string> server_writes;
+    std::vector<std::string> writes_blocked;  // round 36 (M1): the writes the gate failed locally (not a failure)
+    std::vector<std::string> stat_writes;     // round 36 (M1 G03): the games' SetAchievement calls (any passed to Steam fails)
+    std::vector<std::string> stats_states;    // round 36 (M1 G03): each modded game's Steam stats guard must be ON
+    bool stats_missing = false;
     std::vector<std::string> gate_states;  // round 5: the gate must be in (else no OTGC logger: the writes check means nothing)
     bool gate_missing = false;
     unsigned online_blocked = 0;
@@ -1923,23 +1928,35 @@ int RunGame(Args& a) {
         const bool host_log = te::ReadFileBytes(got + L"\\stranded_together.log", &log);
         if (host_log) {
             for (const std::string& w : te::GameServerWrites(log)) server_writes.push_back("host: " + w);
+            for (const std::string& w : te::GameServerWritesUnresolved(log)) server_writes.push_back("host: " + w);
+            for (const std::string& w : te::GameServerWritesBlocked(log)) writes_blocked.push_back("host: " + w);
+            for (const std::string& w : te::SteamStatWrites(log)) stat_writes.push_back("host: " + w);
             online_blocked += te::OnlineBlocked(log);
         }
         if (need_gate) {
             const std::string gs = host_log ? te::GateState(log) : std::string();
             gate_states.push_back("host: " + (gs.empty() ? std::string("no gate line") : gs));
             if (gs != "on" && gs.rfind("inactive", 0) != 0) gate_missing = true;
+            const std::string ss = host_log ? te::StatsGuardState(log) : std::string();
+            stats_states.push_back("host: " + (ss.empty() ? std::string("no guard ON line") : ss));
+            if (ss != "on" && ss.rfind("inactive", 0) != 0) stats_missing = true;
         }
         log.clear();
         const bool guest_log = r.g.on && te::ReadFileBytes(r.run + L"\\guest\\game\\stranded_together.log", &log);
         if (guest_log) {
             for (const std::string& w : te::GameServerWrites(log)) server_writes.push_back("guest: " + w);
+            for (const std::string& w : te::GameServerWritesUnresolved(log)) server_writes.push_back("guest: " + w);
+            for (const std::string& w : te::GameServerWritesBlocked(log)) writes_blocked.push_back("guest: " + w);
+            for (const std::string& w : te::SteamStatWrites(log)) stat_writes.push_back("guest: " + w);
             online_blocked += te::OnlineBlocked(log);
         }
         if (need_gate && r.g.on) {
             const std::string gs = guest_log ? te::GateState(log) : std::string();
             gate_states.push_back("guest: " + (gs.empty() ? std::string("no gate line") : gs));
             if (gs != "on" && gs.rfind("inactive", 0) != 0) gate_missing = true;
+            const std::string ss = guest_log ? te::StatsGuardState(log) : std::string();
+            stats_states.push_back("guest: " + (ss.empty() ? std::string("no guard ON line") : ss));
+            if (ss != "on" && ss.rfind("inactive", 0) != 0) stats_missing = true;
         }
         for (const std::string& g : gate_states) Out("online gate: %s", g.c_str());
         if (gate_missing) {
@@ -1949,7 +1966,19 @@ int RunGame(Args& a) {
         Out("game server: %zu write request(s) built (game_server_writes)%s; online calls dropped by the gate: %u", server_writes.size(),
             server_writes.empty() ? "" : " -- FAIL", online_blocked);
         for (const std::string& w : server_writes) Out("  game server write: %s", w.c_str());
+        Out("game server: %zu write kind(s) failed locally by the gate (game_server_writes_blocked)", writes_blocked.size());
+        for (const std::string& w : writes_blocked) Out("  blocked write: %s", w.c_str());
         if (!server_writes.empty() && rc == 0) rc = 1;
+        const unsigned stat_passed = st::steamstats::PassedCount(stat_writes);
+        Out("Steam stats: %zu SetAchievement call(s) (game_steam_stat_writes), %u passed to Steam%s", stat_writes.size(), stat_passed,
+            stat_passed ? " -- FAIL (a hidden run must never touch the test account)" : "");
+        for (const std::string& w : stat_writes) Out("  steam SetAchievement: %s", w.c_str());
+        if (stat_passed && rc == 0) rc = 1;
+        for (const std::string& s : stats_states) Out("Steam stats guard: %s", s.c_str());
+        if (stats_missing) {
+            Out("Steam stats guard: NOT IN for a modded game -- FAIL (game_steam_stat_writes cannot be trusted without its hooks)");
+            if (rc == 0) rc = 1;
+        }
     }
 
     // ---- the real saves, compared by hash (restored from saves-backup if anything differs)
@@ -2010,6 +2039,9 @@ int RunGame(Args& a) {
     j += ",\"cloud_autocloud_seen\":" + std::string(autocloud_seen ? "true" : "false") + ",\"cloud_lines\":" + std::to_string(cloud_lines.size());
     j += ",\"cloud_uploads\":" + JsonList(cloud_uploads);
     j += ",\"game_server_writes\":" + JsonList(server_writes) + ",\"online_blocked\":" + std::to_string(online_blocked);
+    j += ",\"game_server_writes_blocked\":" + JsonList(writes_blocked);
+    j += ",\"game_steam_stat_writes\":" + JsonList(stat_writes);
+    j += ",\"steam_stats_guard\":" + JsonList(stats_states) + ",\"steam_stats_guard_ok\":" + (stats_missing ? "false" : "true");
     j += ",\"online_gate\":" + JsonList(gate_states) + ",\"online_gate_ok\":" + (gate_missing ? "false" : "true");
     j += ",\"exit_trace\":\"" + te::JsonEscape(exit_trace) + "\",\"game_stdout_tail\":\"" + te::JsonEscape(LastLines(game_stdout, 25)) + "\"";
     j += ",\"two_games\":" + std::string(r.g.on ? "true" : "false");

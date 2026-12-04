@@ -197,6 +197,14 @@ Config LoadConfig(const std::wstring& dir) {
             c.guest_save_refuse = ParseBool(v);
             continue;
         }
+        if (k == "gate_test_late") {  // M1 (round 36): online_gate.cpp, hidden runs only
+            c.gate_test_late = ParseBool(v);
+            continue;
+        }
+        if (k == "guest_stats") {  // M1 G03: steam_stats.cpp (a host-held save guest; hidden runs always block)
+            c.guest_stats = ParseBool(v);
+            continue;
+        }
         if (k == "cut_follow") {  // round 33 S3: cut_follow.cpp
             c.cut_follow = ParseBool(v);
             continue;
@@ -707,6 +715,10 @@ Config LoadConfig(const std::wstring& dir) {
     if (c.role == Role::guest && c.host_save)
         Log("[config] guest_save_refuse=%d%s", c.guest_save_refuse ? 1 : 0,
             c.guest_save_refuse ? " (the game's own saves on this guest are refused: the host holds the save)" : " (the game saves into the dummy folder)");
+    if (c.role == Role::guest && c.host_save)
+        Log("[config] guest_stats=%d%s", c.guest_stats ? 1 : 0,
+            c.guest_stats ? " (her game's achievements and stats are logged and reach her Steam account)"
+                          : " (her game's achievements and stats are logged and blocked)");
     if (!c.sandbox_saves.empty() || !c.local_input.empty())
         Log("[config] test save sandbox=%s local_input=%s", c.sandbox_saves.empty() ? "-" : c.sandbox_saves.c_str(),
             c.local_input.empty() ? "-" : c.local_input.c_str());

@@ -25,6 +25,7 @@
 #include "link.hpp"
 #include "log.hpp"
 #include "nametags.hpp"
+#include "net_census_rules.hpp"
 #include "online_gate.hpp"
 #include "partner_source.hpp"
 #include "world_rules.hpp"
@@ -604,6 +605,109 @@ std::vector<wwire::Entry> Entries() {
         out.push_back(e);
     }
     return out;
+}
+
+// ---------------------------------------------------------------- G04: the Net census (net_census_rules.hpp; docs/world-sync.md
+// "Net census (G04)"). The other players' online structures this game pulled from the game server under its own account
+// (cp+0xB2 == 2: created by 0x142C47D80 from the find_qpid_objects answer, id 100000 + mgr+0x572D38, server id cp+0xB8 from
+// the online object), keyed by server id so the host's and the guest's lines compare. Every host-held save session, world
+// sync on or off: at each world's load, at a new link session, every 10 minutes, and on `world_sync 17`. Read only.
+// DSNetLoginManager (vtable 0x143EDE250): [[0x144DF8D78]] +0x38 the login state; 7 = logged in (0x14346F680, which the
+// online managers ask before they build any request; 8 = failed).
+constexpr std::uintptr_t kNetLoginRef = 0x144DF8D78;
+netcensus::Schedule g_nc_sched;
+bool g_nc_ready = false, g_nc_dead = false;
+std::uint32_t g_nc_world = 0, g_nc_gen = 0;
+int NetLoginState() noexcept {
+    std::uintptr_t p = 0, m = 0;
+    std::uint8_t s = 0;
+    if (!mem::Rd(A(kNetLoginRef), p) || !p || !mem::Rd(p, m) || !m || !mem::Rd(m + 0x38, s)) return -1;
+    return s;
+}
+std::string ServerIdOf(std::uintptr_t cp) {
+    const std::uintptr_t s = At<std::uintptr_t>(cp + kCpServer);
+    std::int32_t len = 0;
+    if (!s || !mem::Rd(s - 8, len) || len <= 0 || len > 256) return {};
+    char b[256];
+    if (!mem::Read(s, b, static_cast<std::size_t>(len))) return {};
+    for (std::int32_t i = 0; i < len; ++i)
+        if (static_cast<unsigned char>(b[i]) < 0x20 || static_cast<unsigned char>(b[i]) > 0x7E) b[i] = '?';  // a log line, a key
+    return std::string(b, static_cast<std::size_t>(len));
+}
+// One census now: the line, and with `each` every Net structure (sorted by key) for a script's diff. False without a world.
+bool NetCensusLog(netcensus::Why why, bool each, char* msg, std::size_t cap) {
+    Census c;
+    if (!RunCensus(c)) return std::snprintf(msg, cap, "no construction manager (no world?)"), false;
+    std::vector<netcensus::Entry> net;
+    std::size_t by[6] = {};  // netcensus::Origin
+    for (const CEnt& e : c.all) {
+        if (e.removing()) continue;
+        const bool sid = !ServerIdEmpty(e.cp);
+        const netcensus::Origin o = netcensus::Classify(e.net, (e.ab & 0x80) != 0, sid);
+        ++by[static_cast<int>(o)];
+        if (o != netcensus::Origin::net) continue;
+        netcensus::Entry n;
+        n.type = e.type, n.category = e.cat, n.local_id = e.id;
+        if (sid) n.server_id = ServerIdOf(e.cp);
+        std::memcpy(n.pos, e.pos, sizeof(n.pos));
+        net.push_back(std::move(n));
+    }
+    const netcensus::Summary s = netcensus::Summarize(net);
+    char line[1200];
+    netcensus::FormatLine(s, line, sizeof(line));
+    const int login = NetLoginState();
+    Log("[world] %s; why %s, %s world %u, login state %d (%s); all %zu: stage %zu, own %zu (uploaded %zu, offline bit %zu), net %zu; no server id %zu, "
+        "duplicate keys %zu",
+        line, netcensus::WhyName(why), g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo", g_nc_world, login, login == 7 ? "online" : login < 0 ? "unreadable" : "not online",
+        c.all.size(), by[0], by[1] + by[2] + by[3], by[2], by[3], by[4], s.no_server_id, s.duplicate_keys);
+    if (each) {
+        std::map<std::string, const netcensus::Entry*> at;  // the key's entry (for the place and the local id)
+        for (const netcensus::Entry& n : net) at.emplace(netcensus::Key(n), &n);
+        std::size_t k = 0;
+        for (const netcensus::Item& it : s.items) {
+            if (++k > 3140) break;
+            const auto f = at.find(it.key);
+            const netcensus::Entry* n = f == at.end() ? nullptr : f->second;
+            Log("[world] net %zu: %s type %u (%s) at (%.1f, %.1f, %.1f) id %u", k, it.key.c_str(), static_cast<unsigned>(it.type), wrules::TypeName(it.type), n ? n->pos[0] : 0.0, n ? n->pos[1] : 0.0,
+                n ? n->pos[2] : 0.0, n ? n->local_id : 0u);
+        }
+    }
+    std::snprintf(msg, cap, "%zu net structures, crc 0x%08X", s.n, static_cast<unsigned>(s.crc));
+    return true;
+}
+void NetCensusTickBody(double now) {
+    std::uint32_t counter = 0;
+    if (!coop::WorldReady(&counter)) {
+        g_nc_ready = false;
+        g_nc_sched.Off();
+        return;
+    }
+    if (!g_nc_ready || counter != g_nc_world) {
+        g_nc_ready = true;
+        g_nc_world = counter;
+        g_nc_sched.World(now);
+    }
+    const std::uint32_t gen = link::Generation();
+    if (gen != g_nc_gen) {
+        g_nc_gen = gen;
+        g_nc_sched.Link(now);
+    }
+    netcensus::Why why = netcensus::Why::periodic;
+    char msg[96];
+    if (g_nc_sched.Take(now, &why)) NetCensusLog(why, false, msg, sizeof(msg));
+}
+bool NetCensusTickGuarded(double now) noexcept {
+    __try {
+        NetCensusTickBody(now);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void NetCensusTick(double now) noexcept {
+    if (g_nc_dead || NetCensusTickGuarded(now)) return;
+    g_nc_dead = true;
+    Log("[world] FAULT in the net census: it stops (nothing else changes)");
 }
 
 bool LocalSam(WorldTransform* out) noexcept {
@@ -3323,12 +3427,13 @@ bool CommandBody(Tool tool, const double (&v)[3], char* msg, std::size_t cap) {
             return Put(msg, cap, "watching id %u", best->id), true;
         }
         case 16: return ZipReport(static_cast<std::uint32_t>(v[1]), v[2] > 0 ? v[2] : 300, msg, cap);
+        case 17: return NetCensusLog(netcensus::Why::asked, v[1] != 0, msg, cap);  // G04: the Net census now (1: every Net structure too)
         case 13:
             Log("[world] gate: %s; online service vtable 0x143EDECC8 slots +0x28 RegisterNew, +0x38 drain (one structure per call), +0xB8 telemetry",
                 gate::Ok() ? "ON" : gate::OffReason());
             gate::LogCounts("gate");
             return Put(msg, cap, "gate %s", gate::Ok() ? "on" : "off"), true;
-        default: return Put(msg, cap, "world_sync: 0 status, 1 snapshot, 2 binding, 3 counters, 4 id, 5 0/1 hold, 10 type m, 11 id, 12 id m: Sam to it, 13 gate, 14 id watch, 16 id: zipline links"), false;
+        default: return Put(msg, cap, "world_sync: 0 status, 1 snapshot, 2 binding, 3 counters, 4 id, 5 0/1 hold, 10 type m, 11 id, 12 id m: Sam to it, 13 gate, 14 id watch, 16 id: zipline links, 17 0/1: net census"), false;
     }
 }
 
@@ -3425,6 +3530,8 @@ bool Active() noexcept { return g_on.load(std::memory_order_acquire); }
 const char* OffReason() noexcept { return Active() ? "" : g_off; }
 
 void Tick(const TickIn& in, double now) noexcept {
+    // G04: the Net census, every host-held save session, world sync on or off (read only, its own fault guard)
+    if (g_role != 0 && (g_groups_ok & kCore) && coop::Active()) NetCensusTick(now);
     if (g_role == 0 || !g_on.load(std::memory_order_acquire)) return;
     if (!coop::Active()) {
         EmergencyStop();

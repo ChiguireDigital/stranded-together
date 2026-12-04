@@ -252,8 +252,22 @@ std::vector<std::string> CloudUploads(const std::vector<std::string>& app_lines)
 // The mod's online gate (docs/world-sync.md): every "[gate] OTGC WRITE request: <name>" line of a game's log (a request that
 // writes to the game server: a hidden run must have none), and the largest "(total N)" of its "[gate] ... dropped ..." count
 // lines (the online calls the gate dropped).
+// Round 36 (M1): the line names a write that goes out (or, in a hidden run, that the real-use rules would send: "<name>
+// would be sent in real use (...)"); only the name (up to the first space) is returned.
 std::vector<std::string> GameServerWrites(const std::string& log_text);
+// Round 36 (M1): the names of "[gate] dropped OTGC write: <name> (...)" lines (writes the gate failed locally; a host_save
+// guest's are all of hers), each name once, with " xN" when it was dropped more than once.
+std::vector<std::string> GameServerWritesBlocked(const std::string& log_text);
+// M1 (round 36): the writes a game built ("[gate] OTGC write built: <name>") that never reached a known send (no "OTGC WRITE
+// request", "dropped OTGC write" or "local responder" line for that name): a send path the gate does not hook. The
+// supervisor counts them as game_server_writes (a write the gate cannot vouch for).
+std::vector<std::string> GameServerWritesUnresolved(const std::string& log_text);
 unsigned OnlineBlocked(const std::string& log_text);
+// M1 G03: every "[stats] SetAchievement <name> (<verdict>)" line of a game's log, as "<name> (<verdict>)" (steam_stats_rules.hpp).
+std::vector<std::string> SteamStatWrites(const std::string& log_text);
+// M1 G03: the Steam stats guard of a game's log: "on" ("[stats] guard ON:"), "inactive: ..." (the mod did not start),
+// "off: <reason>", "not installed: <reason>", or "" (only armed, or no line). A hidden run needs "on" (it always blocks).
+std::string StatsGuardState(const std::string& log_text);
 // Round 5: whether the gate went in: "on" for "[gate] online gate ON", "off: <reason>" for "[gate] OFF: <reason>",
 // "inactive: ..." when the mod stopped at start-up (an unsupported ds.exe: no tick, nothing can run), "" when the log has
 // none of these. Without "on" (or "inactive"), GameServerWrites cannot be trusted (no OTGC logger).
