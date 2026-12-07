@@ -10,6 +10,7 @@
 #include "core_install.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <functional>
 
 #include "core_text.hpp"
@@ -271,9 +272,87 @@ bool SetModEnabled(Env& env, const InstancePaths& paths, const PackageInfo& pack
 }
 
 // ---- Steam account ---------------------------------------------------------------------
+std::vector<std::uint32_t> ParseLoginUsers(const std::string& vdf) {
+    // "users" { "<SteamID64>" { "Key" "value" ... } ... }: a flat scan of quoted tokens with brace depth.
+    struct Row {
+        std::uint32_t account = 0;
+        bool most_recent = false;
+        std::uint64_t timestamp = 0;
+        std::size_t order = 0;
+    };
+    std::vector<Row> rows;
+    int depth = 0;
+    std::string pending_key;   // the last quoted token at this depth (a key until a value or a '{' follows)
+    bool have_key = false;
+    Row* cur = nullptr;
+    const std::size_t n = vdf.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const char c = vdf[i];
+        if (c == '{') {
+            ++depth;
+            cur = nullptr;
+            if (depth == 2 && have_key && pending_key.size() == 17 &&
+                std::all_of(pending_key.begin(), pending_key.end(), [](char d) { return d >= '0' && d <= '9'; })) {
+                const std::uint64_t id = std::strtoull(pending_key.c_str(), nullptr, 10);
+                if ((id >> 32) == 0x01100001ull && (id & 0xFFFFFFFFull) != 0) {
+                    rows.push_back(Row{static_cast<std::uint32_t>(id & 0xFFFFFFFFull), false, 0, rows.size()});
+                    cur = &rows.back();
+                }
+            }
+            have_key = false;
+        } else if (c == '}') {
+            if (depth > 0) --depth;
+            cur = nullptr;
+            have_key = false;
+        } else if (c == '"') {
+            std::string tok;
+            std::size_t j = i + 1;
+            for (; j < n && vdf[j] != '"'; ++j) {
+                if (vdf[j] == '\\' && j + 1 < n) ++j;
+                tok.push_back(vdf[j]);
+            }
+            i = j;   // at the closing quote (or the end)
+            if (!have_key) {
+                pending_key = tok;
+                have_key = true;
+            } else {
+                if (depth == 2 && cur) {
+                    std::string k = pending_key;
+                    std::transform(k.begin(), k.end(), k.begin(), [](char ch) { return static_cast<char>(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch); });
+                    if (k == "mostrecent") cur->most_recent = tok == "1";
+                    else if (k == "timestamp") cur->timestamp = std::strtoull(tok.c_str(), nullptr, 10);
+                }
+                have_key = false;
+            }
+        }
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+        if (a.most_recent != b.most_recent) return a.most_recent;
+        if (a.timestamp != b.timestamp) return a.timestamp > b.timestamp;
+        return a.order < b.order;
+    });
+    std::vector<std::uint32_t> out;
+    for (const Row& r : rows)
+        if (std::find(out.begin(), out.end(), r.account) == out.end()) out.push_back(r.account);
+    return out;
+}
+
+std::vector<std::uint32_t> SteamLoginAccounts(Env& env) {
+    std::wstring root;
+    if (!env.RegString(false, L"Software\\Valve\\Steam", L"SteamPath", root) || root.empty()) return {};
+    std::string text;
+    if (!ReadTextShared(root + L"\\config\\loginusers.vdf", text, 1u << 20)) return {};
+    return ParseLoginUsers(text);
+}
+
 std::uint32_t SteamActiveUser(Env& env) {
     std::uint32_t v = 0;
-    return env.RegDword(false, L"Software\\Valve\\Steam\\ActiveProcess", L"ActiveUser", v) ? v : 0;
+    if (!env.RegDword(false, L"Software\\Valve\\Steam\\ActiveProcess", L"ActiveUser", v) || v == 0) return 0;   // logged out
+    // Steam can leave ActiveUser stale (seen: 0x1234 with a dead pid after Steam restarted itself): trust it only when it
+    // is one of this PC's Steam logins; otherwise the most recent login. No loginusers.vdf: the registry as it is.
+    const std::vector<std::uint32_t> logins = SteamLoginAccounts(env);
+    if (logins.empty() || std::find(logins.begin(), logins.end(), v) != logins.end()) return v;
+    return logins.front();
 }
 
 std::uint64_t OwnSteamId(Env& env) {
@@ -282,9 +361,11 @@ std::uint64_t OwnSteamId(Env& env) {
 }
 
 bool SteamClientRunning(Env& env) {
+    // ActiveProcess\pid can name a process that is gone while Steam runs (Steam restarted itself): any steam.exe counts too.
     std::uint32_t pid = 0;
-    if (!env.RegDword(false, L"Software\\Valve\\Steam\\ActiveProcess", L"pid", pid) || pid == 0) return false;
-    return env.ProcessAlive(pid) && SteamActiveUser(env) != 0;
+    const bool by_pid = env.RegDword(false, L"Software\\Valve\\Steam\\ActiveProcess", L"pid", pid) && pid != 0 && env.ProcessAlive(pid);
+    if (!by_pid && !env.ProcessNameRunning(L"steam.exe")) return false;
+    return SteamActiveUser(env) != 0;
 }
 
 bool SteamAppRunningFlag(Env& env) {

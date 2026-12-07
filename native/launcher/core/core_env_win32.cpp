@@ -156,6 +156,17 @@ public:
         CloseHandle(h);
         return alive;
     }
+    bool ProcessNameRunning(const std::wstring& exe_name) override {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return false;
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        bool found = false;
+        for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
+            found = _wcsicmp(pe.szExeFile, exe_name.c_str()) == 0;
+        CloseHandle(snap);
+        return found;
+    }
     std::uint32_t CurrentPid() override { return GetCurrentProcessId(); }
     std::int64_t CurrentStartMs() override {
         FILETIME created{}, exited{}, kernel{}, user{};

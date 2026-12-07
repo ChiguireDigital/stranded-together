@@ -125,7 +125,14 @@ int RunSelfTest(const std::wstring& exe_dir, std::string& report) {
                                                  "NOT OURS - another program's winhttp.dll", "switched off (winhttp.dll.disabled)"};
         report += std::string("mod (winhttp.dll): ") + kModStates[static_cast<int>(mod.state)] + "\n";
         report += "package.json: " + (package.ok ? package.build_id : package.present ? std::string("DAMAGED") : std::string("none")) + "\n";
-        report += std::string("steam: ") + (SteamClientRunning(*env) ? "running, logged in" : "not running") + "\n";
+        report += std::string("steam: ") + (SteamClientRunning(*env) ? "running, logged in" : "not running or not logged in");
+        if (const std::uint32_t acct = SteamActiveUser(*env)) {
+            const std::string a = std::to_string(acct);   // the last 4 digits only (the account id is the SteamID)
+            std::uint32_t reg = 0;
+            const bool stale = env->RegDword(false, L"Software\\Valve\\Steam\\ActiveProcess", L"ActiveUser", reg) && reg != acct;
+            report += " (account ..." + a.substr(a.size() > 4 ? a.size() - 4 : 0) + (stale ? ", from loginusers.vdf: Steam's ActiveUser is stale" : "") + ")";
+        }
+        report += "\n";
         if (!gate.path_problem.empty()) report += "path problem: " + gate.path_problem + "\n";
     }
     return failures == 0 ? 0 : 1;

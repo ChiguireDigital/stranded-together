@@ -88,8 +88,8 @@ public:
     Civil LocalTime(std::int64_t utc_ms) override { return CivilFromMs(utc_ms); }
     bool RegDword(bool hklm, const std::wstring& key, const std::wstring& name, std::uint32_t& out) override {
         if (!steam || hklm || key != L"Software\\Valve\\Steam\\ActiveProcess") return false;
-        if (name == L"pid") out = 555;
-        else if (name == L"ActiveUser") out = 104729;
+        if (name == L"pid") out = steam_pid;
+        else if (name == L"ActiveUser") out = active_user;
         else return false;
         return true;
     }
@@ -101,7 +101,7 @@ public:
     std::vector<ProcessRow> GameProcesses() override { return game_running ? std::vector<ProcessRow>{game} : std::vector<ProcessRow>{}; }
     bool ProcessStartMs(std::uint32_t, std::int64_t&) override { return false; }
     bool ProcessAlive(std::uint32_t pid) override {
-        return (pid == 777 && owner_alive) || (pid == 555 && steam) || (pid == 9 && game_running) || alive.count(pid) != 0;
+        return (pid == 777 && owner_alive) || (pid == 555 && steam && steam_pid_alive) || (pid == 9 && game_running) || alive.count(pid) != 0;
     }
     // The local two-instance test starts ds.exe directly: recorded, pid 31, 32, ...
     bool StartProcess(const std::wstring& exe, const std::wstring& cwd, const std::vector<std::wstring>& env_add,
@@ -116,6 +116,7 @@ public:
     std::vector<std::vector<std::wstring>> started;
     std::wstring started_exe;
     std::set<std::uint32_t> alive;
+    bool ProcessNameRunning(const std::wstring& exe) override { return steam_exe && exe == L"steam.exe"; }
     std::uint32_t CurrentPid() override { return 4242; }
     std::int64_t CurrentStartMs() override { return 0; }
     bool OpenUrl(const std::wstring& url) override {
@@ -136,6 +137,10 @@ public:
     bool game_running = false;
     bool owner_alive = false;
     bool steam = false;
+    std::uint32_t steam_pid = 555;          // ActiveProcess\pid
+    bool steam_pid_alive = true;            // false: Steam left a stale pid (it restarted itself)
+    bool steam_exe = false;                 // a steam.exe process by name
+    std::uint32_t active_user = 104729;     // ActiveProcess\ActiveUser
     std::wstring steam_root;   // HKCU\Software\Valve\Steam\SteamPath
     std::wstring last_url;
     ProcessRow game;
@@ -3389,7 +3394,45 @@ void HostSaveRestore() {
     RemoveTree(local);
 }
 
+// v1.0.1: Steam's ActiveProcess can be stale (a dead pid, ActiveUser 0x1234 after Steam restarted itself) while Steam runs
+// signed in; the launcher refused Local test and Host with "Start Steam and log in first".
+void SteamStaleRegistry() {
+    const std::string vdf =
+        "\"users\"\n{\n\t\"76561197960370457\"\n\t{\n\t\t\"AccountName\"\t\t\"a\"\n\t\t\"timestamp\"\t\t\"1700000000\"\n\t}\n"
+        "\t\"76561197960265800\"\n\t{\n\t\t\"AccountName\"\t\t\"b\"\n\t\t\"Timestamp\"\t\t\"1800000000\"\n\t}\n}\n";
+    auto acc = ParseLoginUsers(vdf);
+    CHECK(acc.size() == 2 && acc[0] == 72 && acc[1] == 104729);   // the newest timestamp first
+    acc = ParseLoginUsers("\"users\" { \"76561197960265800\" { \"MostRecent\" \"0\" \"timestamp\" \"9\" } "
+                          "\"76561197960370457\" { \"MostRecent\" \"1\" \"timestamp\" \"1\" } }");
+    CHECK(acc.size() == 2 && acc[0] == 104729);                     // MostRecent wins over the timestamp
+    CHECK(ParseLoginUsers("\"users\" { \"12345\" { } \"76561197960265728\" { } \"99999999999999999\" { } }").empty());
+    CHECK(ParseLoginUsers("").empty() && ParseLoginUsers("{{{\"").empty());
+    CHECK(ParseLoginUsers("\"users\" { \"76561197960370457\" { \"PersonaName\" \"a \\\"q\\\" {x}\" } }").size() == 1);  // quotes, braces in a value
+
+    const std::wstring root = NewTempDir(L"st-launcher-steamuser-");
+    std::string error;
+    CHECK(CreateDirectories(JoinPath2(root, L"config")));
+    CHECK(WriteAtomic(JoinPath2(root, L"config\\loginusers.vdf"),
+                      std::string("\"users\"\n{\n\t\"76561197960370457\"\n\t{\n\t\t\"timestamp\"\t\t\"1796481249\"\n\t}\n}\n"), true, error));
+    FakeEnv env;
+    env.steam = true;
+    CHECK(SteamClientRunning(env) && SteamActiveUser(env) == 104729);   // no loginusers.vdf: the registry as before
+    env.steam_root = root;
+    CHECK(SteamActiveUser(env) == 104729 && OwnSteamId(env) == kSteamIdBase + 104729);   // a known login
+    env.active_user = 0x1234;                                            // the stale placeholder seen on a real PC
+    CHECK(SteamActiveUser(env) == 104729 && OwnSteamId(env) == kSteamIdBase + 104729);   // replaced by the real login
+    env.steam_pid_alive = false;                                         // and a dead ActiveProcess pid
+    CHECK(!SteamClientRunning(env));                                     // no steam.exe either: not running
+    env.steam_exe = true;
+    CHECK(SteamClientRunning(env));                                      // steam.exe runs: running and signed in
+    env.active_user = 0;
+    CHECK(!SteamClientRunning(env) && SteamActiveUser(env) == 0 && OwnSteamId(env) == 0);   // logged out stays logged out
+    env.steam = false;
+    CHECK(!SteamClientRunning(env));                                     // no ActiveProcess key at all
+}
+
 int main() {
+    SteamStaleRegistry();
     JoinCodes();
     SessionIniText();
     Characters();

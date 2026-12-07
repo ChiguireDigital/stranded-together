@@ -37,6 +37,11 @@ public:
     // cannot be opened.
     virtual bool ProcessStartMs(std::uint32_t pid, std::int64_t& start_ms) = 0;
     virtual bool ProcessAlive(std::uint32_t pid) = 0;
+    // A process with this executable file name (e.g. L"steam.exe", case-insensitive) runs. Default: unknown (test fakes).
+    virtual bool ProcessNameRunning(const std::wstring& exe_name) {
+        (void)exe_name;
+        return false;
+    }
     virtual std::uint32_t CurrentPid() = 0;
     virtual std::int64_t CurrentStartMs() = 0;
 

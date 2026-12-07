@@ -83,9 +83,16 @@ std::string ModDisabledText();
 bool SetModEnabled(Env& env, const InstancePaths& paths, const PackageInfo& package, bool enable, std::string& error);
 
 // ---- Steam account ----------------------------------------------------------------
-std::uint32_t SteamActiveUser(Env& env);   // HKCU\Software\Valve\Steam\ActiveProcess\ActiveUser, 0 = none
+// The accounts of <SteamPath>\config\loginusers.vdf (32-bit account ids of individual SteamID64 keys), the most recent
+// first ("MostRecent" "1", then the newest "timestamp"/"Timestamp"). Pure: `vdf` is the file's text.
+std::vector<std::uint32_t> ParseLoginUsers(const std::string& vdf);
+std::vector<std::uint32_t> SteamLoginAccounts(Env& env);
+// The logged-in account, 0 = none. HKCU\Software\Valve\Steam\ActiveProcess\ActiveUser, checked against loginusers.vdf:
+// Steam can leave ActiveProcess stale (a dead pid, a placeholder ActiveUser such as 0x1234 after it restarts itself), so a
+// nonzero ActiveUser that is not one of this PC's Steam logins is replaced by the most recent login. 0 stays 0 (logged out).
+std::uint32_t SteamActiveUser(Env& env);
 std::uint64_t OwnSteamId(Env& env);        // 0 when nobody is logged in
-// Steam's client process runs (ActiveProcess\pid alive) and a user is logged in.
+// Steam's client process runs (ActiveProcess\pid alive, or any steam.exe: that pid can be stale) and a user is logged in.
 bool SteamClientRunning(Env& env);
 // Steam's own "app running" flag for DEATH STRANDING (HKCU\...\Apps\1850570\Running).
 bool SteamAppRunningFlag(Env& env);
