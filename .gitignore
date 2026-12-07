@@ -19,3 +19,7 @@ testenv-saves/
 
 # round 30: the side seats' pose cache (game animation data learned at runtime; it lives in %LOCALAPPDATA%\StrandedTogether, never here)
 mule_ride_lib*
+
+# Discord setup secrets
+tools/discord-setup/.env
+.env
