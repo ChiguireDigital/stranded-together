@@ -2187,6 +2187,8 @@ hook, which is installed at start-up only with `session.ini partner_body=real` o
   body's own update, Sam's world predicted for this frame (docs/real-partner-body.md section 26); 0 unchanged).
   `real_stats` reports it too, and a `[self]` line is logged every second while the body exists (with follow 4 also
   `[self] follow 4: predicted N, after Sam N, skipped N ...; step cm mean / max`).
+  Since GitHub issue #1, `self_view 1` also forgets an earlier refusal of that body in the self slot (its load failures and
+  the refusal they made), so turning the view on by hand tries the body again (before, the refusal turned it off at once).
   `self_view 2 <reason 0..63> <0/1>` sets / clears one hide reason on the local Sam's Root mask (26 =
   photo mode's "hide Sam", 63 = a stray bit of ours, to test the repair). Only in hidden tests on
   redirected scratch saves; refused otherwise.
@@ -2308,7 +2310,10 @@ received datagram for ms (`0` ends it), `5 <type> <index>` the pause menu's Load
 called with no session: `[coop] test: pause-menu Load ... requested (solo)`), `6`
 QuitGame (`0x142642B20`), `7` the checkpoint retry request (`0x14362D750` with index -2, as the Game Over screen's
 Retry; the host's detection sees it as a Retry; `7 1` only asks: `test: checkpoint PRESENT|absent`; `7 2` requests it even without one: the game ignores it, and since round 38 (G34) the host's pending load is cleared at once, `[coop] host: TEST: the Retry without a checkpoint is ignored by the game: you stay in the world (load #n not pending)`, so the guest's repatriation teleport finds him in the world), `8 <0|1>` the guest's waiting panel hidden (the input block and the
-gate stay). The menu's header shows the session's one-line status and, after a late join, the **Teleport to host**
+gate stay). GitHub issue #3 (New Game together, docs/coop-session.md "New Game together"): `10 0` logs its status (`[ngt] ...`:
+the number, both stages, the hold, one world or not); `10 1` (hidden runs only) makes the HDR / SDR settings page that is up
+finish at its next update (the game's own "page finished" `0x141B1EB60`; the page's accept is a pad hold a hidden run may not
+pass): `[ngt] test: the HDR settings page finished ...`. The menu's header shows the session's one-line status and, after a late join, the **Teleport to host**
 button.
 Round 40: the header also shows `Notice: <banner>`, the co-op banner text the box used to draw (`overlay_banners=0` is
 the default; players get the info-log line instead, docs/coop-session.md "Notices as info-log lines"). The late-join

@@ -45,6 +45,7 @@
 #include "mission_watch.hpp"
 #include "mission_rules.hpp"
 #include "native_ui.hpp"
+#include "newgame_together.hpp"
 #include "notice_rules.hpp"
 #include "order_timers.hpp"
 #include "story_state.hpp"
@@ -645,6 +646,13 @@ void H_flow(std::uintptr_t self) {
     if (Guarding()) {
         std::uint8_t sel = 0xEE;
         mem::Rd(self + 0x130, sel);
+        // GitHub issue #3: the host's New Game together invite is open and she starts a New Game: her own, in her sandbox
+        if (const std::uint32_t inv = ngt::GuestInvite(); inv && sel == 1) {
+            Log("[coop] guest: New Game together #%u: the title's New Game start passes the gate (her own new world, saves redirected)", inv);
+            ngt::GuestFlowPassed();
+            o_flow(self);
+            return;
+        }
         char what[96];
         std::snprintf(what, sizeof(what), "the title menu's start (choice +0x130 = %u: %s)", sel,
                       sel == 0 ? "Continue" : sel == 1 ? "New Game" : sel == 3 ? "converted save" : "?");
@@ -700,11 +708,26 @@ std::uint64_t H_conv(std::uintptr_t app) {
 
 void H_newworld(std::uintptr_t app, std::uintptr_t world) {
     if (Guarding()) {
+        // GitHub issue #3: the invite's ticket (taken once, right after H_flow passed its New Game start)
+        std::uint32_t ng = 0;
+        std::uint32_t serial = 0;
+        {
+            Lock l;
+            serial = g_local_world;
+        }
+        if (ngt::GuestTakeTicket(&ng, serial)) {
+            Log("[coop] guest: New Game together #%u: her own new world starts in the sandbox (saves redirected, her saves refused, the "
+                "game server gated); she loads the host's first save once it comes",
+                ng);
+            o_newworld(app, world);
+            return;
+        }
         GateBlocked("New Game (a new world)");
         return;
     }
     if (g_role == 1 && g_active.load()) {
         const double now = link::NowMsPrecise();
+        std::uint32_t counter = 0;
         {
             Lock l;
             g_new_game = true;
@@ -718,8 +741,17 @@ void H_newworld(std::uintptr_t app, std::uintptr_t world) {
             g_detect_player = 0;
             g_world_slot[0] = 0;   // a new world: no slot yet (its first save names it)
             g_world_ft = NowFt();
+            counter = g_load_counter;
         }
-        Log("[coop] host: New Game: the partner joins at your first save (the slots are watched read only, 1 Hz)");
+        // GitHub issue #3: a partner that takes it starts her own New Game alongside (the birthday pages wait for each other)
+        const char* why = nullptr;
+        if (ngt::HostInvite(counter, &why))
+            Log("[coop] host: New Game together #%u: the partner is invited (her own New Game in her sandbox; the first cutscene waits for "
+                "both; she loads your first save; the slots are watched read only, 1 Hz)",
+                ngt::HostActive());
+        else
+            Log("[coop] host: New Game: the partner joins at your first save (the slots are watched read only, 1 Hz)%s%s", why ? "; no New Game together: " : "",
+                why ? why : "");
     }
     o_newworld(app, world);
 }
@@ -1149,6 +1181,7 @@ void HostOffer(const HostEvent& ev, double now) {
 
 void HostOnMessage(const stx::Message& m, double now) {
     switch (m.h.kind) {
+        case stx::Kind::ngt: ngt::OnMessage(m.ngt, now); return;   // GitHub issue #3
         case stx::Kind::want:
         case stx::Kind::result:
         case stx::Kind::abort: {
@@ -1165,6 +1198,7 @@ void HostOnMessage(const stx::Message& m, double now) {
                     (now - g_hw.offer_ms) / 1000.0, static_cast<unsigned long long>(g_sender.resumes - g_hw.resumes0),
                     static_cast<unsigned long long>(g_sender.restarts - g_hw.restarts0), static_cast<unsigned long long>(li.rel_retransmits - g_hw.retransmits0));
                 if (m.result.ok) {
+                    ngt::HostPartnerLoaded(g_sender.load_counter());   // GitHub issue #3: she is in our world (her body shows again)
                     Lock l;
                     g_ui.partner_loaded_counter = g_sender.load_counter();
                     g_ui.partner_loaded_ms = now;
@@ -1288,6 +1322,7 @@ void HostWork(double now) {
                 std::memcpy(g_world_slot, ev.slot, sizeof(g_world_slot));   // the new world's own slot from now on
             }
             Log("[coop] host: New Game: the first save is %s (load #%u)", ev.slot, ev.load_counter);
+            ngt::HostFirstSave(ev.load_counter);   // GitHub issue #3: FIRST_SAVE before the OFFER (the same ordered channel)
             HostOffer(ev, now);
         }
     }
@@ -1448,6 +1483,12 @@ void SweepQuickSaves() {
 
 void GuestOnMessage(const stx::Message& m, double now) {
     if (m.h.kind == stx::Kind::gstate || m.h.kind == stx::Kind::want || m.h.kind == stx::Kind::result) return;  // ours, never the host's
+    if (m.h.kind == stx::Kind::ngt) {   // GitHub issue #3
+        ngt::OnMessage(m.ngt, now);
+        Lock l;
+        g_ui.last_host_msg_ms = now;
+        return;
+    }
     if (m.h.kind == stx::Kind::story) {
         Lock l;
         g_story_rx = m.story;
@@ -2078,6 +2119,65 @@ void StoryGuestTick(double now, bool in_world) {
     }
 }
 
+// GitHub issue #3 (newgame_together_adopt=1 only; game thread): the host's first save of a New Game together adopted without a load
+// when her world is the same New Game (rules::ngt::Adopt: both birthday pages went on together, her world not reloaded since, the
+// host's story crc equal to hers, playable now). The save stays written (manualsave5: her Retry and a rejoin load it); RESULT ok goes
+// to the host. True: adopted. Anything else: false, and the save is loaded at the gate as always.
+bool NgtAdopt(double now, bool playable) {
+    if (!g_cfg.newgame_together_adopt) return false;
+    PendingLoad job;
+    {
+        Lock l;
+        if (!g_pending.ready || g_pending.taken) return false;
+        job = g_pending;
+    }
+    ngt::AdoptFacts f;
+    if (!ngt::GuestAdoptFacts(job.offer.load_counter, &f)) return false;
+    sr::Summary sum;
+    const bool have = story::ReadNow(&sum) && sum.valid;
+    rules::ngt::AdoptIn a;
+    a.key = true;
+    a.host_allows = f.host_allows;
+    a.same_id = f.same_id;
+    a.released_together = f.released_together;
+    {
+        Lock l;
+        a.world_unchanged = g_local_world == f.costart_serial;
+    }
+    a.host_story_crc = f.host_story_crc;
+    a.my_story_crc = have ? sum.done_crc : 0;
+    a.in_world_playable = playable && ReadStoryGs().block == nullptr;
+    if (!rules::ngt::Adopt(a)) {
+        static std::uint32_t told = 0;
+        if (a.in_world_playable && told != job.offer.load_counter) {
+            told = job.offer.load_counter;
+            Log("[coop] guest: the host's first save #%u is not adopted (host allows %d, together %d, world unchanged %d, story crc host 0x%08X / "
+                "ours 0x%08X): it is loaded at the gate",
+                job.offer.load_counter, a.host_allows ? 1 : 0, a.released_together ? 1 : 0, a.world_unchanged ? 1 : 0, a.host_story_crc, a.my_story_crc);
+        }
+        return false;
+    }
+    {
+        Lock l;
+        if (!g_pending.ready || g_pending.taken || g_pending.offer.load_counter != job.offer.load_counter) return false;
+        g_pending.ready = false;
+        ++g_local_world;
+        g_world_job = job;
+        g_world_job_have = true;
+    }
+    g_ts.loaded_counter = job.offer.load_counter;
+    g_sg.waiting = false;
+    PostLoadResult(stx::ResultCode::ok);
+    ngt::GuestJoined(true, job.offer.load_counter);
+    g_sg.tp_what = "New Game together";
+    g_sg.tp_at = now + 2000;
+    g_sg.tp_until = now + 17000;
+    g_sg.tp_repat = false;
+    Log("[coop] guest: the host's first save #%u adopted without a load (the same New Game world; manualsave%d kept for a Retry)",
+        job.offer.load_counter, job.slot);
+    return true;
+}
+
 void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, const game::Guid& guid, bool stable) {
     TickState& t = g_ts;
     switch (t.load) {
@@ -2106,6 +2206,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
             if (t.quit_at) return;  // QuitGame is on its way to the title: the save is loaded there
             bool story = false;
             std::uint32_t story_counter = 0;
+            bool ngt_first = false;
             {
                 Lock l;
                 if (!g_pending.ready) {
@@ -2114,9 +2215,14 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
                 }
                 story = g_pending.offer.reason == stx::Reason::story_follow;
                 story_counter = g_pending.offer.load_counter;
+                ngt_first = g_pending.offer.reason == stx::Reason::new_game_first_save;
             }
+            // GitHub issue #3: in her co-started New Game the host's first save waits at the same gate (never into her opening, a
+            // prompt or a cutscene), unless it is adopted without a load (newgame_together_adopt=1, NgtAdopt).
+            ngt_first = ngt_first && session != 0 && ngt::GuestCoStarted();
+            if (ngt_first && NgtAdopt(now, player != nullptr && stable)) return;
             // Round 32 D: a story-follow save in the world waits at its gate (StoryGateOpen).
-            if (story && session != 0 && !StoryGateOpen(now, story_counter)) return;
+            if ((story || ngt_first) && session != 0 && !StoryGateOpen(now, story_counter)) return;
             if (session == 0) g_sg.waiting = false;
             // At the title: only once its menu is up (rules::GuestTitleLoadReady: the relabelled title page on screen for
             // a moment, or, without it, the time rule past the boot screens / the teardown after QuitGame). Until then
@@ -2166,7 +2272,8 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
             if (session == 0 && !rules::GuestTitleLoadReady(now, t.first_tick_ms, true, t.title_since, t.native_since)) return;   // left a world meanwhile
             // Review fix: a story-follow load in the world checks its gate again here (a cutscene trigger, a menu, a load may
             // have come since it opened): back to the gate with the save kept (not taken, so a newer one may replace it).
-            if (session != 0 && t.job.offer.reason == stx::Reason::story_follow && StoryGateRecheck()) {
+            if (session != 0 && (t.job.offer.reason == stx::Reason::story_follow || (t.job.offer.reason == stx::Reason::new_game_first_save && ngt::GuestCoStarted())) &&
+                StoryGateRecheck()) {
                 Lock l;
                 if (g_pending.taken && g_pending.offer.load_counter == t.job.offer.load_counter) g_pending.taken = false;
                 t.load = TickState::Load::idle;
@@ -2243,6 +2350,17 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
                         t.redirect_n, t.redirect_kind, t.job.offer.load_counter);
                 if (t.job.offer.reason == stx::Reason::story_follow) StoryFollowLoaded(now, t.job.offer);
                 else if (!redirect || t.redirect_pending) t.loaded_counter = t.job.offer.load_counter;
+                if (ngt::GuestCoStarted()) {
+                    // GitHub issue #3: the host's save in her co-started world: one world again; the teleport to the host (he played on
+                    // since the save)
+                    ngt::GuestJoined(false, t.job.offer.load_counter);
+                    if (!redirect) {
+                        g_sg.tp_what = "New Game together";
+                        g_sg.tp_at = now + 2000;
+                        g_sg.tp_until = now + 17000;
+                        g_sg.tp_repat = false;
+                    }
+                }
                 if (redirect) {
                     // The teleport to the host (StoryGuestTick: once his position is known, within 15 s).
                     g_sg.tp_what = "Game Over";
@@ -2769,6 +2887,7 @@ void HostStoryTick(double now) {
         sr::Summary s;
         if (story::ReadNow(&s) && s.valid) {
             h.last = s;
+            ngt::HostStoryCrc(s.done_crc);   // GitHub issue #3: FIRST_SAVE carries it (the guest's adoption check)
             const StoryKeys k = KeysOf(s);
             const rules::StoryEvent e = rules::StoryObserve(h.trig, now, k.full, k.major);
             if (e == rules::StoryEvent::armed) h.rearms = 0;
@@ -2968,6 +3087,7 @@ void BuildView(double now, bool at_title, bool in_world) {
             tl.have_host_state = ui.have_host_state;
             tl.host_phase = ui.host_state.phase;
             tl.new_game_pending = ui.have_host_state && ui.host_state.new_game_pending;
+            tl.ngt_invited = ngt::GuestInvite() != 0;   // GitHub issue #3
             // Kept through our own title load until the world is there: the title page fades out under it (never a flash
             // of the game's own items).
             // (A version mismatch: the label says "Game versions differ: update both games"; both builds are in the log.)
@@ -3114,7 +3234,7 @@ void BuildView(double now, bool at_title, bool in_world) {
             } else if (ui.have_gstate && ui.gstate.phase == stx::GuestPhase::loading) {
                 std::snprintf(v.banner, sizeof(v.banner), "Partner joining: %s is loading your save", partner);
                 nr::HostEventText(nr::HostEv::joining, ui.peer_name, nullptr, ev, sizeof(ev));  // the same join: no second line
-            } else if (new_game) {
+            } else if (new_game && !ngt::HostActive()) {   // GitHub issue #3: a New Game together has no "joins at your first save"
                 std::snprintf(v.banner, sizeof(v.banner), "Your partner joins at your first save");
                 nr::HostEventText(nr::HostEv::first_save, ui.peer_name, nullptr, ev, sizeof(ev));
             } else if (g_sh.fs_post_note > now && g_sh.fs.pending) {   // round 39 (G42): a follow save of ours is written
@@ -3282,6 +3402,8 @@ void Install(const Config& config) noexcept {
         Log("[coop] host-held save session OFF: %s", g_off);
         return;
     }
+    // GitHub issue #3: New Game together (its own byte checks; off leaves the CAPS bit out: the guest joins at the first save)
+    ngt::Install(config, g_role);
     // The guest's title in the game's own menu (its byte checks are its own: a mismatch leaves the full-screen panel).
     // Not with the hidden-run virtual-pad fallback: that one presses CONTINUE on the game's menu.
     if (g_role == 2) {
@@ -3566,6 +3688,7 @@ void Tick(double now) noexcept {
             if (before != g_host_phase && g_host_phase == stx::HostPhase::title && t.prev_session) {
                 g_new_game = false;
                 Log("[coop] host: back at the title (the game session ended)");
+                ngt::HostCancel("you went back to the title");   // GitHub issue #3 (takes its own lock only)
             }
         } else {
             g_guest_world = in_world;
@@ -3667,6 +3790,7 @@ void Tick(double now) noexcept {
         }
     }
     t.prev_session = session;
+    ngt::Tick(now, session != 0, in_world);   // GitHub issue #3
     if (g_role == 1) HostStoryTick(now);
     else StoryGuestTick(now, in_world);
     if (now >= t.next_view_ms) {
@@ -3850,10 +3974,13 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             Log("[coop] %s", msg);
             return true;
         }
+        case 10:  // GitHub issue #3: New Game together: 0 the status; 1 (hidden runs) the HDR / SDR settings page finishes at its next update
+            return ngt::TestCommand(static_cast<int>(v[1]), msg, cap);
         default: break;
     }
     return std::snprintf(msg, cap, "coop_session: 0 log, 1 ms blackout, 2 offer the newest save (host), 3 teleport (guest), 4 slots (host), 5 t i load, "
-                                   "6 quit, 7 [1|2] retry [query|forced], 8 0/1/2/3 panel, 9 t i New Game first save (5-9 and 1: hidden tests)"),
+                                   "6 quit, 7 [1|2] retry [query|forced], 8 0/1/2/3 panel, 9 t i New Game first save, 10 [0|1] New Game together "
+                                   "status / finish the HDR-SDR page (5-9, 10 1 and 1: hidden tests)"),
            false;
 }
 

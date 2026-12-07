@@ -22,6 +22,16 @@
 // only logged (review fix: the seek-all 0x1424AE820 is no frame seek; no catch-up is made). The followed run's watch runs
 // as long as it lasts, also after its plan was replaced. The guest stays where its cutscene leaves it (the story follow and
 // the teleport bring it back).
+//
+// GitHub issue #2. A: an in-game cutscene that runs straight into its demo is one cut, and the demo's play fact rises after
+// the host's decision; the host opens the decision again once per demo segment (scenerules::PlanReopen) and the late play fact
+// carries the CUTPLAN. B (phase 1, cut_relay=1): the guest's own trigger. A MinHook detour on the FactDatabase bool set
+// 0x141AFD260 (byte-checked; the callee, not the mission's set node: its 79 call sites all pass here) keeps back her mission's
+// set of an armed play fact (storyjump::PlayFactArmed: pointer compares only; the detour may run inside another set's listener)
+// and she sends CUTASK; the host answers CUTANS from a read-only probe of his registry and posts one info-log line. The host's
+// own trigger later sends his CUTPLAN, and her held set is made then (storyjump::FollowCutscene with the held call). Released
+// alone (the set made now) on a refusal, cut_relay_wait_s, the link down, the host down or in another area; dropped on a load.
+// The host's copy is never started for her and nothing is written to his save.
 #pragma once
 
 #include <cstdint>
@@ -39,6 +49,13 @@ void Install(const Config& cfg) noexcept;
 void Tick(double now_ms) noexcept;
 // Game thread, scene_sync's SCN1 drain (a guest only): the host's plan.
 void OnPlan(const scenerules::CutPlanMsg& m, double now_ms) noexcept;
+// GitHub issue #2 (game thread, scene_sync's SCN1 drain): the host: the guest's CUTASK (answered at once, read only); the
+// guest: the host's CUTANS.
+void OnAsk(const scenerules::CutAskMsg& m, double now_ms) noexcept;
+void OnAns(const scenerules::CutAnsMsg& m, double now_ms) noexcept;
+// This game takes CUTASK / CUTANS (its CAPS say kCap2CutRelay): cut follow on, cut_relay=1, and its side in (the host's
+// detours, the guest's bool set detour). Any thread.
+bool TakesRelay() noexcept;
 // Game thread, story_jump's play fact path (story_cut 1 / 5 on a network in its wait loop): `inst` left its wait loop on
 // `play`. Queued with the detours' starts; the host's next cutscene carries it as a play fact CUTPLAN.
 void NoteFactStart(std::uintptr_t inst, const std::uint8_t play[16]) noexcept;

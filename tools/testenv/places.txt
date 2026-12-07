@@ -39,3 +39,10 @@ mknot-road         200 -1217.21   291.45  361.61  # the road rebuilder next to M
 # 20261203-233152-probe-body-bag (story point 11)
 ckc                100  1431.92   701.45  136.46  # Capital Knot City (delivery base; Order 2's order point)
 incinerator-ckc    100   525.71   329.02  237.49  # Incinerator West of Capital Knot City (Order 3's cremation, cs01_s00700)
+# ---- area 0 (the prologue's east, Order 1 'Smart Drug Delivery'): only with the story pack's point 15 (prologue-rain, the user's
+# Local test quicksave 00:01:35, "Recover your cargo, then find shelter from the rain"). The order cargo lies 2.3 m from the
+# spawn (wcargo census, run 20261207-093236: NameCode 0x3A00B6A4 at 270.34, 100.57). A goto to the shelter starts nothing; a
+# walk forward from it does (run 20261207-093814). GitHub issue #2: the user's host walked in at prologue-rain-cargo (host.log 233.8 s) and his in-game
+# cutscene 'wait out the rain' began 0.75 s later, running on into the demo cs00_s00200
+prologue-order-cargo 0   270.34   100.57  194.18  # the order cargo piece at the spawn (pick it up before the shelter)
+prologue-rain-cargo  0   203.70   167.39  189.50  # where the user's host was when the rain cutscene began (issue #2 runs)

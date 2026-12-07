@@ -6,7 +6,7 @@
 // mod writes it into its private, redirected session folder and loads it.
 //
 // Three parts:
-//   - the wire (pure): the 9 message kinds with strict decoders (EncodeX / Decode);
+//   - the wire (pure): the 10 message kinds with strict decoders (EncodeX / Decode);
 //   - the two state machines (pure, no game calls, no file I/O): Sender (host) and Receiver (guest), driven by the
 //     game side with decoded messages and polled for what to send (Build / Advance);
 //   - helpers: a self-contained SHA-256 (FIPS 180-4, known-answer tested), checkpoint.dat validation, slot names.
@@ -29,8 +29,12 @@
 //                          u16 sub_done, u32 done_crc                                                      (8 + 17)
 //             (round 32 D, story follow: sent right before the OFFER of a reason 6 story_follow offer, with that
 //             offer's xfer_id; the guest's verify after the load, and the host's world counter the guest keeps)
+//  10 NGT     either       u8 op (1 INVITE host->guest, 2 STAGE either, 3 ABORT either, 4 FIRST_SAVE host->guest), u32 ng_id,
+//                          u8 stage (0..7), u8 reason, u32 load_counter, u8 flags, u32 story_crc                 (8 + 16)
+//             (GitHub issue #3, New Game together: sent only to a partner whose scene CAPS say kCap2NewGameTogether;
+//             xfer_id 0 like STATE / GSTATE; an older build's Decode refuses kind 10)
 // (The design's table gave STATE 8+80 and GSTATE 8+44; the fields as listed there add up to 74 and 43, which is what
-// is sent.) STATE and GSTATE carry xfer_id 0; every other kind a non-zero xfer_id. The strings are printable ASCII,
+// is sent.) STATE, GSTATE and NGT carry xfer_id 0; every other kind a non-zero xfer_id. The strings are printable ASCII,
 // NUL padded (every byte after the first NUL is 0).
 #pragma once
 #include <array>
@@ -59,10 +63,27 @@ inline constexpr unsigned kMaxShaRetries = 2;   // after a SHA mismatch at END: 
 inline constexpr std::uint32_t kCheckpointMagic = 0xC0391E1Du;
 
 inline constexpr std::size_t kStateBody = 74, kGStateBody = 43, kOfferBody = 100, kWantBody = 36, kChunkHead = 6, kEndBody = 36,
-                             kResultBody = 3, kAbortBody = 2, kStoryBody = 17;
+                             kResultBody = 3, kAbortBody = 2, kStoryBody = 17, kNgtBody = 16;
 static_assert(kHeaderSize + kChunkHead + kMaxChunk + kSealRoom <= kMaxMessage, "a sealed CHUNK fits the reliable channel");
 
-enum class Kind : std::uint8_t { state = 1, gstate = 2, offer = 3, want = 4, chunk = 5, end = 6, result = 7, abort = 8, story = 9 };
+enum class Kind : std::uint8_t { state = 1, gstate = 2, offer = 3, want = 4, chunk = 5, end = 6, result = 7, abort = 8, story = 9, ngt = 10 };
+// GitHub issue #3 (New Game together, newgame_together.hpp): NGT's op and the stages either game reports.
+enum class NgtOp : std::uint8_t { invite = 1, stage = 2, abort = 3, first_save = 4 };
+enum class NgtStage : std::uint8_t {
+    none = 0,        // nothing (no New Game together for this world)
+    title = 1,       // the guest: the game's own "start a new game?" dialog / difficulty / text size pages
+    loading = 2,     // the new world loads
+    prompts = 3,     // the in-world first-run prompts (HDR / SDR settings, birthday)
+    held = 4,        // my birthday page is decided: held for the partner
+    released = 5,    // my birthday page went on (flags bit 0: together)
+    declined = 6,    // the guest declined the dialog, or the co-start was cancelled
+    passed = 7,      // my opening started without a hold (no birthday page): the partner releases at once
+};
+inline constexpr std::uint8_t kNgtStageMax = 7;
+inline constexpr std::uint8_t kNgtFlagTogether = 1;   // STAGE 5: released on the partner's stage 4 / 5
+inline constexpr std::uint8_t kNgtFlagAdopt = 1;      // FIRST_SAVE: the guest may adopt the save without a load
+const char* NgtOpName(NgtOp o) noexcept;
+const char* NgtStageName(std::uint8_t stage) noexcept;
 enum class HostPhase : std::uint8_t { title = 0, loading = 1, world = 2, quitting = 3 };
 enum class GuestPhase : std::uint8_t { waiting = 0, receiving = 1, loading = 2, world = 3, refused = 4 };
 enum class Reason : std::uint8_t { title_continue = 0, title_load = 1, new_game_first_save = 2, in_world_load = 3, retry = 4, late_join = 5,
@@ -167,6 +188,16 @@ struct Story {
     std::uint16_t main_done = 0, sub_done = 0;
     std::uint32_t done_crc = 0;        // story::Summary::done_crc
 };
+// GitHub issue #3 (New Game together): one NGT message (see the table at the top).
+struct Ngt {
+    NgtOp op = NgtOp::stage;
+    std::uint32_t ng_id = 0;           // the host's New Game together number (1, 2, ...; never 0)
+    std::uint8_t stage = 0;            // NgtStage (STAGE; the sender's own stage on every op)
+    std::uint8_t reason = 0;           // ABORT: why (free code for the log)
+    std::uint32_t load_counter = 0;    // INVITE: the host's load counter; FIRST_SAVE: the first-save OFFER's
+    std::uint8_t flags = 0;            // kNgtFlagTogether (STAGE 5) / kNgtFlagAdopt (FIRST_SAVE)
+    std::uint32_t story_crc = 0;       // FIRST_SAVE: the host's story done crc (0 unknown: never adopted)
+};
 // One decoded message: `h.kind` says which member is filled.
 struct Message {
     Header h;
@@ -179,6 +210,7 @@ struct Message {
     Result result;
     Abort abort;
     Story story;
+    Ngt ngt;
 };
 
 // autosaveN / manualsaveN / quicksaveN, N = 0..999 without leading zeros (lower case, as the game names them).
@@ -197,8 +229,10 @@ std::size_t EncodeEnd(std::uint32_t xfer_id, const End& e, std::uint8_t* out, st
 std::size_t EncodeResult(std::uint32_t xfer_id, const Result& r, std::uint8_t* out, std::size_t cap) noexcept;
 std::size_t EncodeAbort(std::uint32_t xfer_id, AbortCode code, std::uint8_t* out, std::size_t cap) noexcept;
 std::size_t EncodeStory(std::uint32_t xfer_id, const Story& s, std::uint8_t* out, std::size_t cap) noexcept;
+// GitHub issue #3: 0 when the op is not 1..4, the stage above kNgtStageMax or ng_id 0.
+std::size_t EncodeNgt(const Ngt& n, std::uint8_t* out, std::size_t cap) noexcept;
 // Strict: magic, version, a known kind, flags 0, the exact length of the kind, xfer_id 0 for STATE / GSTATE and
-// non-zero otherwise, every enum in range, every boolean 0 or 1, strings printable and NUL padded, slot names and
+// non-zero otherwise (NGT: 0 too), every enum in range, every boolean 0 or 1, strings printable and NUL padded, slot names and
 // sizes valid, CHUNK within kMaxSaveBytes, RESULT ok == (code == 0). Anything else: false.
 bool Decode(const std::uint8_t* data, std::size_t size, Message& out) noexcept;
 

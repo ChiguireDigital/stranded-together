@@ -528,6 +528,10 @@ guest behind the offline-mode notice did exactly that (run 20261116-192744: 0 jo
 - **Holding a pose.** A live real body whose joint frames stop holds the last pose while the peer stands
   still (paused, in a menu). It falls back only when no STJ1 came this session, or when the peer moved
   more than 1 m since the last joint frame (it would glide). [I: not exercised by a run yet.]
+- **No body while she loads** (GitHub issue #1, section 8.8). When that glide happens while the peer's
+  game is in a system pause (its activity code, a load) and her character is known, the body is removed
+  and nothing stands in until the pause ends (no hologram); then the real body comes back. [I: not
+  exercised by a run yet.]
 
 ```
 [sync] partner body 'real': waiting for the partner's first joint frame (STJ1)
@@ -724,7 +728,8 @@ visible (flag `0x2`) and the scene-hide counter is 0 (section 8.1). Then, in one
 - Sam asleep (load, cutscene, knot space) or no local player: reason 63 cleared at once, the body
   removed after 1 s, a new one spawned after Sam wakes (Sam is visible for the 1-3 s that takes);
 - a new player entity: the old one's reason is cleared only if it still reads as a live DSPlayerEntity
-  with its controller pointing back (otherwise nothing is written); the body is removed and respawned;
+  with its controller pointing back (otherwise nothing is written); a live body is removed and respawned,
+  a body still loading is kept for the new player (section 8.8);
 - no fresh pose, a fault in the pose write, the body destroyed by the game, self view off: Sam first,
   then the body.
 - **A lost clear is repaired.** The game's own `SetRootVisible` is a plain read-modify-write of the mask
@@ -837,6 +842,78 @@ Why it is not replaced yet:
 - The census was taken with the menu closed (0 live AKukan entities). A first probe would be
   `action anim_census` with the cargo menu open, and no input path to open it is known in the hidden test
   environment yet: BACK opened nothing (`20261117-140054-collision-climb`, `11-back`).
+
+### 8.8 The self view's loads: kept across a player change, stalls retried (GitHub issue #1)
+
+**The report.** In a Local test New Game the guest saw herself as Sam for the whole session, and the host saw her as
+Fragile only now and then (v1.0.1). The guest's log (`instances\guest\stranded_together.log` of that session) shows the
+self view configured correctly (`my_character=fragile_suit`, `self_character=1`), then:
+
+1. While the host's first save loads, the local player entity changes A -> null -> B in 0.19 s (124.250 / 124.360 /
+   124.438). The first self spawn (a fresh load, prio 7) had finished loading by then, but SelfTick returns early while
+   there is no player, so it was never realized.
+2. On the change to B, SelfTick tore the slot down (`teardown (local player changed) ... loaded entity realized and
+   removed`) and spawned again in the same tick, on the resource that was still resident (box prio -7, object set,
+   registrations 2). That spawner stayed at `loaded=0 cancelled=0 job=1` for 20 s.
+3. The player came back as the same pointer after a 60 ms gap (132.266-132.328), so nothing tore the stuck spawner down;
+   the 20 s timeout fired inside the 22.8 s load (`did not load within 20 s`, `will not be tried again in this slot this
+   session (load timeout)`), and 10 s later `self view off: body 'fragile_suit' was refused`. The refusal and the off
+   switch were never undone: Sam for the rest of the process.
+
+This happens in every guest first load: over 351 earlier runs, 285 self spawns started in the same tick as a `loaded entity
+realized and removed` teardown and none of them loaded; each was rescued by a third player change 2.53-11.67 s later
+(median 3.59 s, a `load cancelled` teardown), after which the next spawn loaded in 0.02-0.04 s (284 of 284). A resident load
+that is not right after our own realize-and-remove finishes in 2.02 s or less (27 of 27 after an `entity removed`, 338
+resident loads at most 0.04 s). Example: run `20261206-200931-two-games-launcher-local-test`, guest l.682-683 (stuck at
+36.094), l.793 (rescued at 39.734), l.811 (loaded after 0.02 s). The user's New Game first save never produced the third
+pointer. Why the game never completes that spawner is not proven [I]: its load step (`0x142379340`) takes a queued request
+path for a resident resource ([`0x147BE0D38`]+0x30 -> `0x141D6DD40`, completion `0x142380570`) and may wait on the state of
+the instance we had just removed, or its path state byte (spawner +0xA0) went to 0. The fix avoids it and recovers from it.
+
+**The rules** (`self_load_rules.hpp`, ctest `st_self_load_rules_tests`; the self slot only):
+- **A load is kept across a player change** (`session.ini self_keep_load`, default 1). A loading spawner (or a loaded one not
+  yet realized) is not torn down when the local player entity changes; it is assigned to the new player and the next
+  poll realizes it, the same realize the teardown did at that moment. A live body is still torn down (it belongs to the old
+  player or world), and a real world change still removes the body after 1 s without a player.
+  `[self] the local player changed while 'fragile_suit' loads: the load is kept (spawner <p>, loaded=<0/1>)`.
+- **The stall detector** (`body_stall_ms`, default 4000, 0 off). BeginSlot reads the new spawner's StreamingRef: a load that
+  started on a resident resource (prio < 0, object set; unreadable counts as not resident, so the plain 20 s timeout) and is
+  still loading after `body_stall_ms` is cancelled and spawned again after 0.25 s (other failures wait 10 s).
+  `[self] 'fragile_suit' stalled: its resource was resident at the start but the spawner has not finished in 4.0 s`.
+- **Retries, not a refusal** (`body_load_tries`, default 3, 1..10). A timeout, a game cancel or a stall counts a failure
+  for that body: `[self] 'fragile_suit' will be tried again (1 of 3 failed loads: stalled)`. Only the last one refuses it,
+  `[self] body 'fragile_suit' will not be tried again in this slot until a new world loads (...)`. A body that goes live
+  starts its count anew. Validate's refusals (`refused: ...`, `no entity`) stay immediate and permanent.
+- **A new world forgets them.** No local player for 1 s, then one (a save load, the title and back; the in-load swaps last
+  under 0.2 s): the refusals load failures made are cleared, and a self view that only they turned off is on again,
+  `[self] self view on again: a new world (the earlier 'fragile_suit' failures were load stalls)`.
+- `self_view 1` (debug) forgets the chosen body's refusal in the self slot too.
+- The partner slot is unchanged: player_sync's fallback chain (PickBody, DriveReal) waits on its first refusal.
+- The keys need no launcher line: their defaults are the fix (`[config] ... self_keep_load=1 body_load_tries=3
+  body_stall_ms=4000`, and `[self] loads: ...` when the self view is configured).
+
+**The host's side** (no defect: issue #1's "the host sees Fragile only now and then"). The two logs' `[link] CONNECTED`
+lines put host time = guest time + 9.28 s, so the guest's load (guest 123.78-147.03) is host 133.1-156.3: the host's
+`falling back to 'holo'` at 136.641, the Bridges guard hologram `FD1B3326` from 136.719 and the first STJ1 frame at 155.297
+all fall inside it. Later the host showed the real `fragile_suit` most of the time, the Bridges porter while the story's
+Fragile (`demo_fgl_umbr_new`) was 29.4 m away (`npc_double_guard`, kept as it is) and no body in the cutscenes. Since
+issue #1, a known partner (her character came with an earlier STJ1 frame) whose game is in a system pause (a load) and who
+moves without joint frames gets no body instead of the hologram (`presence_rules.hpp NoBodyWhileLoading`):
+`[sync] the partner's game is in a system pause (a load) and moves without joint frames: no partner body until it ends (not
+the hologram)`, then `[sync] the partner's system pause is over: the real body comes back`. A partner whose character is not
+known yet (the first load of a link session, as in the report) still gets the hologram after 3 s, and so does one that
+plays and sends no joint frames.
+
+**Evidence** (hidden, `-SeedSaves complete-100`, batch `issue1-self-load`):
+
+| Run (`build-testenv\runs\`) | What it shows |
+|---|---|
+| `20261207-090621-two-games-self-load-keep` (the launcher's own Local test ini, no ini line) | Guest: the player changes A -> null -> B (36.312 / 36.406 / 36.500); `the load is kept (spawner ..., loaded=1)` at 36.500, `'fragile_suit' loaded after 0.18 s`, live in the same tick; no realize-and-remove teardown, no stall, no refusal. The third player change at 40.109 tore the live body down (`entity already gone`) and the respawn loaded in 0.02 s. Host: `partner body: real 'fragile_suit'` at 50.656 (the guard hologram from 49.562 while her first STJ1 frame had not come). `01-guest-self-fragile`: the guest sees Fragile (blonde, Sam's gear fitted on her), the host's Sam beside her. |
+| `20261207-090809-two-games-self-stall` (host_save=1, `@guest ini self_keep_load=0 body_stall_ms=1500`) | The v1.0.1 teardown forced the natural stall: `loaded entity realized and removed` at 32.297 and the respawn on the resident resource (prio -7, registrations 2); `stalled ... in 1.5 s` at 33.828, `load cancelled`, `will be tried again (1 of 3 failed loads: stalled)`. The retry at 34.109 was a fresh load (the cancel had released the resource: prio 7) still loading at the third player change (35.594), which tore it down (self_keep_load=0); the next spawn was live in 0.03 s and shown at 41.297. No refusal, the view stayed on. `01-guest-self-fragile-recovered`: Fragile. |
+
+Not reproduced hidden: the user's exact New Game first save (the player returning as the same pointer, with no third
+change); the two runs cover its two halves. The host's no-body rule did not fire in these runs (the guest's only load was
+the first one, before her character was known) [I].
 ## 9. Outfit: the partner Sam wears the other player's own suit
 
 **Status (2026-11-17): works in hidden runs (solo and two games on one PC).** A partner shown as Sam
@@ -8734,3 +8811,68 @@ mission does, not reported: the host's play fact watch must see it). Not proven:
 cutscene (the scenario's network is a play fact one), a real mission's own fact write (the watch is tested by story_cut's
 unreported set), any frame catch-up (no frame setter known), whether the guest's copy of a mission graph builds game-server writes
 (the end line counts the OTGC write requests when the online gate is in; a hidden run's supervisor fails on any).
+
+### 47.7 GitHub issue #2: the late demo, and the guest's trigger held for the host (`cut_relay`, default 1)
+
+The report (Local test, the prologue): neither player's cutscene reached the other; each had to trigger their own. Two causes.
+
+- **A. The late demo** (host side, no wire change). The prologue's rain scene is an in-game cutscene (kind 2) that runs straight
+  into the demo `cs00_s00200` (kind 1): one cut for the presence (`UpdateLocal` counts a cut only on kind 0 -> non-zero; the
+  hand-over gap is under `kCutFallMs`). `HostTick` decided 2 s after the cut's begin (234.53 -> 236.53: no CUTPLAN), and the
+  demo's play fact `ldf_00010_Cs00S00200_play` rose at 243.44 (the demo state at 243.25), outside `PlanStartMatches`'
+  window and after the decision. Now `UpdateLocal` counts a demo segment (`g_lc.seg_no` / `seg_ms`: a kind change into kind 1
+  inside a running cut; never a GUID change, which churns inside one demo: 23495c0d -> 0 -> f2e066dc in the report) and
+  `HostTick` asks `scenerules::PlanReopen` before it drops the queue: a new segment (the window from the segment's begin), a
+  catalogued play fact start after the decision (the window from the fact), or one retry of a plan the link refused, at most
+  once per segment and never after a plan went out for the cut. The CUTPLAN keeps the cut number.
+- **B. The guest's own trigger** (phase 1). `cut_follow.cpp` hooks the FactDatabase bool set `0x141AFD260` (db, ctx GUID*,
+  fact, u8) on the guest (MinHook; the prologue `40 53 55 56 41 56 48 83 EC 58 ...` byte-checked here and by story_jump's
+  `kSites`; its first 10 bytes hold no rip-relative operand). The callee, not the mission's Global set node (`0x1426168B0`, its
+  call at `0x1426168F1`): the set has 79 callers, and the one that sets a play fact is not pinned. It releases the database's
+  SRW lock (`db+0x18`) before its listeners run under the critical section `db+0x30` (decompiled), and a listener may set
+  another fact: the detour calls no FactDatabase function and reads only the 16 bytes of the caller's context GUID (the callee
+  reads them anyway). It holds a set back only when the value is 1, the context GUID's value is the Global one (read at
+  install from `0x1448887B0`; callers pass stack copies of it, so a pointer compare missed the demo's set in run
+  `20261207-095026`, and replaying through a kept caller pointer left the fact 0 in `20261207-094552`), the thread is not inside one of the mod's own sets (story_jump's `CallBoolSet`, a `thread_local` mark), the hold gate is
+  open (`CutRelayHoldGate`, published as one atomic: cut_relay on, a guest of a running session, the link up, the host's CAPS
+  say `kCap2CutRelay`, in the world, no area change or host save coming, no followed cutscene running, the play fact step on)
+  and the fact pointer is in the armed table (`storyjump::GuestWatchPlayFacts`: after each 4 Hz pass of the play fact watch,
+  the facts that read 0 while their network waits in its loop, boss-fight rows left out; atomics, emptied on a load or an
+  unreadable registry). One slot: the same fact again is kept back too, another fact passes. The game thread then sends CUTASK,
+  and `RelayTick` decides each tick (`CutRelayRelease`): drop (never made) when her world serial moved, the host's save is
+  coming or the session ended; make it now (`released`) on the host's refusal, the host's plan for it held here, the link
+  down, the host down, the host's area not hers, or `cut_relay_wait_s`; else keep. The host's CUTPLAN for the held network
+  goes through the usual follow with her own cutscene allowed and `storyjump::FollowCutscene(..., &held)`: the held call
+  through the trampoline (`storyjump::MakeHeldSet`: her mission's db and fact with the static Global GUID; the fact read back,
+  and the mod's own Global set made too when it still reads 0), no FactRestore. The timeout / refusal release uses the same
+  `MakeHeldSet`. A made or dropped set leaves the armed table
+  at once (`DisarmFact`), so a repeat of the same set passes.
+- **SCN1 CUTASK** (type 15, guest -> host, 60 B): `{u32 ask_no (from 1, per session), i16 her catalogue row, u16 her area,
+  u8[16] the network GUID, u8[16] the play fact GUID, f32 x3 her Sam}`; strict (ask_no, row, both GUIDs, a finite position).
+  **SCN1 CUTANS** (type 16, host -> guest, 16 B): `{u32 ask_no, u8 verdict (1 wait, 2 refused), u8 reason (0 none: his copy
+  is not played yet, 1 played or running, 2 another area, 3 boss fight, 4 not catalogued, 5 his side off), u8 his copy
+  (0 present, 1 absent, 2 never, 3 unknown), u8 0}`. The host's verdict (`CutAskVerdict`) is made from a read-only registry
+  probe; nothing is set, moved or saved on the host for her.
+- **The cap**: caps2 bit 31, `kCap2CutRelay` = 0x80000000 (its side in: the host's detours, the guest's bool set detour, and
+  `cut_relay=1`). Bit 30 is kept for another fix of this release. The CAPS message's second u32 was considered and refused:
+  an older `DecodeCaps` refuses the whole message when it is not 0 (that peer would lose all of its caps2). An older peer
+  counts types 15 / 16 as `rx_bad`; neither is sent to it.
+- Log lines: `[config] cut_relay=N cut_relay_wait_s=S`; `[scene] cut relay on (guest: the FactDatabase bool set detour in;
+  ...)` / `[scene] cut relay off (cut_relay=0): ...` / `[scene] cut relay off (guest): <why>`; the host's start line ends
+  `cut relay on: the guest's held triggers are answered, read only|off (cut_relay=0)`; `[scene] cut follow: host cut #N
+  re-opened (<why> K s after the cut|decision)`; guest: `[scene] cut relay: her own demo triggers are held for the host|play
+  alone (<gate why>)`, `[scene] cut relay: her mission set the play fact of <name> (row R): held here; CUTASK #n sent to the
+  host|not sent (<why>)`, `[scene] cut relay: the host answers CUTASK #n: wait|refused (his copy: ...): <reason>`, `[scene] cut
+  relay: released: <why>; she plays <name> (row R) alone (her mission's play fact set made now|...)`, `[scene] cut relay:
+  dropped: <why> (...)`, `[scene] cut follow: this game starts the same network <guid> (her held play fact set released at
+  the host's plan): her mission's set made; watching`; host: `[scene] cut relay: the guest waits at <name> (row R) D m away:
+  her trigger held (your copy: present|absent|never|unknown; reply wait|refused: <why>); <probe>`; both: the info-log
+  lines' queue state (`... waiting line is queued for the info log`).
+- Runs (docs/coop-session.md "Cutscenes together", status): A's host side proven in `20261207-093814` (re-opened 5.6 s after
+  the cut, CUTPLAN sent, taken by the guest), but her copy was not in her registry (her mission makes it at her own walk-in);
+  B's hold, CUTASK / CUTANS (`absent`, wait) and the release at the host's plan seen in `20261207-094126` / `-094552`, the
+  replayed set read 0 -> 0. The GUID value compare and `MakeHeldSet` are built and unit-tested but not run yet.
+- Not built (phase 2): starting the host's copy at her request (a fact set in his real save outside his mission's flow could
+  soft-lock it if his network waits before his mission reaches the trigger) and moving the host. Not held: an idle-start
+  network of hers. A set made and dropped again within one 250 ms pass before the watch first sees its network waiting passes
+  through as before.

@@ -127,6 +127,7 @@ area dev-tools             : dev tools: spawn, goto, weather, refill, god mode
 area quickstart            : the hidden runs' quickstart (start line)
 area native-ui             : round 40: the mod's notices in the game's own info log (native_ui: the byte checks, the info-log post 0x1430929F0, the ring count, the limiter; gates native-infolog-solo)
 area subtitles             : round 39 G48: the host's subtitle lines in the guest's own native subtitles (sub_relay: the observer on partner_voice's subtitle hook, the removal hook, SUB1, the fake text resources, the guest's decision; gates two-games-sub-relay, sub-relay-probe)
+area new-game-together     : GitHub issue #3: the guest co-starts the host's New Game (STX1 NGT, the guest's own "start a new game?" dialog, the in-world prompts' birthday hold, the first-save join; gates two-games-newgame-together)
 
 # ---- no hidden run
 docs/*                                 none
@@ -346,6 +347,7 @@ native/mod/sam_damage.*                sam-damage vehicle-hit shots enemy-mirror
 
 # ---- the mod: the host-held save session
 native/mod/coop_rules.hpp              host-save
+native/mod/newgame_together.*          new-game-together host-save
 native/mod/coop_session.*              host-save
 native/mod/save_xfer*                  host-save
 native/mod/title_wait.*                host-save
@@ -381,6 +383,7 @@ native/mod/gear_keep.hpp               gear private-room
 native/mod/gear_*                      gear
 native/mod/boots_look.hpp              boots
 native/mod/room_outfit_rules.hpp       self-view private-room partner-body
+native/mod/self_load_rules.hpp         self-view
 native/mod/room_rules.hpp              private-room partner-body
 native/mod/presence_rules.hpp          presence private-room name-tags
 native/mod/npc_double.*                presence partner-body
@@ -455,6 +458,17 @@ native/mod/link.*           ~BTS1|PopBtMessage|BtMessageCounts|g_bt_|RxBt       
 native/mod/debug_actions.*  ~bt_sync|BtSync                                                    bt-sync
 native/mod/link.*           ~SCN1|PopScene|SceneCounts|kSceneMax|g_scn|RxScn                    cutscene
 native/mod/link.*           ~ORD1|PopOrders|OrdersCounts|kOrdersMax|g_ord|RxOrd                 orders
+# GitHub issue #3: New Game together (gate two-games-newgame-together)
+native/mod/coop_session.*  ~ngt::|NgtAdopt|New\sGame\stogether                                    new-game-together
+native/mod/title_wait.*    ~Invite|OpenDialog|DialogOk                                         new-game-together
+native/mod/scene_sync.*    ~NewGameTogether|g_ngt_peer|ngt::                                    new-game-together
+native/mod/scene_rules.hpp ~NewGameTogether                                                    new-game-together
+native/mod/save_xfer*      ~[Nn]gt                                                             new-game-together
+native/mod/coop_rules.hpp  ~ngt|Invite                                                         new-game-together
+native/mod/config.*        ~newgame_together                                                   new-game-together
+native/mod/player_sync.*   ~ngt                                                                new-game-together
+native/mod/story_lock.*    ~ngt::|GuestCoStarted                                              new-game-together
+
 native/mod/link.*           ~SUB1|PopSub|SubCounts|kSubMax|g_sub_|RxSub                         subtitles
 native/mod/scene_sync.*     ~kCapSub|PeerTakesSub|g_sub_peer|subrelay|\.sub\b                    subtitles
 native/mod/scene_rules.hpp  ~kCapSub                                                            subtitles

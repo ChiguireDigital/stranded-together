@@ -1,0 +1,118 @@
+# GitHub issue #3, New Game together with the launcher's Local test ini, exactly as the button writes it (docs/hidden-testing.md
+# "launcherini"), hidden:
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario two-games-newgame-together-launcher -SeedSaves complete-100 -GuestSeed profile-only
+# The same steps as two-games-newgame-together (its header has the pass), on the launcher's own host.ini / guest.ini (only the
+# save redirect swapped; no "ini" line may change them): the session keys' defaults (newgame_together=1, newgame_together_wait_s=180,
+# newgame_together_adopt=0) must give the co-start without anything the launcher does not write.
+# covers: launcher host-save new-game-together
+# select: probe
+role host
+graphics low
+timeout 480
+launcherini local-test
+waitready 90
+@guest waitready 120
+waitlog 120 \[overlay\] input attached
+@guest waitlog 120 \[overlay\] input attached
+waitlog 10 \[coop\] host-held save session ON \(host
+@guest waitlog 10 \[coop\] host-held save session ON \(guest
+waitlog 10 \[config\] newgame_together=1 newgame_together_wait_s=180 newgame_together_adopt=0
+@guest waitlog 10 \[config\] newgame_together=1 newgame_together_wait_s=180 newgame_together_adopt=0
+waitlog 10 \[ngt\] New Game together ON \(host
+@guest waitlog 10 \[ngt\] New Game together ON \(guest
+wait 22000
+waitlog 30 \[coop\] this game: build
+@guest waitlog 30 \[coop\] this game: build
+@guest pad A 150
+wait 2500
+@guest pad A 150
+wait 2500
+waitlog 30 \[link\] CONNECTED
+# ---- the host's New Game (A -> dialog (Cancel selected) LEFT A -> difficulty A -> confirm LEFT A -> text size A)
+pad DPAD_DOWN 150
+wait 800
+pad A 150
+wait 2000
+pad DPAD_LEFT 150
+wait 800
+pad A 150
+wait 2500
+pad A 150
+wait 2000
+pad DPAD_LEFT 150
+wait 800
+pad A 150
+wait 2500
+pad A 150
+waitlog 30 \[coop\] host: New Game together #1: the partner is invited
+# ---- the guest's dialog opens by itself; she walks the same path
+@guest waitlog 30 \[ngt\] guest: the host started a New Game together \(#1
+@guest waitlog 30 \[title\] New Game together #1: the game's own .*dialog is open
+wait 1500
+@guest screenshot 02-guest-newgame-dialog
+@guest pad DPAD_LEFT 150
+wait 800
+@guest pad A 150
+wait 2500
+@guest pad A 150
+wait 2000
+@guest pad DPAD_LEFT 150
+wait 800
+@guest pad A 150
+wait 2500
+@guest pad A 150
+@guest waitlog 30 \[coop\] guest: New Game together #1: her own new world starts in the sandbox
+waitlog 30 \[ngt\] host: the partner's own New Game #1 runs
+# ---- the host's prompts: the settings page (a hold first, the test action if it stays), then the birthday, decided and held
+waitlog 90 \[ngt\] page: (HDR|SDR) on
+wait 1500
+pad A 3000
+wait 2500
+?screenshot 03-host-after-settings-hold
+until 40 6000 \[ngt\] page: Birthday on => action coop_session 10 1
+wait 2000
+until 40 2500 \[ngt\] host: the birthday page is done => pad A 150
+waitlog 5 \[ngt\] host: the birthday page is done: held for the partner
+wait 10000
+nolog \[mission\] cutscene start
+screenshot 03-host-held
+# ---- the guest's prompts
+@guest waitlog 120 \[ngt\] page: (HDR|SDR) on
+wait 1500
+@guest pad A 3000
+wait 2500
+@guest until 40 6000 \[ngt\] page: Birthday on => action coop_session 10 1
+wait 2000
+@guest until 40 2500 \[ngt\] guest: the birthday page is done => pad A 150
+@guest waitlog 5 \[ngt\] guest: the birthday page is done: not held .*together
+waitlog 10 \[ngt\] host: released \(together\)
+waitlog 30 \[mission\] cutscene start
+@guest waitlog 30 \[mission\] cutscene start
+waitlog 30 \[sync\] New Game together: the partner plays her own opening
+@guest waitlog 30 \[sync\] New Game together: the partner plays her own opening
+wait 3000
+screenshot 04-host-opening
+@guest screenshot 04-guest-opening
+# ---- the first save: the opening outlasts a hidden run (two-games-hostsave-newgame), so an existing slot stands in for it
+# (coop_session 9 4 18, read only). FIRST_SAVE goes first, then the OFFER; the guest writes it and her load waits at the
+# story-follow gate: never into her opening's cutscene.
+wait 5000
+action coop_session 9 4 18
+waitlog 30 \[coop\] host: New Game: the first save is autosave18
+waitlog 10 \[ngt\] host: FIRST_SAVE #
+waitlog 30 \[coop\] host: offer #.*the first save of a New Game
+@guest waitlog 30 \[ngt\] guest: the host's first save of the New Game together #1 comes as offer #
+@guest waitlog 60 \[coop\] guest: wrote the host's save #.* as manualsave5
+@guest waitlog 30 \[coop\] guest: the host's story moved on: its save #
+@guest waitlog 30 \[coop\] guest: story follow waits \(
+wait 15000
+@guest nolog \[coop\] guest: in-world load of manualsave5
+@guest nolog \[ngt\] guest: the host's save #.* is loaded
+nolog \[ngt\] host: the partner is in your world
+screenshot 05-host-opening-later
+@guest screenshot 05-guest-opening-gate
+action coop_session 10 0
+@guest action coop_session 10 0
+@guest quit
+wait 3000
+quit

@@ -76,11 +76,12 @@ inline std::uint8_t FlagsOf(std::uint64_t gs, bool bound) {
 // ---------------------------------------------------------------- wire
 inline constexpr std::size_t kScnHeader = 8, kScnMax = 64;
 enum ScnType : std::uint8_t { kScnHello = 0, kScnCut = 1, kScnPause = 2, kScnResume = 3, kScnSkip = 4, kScnArea = 5, kScnStoryTag = 6, kScnCutPlan = 7, kScnDown = 8,
-                      kScnNode = 9, kScnFast = 10, kScnCaps = 11, kScnLike = 12, kScnLook = 13, kScnSets = 14 };
+                      kScnNode = 9, kScnFast = 10, kScnCaps = 11, kScnLike = 12, kScnLook = 13, kScnSets = 14,
+                      kScnCutAsk = 15, kScnCutAns = 16 };
 inline constexpr std::size_t kScnHelloSize = 12, kScnCutSize = 46, kScnPauseSize = 16, kScnResumeSize = 16, kScnSkipSize = 28,
                              kScnAreaSize = 30, kScnStoryTagSize = 20, kScnCutPlanSize = 60, kScnDownSize = 20,
                              kScnNodeSize = 28, kScnFastSize = 44, kScnCapsSize = 16, kScnLikeSize = 20, kScnLookSize = 54,
-                             kScnSetsSize = 16;
+                             kScnSetsSize = 16, kScnCutAskSize = 60, kScnCutAnsSize = 16;
 // What a game takes part in: kCapCut (the presence, the banner and the hold); Stage C: kCapPause (it sends and answers
 // PAUSE / RESUME: cutscene_pause_sync=1 in a host_save=1 session), kCapSkip (SKIP: a host_save=1 session); Stage E: kCapArea
 // (section_follow=1: the host sends AREA, the guest shows its banner and, host_save=1, holds by it); round 33 S3: kCapCutPlan
@@ -160,7 +161,9 @@ enum ScnCap2 : std::uint32_t {
     kCap2Time = 0x4000000,
     kCap2Like = 0x8000000,
     kCap2Look = 0x10000000,
-    kCap2Settings = 0x20000000
+    kCap2Settings = 0x20000000,
+    kCap2NewGameTogether = 0x40000000,
+    kCap2CutRelay = 0x80000000u
 };
 // kCap2Carriers (round 44 M10 G76; carrier_sync=1 with host_save=1): this game takes CAR1, the floating carriers' frames / claims
 // (carrier_rules.hpp); neither game sends CAR1 to a partner that does not say this (an old peer is sent nothing, logged).
@@ -231,12 +234,19 @@ enum ScnCap2 : std::uint32_t {
 // kCap2Settings (round 48 M14 G126; settings_match=1 in a host or guest): this game takes SETS (SCN1 type 14, settings_rules.hpp: the
 // partner's game difficulty, compared with ours: one native info-log line on a mismatch); neither game sends SETS to a partner that
 // does not say this (an older build counts the type as reserved; nothing sent, logged).
+// kCap2CutRelay (GitHub issue #2; cut_follow=1 and cut_relay=1 in a host_save=1 session): this game takes CUTASK / CUTANS (SCN1 types
+// 15 / 16: the guest's held trigger of a demo cutscene, the host's answer). The guest holds her mission's play fact set only for a
+// host that says this (an older host: she plays her trigger alone, as before). The CAPS message's second u32 cannot carry caps: an
+// older DecodeCaps refuses the whole message when it is not 0.
+// kCap2NewGameTogether (GitHub issue #3; newgame_together=1 in a host_save=1 session, every byte check of newgame_together.cpp
+// passed): this game takes STX1 kind 10 NGT (save_xfer.hpp). The host invites only a guest that says this; without it (an older
+// build, the key off, a byte check failed on either side) the guest joins at the host's first save as before.
 inline constexpr std::uint32_t kCap2Known = kCap2Hey | kCap2WorldCargo | kCap2Handover | kCap2Delivery | kCap2VehicleCargo | kCap2MuleTheft |
                                             kCap2Bots | kCap2Carriers | kCap2VehicleBattery | kCap2Garage | kCap2OnlineVehicles |
                                             kCap2WorldPods | kCap2Roads | kCap2EnemyIdtab | kCap2EnemyCorpse | kCap2EnemyCarry | kCap2EnemyMelee |
                                             kCap2EnemyAlert | kCap2TruckRam | kCap2Throw | kCap2BtSense | kCap2CatcherLink | kCap2LinkCensus |
                                             kCap2TitanLink | kCap2WarShells | kCap2BtHunt | kCap2Time | kCap2Like | kCap2Look |
-                                            kCap2Settings;
+                                            kCap2Settings | kCap2NewGameTogether | kCap2CutRelay;
 
 struct ScnHeader {
     std::uint8_t type = 0;
@@ -378,6 +388,8 @@ inline std::size_t ScnSizeOf(std::uint8_t type) {
         case kScnLike: return kScnLikeSize;
         case kScnLook: return kScnLookSize;
         case kScnSets: return kScnSetsSize;
+        case kScnCutAsk: return kScnCutAskSize;
+        case kScnCutAns: return kScnCutAnsSize;
     }
     return 0;
 }
@@ -2597,6 +2609,246 @@ inline int BossFightCutMission(const char* play_name) noexcept {
 inline void BossFightCutText(const char* name, int mission, char* out, std::size_t cap) noexcept {
     if (!out || !cap) return;
     std::snprintf(out, cap, "%s is mission %d's boss-fight cutscene (never followed on the guest)", name && name[0] ? name : "?", mission);
+}
+
+// ---------------------------------------------------------------- GitHub issue #2: a late demo, the guest's held trigger
+// (cut_follow.cpp, docs/coop-session.md "Cutscenes together")
+//
+// A. The host plans once per cut, kCutPlanLateMs after its begin. An in-game cutscene (kind 2) that runs straight into a demo
+// (kind 1) is one cut (scene_sync keeps the cut number across a gap under kCutFallMs), and the demo's play fact rises when the
+// in-game cutscene hands over, seconds after the decision (the prologue's rain: the cut began at 234.53, the decision at 236.53,
+// the demo state at 243.25, the play fact at 243.44). PlanReopen opens the decision again, once per demo segment, for (a) a
+// new demo segment (a kind change into kind 1 inside the cut; never a root GUID change: sub-sequences churn inside one demo)
+// or (b) a catalogued play fact start stamped after the decision; (c) one retry of a plan whose CUTPLAN the link refused.
+// Never once a plan went out for the cut: a chained second demo stays the guest's own (its follow would wait on the first).
+enum class Reopen : std::uint8_t { none, segment, fact, retry };
+struct PlanReopenIn {
+    bool decided = true;           // this cut's decision is made
+    bool cut_on = false;           // the cut still runs (kind != 0, the same cut number)
+    bool plan_sent = false;        // a CUTPLAN went out for this cut
+    std::uint32_t seg_no = 0;      // scene::CutSync::seg_no (the demo segments so far, every cut)
+    std::uint32_t decided_seg = 0; // seg_no when the decision was made
+    std::uint32_t reopen_seg = 0;  // seg_no of the last re-open (0: none this cut)
+    bool reopened = false;         // a re-open was made this cut (reopen_seg valid)
+    double seg_ms = 0;             // the newest segment's begin (local clock; 0 none)
+    double fact_at = 0;            // the newest catalogued play fact start still queued (0 none)
+    double decided_ms = 0;         // when the decision was made
+    double begin_ms = 0;           // the decision's begin (the retry keeps it)
+    bool send_failed = false;      // the last decision picked a start but its CUTPLAN did not go
+    bool retried = false;          // the one retry was made this cut
+};
+struct PlanReopenOut {
+    Reopen why = Reopen::none;
+    double begin_ms = 0;  // the begin PickPlanStart is asked about
+    double after_s = 0;   // the segment's begin after the cut's / the fact after the decision (the log line)
+};
+inline PlanReopenOut PlanReopen(const PlanReopenIn& in) {
+    PlanReopenOut o;
+    if (!in.decided || !in.cut_on || in.plan_sent) return o;
+    if (in.send_failed && !in.retried) return o.why = Reopen::retry, o.begin_ms = in.begin_ms, o;
+    if (in.reopened && in.reopen_seg == in.seg_no) return o;  // at most one re-open per segment
+    if (in.seg_no != in.decided_seg && in.seg_ms > 0) {
+        o.why = Reopen::segment;
+        o.begin_ms = in.seg_ms;
+        o.after_s = in.begin_ms > 0 ? (in.seg_ms - in.begin_ms) / 1000.0 : 0;
+        return o;
+    }
+    if (in.fact_at > 0 && in.fact_at > in.decided_ms) {
+        o.why = Reopen::fact;
+        o.begin_ms = in.fact_at;
+        o.after_s = (in.fact_at - in.decided_ms) / 1000.0;
+        return o;
+    }
+    return o;
+}
+inline const char* ReopenName(Reopen r) {
+    switch (r) {
+        case Reopen::none: return "none";
+        case Reopen::segment: return "a demo segment began";
+        case Reopen::fact: return "a catalogued play fact start came";
+        case Reopen::retry: return "the last CUTPLAN was not sent";
+    }
+    return "?";
+}
+
+// B. The guest's own trigger (phase 1: hold her start until the host's copy starts; the host's save is never written for her).
+// Her mission sets a catalogued demo network's play fact (the FactDatabase bool set 0x141AFD260) while that network waits in its
+// loop: cut_follow's detour keeps the set back (the fact stays 0, the network keeps waiting) and she sends CUTASK; the host
+// answers CUTANS (wait: his copy is not played yet, he leads; refused: it cannot be his). The host's own trigger later sends his
+// CUTPLAN by path A, and her held set is made then (the same call, later: no restore after it). Released alone (the held set
+// made at once) on a refusal, after cut_relay_wait_s, the link down, the host down or in another area; dropped (never made) when
+// her world changes under it (a load, the host's save coming) or the session ends.
+// CUTASK (guest -> host): u32 ask_no (counts up per session), i16 her catalogue row, u16 her area, net[16], play[16], f32 x3 her
+// Sam. 60 B. CUTANS (host -> guest): u32 ask_no, u8 verdict (CutAnsVerdict), u8 reason (CutAnsReason), u8 his copy
+// (CutNetHere), u8 0. 16 B.
+enum CutAnsVerdict : std::uint8_t { kAnsWait = 1, kAnsRefused = 2 };
+enum CutAnsReason : std::uint8_t { kAnsWhyNone = 0, kAnsWhyPlayed = 1, kAnsWhyArea = 2, kAnsWhyBoss = 3, kAnsWhyRow = 4, kAnsWhyOff = 5 };
+struct CutAskMsg {
+    std::uint32_t ask_no = 0;
+    std::int16_t row = -1;
+    std::uint16_t area = kNoArea;
+    std::uint8_t net[16] = {}, play[16] = {};
+    float pos[3] = {};
+};
+struct CutAnsMsg {
+    std::uint32_t ask_no = 0;
+    std::uint8_t verdict = kAnsWait;
+    std::uint8_t reason = kAnsWhyNone;
+    std::uint8_t here = 3;  // CutNetHere (3 unknown)
+};
+inline bool CutAskOk(const CutAskMsg& m) {
+    if (m.ask_no == 0 || m.row < 0 || GuidZero(m.net) || GuidZero(m.play)) return false;
+    for (float v : m.pos)
+        if (!std::isfinite(v) || std::fabs(v) > 1.0e6f) return false;
+    return true;
+}
+inline std::size_t EncodeCutAsk(std::uint16_t seq, const CutAskMsg& m, std::uint8_t* out, std::size_t cap) {
+    if (!out || cap < kScnCutAskSize || !CutAskOk(m)) return 0;
+    std::size_t at = detail::Head(out, kScnCutAsk, seq);
+    detail::P32(out, at, m.ask_no);
+    detail::P16(out, at, static_cast<std::uint16_t>(m.row));
+    detail::P16(out, at, m.area);
+    detail::PB(out, at, m.net, 16);
+    detail::PB(out, at, m.play, 16);
+    for (float v : m.pos) {
+        std::uint32_t u = 0;
+        std::memcpy(&u, &v, 4);
+        detail::P32(out, at, u);
+    }
+    return at;
+}
+inline bool DecodeCutAsk(const std::uint8_t* d, std::size_t size, CutAskMsg& m) {
+    ScnHeader h;
+    if (!DecodeScnHeader(d, size, h) || h.type != kScnCutAsk) return false;
+    std::size_t at = kScnHeader;
+    m.ask_no = detail::G32(d, at);
+    m.row = static_cast<std::int16_t>(detail::G16(d, at));
+    m.area = detail::G16(d, at);
+    detail::GB(d, at, m.net, 16);
+    detail::GB(d, at, m.play, 16);
+    for (float& v : m.pos) {
+        const std::uint32_t u = detail::G32(d, at);
+        std::memcpy(&v, &u, 4);
+    }
+    return CutAskOk(m);
+}
+inline std::size_t EncodeCutAns(std::uint16_t seq, const CutAnsMsg& m, std::uint8_t* out, std::size_t cap) {
+    if (!out || cap < kScnCutAnsSize || m.ask_no == 0 || (m.verdict != kAnsWait && m.verdict != kAnsRefused) || m.reason > kAnsWhyOff || m.here > 3)
+        return 0;
+    std::size_t at = detail::Head(out, kScnCutAns, seq);
+    detail::P32(out, at, m.ask_no);
+    detail::P8(out, at, m.verdict);
+    detail::P8(out, at, m.reason);
+    detail::P8(out, at, m.here);
+    detail::P8(out, at, 0);
+    return at;
+}
+inline bool DecodeCutAns(const std::uint8_t* d, std::size_t size, CutAnsMsg& m) {
+    ScnHeader h;
+    if (!DecodeScnHeader(d, size, h) || h.type != kScnCutAns) return false;
+    std::size_t at = kScnHeader;
+    m.ask_no = detail::G32(d, at);
+    m.verdict = detail::G8(d, at);
+    m.reason = detail::G8(d, at);
+    m.here = detail::G8(d, at);
+    const std::uint8_t pad = detail::G8(d, at);
+    return pad == 0 && m.ask_no != 0 && (m.verdict == kAnsWait || m.verdict == kAnsRefused) && m.reason <= kAnsWhyOff && m.here <= 3;
+}
+inline const char* CutHereName(std::uint8_t h) {
+    switch (h) {
+        case 0: return "present";
+        case 1: return "absent";
+        case 2: return "never";
+    }
+    return "unknown";
+}
+inline const char* CutAnsReasonText(std::uint8_t r) {
+    switch (r) {
+        case kAnsWhyNone: return "his copy is not played yet: he leads";
+        case kAnsWhyPlayed: return "his copy has already played or runs (it cannot start for both)";
+        case kAnsWhyArea: return "the host is in another area";
+        case kAnsWhyBoss: return "a boss-fight mission's cutscene (never followed)";
+        case kAnsWhyRow: return "not a catalogued demo scene on the host";
+        case kAnsWhyOff: return "the host's cut follow or cut relay is off";
+    }
+    return "?";
+}
+
+// The guest's hold gate (cut_follow.cpp publishes it as one atomic flag; the detour reads only that and the armed table).
+struct CutRelayHoldIn {
+    bool enabled = false;      // cut_relay=1 with cut_follow on (host_save=1, cutscene_sync=1), the detour in
+    bool local_guest = false;
+    bool session = false;      // a co-op save session with this game as its guest
+    bool link_up = false;
+    bool peer_cap = false;     // the host's CAPS say kCap2CutRelay
+    bool in_world = false;     // coop::WorldReady
+    bool area_change = false;  // a follow's area change, or the host's save coming
+    bool following = false;    // a followed cutscene of the host's runs here (its own fact set is the mod's)
+    bool fact_ok = true;       // story_jump's play fact step (its byte checks, no fault)
+};
+inline CutFollowVerdict CutRelayHoldGate(const CutRelayHoldIn& in) {
+    if (!in.enabled) return {CutFollowStep::held, "cut_relay is off"};
+    if (!in.local_guest) return {CutFollowStep::held, "not a guest"};
+    if (!in.fact_ok) return {CutFollowStep::held, "the play fact step is off (a byte check or a fault)"};
+    if (!in.session) return {CutFollowStep::held, "the co-op save session is off"};
+    if (!in.link_up) return {CutFollowStep::held, "no link"};
+    if (!in.peer_cap) return {CutFollowStep::held, "the host does not take CUTASK (an older build, or its cut_relay is off)"};
+    if (!in.in_world) return {CutFollowStep::held, "not in the world"};
+    if (in.area_change) return {CutFollowStep::held, "an area change or the host's save is under way"};
+    if (in.following) return {CutFollowStep::held, "a followed cutscene runs"};
+    return {CutFollowStep::start, "open"};
+}
+
+// What becomes of a held set: kept, made now (she plays it alone), or dropped (never made: her world is gone under it).
+enum class RelayAct : std::uint8_t { keep, replay, drop };
+struct CutRelayReleaseIn {
+    double now = 0, held_at = 0;
+    int wait_s = 120;              // cut_relay_wait_s (0: no timeout)
+    bool session = true;
+    bool world_changed = false;    // coop::LocalWorldSerial moved since the hold
+    bool host_save_coming = false; // coop::HostSaveIncoming
+    bool link_up = true;
+    bool refused = false;          // the host's CUTANS said refused
+    bool host_down = false;        // the host is down (his AREA's Knot Space / Game Over)
+    int host_area = -1, local_area = -1;  // -1 unknown
+};
+struct RelayOut {
+    RelayAct act = RelayAct::keep;
+    const char* why = "";
+};
+inline RelayOut CutRelayRelease(const CutRelayReleaseIn& in) {
+    if (in.world_changed) return {RelayAct::drop, "her world changed under the hold (a load)"};
+    if (in.host_save_coming) return {RelayAct::drop, "the host's save is on its way (a load)"};
+    if (!in.session) return {RelayAct::drop, "the co-op save session ended"};
+    if (!in.link_up) return {RelayAct::replay, "the link is down"};
+    if (in.refused) return {RelayAct::replay, "the host refused"};
+    if (in.host_down) return {RelayAct::replay, "the host is down"};
+    if (in.host_area >= 0 && in.local_area >= 0 && in.host_area != in.local_area) return {RelayAct::replay, "the host is in another area"};
+    if (in.wait_s > 0 && in.now - in.held_at > in.wait_s * 1000.0) return {RelayAct::replay, "the host did not reach it within cut_relay_wait_s"};
+    return {RelayAct::keep, "held"};
+}
+
+// The host's answer to a CUTASK (read only: his registry probe, his area, the row).
+struct CutAskIn {
+    bool enabled = false;             // the host's cut_follow (with its detours) and cut_relay
+    int row = -1;                     // storycat::FindDemoNet on the host
+    bool boss = false;                // BossFightCutMission of the row's play fact
+    CutNetHere here = CutNetHere::unknown;
+    int host_area = -1, ask_area = -1;  // -1 unknown
+};
+inline CutAnsMsg CutAskVerdict(const CutAskIn& in, std::uint32_t ask_no) {
+    CutAnsMsg a;
+    a.ask_no = ask_no;
+    a.here = static_cast<std::uint8_t>(in.here);
+    a.verdict = kAnsRefused;
+    if (!in.enabled) return a.reason = kAnsWhyOff, a;
+    if (in.row < 0) return a.reason = kAnsWhyRow, a;
+    if (in.boss) return a.reason = kAnsWhyBoss, a;
+    if (in.host_area >= 0 && in.ask_area >= 0 && in.host_area != in.ask_area) return a.reason = kAnsWhyArea, a;
+    if (in.here == CutNetHere::never) return a.reason = kAnsWhyPlayed, a;
+    a.verdict = kAnsWait;
+    a.reason = kAnsWhyNone;
+    return a;
 }
 
 }  // namespace st::scenerules

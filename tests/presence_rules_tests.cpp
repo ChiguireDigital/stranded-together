@@ -61,6 +61,26 @@ void TestTagGates() {
     CHECK(TagHideWhy((1ull << 6) | (1ull << 2) | (1ull << 31), false) == nullptr);  // the stopping mask's own business, and Night
 }
 
+// GitHub issue #1 (host side): no body instead of the hologram while a known partner's game is in a system pause (a load)
+void TestNoBodyWhileLoading() {
+    using wire::Activity;
+    ActivityWatch w;
+    CHECK(!NoBodyWhileLoading(w, 0, true));  // playing
+    OnActivity(w, Activity::system_pause, 133531);
+    CHECK(NoBodyWhileLoading(w, 133600, true));
+    CHECK(!NoBodyWhileLoading(w, 133600, false));  // her character not known yet: the hologram as before
+    CHECK(NoBodyWhileLoading(w, 133531 + wire::kStopFreshMs, true));
+    CHECK(!NoBodyWhileLoading(w, 133531 + wire::kStopFreshMs + 1, true));  // no pose with it for 1.5 s: aged out
+    OnActivity(w, Activity::system_pause, 140000);
+    CHECK(NoBodyWhileLoading(w, 140100, true));
+    OnActivity(w, Activity::none, 155297);  // playing again
+    CHECK(!NoBodyWhileLoading(w, 155300, true));
+    OnActivity(w, Activity::pause_menu, 160000);  // the pause menu: she stands still, her body stays (no gliding)
+    CHECK(!NoBodyWhileLoading(w, 160100, true));
+    OnActivity(w, Activity::map, 161000);
+    CHECK(!NoBodyWhileLoading(w, 161100, true));
+}
+
 void TestActivityWatch() {
     using wire::Activity;
     ActivityWatch w;
@@ -208,6 +228,7 @@ int main() {
     TestActivityWire();
     TestTagGates();
     TestActivityWatch();
+    TestNoBodyWhileLoading();
     TestLiftHold();
     TestDoubles();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);

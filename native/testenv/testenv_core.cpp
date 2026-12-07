@@ -385,7 +385,9 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link", "section_rescue", "down_rejoin", "faint_regroup", "order_relay", "order_track_mirror", "strip_order_cargo", "guest_kit", "resource_ledger", "bb_state", "hey_relay", "throw_sync", "war_gimmicks", "section_content", "postgame_follow", "section_follow", "sub_relay", "mission_watch", "mission_hold", "timer_hold", "timer_sync", "mule_theft", "mule_guard",
                                            "boss_shared_classes", "boss_share", "boss_hits_lethal",
                                            "boss_probe_zero_amount", "boss_puppet_classes", "boss_puppet_hits", "boss_puppet_life_line",
-                                           "gate_test_late", "partner_room_hide", "partner_activity_notice", "npc_double_guard", "notice_language", "native_notices", "overlay_banners", "startup_hint",
+                                           "gate_test_late", "partner_room_hide", "partner_activity_notice", "npc_double_guard", "notice_language", "native_notices", "overlay_banners", "overlay_layers", "startup_hint",
+                                           "self_keep_load", "body_load_tries", "body_stall_ms",
+                                           "newgame_together", "newgame_together_wait_s", "newgame_together_adopt",  // GitHub issue #3
                                            "test_net_latency_ms", "test_net_jitter_ms", "test_net_loss_permille", "test_net_burst"};  // round 49 (M15 G131/G08): the UDP lab impairment on the launcher's files (-net scenarios); round 48 (M14): the presence keys; round 35 S1: the shared Cliff's switches; round 35 puppet probe 1 / phase 2 / phase 3
     for (const char* k : kAllowed)
         if (key == k) return true;
@@ -420,7 +422,7 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "enemy_target_redirect", "enemy_target_fresh_ms", "enemy_phit_probe",
                                            "vehicle_truck_probe", "odradek_probe", "bt_probe", "cutscene_sync", "cutscene_hold", "cutscene_hold_max_s",
                                            "cutscene_pause_sync", "cutscene_guest_skip",
-                                           "story_follow", "story_follow_wait_s", "story_follow_quicksave", "story_guest_lock", "story_warn", "section_follow", "section_hold", "section_follow_area", "cut_follow", "cut_diff", "cut_diff_lock_s",
+                                           "story_follow", "story_follow_wait_s", "story_follow_quicksave", "story_guest_lock", "story_warn", "section_follow", "section_hold", "section_follow_area", "cut_follow", "cut_relay", "cut_relay_wait_s", "cut_diff", "cut_diff_lock_s",
                                            "enemy_partner_melee", "enemy_melee_face", "odradek_gear", "odradek_pose", "odradek_scan_sync",
                                            "bt_sync", "bt_trouble", "bt_markers", "bt_kill",
                                            "bt_weather", "bt_rain", "bt_tar", "bt_gazer_mirror", "bt_void", "bt_void_flash_m",
@@ -430,7 +432,9 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "boss_buff_classes", "boss_buff_when", "boss_buff_test_partner", "boss_share", "boss_hits_lethal",
                                            "boss_probe_zero_amount", "boss_puppet_classes", "boss_puppet_hits", "boss_puppet_life_line",
                                            "partner_room_hide", "partner_activity_notice", "npc_double_guard", "notice_language", 
-                                           "native_notices", "overlay_banners", "startup_hint"};
+                                           "native_notices", "overlay_banners", "overlay_layers", "startup_hint",
+                                           "self_keep_load", "body_load_tries", "body_stall_ms",  // GitHub issue #1
+                                           "newgame_together", "newgame_together_wait_s", "newgame_together_adopt"};  // GitHub issue #3
 
     for (const char* k : kAllowed)
         if (key == k) return true;

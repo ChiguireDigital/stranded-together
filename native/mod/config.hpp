@@ -63,6 +63,13 @@ struct Config {
     // lengths, so the gear, cargo and boots the game hangs on it sit on the character
     // (docs/real-partner-body.md section 16). Default on; self_fit=0 keeps Sam's proportions.
     bool self_fit = true;
+    // GitHub issue #1 (self_load_rules.hpp, docs/real-partner-body.md section 8.8): the self view's loads. self_keep_load=1
+    // (default) keeps a load in flight when the local player entity changes during a save load (0: the v1.0.1 teardown, for
+    // tests); body_load_tries (default 3, 1..10) load failures before the self body is refused until a new world loads;
+    // body_stall_ms (default 4000, 0 off) cancels and respawns a load on a resident resource that has not finished by then.
+    bool self_keep_load = true;
+    int body_load_tries = 3;
+    int body_stall_ms = 4000;
     // Self view headgear (docs/real-partner-body.md section 20): with the fit on, Sam's cap and glasses get an offset of
     // their own in his head helper's frame (the accessory's own mover), made for the character's head, instead of the
     // head lift. Default on; self_headgear=0 keeps the v0.11 head lift.
@@ -227,6 +234,22 @@ struct Config {
     // farther than 40 m), within 3 s, else it is held as before. Both then play it linked: the host alone skips, either one
     // pauses both, and a guest more than 30 frames behind is seeked forward. 0: the guest is held through the host's cutscenes.
     bool cut_follow = true;
+    // GitHub issue #2 (docs/coop-session.md "Cutscenes together"; the guest of a cut_follow session): cut_relay=1 (default): a
+    // demo cutscene her own mission starts by its play fact is held on her side (the mission's set of the fact is kept back) and
+    // the host is told (SCN1 CUTASK); when the host walks into the same cutscene his CUTPLAN starts it for both, else after
+    // cut_relay_wait_s (default 120, 0..600; 0: only a refusal, the link or the host going down release it) she plays it alone.
+    // The host's copy is never started for her and nothing is written to his save. 0: she plays her own trigger alone as before.
+    bool cut_relay = true;
+    int cut_relay_wait_s = 120;
+    // GitHub issue #3 (docs/coop-session.md "New Game together"; a host_save=1 session): newgame_together=1 (default): when the host
+    // starts a New Game, a guest that takes it (CAPS kCap2NewGameTogether) is invited and starts her own New Game in her sandbox:
+    // both games play the in-world first-run prompts, and whoever decides the birthday page first is held on the game's own decided
+    // panel until the partner has too (newgame_together_wait_s, default 180, 30..600, at most). She loads the host's first save at
+    // the story-follow gate as before; newgame_together_adopt=1 (default 0) adopts it without a load when both worlds are the same
+    // New Game (ngt::Adopt). 0: the guest waits at her title for the host's first save as before.
+    bool newgame_together = true;
+    int newgame_together_wait_s = 180;
+    bool newgame_together_adopt = false;
     // Round 39 (M5 G47, docs/coop-session.md "After a followed cutscene"; the guest of a cut_follow session): cut_diff=1
     // (default): her story, Sam's baggage and chiral crystals are read before each followed cutscene, at its end and 30 s
     // after, and the diff is logged. cut_diff_lock_s (default 30, 0..300; 0 off): for that long after a followed cutscene
@@ -513,6 +536,9 @@ struct Config {
     // Round 40 (native UI): overlay_banners=1 draws the old co-op banner box at the top centre (a developer view; the F9 menu's
     // header shows the same text as "Notice: ..."). 0 (default): never drawn; each notice is one info-log line (native_notices).
     bool overlay_banners = false;
+    // GitHub issue #4: overlay_layers=1 draws the overlay even while OptiScaler / a frame-generation layer wraps the game's
+    // swapchain (0, the default: the overlay stays off then; drawing over one removed the GPU device on an Intel Arc B580).
+    bool overlay_layers = false;
     // Round 40 (native UI): startup_hint=1 shows the "F9: debug menu" toast once Sam is in the world (0, the default: none; the
     // launcher's Local test, two windows on one PC, keeps it whatever this says).
     bool startup_hint = false;

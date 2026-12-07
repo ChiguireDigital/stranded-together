@@ -195,6 +195,63 @@ void TestRoundTrips() {
     n = EncodeAbort(42, AbortCode::superseded, buf, sizeof(buf));
     CHECK(n == 10 && Decode(buf, n, m) && m.h.kind == Kind::abort && m.abort.code == AbortCode::superseded);
 
+    // GitHub issue #3: NGT (kind 10), xfer_id 0, every op and stage.
+    {
+        Ngt ng;
+        ng.op = NgtOp::first_save;
+        ng.ng_id = 3;
+        ng.stage = 5;
+        ng.reason = 9;
+        ng.load_counter = 0x01020304u;
+        ng.flags = kNgtFlagAdopt;
+        ng.story_crc = 0xCAFEF00Du;
+        n = EncodeNgt(ng, buf, sizeof(buf));
+        CHECK(n == kHeaderSize + kNgtBody && n == 24 && Decode(buf, n, m) && m.h.kind == Kind::ngt && m.h.xfer_id == 0 && m.h.flags == 0 &&
+              m.ngt.op == NgtOp::first_save && m.ngt.ng_id == 3 && m.ngt.stage == 5 && m.ngt.reason == 9 && m.ngt.load_counter == 0x01020304u &&
+              m.ngt.flags == kNgtFlagAdopt && m.ngt.story_crc == 0xCAFEF00Du);
+        CHECK(std::strcmp(KindName(Kind::ngt), "NGT") == 0 && std::strcmp(NgtOpName(NgtOp::invite), "INVITE") == 0 &&
+              std::strcmp(NgtStageName(4), "held") == 0 && std::strcmp(NgtStageName(7), "passed") == 0 && std::strcmp(NgtStageName(8), "?") == 0);
+        for (std::uint8_t op = 1; op <= 4; ++op)
+            for (std::uint8_t st = 0; st <= kNgtStageMax; ++st) {
+                Ngt x = ng;
+                x.op = static_cast<NgtOp>(op);
+                x.stage = st;
+                const std::size_t k = EncodeNgt(x, buf, sizeof(buf));
+                CHECK(k == 24 && Decode(buf, k, m) && m.ngt.op == x.op && m.ngt.stage == st);
+            }
+        Ngt bad = ng;
+        bad.stage = 8;
+        CHECK(EncodeNgt(bad, buf, sizeof(buf)) == 0);
+        bad = ng;
+        bad.ng_id = 0;
+        CHECK(EncodeNgt(bad, buf, sizeof(buf)) == 0);
+        bad = ng;
+        bad.op = static_cast<NgtOp>(5);
+        CHECK(EncodeNgt(bad, buf, sizeof(buf)) == 0);
+        bad.op = static_cast<NgtOp>(0);
+        CHECK(EncodeNgt(bad, buf, sizeof(buf)) == 0);
+        n = EncodeNgt(ng, buf, sizeof(buf));
+        Bytes b(buf, buf + n);
+        b[8] = 0;   // op 0
+        CHECK(!Decode(b.data(), b.size(), m));
+        b[8] = 5;   // op 5
+        CHECK(!Decode(b.data(), b.size(), m));
+        b[8] = 2;
+        b[13] = 8;  // stage 8
+        CHECK(!Decode(b.data(), b.size(), m));
+        b[13] = 7;
+        CHECK(Decode(b.data(), b.size(), m) && m.ngt.op == NgtOp::stage && m.ngt.stage == 7);
+        b[3] = 1;   // header flags: still refused for every kind
+        CHECK(!Decode(b.data(), b.size(), m));
+        b[3] = 0;
+        b[4] = 1;   // xfer_id non-zero on NGT
+        CHECK(!Decode(b.data(), b.size(), m));
+        b[4] = 0;
+        std::memset(b.data() + 9, 0, 4);   // ng_id 0
+        CHECK(!Decode(b.data(), b.size(), m));
+        CHECK(!Decode(buf, n - 1, m));      // short by one
+    }
+
     // Round 32 D: STORY (kind 9), the story-follow offer's reason 6, GSTATE refuse_reason 7 (story_mismatch).
     Story story;
     story.load_counter = 12;
@@ -303,7 +360,8 @@ void TestDecoderRejections() {
     CHECK(!mutated(0, 0x54));    // magic
     CHECK(!mutated(1, 2));       // version
     CHECK(!mutated(2, 0));       // kind 0
-    CHECK(!mutated(2, 10));      // kind 10 (9 is STORY: the OFFER's length then refuses it)
+    CHECK(!mutated(2, 10));      // kind 10 (NGT: the OFFER's length then refuses it)
+    CHECK(!mutated(2, 11));      // kind 11
     CHECK(!mutated(2, 9));       // kind 9 with an OFFER's body
     CHECK(!mutated(3, 1));       // flags
     {
@@ -1191,10 +1249,76 @@ void TestTitleLabel() {
     lg.connected = lg.receiving = true;
     lg.size = lg.have = 1;
     CHECK(r::TitleLabel(lg).size() <= 46);
+    // GitHub issue #3: the New Game together invite (after the link and the host's state; before "first save").
+    {
+        r::TitleLabelIn iv;
+        iv.host = "player";
+        iv.connected = iv.ever_connected = iv.have_host_state = true;
+        iv.new_game_pending = true;
+        iv.ngt_invited = true;
+        CHECK(r::TitleLabel(iv) == "player started a New Game: select to join");
+        iv.host = r::SafeHostName("a-very-long-player-name-here");
+        CHECK(r::TitleLabel(iv) == "New Game with a-very-long-p...: select to join" && r::TitleLabel(iv).size() <= 46);
+        iv.host = "sixteen-chars-xx";
+        CHECK(r::TitleLabel(iv).size() <= 46);
+        iv.receiving = true;
+        iv.size = 2, iv.have = 1;
+        CHECK(r::TitleLabel(iv) == "Receiving sixteen-chars-xx's save: 50%");
+        iv.receiving = false;
+        iv.connected = false;
+        CHECK(r::TitleLabel(iv) == "Reconnecting to sixteen-chars-xx...");
+        for (int len = 1; len <= 16; ++len) CHECK(r::InviteLabel(std::string(static_cast<std::size_t>(len), 'x')).size() <= 46);
+    }
     CHECK(r::TitleItemHidden("itm_config_menu") && r::TitleItemHidden("itm_update_info") && r::TitleItemHidden("itm_credit_menu"));
     CHECK(r::TitleItemHidden("itm_something_new"));
     CHECK(!r::TitleItemHidden("itm_new_game") && !r::TitleItemHidden("itm_exit_game_menu") && !r::TitleItemHidden("itm_continue") &&
           !r::TitleItemHidden("itm_load_game") && !r::TitleItemHidden("itm_load_game_PS4_to_PS5") && !r::TitleItemHidden(""));
+}
+
+// GitHub issue #3 (coop_rules.hpp ngt): the birthday hold, its release, the adoption of the first save.
+void TestNewGameTogetherRules() {
+    namespace g = st::coop::rules::ngt;
+    // ShouldHold: only stages 1..3, fresh, link up, the page's own update seen
+    for (int st = 0; st <= 7; ++st) CHECK(g::ShouldHold(static_cast<std::uint8_t>(st), 500, true, true) == (st >= 1 && st <= 3));
+    CHECK(!g::ShouldHold(2, g::kFreshMs, true, true) && g::ShouldHold(2, g::kFreshMs - 1, true, true));
+    CHECK(!g::ShouldHold(2, 0, false, true));
+    CHECK(!g::ShouldHold(2, 0, true, false));
+    // ReleaseNow
+    using R = g::Release;
+    CHECK(g::ReleaseNow(0, 180, 4, 0, 0, false) == R::together && g::ReleaseNow(0, 180, 5, 0, 0, false) == R::together);
+    CHECK(g::ReleaseNow(0, 180, 5, 1e9, 1e9, true) == R::together);   // her stage 5 wins over everything
+    CHECK(g::ReleaseNow(0, 180, 7, 0, 0, false) == R::partner_passed);
+    CHECK(g::ReleaseNow(0, 180, 6, 0, 0, false) == R::declined && g::ReleaseNow(0, 180, 0, 0, 0, false) == R::declined);
+    CHECK(g::ReleaseNow(0, 180, 2, 0, 0, true) == R::aborted);
+    CHECK(g::ReleaseNow(0, 180, 3, g::kLinkDownMs, 0, false) == R::link && g::ReleaseNow(0, 180, 3, g::kLinkDownMs - 1, 0, false) == R::hold);
+    CHECK(g::ReleaseNow(0, 180, 3, 0, g::kStaleMs, false) == R::stale && g::ReleaseNow(0, 180, 3, 0, g::kStaleMs - 1, false) == R::hold);
+    CHECK(g::ReleaseNow(180000, 180, 1, 0, 0, false) == R::timeout && g::ReleaseNow(179999, 180, 1, 0, 0, false) == R::hold);
+    CHECK(g::ReleaseNow(30000, 30, 2, 0, 0, false) == R::timeout);
+    CHECK(std::strcmp(g::ReleaseName(R::together), "together") == 0 && std::strncmp(g::ReleaseName(R::timeout), "alone", 5) == 0);
+    // Adopt: every condition counts
+    g::AdoptIn a;
+    a.key = a.host_allows = a.same_id = a.released_together = a.world_unchanged = a.in_world_playable = true;
+    a.host_story_crc = a.my_story_crc = 0x1234u;
+    CHECK(g::Adopt(a));
+    {
+        g::AdoptIn b = a;
+        b.key = false;
+        CHECK(!g::Adopt(b));
+        b = a, b.host_allows = false;
+        CHECK(!g::Adopt(b));
+        b = a, b.same_id = false;
+        CHECK(!g::Adopt(b));
+        b = a, b.released_together = false;
+        CHECK(!g::Adopt(b));
+        b = a, b.world_unchanged = false;
+        CHECK(!g::Adopt(b));
+        b = a, b.in_world_playable = false;
+        CHECK(!g::Adopt(b));
+        b = a, b.my_story_crc = 0x1235u;
+        CHECK(!g::Adopt(b));
+        b = a, b.host_story_crc = b.my_story_crc = 0;   // unknown story: never adopted
+        CHECK(!g::Adopt(b));
+    }
 }
 
 void TestCoopRules() {
@@ -1846,6 +1970,7 @@ int main() {
     TestSandboxWriter();
     TestCoopRules();
     TestTitleLabel();
+    TestNewGameTogetherRules();
     TestStoryFollowRules();
     TestStoryLowRules();
     TestFollowSaveRules();

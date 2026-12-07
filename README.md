@@ -89,6 +89,8 @@ Every feature in detail: [docs/features.md](docs/features.md) and [docs/coop-ses
 - Steam achievements and stats on the guest's account may react to events in the host's world.
 - Two players only. Two-PC sessions over Steam are new in 1.0: everything above is tested with two games on one PC
   ([docs/friend-test.md](docs/friend-test.md) lists what only a two-PC session can prove).
+- With OptiScaler or another frame-generation mod installed, the in-game debug menu (F9) and the name tags stay off
+  (drawing over its swapchain crashed the game on an Intel Arc B580); co-op itself is not affected.
 
 ## Logs for a bug report
 

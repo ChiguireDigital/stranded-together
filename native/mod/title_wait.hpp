@@ -17,6 +17,7 @@
 // is up without our label for 2 s, or no title page came 45 s after the start (coop_session.cpp BuildView).
 #pragma once
 #include <cstddef>
+#include <cstdint>
 
 namespace st::title_wait {
 
@@ -48,6 +49,13 @@ bool Showing(double now_ms) noexcept;
 bool LabelMissing(double now_ms) noexcept;
 // Faults in the title data source write so far (the fallback's reason).
 unsigned Faults() noexcept;
+// GitHub issue #3 (New Game together, newgame_together.cpp; game thread): the host's open invite (0: none). While one is open and
+// the label is in the title page, the menu's next update opens the game's own "start a new game?" dialog (kind 1) once per invite
+// on the plain title, and NEW GAME opens it again when pressed (the start flow and the new world then pass the gate once:
+// coop_session.cpp). TakeInviteEvents: what happened since the last call (bits).
+inline constexpr unsigned kInviteOpened = 1, kInviteDeclined = 2;
+void SetInvite(std::uint32_t ng_id) noexcept;
+unsigned TakeInviteEvents() noexcept;
 // One line for the log / the hidden tests: applied state, the items hidden, the presses ignored.
 void Describe(char* out, std::size_t cap) noexcept;
 

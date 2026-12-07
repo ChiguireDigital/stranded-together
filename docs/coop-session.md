@@ -4,7 +4,8 @@
 game runs on a private folder, waits on its own title screen, whose menu then reads only "Waiting for <host> to start
 the game" and Quit Game, until the host picks Continue, Load or New Game on its title, then loads the copy of the host's save that the link brings. Design:
 milestone M1, decisions D1-1..D1-9 at their defaults (the host plays on its real saves; a backup of them before each
-session, 5 kept; a New Game guest waits for the host's first save; the guest follows the host to the title; a 60 s
+session, 5 kept; a New Game guest starts her own New Game with the host's (GitHub issue #3, "New Game together" below) and
+loads the host's first save, or, without it, waits for that save; the guest follows the host to the title; a 60 s
 link-loss timeout; guest settings kept in the co-op folder only; late join = the host's newest save plus a one-time
 "Teleport to host"; guest online features unchanged and unverified; guest slots wiped at the next session start).
 
@@ -48,7 +49,9 @@ the title page is up without the label for 2 s or no title page came 45 s after 
   lines: **Waiting for <host> to start the game** and **Quit Game**. The first line follows the session: "Connecting to
   <host>...", "Waiting while <host> loads the game", "Waiting for <host>'s first save" (a New Game), "Receiving
   <host>'s save: 45%", "Loading <host>'s save...", "Reconnecting to <host>...", "Game versions differ: update both
-  games" (the two builds are in the log). Selecting it does nothing; Quit Game closes the game as always.
+  games" (the two builds are in the log). Selecting it does nothing; Quit Game closes the game as always. When the host
+  picks New Game it reads "<host> started a New Game: select to join" and the game's own "start a new game?" dialog opens
+  by itself (GitHub issue #3, "New Game together" in section 5).
   Continue, Load Game, Options, Update Overview and Open Source Licenses are hidden while you wait. The boot logos are
   skipped (a black screen with the game's spinner for a moment, then the title). Only when the game's menu cannot be
   used (another game build) a full-screen panel with the same information and **Leave** stands in from the start (only
@@ -250,6 +253,7 @@ Reliable ordered link channel 4. Every message: `u8 0x53 | u8 1 | u8 kind | u8 f
 | 7 RESULT | guest->host | u8 ok, u16 code (0 ok, 1 sha mismatch, 2 parse, 3 version, 4 disk, 5 load refused, 6 load failed) | 8+3 |
 | 8 ABORT | either | u16 code (1 superseded, 2 cancelled, 3 read failed, 4 protocol, 5 session end) | 8+2 |
 | 9 STORY | host->guest | u32 load_counter (the offer's), u32 world_counter (the host's world), u8 episode (0..15, 0xFF unknown), u16 main_done, u16 sub_done, u32 done_crc (round 32 D: sent right before a reason 6 OFFER, the same xfer id) | 8+17 |
+| 10 NGT | either | xfer_id 0 (a control message); u8 op (1 INVITE host->guest, 2 STAGE either, 3 ABORT host->guest, 4 FIRST_SAVE host->guest), u32 ng_id (never 0), u8 stage (0 none, 1 title, 2 loading, 3 prompts, 4 held, 5 released, 6 declined, 7 passed), u8 reason, u32 load_counter, u8 flags (STAGE released: bit 0 together; FIRST_SAVE: bit 0 adoption allowed), u32 story_crc (FIRST_SAVE: the host's done crc, 0 unknown) (GitHub issue #3: "New Game together" in section 5) | 8+16 |
 
 The design said 8+80 / 8+44 for STATE / GSTATE; its fields add up to 74 / 43, which is what is sent. **Stage 2
 addition:** the guest also sends a STATE (phase 0, everything else zero) carrying only its own game version, at once
@@ -367,7 +371,9 @@ the hooks log the same thread id), after the original:
   ReadProcessMemory; a layout that does not match leaves the items alone (the label still works).
 * `OnNewGame 0x1432799F0`, `OnContinueGame 0x1432778F0` and `OnSelectLoadSlot 0x14327B010` return at once while the
   guest waits (`[title] the label (NEW GAME) pressed on the waiting title: ignored #n`): no "start a new game?" dialog,
-  no gate block. `OnExitGame 0x143277AD0` is untouched: Quit Game quits (no confirmation; run 20261120-031529: the
+  no gate block. The one exception is the host's open New Game together invite (GitHub issue #3): then the menu's update
+  opens the dialog itself once per invite, NEW GAME opens it again, and its start passes the gate once (section 5, "New
+  Game together"). `OnExitGame 0x143277AD0` is untouched: Quit Game quits (no confirmation; run 20261120-031529: the
   guest's game exited with code 0 about 4 s after A).
 * No full-screen panel and no input block on this path at all (BuildView: `waiting` and `block_input` only when the
   native title is not installed): from its first frame the guest sees the game's own screens (`[coop] guest: no
@@ -1051,6 +1057,74 @@ banner, the round 32 hold). Details, the wire and every log line: docs/real-part
   message. **host_save=0**: off.
 * Tests: `two-games-cutscene-follow` (story point 13: the host's `story_cut 5 16` then `story_cut 1 16` with the guest
   teleported to it; the guest starts the same network by its play fact; linked; the host's skip ends both; `story_cut 3`).
+* **A late demo** (GitHub issue #2, part A; no wire change): an in-game cutscene that runs straight into its demo (the
+  prologue's rain: "wait out the rain over there", kind 2, then the demo `cs00_s00200`, kind 1) is ONE cut for the presence
+  (the cut number counts only kind 0 -> non-zero, and the hand-over gap is under 300 ms). The host decides once, 2 s after the
+  cut's begin, and the demo's play fact rises seconds later (8.9 s in the report), so before this no CUTPLAN went out and each
+  player had to trigger their own copy. The host now opens the decision again (`scenerules::PlanReopen`, unit-tested with the
+  report's timings): (a) a demo segment begins (a kind change into kind 1 inside the running cut: `scene::CutSync::seg_no`;
+  never a root GUID change, which churns inside one demo), the plan's window then starts at the segment; (b) a catalogued
+  play fact start stamped after the decision, the window at the fact; (c) one retry of a plan whose CUTPLAN the link refused.
+  At most once per segment, and never once a plan went out for the cut (a chained second demo stays the guest's own).
+  `[scene] cut follow: host cut #N re-opened (a demo segment began K s after the cut | a catalogued play fact start came K s
+  after the decision | the last CUTPLAN was not sent; one retry)`, then the usual `host started network ... CUTPLAN sent`.
+* **Her own trigger waits for the host** (GitHub issue #2, part B, phase 1; `cut_relay=1`, the default, with `cut_follow`;
+  `cut_relay_wait_s=120`, 0..600, 0: no timeout; the launcher writes neither key, the defaults apply): before this, a
+  cutscene the guest's own mission started reached the host only as a banner; she played it alone and the host later played
+  his own copy. Now the guest watches the play facts of her catalogued demo networks too (the host's 4 Hz watch,
+  `storyjump::GuestWatchPlayFacts`) and publishes the "armed" ones (the fact reads 0 while its network waits in its loop; no
+  boss-fight row). A MinHook detour on the FactDatabase bool set `0x141AFD260` (the callee, so all of its 79 callers pass it;
+  byte-checked with story_jump's prologue signature, its play fact step on, else `[scene] cut relay off (guest): ...`) keeps
+  back her mission's set of an armed fact to 1 (the mission graph's Global set node at `0x1426168F1` is one caller): the fact
+  stays 0, the network keeps waiting. The detour calls no FactDatabase function (it can run inside another set's listener):
+  it compares the fact pointer against the published table (atomics), then the 16 bytes of the context GUID the caller
+  passes (the callee reads them anyway) against the Global GUID read at install, and fills one slot; a set into another
+  store (the mission scene's or the goals' context) passes. The context is compared by value because callers pass copies of
+  the Global GUID on their stack: run `20261207-094552` kept the caller's pointer, replayed through it 32 s later and the
+  fact still read 0; run `20261207-095026` compared the pointer with the static GUID and held nothing. The mod's own sets
+  (story_jump's `CallBoolSet`, marked per thread) pass. She sends SCN1 CUTASK and the info log shows "Waiting for your
+  partner to reach this cutscene": `[scene] cut relay: her mission set the play fact of <name> (row R): held here; CUTASK #n
+  sent to the host`. The host answers SCN1 CUTANS from a read-only probe of his registry (`storyjump::FollowCutsceneHere`):
+  wait (his copy waits for his own trigger or is not streamed in: he leads) or refused (his copy runs or has played, another
+  area, a boss-fight row, not catalogued, his side off), and his info log shows "Your partner is waiting at a cutscene":
+  `[scene] cut relay: the guest waits at <name> (row R) D m away: her trigger held (your copy: present|absent|never; reply
+  wait|refused: <why>); <probe>`. **Nothing is written to the host's save and his Sam is never moved**: his copy starts only
+  by his own trigger (a host-side start at her request is phase 2, not built: the probe's present/absent says whether his
+  network is armed before his mission reaches it). When he walks in, part A sends his CUTPLAN; on the guest the plan for
+  the held network passes her own in-game cutscene (the follow gate's "a cutscene of its own" and story_jump's world gate
+  cutscene step are skipped for it) and `storyjump::FollowCutscene` makes her mission's own call (`storyjump::MakeHeldSet`:
+  the saved db and fact with the static Global GUID, through the detour's trampoline; the fact is read back, and if it still
+  reads 0 the mod's own Global set is made too; nothing put back after it): `[story] cut follow: her held play fact set made
+  (the Global context[; it read 0 after it, so the mod's own Global set was made too]): the fact read B before, A after; ...`, `[scene] cut follow: this game starts the same network
+  <guid> (her held play fact set released at the host's plan): her mission's set made; watching`, then linked as any
+  followed cutscene. Released alone (the set made now): the host refused, `cut_relay_wait_s` passed, the link went down, the
+  host is down or in another area, or the host's plan for it could not start here: `[scene] cut relay: released: <why>; she
+  plays <name> (row R) alone (her mission's play fact set made now; the fact read B before, A after)`. Dropped (never made): her world changed under it (a
+  load), the host's save is on its way, the session ended: `[scene] cut relay: dropped: <why> (...)`. The hold gate's
+  changes: `[scene] cut relay: her own demo triggers are held for the host|play alone (<why>)`. Only play fact starts are
+  held (most story cutscenes); an idle-start network of hers is not. Her in-game cutscene before the demo is her game's own
+  and may stay on screen while she waits. The capability: caps2 bit 31 `kCap2CutRelay` (bit 30 is kept for another fix of
+  this release; the CAPS message's second u32 cannot carry caps: an older decoder refuses the whole message when it is not 0);
+  an older host never gets CUTASK (she plays her trigger alone, as before). Tests: `two-games-cutscene-follow-prologue` (A),
+  `two-games-cutscene-relay-guest-first` (B), on the story pack's point 15 (`prologue-rain`), ctest `st_scene_rules_tests`
+  (`TestPlanReopen`, `TestCutRelayWire`, `TestCutRelayRules`).
+* **Status (GitHub issue #2):** built and unit-tested; partly proven in hidden runs. The trigger is a walk-in at the rain
+  shelter (place `prologue-rain-cargo`): a `goto` there alone starts nothing (`20261207-093236`), two 1.5 s walks forward do.
+  A, run `20261207-093814` (FAIL at the guest's start): the host's cut #1 (kind 2) got `no CUTPLAN` at 2 s, then `re-opened
+  (a demo segment began 5.6 s after the cut)`, the play fact watch saw the mission's set and `CUTPLAN sent; demo scene
+  cs00_s00200`; the guest took the plan and was teleported 119 m to the scene, but held: `network 37abf773-... is not in this
+  game's registry (3 networks)`. Her mission makes that network only when she walks into her own trigger, so a guest who has
+  not reached the shelter cannot join the host's copy (not fixed: it needs her mission's trigger, phase 2 or a scripted
+  walk-in). B, runs `20261207-094126` and `-094552` (FAIL at `linked`): her walk-in's set was held, CUTASK #1 sent, the host
+  answered `wait (his copy: absent): his copy is not played yet: he leads` with one info-log line and nothing written; when
+  he walked in, his re-opened plan released her held set, but the replay read `0 before, 0 after` and her network never left
+  its wait loop (20 s). Run `20261207-095026` (FAIL: nothing held, she played her demo alone) showed the context pointer
+  cause. With the value compare and `MakeHeldSet`, B is proven: run `20261207-110514` (PASS): held, CUTASK #1, the host's
+  `wait`, his walk-in and plan, then `her held play fact set made (the Global context): the fact read 0 before, 1 after`,
+  `linked` on both, and the host's skip reached her (`skipped here too`). cs00_s00200 runs straight on into the prologue's
+  next demo (cut #2 on both; run `20261207-105753` waited for "the followed cutscene is over" and her Order 1 node, which
+  come only after that chain). The host's probe read
+  `absent` (his copy is not in his registry before his own walk-in), which is the answer phase 2 needs.
 
 ### After a followed cutscene (round 39, M5 G47)
 
@@ -4078,6 +4152,81 @@ list item**, not attached entities. The body bag is case 6 (10 list items, volum
   PCs) with pass criteria, the log lines to read and what one PC could not prove.
 * **Under loss and jitter (round 49, M2 G08).** The -net profile (docs/hidden-testing.md: each direction +100 ms, jitter 0..60 ms, 3 % loss in bursts of 2; a round trip of 200..320 ms, UDP lab impairment in hidden runs) passes join + save transfer + ride, the story follow save, a 20 s and a 75 s link pull with their reconnects, camp ownership and the delivery hand-over with no change to any time rule. Measured: the 1.76 MB save received in 25.2-28.0 s (about 68 KB/s; 9 s on loopback), her follow of his order start 20.2 s (17.9 s unimpaired), the link back 0.2-0.4 s after a pull ends, camp owner changes 1 a minute at most (no flip-flop). The save transfer is bound by the reliable channel's window (32 messages of 1 KB in flight, about 32 KB per round trip; st_net_tests simulates it: 38 s at a 400-520 ms round trip, over the 30 s gate there). Camp changes are counted per camp (`[enemy] camp .. -> guest|host (...); change #n, k in the last minute`, ` (FLIP-FLOP)` above 2; `enemy_camp 0`'s `own changes N, most in a minute M`; erules::CampChangeWindow). Not covered: the Steam path's own lag and loss (Steam's FakePacketLag / FakePacketLoss config values are not used: on one PC our two transports meet through one SteamID, which is no real route).
 
+### New Game together (GitHub issue #3)
+
+Goal: when the host starts a New Game, the guest gets the same first-run prompts in her own game, and the opening's first
+cutscene starts on both only when both have finished them. Code: `native/mod/newgame_together.*` (the hooks and the state),
+`title_wait.cpp` (the dialog on her title), `coop_session.cpp` (the gate, the join), `coop_rules.hpp` namespace `ngt` (the pure
+rules, `st_save_xfer_tests`), STX1 kind 10 NGT (section 4). Keys (session.ini, launcher defaults): `newgame_together=1`,
+`newgame_together_wait_s=180` (30..600: the longest a finished birthday page is held for the partner),
+`newgame_together_adopt=0`.
+
+* **Who takes it.** Both games byte-check every site below at start-up (`[ngt] New Game together ON (host|guest): N byte checks
+  ok; ...`); any mismatch, a failed hook or `newgame_together=0` turns it off with one line, and then the scene CAPS leave out
+  `kCap2NewGameTogether` (0x40000000, `scene_rules.hpp`). The host invites only a partner whose CAPS carry that bit
+  (`scene::PeerTakesNewGameTogether`); otherwise everything is as before: "the partner joins at your first save".
+* **The invite.** The host's new world (`0x1426393E0`, H_newworld) sends NGT INVITE (`[coop] host: New Game together #N: the
+  partner is invited ...`). The guest's title label reads "<host> started a New Game: select to join" (`rules::InviteLabel`;
+  "New Game with <host>: select to join" for a long name) and the title menu's next update opens the game's own "start a new
+  game?" dialog (`0x14327B4A0`, kind 1, as OnNewGame does; once per invite; NEW GAME opens it again). She walks the game's own
+  steps (OK, difficulty, confirm, text size). Her start passes the gate once (H_flow: `the title's New Game start passes the
+  gate`; H_newworld takes the invite's ticket: `her own new world starts in the sandbox`): her world is a normal New Game in her
+  sandbox. Her saves are redirected to the co-op folder and refused as always (3.1), the game server is gated as always: the
+  dialog's "overwriting your previous save data" never reaches a real save (hidden runs: `saves: UNCHANGED`, 0 game-server
+  writes). Back on the plain title for 1.5 s after the dialog is a decline (STAGE declined): the host does not wait for her.
+* **The prompts.** Each game reports its stage (STAGE: title, loading, prompts; a 2 s heartbeat). The in-world prompts are menu
+  pages: the HDR or SDR settings, then the birthday (`[ngt] page: HDR on`, `page: Birthday on`). The pages' per-frame Update
+  (vtable slot 14, the shared no-op `0x1418E9B10`) is pointed at our function in these three vtables only, so the pages' own
+  updates prove them alive and the release runs there, on the menu thread.
+* **The hold.** The birthday page's decided press (`0x1430EE600`, the game's own "page finished") is the moment the opening
+  starts. The first game to get there while the partner is still before it (stage title / loading / prompts, a message within
+  10 s, the link up, the page's update seen within 1 s: `rules::ngt::ShouldHold`) does not call the original: the game's own
+  confirmation panel stays (`[ngt] host: the birthday page is done: held for the partner (stage prompts, ...; at most 180 s)`).
+  Its cancel (`0x1430EEFE0`) is consumed while held (the panel stays). Pressing A again while held does nothing.
+* **The release.** The held page's own update calls the original decided action (exactly the game's own) once
+  `rules::ngt::ReleaseNow` says so: the partner held or released (together), passed without a hold, declined or left (stage 0
+  or 6), ABORT, the link down 20 s, no message for 20 s, or `newgame_together_wait_s`. The partner deciding second goes on at
+  once (`not held (the partner is held); it goes on together`) and sends STAGE released; the held game releases on that
+  message (`[ngt] host: released (together) after 37.3 s`). Hidden run 20261207-104002: both games' first cutscene began 2.1 s
+  after their own release, and the two releases were the same moment (the second one's STAGE). A held page whose update stops
+  for 3 s ends the hold without calling the game (the page went away by itself).
+* **Two worlds until the first save.** While she plays her own opening the two games are not one world: no partner body,
+  tag or collision on either game (`[sync] New Game together: the partner plays her own opening (not one world yet): no
+  partner body`), her `story_guest_lock` lets her own Order 1 start (the opening's script: `[story] guest lock: the game's start
+  of order id 10 runs: her own New Game opening ...`), her WorldReady stays false (no world features, the host's cutscenes are
+  only a banner).
+* **The first save.** The host's first save (the game's own Order 1 quick save after the opening; found by the 1 Hz read-only
+  slot poll as before) sends NGT FIRST_SAVE right before its OFFER (reason 2). The guest writes it (manualsave5) and loads it
+  at the story-follow gate: never into a cutscene, a movie or a menu (`story follow waits (Movie)` / `(Cutscene)` in the
+  hidden run), then the in-world load, RESULT ok, `[ngt] guest: the host's save #N is loaded: the New Game together #M is
+  done`, and the teleport to the host. The host logs `[ngt] host: the partner is in your world` and the body shows again.
+  With `newgame_together_adopt=1` the save is adopted without a load when the worlds are provably the same (both pages went on
+  together, her world not reloaded since, the host's story done crc equal to hers, she is playable: `rules::ngt::Adopt`);
+  otherwise it is loaded. Off by default: the load is the safe way.
+* **Leaving.** The host back at the title sends ABORT; the guest back at her title (she follows the host there as always)
+  ends her co-start (STAGE declined).
+* **Debug action** `coop_session 10 0` (status) and `10 1` (hidden runs: the HDR / SDR page finishes at its next update; the
+  settings page's accept is a pad hold, which a hidden run passes for HDR (`pad A 3000`) but not for the SDR page that follows
+  it).
+
+| Address | What | Bytes checked |
+|---|---|---|
+| 0x1430EE600 | the birthday page's decided press (OnPressAcceptDecidedBirthdayMenu body; held = not called) | `48 83 EC 28 E8 97 3F F2 FF 48 8B C8 48 83 C4 28 E9 CB EF F1 FF` |
+| 0x1430EEFE0 | the birthday page's input cancel (consumed while held) | `40 53 48 83 EC 20 48 8B D9 33 D2 48 8B 89 C8 00 00 00 E8 59 78 A6 FE` |
+| 0x1430EDDC0 | the birthday page's OnPageOn (+0x11 names the menu system `0x1457965F8`, checked) | `48 89 5C 24 10 57 48 83 EC 20 48 8B 59 50 48 8B F9 48 8B 0D` |
+| 0x141B1EB60 | the menu's page finished (`coop_session 10 1`) | `48 89 5C 24 08 57 48 83 EC 30 48 8B F9 48 8D 0D 4C F8 D6 02 E8 77 27 ED` |
+| 0x1418E9B10 | the pages' shared Update no-op (vt[14] of the three vtables, replaced) | `C2 00 00 CC` |
+| 0x1430D7C70 / 0x1430D8840 / 0x1431070D0 | the Birthday / HDR / SDR page constructors: `lea rax` at +0x0E names the vtable 0x143E67890 / 0x143E67F28 / 0x143E6ABD0 (checked; vt[14] the no-op, vt[15] 0x1430EC4A0 / 0x1430EC800 / 0x143110180) | `40 53 48 83 EC 20 48 8B D9 E8 ?? ?? ?? ?? 48 8D 05` |
+| 0x14327B4A0 | open the title dialog (title_wait; kind 1 = "start a new game?") | `48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 0F B6 F2 48 8B D9` |
+| 0x14327B0D0 | the dialog's OK branch (title_wait: the panel offsets +0xA8 / +0xB0 its plain-title check reads) | `40 53 48 83 EC 20 48 8B D9 33 D2 48 8B 89 A8 00 00 00 E8 69 B7 8D FE 48 8B 8B B0 00 00 00 B2 01` |
+
+Hidden: `two-games-newgame-together` (the gate scenario; `ini host_save=1`) and `two-games-newgame-together-launcher` (the same
+on the launcher's own Local test ini, `launcherini local-test`), both PASS (runs 20261207-104002 and 20261207-104339). The
+first save in a hidden run is stood in for by an existing slot (`coop_session 9 4 18`: the opening outlasts a run); it proves
+FIRST_SAVE, the OFFER, the guest's write and the gate holding the load during her opening. **Not verified:** the guest's load
+after the opening ends (the gate's own path, as for a story follow), the decline, the timeout and the link-loss releases (unit
+tests only), the adoption (`newgame_together_adopt=1`).
+
 ## 6. Byte checks (coop_session.cpp `kSites`)
 
 | Address | What | Bytes checked | Needed by |
@@ -4198,6 +4347,8 @@ is profile-only already), foreground, one at a time:
 | `two-games-hostsave-continue` | the guest's native title; A on the label ignored; with the game's own menu back for the test (`8 3`: every item and the "New Game" label restored, `02a`) the whole New Game path (OK, difficulty, OK, text size) ends at the gate (`gate: BLOCKED ... New Game`); the host's Continue over channel 4; the guest's title load from that state; both at the same spot (snapshots) |
 | `two-games-hostsave-reload` | the host's in-world Load of autosave18 (`coop_session 5 4 18`) followed in the guest's world (manualsave6); then the host's QuitGame and the guest following it to the title (D1-4); its new title page (#2) hides CONTINUE / LOAD GAME although the guest now has manualsave5/6; A on the label ignored; Quit Game (DOWN, then `@guest quit pad`) ends the guest's game with exit code 0 |
 | `two-games-hostsave-retry` | the -2 Retry request (`coop_session 7 2`: no checkpoint exists in a freshly loaded world, see 9), the approx newest-autosave offer, the guest's in-world load |
+| `two-games-newgame-together` | GitHub issue #3: the host's New Game invites the guest; her own dialog opens and she walks it; both prompts (HDR held 3 s, SDR by `coop_session 10 1`); the host's birthday held 10 s with no cutscene (`03-host-held`); hers released both; both openings start; no partner body while apart; autosave18 standing in for the first save: FIRST_SAVE, the OFFER, her write, the gate holding it in her opening |
+| `two-games-newgame-together-launcher` | the same on the launcher's own Local test ini (the keys' defaults) |
 | `two-games-hostsave-newgame` | the host's New Game (one DOWN, OK, difficulty, OK, text size), the guest's "you join at their first save" state for 35 s, then autosave18 standing in for the first save (`coop_session 9 4 18`): offered (reason 2) and loaded at the guest's title |
 | `two-games-hostsave-linkloss` | a 20 s outage (banner, no reload), then a 75 s outage (back to the waiting screen after 60 s, the newest save on return) |
 | `two-games-hostsave-late` | the host in the world before the link exists; the stale Continue offer cancelled; late join with the newest save; the teleport offer accepted |
@@ -4306,7 +4457,8 @@ exit 0 / 0 (the refused guest 0x53540006), saves unchanged, restored, no violati
   detection (`host: Retry ... -> the newest autosave`), the approx offer and the guest's in-world load; the host stays
   where it is. Where a real retry puts the host (versus the newest autosave) is still unmeasured.
 * **A New Game's first save.** The intro stops at HDR Settings (START / A did not pass it in 150 s, run
-  20261119-074037) and its opening runs far longer than a run. Proven instead: the New Game detection, the "you join at
+  20261119-074037; since GitHub issue #3 a 3 s pad A hold passes it, the SDR page after it needs `coop_session 10 1`) and its
+  opening runs far longer than a run. Proven instead: the New Game detection, the "you join at
   their first save" state on both screens, the baseline, and the poll -> offer -> guest load path with an existing slot
   standing in (`9 4 18`).
 

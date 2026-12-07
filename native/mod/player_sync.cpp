@@ -56,6 +56,7 @@
 #include "log.hpp"
 #include "bt_markers.hpp"
 #include "nametags.hpp"
+#include "newgame_together.hpp"
 #include "online_gate.hpp"
 #include "overlay/overlay_input.hpp"
 #include "partner_collision.hpp"
@@ -294,6 +295,9 @@ wire::Activity g_local_act = wire::Activity::none;
 double g_local_act_since_ms = 0;
 std::uint32_t g_act_keep_tx = 0;
 presence::ActivityWatch g_rx_act;
+// GitHub issue #1 (presence_rules.hpp NoBodyWhileLoading): the real body was taken away because the partner's game is in a system
+// pause (a load) with her character known; no body (no hologram) until the pause ends.
+bool g_loading_nobody = false;
 
 // Section 43: whether a sleeping Sam is in a state where the world goes away (the hidden poses' asleep rule): a load or the
 // post-load Setup (game::LoadOrSetup), or the DSGameState flags KnotSpace (0x200), FastTravel (0x1000) or AreaChanging
@@ -735,6 +739,15 @@ void TrySpawn(const WorldTransform& at, double now) {
                 else
                     g_next_spawn_ms = now + 250;
                 return;
+            }
+            // Issue #1: taken away for the partner's load (DriveReal): no body while it lasts, then the real body as usual
+            if (g_loading_nobody) {
+                if (presence::NoBodyWhileLoading(g_rx_act, now, true)) {
+                    g_next_spawn_ms = now + 250;
+                    return;
+                }
+                g_loading_nobody = false;
+                Log("[sync] the partner's system pause is over: the real body comes back");
             }
             const bodies::Body* body = RealBodyToShow();
             if (!body) {
@@ -1217,6 +1230,7 @@ void Init(const Config& config, const std::wstring& mod_dir) noexcept {
             Log("[sync] self view unavailable: the pose hook is not installed (partner_body=real or pose_hook=1 at start)");
         else {
             realbody::ConfigureSelfFit(config.self_fit);
+            realbody::ConfigureSelfLoad(config.self_keep_load, config.body_load_tries, config.body_stall_ms);  // GitHub issue #1
             realbody::ConfigureSelfHeadgear(config.self_headgear);
             realbody::ConfigureSelfFeet(config.self_feet_hide);
             realbody::ConfigureSelf(g_own_body);
@@ -1684,6 +1698,7 @@ void Tick() noexcept {
                 g_rx_ms = 0;                                // round 33 S2: no pose of the new partner's yet
                 g_rx_stop_ms = g_rx_stop_since_ms = 0;      // round 45 (M11 G94): not stopped
                 presence::Reset(g_rx_act);                   // round 48 (M14 G122): playing
+                g_loading_nobody = false;                    // issue #1
                 pvoice::NewSession();
                 psound::NewSession();
                 vsync::NewSession();
@@ -1864,7 +1879,18 @@ void Tick() noexcept {
         sndf.have_play = true, sndf.play_ms = g_ring.PlayTime(now, delay);
         g_last_target[0] = pos[0], g_last_target[1] = pos[1], g_last_target[2] = pos[2];
         g_last_target_valid = true;
-        if (!BodyPresent()) {
+        // GitHub issue #3 (newgame_together.hpp): during a New Game together the two games are not in one world until she loads the
+        // host's first save (each plays its own opening): no partner body, so no tag and no collision either, on both games.
+        static bool s_ngt_apart = false;
+        const bool ngt_apart = !ngt::PartnerInSharedWorld();
+        if (ngt_apart != s_ngt_apart) {
+            s_ngt_apart = ngt_apart;
+            Log("[sync] New Game together: %s", ngt_apart ? "the partner plays her own opening (not one world yet): no partner body"
+                                                          : "one world again: the partner body may show");
+        }
+        if (ngt_apart) {
+            if (BodyPresent()) RemoveBody("New Game together: not one world yet");
+        } else if (!BodyPresent()) {
             TrySpawn(target, now);
         } else if (RealOurs()) {
             if (realbody::GetPhase() == realbody::Phase::live) {
@@ -1875,7 +1901,17 @@ void Tick() noexcept {
                 } else if (now - g_last_remote_ms < 1000 && realbody::StarvedOfFrames(3000) && PeerMovedSinceJoints()) {
                     // Transforms arrive and move but no joint frames: the body would glide in a frozen
                     // pose, so the next body in the chain (the hologram) takes over until joints return.
-                    StarvedFallBack("the partner sends positions but no joint frames (STJ1)", now);
+                    // Issue #1: not while her game is in a system pause (a load) and her character is known: no body then
+                    // (the hologram read as "not her character" on the host); TrySpawn brings the real body back after it.
+                    if (presence::NoBodyWhileLoading(g_rx_act, now, g_peer_body.Known())) {
+                        Log("[sync] the partner's game is in a system pause (a load) and moves without joint frames: no partner body "
+                            "until it ends (not the hologram)");
+                        RemoveBody("the partner's game is loading");
+                        g_loading_nobody = true;
+                        g_next_spawn_ms = now + 250;
+                    } else {
+                        StarvedFallBack("the partner sends positions but no joint frames (STJ1)", now);
+                    }
                 } else if (!g_pin) {
                     realbody::SamplePublish(g_ring.PlayTime(now, delay));  // joints on the transform's timeline
                 }

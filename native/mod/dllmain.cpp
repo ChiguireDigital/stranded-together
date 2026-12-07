@@ -407,6 +407,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
         // round 40 (native UI): the "F9: debug menu" toast only with startup_hint=1 or in the Local test (two windows, one PC)
         ov.startup_hint = menu && (cfg.startup_hint || local != st::sandbox::LocalInput::off || !cfg.local_window.empty());
         ov.banners = cfg.overlay_banners;  // round 40: the co-op banner box, a developer view
+        ov.draw_over_layers = cfg.overlay_layers;  // GitHub issue #4
         ov.toggle_vk = cfg.debug_menu_vk;
         ov.mod_dir = mod_dir;
         ov.build = ST_BUILD_ID;

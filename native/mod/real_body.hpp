@@ -108,6 +108,12 @@ void ConfigureSelf(const bodies::Body* body) noexcept;
 // Self view fit (session.ini self_fit, default on): while the self body is shown, Sam's hidden
 // skeleton is reshaped to the body's bone lengths (docs/real-partner-body.md section 16).
 void ConfigureSelfFit(bool on) noexcept;
+// GitHub issue #1 (self_load_rules.hpp, docs/real-partner-body.md section 8.8): the self view's loads. keep_load
+// (session.ini self_keep_load, default 1): a load in flight is kept when the local player entity changes. tries
+// (body_load_tries, default 3, 1..10): load failures (timeout, game cancel, stall) before the body is refused, until a new
+// world loads. stall_ms (body_stall_ms, default 4000, 0 off): a load on a resident resource still unfinished after this is
+// cancelled and spawned again. The partner slot is not affected.
+void ConfigureSelfLoad(bool keep_load, int tries, int stall_ms) noexcept;
 // The fit's head lift (section 16.1): Sam's head joint sits this share (percent) of the way from the
 // character's head back to where his own head would be (his cap and glasses on HLP_Head were sinking
 // over her eyes). `self_view 7 <percent>`.

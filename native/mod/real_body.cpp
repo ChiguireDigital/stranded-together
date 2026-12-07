@@ -36,6 +36,7 @@
 #include "suit_colour_math.hpp"
 #include "game_actions.hpp"
 #include "room_outfit_rules.hpp"
+#include "self_load_rules.hpp"
 #include "face_sync.hpp"
 #include "hood_fold.hpp"
 #include "enemy_l1_probe.hpp"
@@ -279,6 +280,13 @@ struct BodySlot {
     std::uint32_t prev_forced = 0, prev_skipped = 0;
     bool forced_off = false;
     std::uint32_t refused = 0;  // bit per body id that failed to load / validate in THIS slot (this session)
+    // GitHub issue #1 (self_load_rules.hpp), the self slot only: the refusals load failures made (a new world forgets them),
+    // the load failures counted towards body_load_tries, whether the spawner's resource was resident when it started (the
+    // stall detector) and whether the last failed poll was a stall (SelfTick then respawns after 0.25 s, not 10 s).
+    std::uint32_t refused_transient = 0;
+    selfload::FailCount fails;
+    bool resident_at_start = false;
+    bool last_stall = false;
     // Update frequency (DriveFreq): the entity it was read on, its own value then, attempts.
     std::uintptr_t freq_e = 0;
     std::uint8_t freq_orig = 0xFF;
@@ -3343,11 +3351,39 @@ void ResetSlot(BodySlot& b) {
     b.freq_e = 0;  // a new body (even at the same address) is read and boosted afresh
 }
 
-void Refuse(BodySlot& slot, const bodies::Body* b, const char* why) {
+void Refuse(BodySlot& slot, const bodies::Body* b, const char* why, bool transient = false) {
     if (!b || b->id >= 32) return;
-    if (!(slot.refused & (1u << b->id)))
-        Log("[%s] body '%s' will not be tried again in this slot this session (%s)", slot.tag, b->key, why);
+    if (!(slot.refused & (1u << b->id))) {
+        if (transient)
+            Log("[%s] body '%s' will not be tried again in this slot until a new world loads (%s, %u failed loads)", slot.tag, b->key, why,
+                static_cast<unsigned>(slot.fails.n));
+        else
+            Log("[%s] body '%s' will not be tried again in this slot this session (%s)", slot.tag, b->key, why);
+    }
     slot.refused |= 1u << b->id;
+    if (transient) slot.refused_transient |= 1u << b->id;
+}
+
+// GitHub issue #1 (self_load_rules.hpp): the self view's load keys (session.ini self_keep_load, body_load_tries, body_stall_ms).
+bool g_self_keep_load = selfload::kDefaultKeepLoad;
+unsigned g_body_load_tries = selfload::kDefaultLoadTries;
+int g_body_stall_ms = selfload::kDefaultStallMs;
+
+// A load that failed without saying anything about the body (the 20 s timeout, the game's cancel, a stall). The partner slot
+// refuses the body at once, as before: player_sync's fallback chain (PickBody, DriveReal) waits on that refusal. The self slot
+// tries again up to body_load_tries times, then refuses it until a new world loads (one transient stall used to turn the self
+// view off for the whole process: the user's New Game, issue #1).
+void LoadFailed(BodySlot& slot, const bodies::Body* b, const char* why) {
+    if (&slot != &g_me) {
+        Refuse(slot, b, why);
+        return;
+    }
+    if (!b) return;
+    if (selfload::CountFailure(slot.fails, b->id, g_body_load_tries)) {
+        Refuse(slot, b, why, true);
+        return;
+    }
+    Log("[%s] '%s' will be tried again (%u of %u failed loads: %s)", slot.tag, b->key, static_cast<unsigned>(slot.fails.n), g_body_load_tries, why);
 }
 
 // Unpublish the body's model and wait until no detour is inside it.
@@ -3558,6 +3594,13 @@ BeginResult BeginSlot(BodySlot& slot, const bodies::Body& body, const game::Worl
     slot.owner = owner;
     slot.body = &body;
     std::memcpy(slot.guid, guid, 16);
+    {
+        // Issue #1: a spawner started on a resource that is already resident normally finishes within about 2 s; PollSlot's
+        // stall detector watches only those (an unreadable reference counts as a fresh load: the plain 20 s timeout).
+        RefInfo ref;
+        const bool ref_ok = sp.sp && ReadRef(reinterpret_cast<std::uintptr_t>(sp.sp) + 0x188, &ref);
+        slot.resident_at_start = selfload::ResidentAtStart(ref_ok, ref.prio, ref.obj);
+    }
     slot.phase = Phase::loading;
     slot.started_ms = now_ms;
     slot.next_progress_ms = now_ms + 2000;
@@ -3568,6 +3611,7 @@ BeginResult BeginSlot(BodySlot& slot, const bodies::Body& body, const game::Worl
 double g_next_stats_ms = 0;
 
 PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
+    slot.last_stall = false;
     if (slot.phase == Phase::idle) return PollResult::idle;
     if (slot.phase == Phase::live) {
         // round 27 M4 (docs/enemy-sync.md 16.2): the destroy guard saw the game begin removing the partner entity (its
@@ -3599,12 +3643,25 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
     char w[200] = {};
     switch (holo::SpawnPoll(slot.spawn, w, sizeof(w))) {
         case holo::SpawnState::loading:
+            // Issue #1: the self view's resident load that has not finished in body_stall_ms is stuck (a spawner started right
+            // after our own realize-and-remove of the same resource never completes): cancelled and spawned again at once.
+            if (&slot == &g_me && selfload::StallDue(slot.resident_at_start, g_body_stall_ms, now_ms - slot.started_ms)) {
+                const bodies::Body* b = slot.body;
+                Set(why, cap, "'%s' stalled", b ? b->key : "?");
+                Log("[%s] '%s' stalled: its resource was resident at the start but the spawner has not finished in %.1f s", slot.tag,
+                    b ? b->key : "?", (now_ms - slot.started_ms) / 1000);
+                LogSpawnerRef(slot.tag, slot.spawn.sp, "stalled");
+                Teardown(slot, "stalled");
+                LoadFailed(slot, b, "stalled");
+                slot.last_stall = true;
+                return PollResult::failed;
+            }
             if (now_ms - slot.started_ms > kLoadTimeoutMs) {
                 const bodies::Body* b = slot.body;
                 Set(why, cap, "body '%s' did not load within %.0f s", b ? b->key : "?", kLoadTimeoutMs / 1000);
                 Log("[%s] %s", slot.tag, why);
                 Teardown(slot, "load timeout");
-                Refuse(slot, b, "load timeout");
+                LoadFailed(slot, b, "load timeout");
                 return PollResult::failed;
             }
             if (now_ms >= slot.next_progress_ms) {
@@ -3619,7 +3676,7 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
             Set(why, cap, "the game cancelled loading '%s'", b ? b->key : "?");
             Log("[%s] %s", slot.tag, why);
             Teardown(slot, "cancelled");
-            Refuse(slot, b, "cancelled");
+            LoadFailed(slot, b, "cancelled");
             return PollResult::failed;
         }
         case holo::SpawnState::failed:
@@ -3665,6 +3722,7 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
     slot.phase = Phase::live;
     slot.live_tick = GetTickCount64();
     ++slot.lives;
+    selfload::Forget(slot.fails);  // issue #1: a body that loads starts its failure count anew
     // round 27 M4: the destroy guard watches the partner entity (the game's removal seen before the free; PollSlot drops it)
     if (&slot == &g_p) rmhook::Watch(rmhook::kWatchBody, reinterpret_cast<std::uintptr_t>(e));
     slot.logged_latch = false;
@@ -3732,6 +3790,10 @@ std::uintptr_t g_self_spawn_sam = 0;  // the Sam the self body was spawned for (
 bool g_self_shown = false;
 double g_self_retry_ms = 0;
 double g_self_asleep_since = 0;
+// Issue #1: the self view was turned off only because its body was refused after load failures (a new world turns it on
+// again), and since when there has been no local player (1 s of none, then one: a new world; self_load_rules.hpp NewWorld).
+bool g_self_off_transient = false;
+double g_self_noplayer_since = 0;
 const char* g_self_not_shown = "";  // the last reason the body is not shown (logged on change)
 std::uint32_t g_self_tick_moves = 0;
 double g_self_dist_sum = 0, g_self_dist_max = 0;
@@ -4179,7 +4241,7 @@ bool MenuTick(std::uintptr_t sam, double now_ms) {
     }
     char why[200] = {};
     if (PollSlot(g_me, now_ms, why, sizeof(why)) == PollResult::failed) {
-        g_self_retry_ms = now_ms + 10000;
+        g_self_retry_ms = now_ms + selfload::RetryDelayMs(g_me.last_stall);  // issue #1: a stall respawns after 0.25 s
         return true;
     }
     if (g_me.phase != Phase::live) return true;
@@ -4313,7 +4375,44 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
         g_self_shown = false;
     }
     SelfRepair(sam);
-    if (sam && g_self_spawn_sam && sam != g_self_spawn_sam && (g_me.phase != Phase::idle || g_me.spawn.sp)) Teardown(g_me, "local player changed");
+    // Issue #1: a new world (no local player for 1 s, then one) forgets the refusals load failures made, and turns the self
+    // view on again when such a refusal had turned it off: a load stall in one world must not mean Sam for the whole process.
+    // Before the self view's own off check below, so it also runs while the view is off.
+    if (!sam) {
+        if (g_self_noplayer_since == 0) g_self_noplayer_since = now_ms > 0 ? now_ms : 1;
+    } else {
+        if (selfload::NewWorld(g_self_noplayer_since, now_ms) && (g_me.refused_transient || g_me.fails.n || g_self_off_transient)) {
+            const bool on_again = g_self_off_transient && !g_self_on && g_self_body;
+            const unsigned fails = g_me.fails.n;
+            g_me.refused = selfload::RefusedAfterNewWorld(g_me.refused, g_me.refused_transient);
+            g_me.refused_transient = 0;
+            selfload::Forget(g_me.fails);
+            g_self_off_transient = false;
+            if (on_again) {
+                g_self_on = true;
+                g_self_retry_ms = 0;
+                Log("[self] self view on again: a new world (the earlier '%s' failures were load stalls)", g_self_body->key);
+            } else {
+                Log("[self] a new world: the earlier load failures are forgotten (%u counted, refusals from them cleared)", fails);
+            }
+        }
+        g_self_noplayer_since = 0;
+    }
+    if (sam && g_self_spawn_sam && sam != g_self_spawn_sam) {
+        // Issue #1: a load in flight is kept for the new player (self_keep_load=1). Tearing it down realized and removed the
+        // loaded entity, and the respawn in the same tick, on the still-resident resource, never finished (285 of 285 runs).
+        const selfload::OnChange ch =
+            selfload::PlayerChanged(g_me.phase == Phase::loading, g_me.phase == Phase::live, g_me.spawn.sp != nullptr, g_self_keep_load);
+        if (ch == selfload::OnChange::teardown) {
+            Teardown(g_me, "local player changed");
+        } else if (ch == selfload::OnChange::keep) {
+            std::uint8_t loaded = 0;
+            Rd(reinterpret_cast<std::uintptr_t>(g_me.spawn.sp) + 0x168, loaded);
+            Log("[self] the local player changed while '%s' loads: the load is kept (spawner %p, loaded=%u)", g_me.body ? g_me.body->key : "?",
+                g_me.spawn.sp, static_cast<unsigned>(loaded));
+            g_self_spawn_sam = sam;
+        }
+    }
     // Section 34.6: the clothes rule unavailable (a byte check failed) brings the hold and the stall guard back.
     const int rules =
         roomoutfit::EffectiveRules(g_self_load_rules.load(std::memory_order_relaxed), outfit::ClothesAvailable());
@@ -4447,6 +4546,7 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
             }
             Log("[self] self view off: body '%s' was refused", g_self_body->key);
             g_self_on = false;
+            g_self_off_transient = (g_me.refused_transient & (1u << look->id)) != 0;  // issue #1: a new world turns it on again
             return;
         }
         game::WorldTransform at{};
@@ -4466,7 +4566,7 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
     char why[200] = {};
     const PollResult pr = PollSlot(g_me, now_ms, why, sizeof(why));
     if (pr == PollResult::failed) {
-        g_self_retry_ms = now_ms + 10000;
+        g_self_retry_ms = now_ms + selfload::RetryDelayMs(g_me.last_stall);  // issue #1: a stall respawns after 0.25 s
         return;
     }
     if (g_me.phase != Phase::live) return;
@@ -6462,6 +6562,7 @@ void ConfigureSelf(const bodies::Body* body) noexcept {
     g_self_look = nullptr;
 
     g_self_on = body != nullptr;
+    g_self_off_transient = false;
     g_me.tag = "self";
     if (body) Log("[self] self view on: '%s' (%s) is shown in place of the local Sam on this screen", body->key, body->label);
 }
@@ -6492,6 +6593,14 @@ std::uint8_t LookBodyId(const bodies::Body* base, game::Entity* local) noexcept 
         last = b;
     }
     return last ? last->id : base->id;
+}
+void ConfigureSelfLoad(bool keep_load, int tries, int stall_ms) noexcept {
+    g_self_keep_load = keep_load;
+    g_body_load_tries = selfload::ClampTries(tries);
+    g_body_stall_ms = selfload::ClampStallMs(stall_ms);
+    Log("[self] loads: self_keep_load=%d (%s), body_load_tries=%u, body_stall_ms=%d%s", keep_load ? 1 : 0,
+        keep_load ? "a load in flight is kept when the local player entity changes" : "torn down on a player change (the v1.0.1 rule)",
+        g_body_load_tries, g_body_stall_ms, g_body_stall_ms > 0 ? "" : " (the stall detector off)");
 }
 void ConfigureSelfFit(bool on) noexcept {
     g_fit_cfg.store(on);
@@ -6641,6 +6750,7 @@ void EmergencyStop() noexcept {
     const bool was_shown = g_self_shown;
     g_self_shown = false;
     g_self_on = false;
+    g_self_off_transient = false;  // issue #1: never turned on again after an emergency stop
     g_self_sam = 0;
     // The cargo menu's figure: its parts back (fault-free checks, SEH-guarded calls), our body hidden.
     if (g_menu_shown) {
@@ -7335,6 +7445,7 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
             if (v[0] == 0) {
                 const bool had = g_me.phase != Phase::idle || g_me.spawn.sp;
                 g_self_on = false;
+                g_self_off_transient = false;
                 Teardown(g_me, "self view off (debug)");
                 Set(msg, cap, "self view off%s", had ? " (body removed, Sam shown)" : "");
                 return true;
@@ -7352,7 +7463,14 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
             g_self_body = b;
             g_self_look = nullptr;
             g_self_on = true;
+            g_self_off_transient = false;
             g_self_retry_ms = 0;
+            // issue #1: turned on by hand, the body is tried again (its refusal kept SelfTick turning the view off at once)
+            if (b->id < 32) {
+                g_me.refused &= ~(1u << b->id);
+                g_me.refused_transient &= ~(1u << b->id);
+            }
+            selfload::Forget(g_me.fails);
             g_me.tag = "self";
             Set(msg, cap, "self view on: '%s' in place of Sam (follow %d)", b->key, g_self_follow.load());
             return true;

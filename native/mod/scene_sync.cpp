@@ -36,6 +36,7 @@
 #include "like_relay.hpp"
 #include "partner_look.hpp"
 #include "settings_match.hpp"
+#include "newgame_together.hpp"
 #include "world_cargo.hpp"
 #include "world_share.hpp"
 #include "delivery.hpp"
@@ -370,6 +371,11 @@ struct LocalCut {
     std::uintptr_t root = 0;
     std::uint32_t root_frame = 0;
     std::uint16_t area = 0xFFFF;  // this game's area this tick (0xFFFF unknown)
+    // GitHub issue #2 (the cut follow's late demo): a kind change into a demo (kind 1) inside a running cut, e.g. an in-game
+    // cutscene that runs straight into its demo, counts a new segment (all cuts; never a GUID change: sub-sequences churn
+    // inside one demo) and when it began (local clock)
+    std::uint32_t seg_no = 0;
+    double seg_ms = 0;
 } g_lc;
 struct PartnerCut {
     bool have = false;
@@ -544,6 +550,7 @@ std::atomic<bool> g_btsense_peer{false};   // round 46 (M12 G103 / G104): the pa
 std::atomic<bool> g_bthunt_peer{false};    // round 47 (M13 D3): the partner takes HGZ's kHfHunt (CAPS kCap2BtHunt): bt_sense reads it
 std::atomic<bool> g_like_peer{false};      // round 48 (M14 G123): the partner takes / sends LIKE (CAPS kCap2Like on the host): like_relay reads it
 std::atomic<bool> g_look_peer{false};      // round 48 (M14 G120 / G128): the partner takes LOOK (CAPS kCap2Look): partner_look reads it
+std::atomic<bool> g_ngt_peer{false};       // GitHub issue #3: the partner takes NGT (CAPS kCap2NewGameTogether): coop_session reads it
 std::atomic<bool> g_sets_peer{false};      // round 48 (M14 G126): the partner takes SETS (CAPS kCap2Settings): settings_match reads it
 std::atomic<bool> g_time_peer{false};      // round 48 (M14 G115): the partner takes WXCLK (CAPS kCap2Time): bt_clock reads it
 std::atomic<bool> g_bots_peer{false};    // round 44 (G75): the partner takes BOT1 (CAPS kCap2Bots): bot_share reads it
@@ -681,7 +688,9 @@ void SendHello(double now) {
                                 (bt::clock::Takes() ? R::kCap2Time : 0) |                                       // round 48 (M14 G115)
                                 (likes::Takes() ? R::kCap2Like : 0) |                                           // round 48 (M14 G123)
                                 (plook::Takes() ? R::kCap2Look : 0) |                                           // round 48 (M14 G120 / G128)
-                                (setmatch::Takes() ? R::kCap2Settings : 0);                                     // round 48 (M14 G126)
+                                (setmatch::Takes() ? R::kCap2Settings : 0) |                                    // round 48 (M14 G126)
+                                (ngt::Takes() ? R::kCap2NewGameTogether : 0) |                                  // GitHub issue #3
+                                (cutfollow::TakesRelay() ? R::kCap2CutRelay : 0);                               // GitHub issue #2
     std::uint8_t c[R::kScnCapsSize];
     if (!Send(c, R::EncodeCaps(g_ln.seq, caps2, c, sizeof(c)))) return;
     ++g_ln.tx_caps;
@@ -913,6 +922,20 @@ void Drain(double now) {
             }
             ++g_ln.rx_plan;
             if (g_ln.peer_hello && g_cfg.role == 2) cutfollow::OnPlan(m, now);
+        } else if (h.type == R::kScnCutAsk) {  // GitHub issue #2: the guest's held trigger
+            R::CutAskMsg m;
+            if (!R::DecodeCutAsk(b, n, m)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            if (g_ln.peer_hello && g_cfg.role == 1) cutfollow::OnAsk(m, now);
+        } else if (h.type == R::kScnCutAns) {  // GitHub issue #2: the host's answer to her CUTASK
+            R::CutAnsMsg m;
+            if (!R::DecodeCutAns(b, n, m)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            if (g_ln.peer_hello && g_cfg.role == 2) cutfollow::OnAns(m, now);
         } else if (h.type == R::kScnDown) {  // round 38 (G31): the guest's down state
             R::DownMsg m;
             if (!R::DecodeDown(b, n, m)) {
@@ -985,6 +1008,10 @@ void UpdateLocal(const Local& l, double now) {
     // A raw gap shorter than kCutFallMs (the one tick between back-to-back sequences): the last CUT stands unchanged (kind,
     // flags, GUID, frame), so the partner sees no end, no new cut number and no GUID change.
     else if (g_lc.kind && now - g_lc.raw_ms < R::kCutFallMs) return;
+    if (kind == R::kCutscene && g_lc.kind && g_lc.kind != kind) {  // issue #2: the same cut runs on into a demo
+        ++g_lc.seg_no;
+        g_lc.seg_ms = now;
+    }
     if (kind && !g_lc.kind) {
         ++g_lc.cut_no;
         g_lc.kind_since = now;
@@ -3564,6 +3591,9 @@ void Tick(double now_ms, game::Entity* local) noexcept {
     // round 48 (M14 G126): either game sends its difficulty only to a partner that says kCap2Settings
     g_sets_peer.store(setmatch::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
                       (g_ln.peer_caps2 & R::kCap2Settings) != 0);
+    // GitHub issue #3: the host invites the guest to a New Game together only when she says kCap2NewGameTogether (and we take it)
+    g_ngt_peer.store(ngt::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                     (g_ln.peer_caps2 & R::kCap2NewGameTogether) != 0);
     g_hello_known.store(g_ln.up && g_ln.peer_hello && g_ln.hello_sent);
     if (g_cfg.role == 1 && g_cfg.down_rejoin) DownHostTick(now_ms);  // round 38 (G31): her DOWN goes stale
     if (want_local) {
@@ -3619,6 +3649,11 @@ CutSync GetCutSync() noexcept {
     std::memcpy(c.partner_guid, g_pc.cut.guid, 16);
     c.linked = g_ep.on && g_ep.linked && g_lc.kind != 0;
     c.linked_ms = c.linked ? g_link_ms : 0;
+    c.seg_no = g_lc.seg_no;
+    c.seg_ms = g_lc.seg_ms;
+    c.peer_relay = g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps && (g_ln.peer_caps2 & R::kCap2CutRelay) != 0;
+    c.host_down = g_cfg.role == 2 && g_host_down;
+    c.host_area = g_cfg.role == 2 && g_pa.have && now - g_pa.rx_ms <= R::kAreaStaleMs ? g_pa.msg.area : R::kNoArea;
     return c;
 }
 
@@ -3634,6 +3669,40 @@ bool SendCutPlan(const scenerules::CutPlanMsg& m, const char** why) noexcept {
         if (!n) w = "the plan does not encode";
         else if (!Send(b, n)) w = "the link refused the send";
         else ++g_ln.tx_plan;
+    }
+    if (why) *why = w;
+    return w == nullptr;
+}
+
+// GitHub issue #2: the guest's held trigger (CUTASK) and the host's answer (CUTANS), only to a partner whose CAPS say kCap2CutRelay.
+namespace {
+const char* CutRelaySendGate() {
+    return !g_cfg.cut_follow  ? "cut follow is off here"
+           : !g_ln.up         ? "no link"
+           : !g_ln.peer_hello ? "no partner SCN1 hello yet"
+           : !(g_ln.peer_caps && (g_ln.peer_caps2 & R::kCap2CutRelay) != 0)
+               ? "the partner does not take CUTASK / CUTANS (an older build, or its cut_relay is off)"
+               : nullptr;
+}
+}  // namespace
+bool SendCutAsk(const scenerules::CutAskMsg& m, const char** why) noexcept {
+    const char* w = CutRelaySendGate();
+    if (!w) {
+        std::uint8_t b[R::kScnCutAskSize];
+        const std::size_t n = R::EncodeCutAsk(g_ln.seq, m, b, sizeof(b));
+        if (!n) w = "the ask does not encode";
+        else if (!Send(b, n)) w = "the link refused the send";
+    }
+    if (why) *why = w;
+    return w == nullptr;
+}
+bool SendCutAns(const scenerules::CutAnsMsg& m, const char** why) noexcept {
+    const char* w = CutRelaySendGate();
+    if (!w) {
+        std::uint8_t b[R::kScnCutAnsSize];
+        const std::size_t n = R::EncodeCutAns(g_ln.seq, m, b, sizeof(b));
+        if (!n) w = "the answer does not encode";
+        else if (!Send(b, n)) w = "the link refused the send";
     }
     if (why) *why = w;
     return w == nullptr;
@@ -3706,6 +3775,7 @@ bool SendLook(const scenerules::LookMsg& m) noexcept {
     return Send(b, R::EncodeLook(g_ln.seq, m, b, sizeof(b)));
 }
 bool PeerTakesSettings() noexcept { return g_sets_peer.load(); }
+bool PeerTakesNewGameTogether() noexcept { return g_ngt_peer.load(); }
 bool SendSettings(const scenerules::SetsMsg& m) noexcept {
     if (!g_sets_peer.load()) return false;
     std::uint8_t b[R::kScnSetsSize];

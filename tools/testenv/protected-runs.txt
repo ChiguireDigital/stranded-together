@@ -309,3 +309,14 @@
 20261206-203616-two-games-readme-shot              # PASS (round 49 G135): the exploration pass, 4 places x camera steps (103 steps); place A chosen
 20261206-213020-two-games-hostsave-continue        # PASS (round 49 M15 review): the account line logs only its last 4 digits, the host save path (86 steps)
 20261206-213232-two-games-link-stats               # PASS (round 49 M15 review): Steam acquisition with the fault latch via the selftest, link stats (30 steps)
+20261207-090621-two-games-self-load-keep          # PASS (GitHub issue #1): the self view keeps its load across the first load's player change, launcher Local test ini (45 steps)
+20261207-090809-two-games-self-stall              # PASS (GitHub issue #1): the stall detector and the retry, self_keep_load=0 body_stall_ms=1500 (28 steps)
+20261207-093236-two-games-cutscene-follow-prologue   # FAIL (GitHub issue #2 A): a goto to the shelter alone starts nothing
+20261207-093814-two-games-cutscene-follow-prologue   # FAIL at the guest start (GitHub issue #2 A): the host re-plans the late demo; her network not made yet
+20261207-094126-two-games-cutscene-relay-guest-first # FAIL at linked (GitHub issue #2 B): held, CUTASK, the host's answer; replay read 0
+20261207-094552-two-games-cutscene-relay-guest-first # FAIL at linked (GitHub issue #2 B): 0 before, 0 after
+20261207-095026-two-games-cutscene-relay-guest-first # FAIL (GitHub issue #2 B): pointer compare held nothing
+20261207-105753-two-games-cutscene-relay-guest-first # FAIL after the skip (GitHub issue #2 B): linked; the prologue demo chain goes on
+20261207-110514-two-games-cutscene-relay-guest-first # PASS (GitHub issue #2 B): held, CUTASK, released at his plan, linked, his skip reached her (67 steps)
+20261207-104002-two-games-newgame-together           # PASS (GitHub issue #3): New Game together, the birthday hold, released together (97 steps)
+20261207-104339-two-games-newgame-together-launcher  # PASS (GitHub issue #3): the same on the launcher's Local test inis (99 steps)

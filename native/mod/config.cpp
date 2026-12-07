@@ -336,6 +336,30 @@ Config LoadConfig(const std::wstring& dir) {
             c.cut_follow = ParseBool(v);
             continue;
         }
+        if (k == "cut_relay") {  // GitHub issue #2: cut_follow.cpp (the guest's held trigger)
+            c.cut_relay = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_relay_wait_s") {
+            c.cut_relay_wait_s = std::atoi(v.c_str());
+            if (c.cut_relay_wait_s < 0) c.cut_relay_wait_s = 0;
+            if (c.cut_relay_wait_s > 600) c.cut_relay_wait_s = 600;
+            continue;
+        }
+        if (k == "newgame_together") {  // GitHub issue #3: newgame_together.cpp
+            c.newgame_together = ParseBool(v);
+            continue;
+        }
+        if (k == "newgame_together_wait_s") {
+            const int s = std::atoi(v.c_str());
+            if (s < 30 || s > 600) Log("[config] newgame_together_wait_s=%s is not 30..600: %d", v.c_str(), c.newgame_together_wait_s);
+            else c.newgame_together_wait_s = s;
+            continue;
+        }
+        if (k == "newgame_together_adopt") {
+            c.newgame_together_adopt = ParseBool(v);
+            continue;
+        }
         if (k == "world_mirror_loaded") {  // round 39 G49: world_share.cpp (the guest's mirrors 'loaded', +0x644)
             c.world_mirror_loaded = ParseBool(v);
             continue;
@@ -534,6 +558,27 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "overlay_banners") {  // round 40: the old banner box, a developer view (overlay.cpp DrawCoopBanner)
             c.overlay_banners = ParseBool(v);
+            continue;
+        }
+        // GitHub issue #1: the self view's loads (self_load_rules.hpp, docs/real-partner-body.md section 8.8)
+        if (k == "self_keep_load") {
+            c.self_keep_load = ParseBool(v);
+            continue;
+        }
+        if (k == "body_load_tries") {
+            c.body_load_tries = std::atoi(v.c_str());
+            if (c.body_load_tries < 1) c.body_load_tries = 1;
+            if (c.body_load_tries > 10) c.body_load_tries = 10;
+            continue;
+        }
+        if (k == "body_stall_ms") {
+            c.body_stall_ms = std::atoi(v.c_str());
+            if (c.body_stall_ms < 0) c.body_stall_ms = 0;
+            if (c.body_stall_ms > 20000) c.body_stall_ms = 20000;
+            continue;
+        }
+        if (k == "overlay_layers") {  // GitHub issue #4: draw over OptiScaler / frame generation anyway (overlay_layer_rules.hpp)
+            c.overlay_layers = ParseBool(v);
             continue;
         }
         if (k == "startup_hint") {  // round 40: the "F9: debug menu" toast (default off; the Local test keeps it)
@@ -1066,10 +1111,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.local_input.empty() ? "-" : c.local_input.c_str());
     if (c.mouse_lock) Log("[config] mouse_lock=1: the cursor stays inside the game window that is in front");
     Log("[config] partner_body=%s partner_holo=%08X partner_marker=%d partner_voice=%d partner_character=%s my_character=%s "
-        "self_character=%d self_fit=%d pose_hook=%d",
+        "self_character=%d self_fit=%d self_keep_load=%d body_load_tries=%d body_stall_ms=%d pose_hook=%d",
         PartnerBodyName(c.partner_body), c.partner_holo, c.partner_marker, c.partner_voice ? 1 : 0,
         c.partner_character.empty() ? "-" : c.partner_character.c_str(), c.my_character.empty() ? "-" : c.my_character.c_str(),
-        c.self_character ? 1 : 0, c.self_fit ? 1 : 0, c.pose_hook ? 1 : 0);
+        c.self_character ? 1 : 0, c.self_fit ? 1 : 0, c.self_keep_load ? 1 : 0, c.body_load_tries, c.body_stall_ms, c.pose_hook ? 1 : 0);
     Log("[config] name_tags=%d font=%s name=%s", c.name_tags ? 1 : 0, c.name_tag_game_font ? "game" : "default", c.player_name.empty() ? "- (Steam name)" : "set");
     Log("[config] partner_collision=%d layer=%d height=%.2f", c.partner_collision ? 1 : 0, c.partner_collision_layer,
         static_cast<double>(c.partner_collision_height));
@@ -1093,6 +1138,9 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] section_follow=%d section_hold=%d section_follow_area=%d", c.section_follow ? 1 : 0, c.section_hold ? 1 : 0,
         c.section_follow_area ? 1 : 0);
     Log("[config] cut_follow=%d", c.cut_follow ? 1 : 0);
+    Log("[config] cut_relay=%d cut_relay_wait_s=%d", c.cut_relay ? 1 : 0, c.cut_relay_wait_s);
+    Log("[config] newgame_together=%d newgame_together_wait_s=%d newgame_together_adopt=%d", c.newgame_together ? 1 : 0, c.newgame_together_wait_s,
+        c.newgame_together_adopt ? 1 : 0);
     Log("[config] cut_diff=%d cut_diff_lock_s=%d", c.cut_diff ? 1 : 0, c.cut_diff_lock_s);
     Log("[config] section_intro_link=%d", c.section_intro_link ? 1 : 0);
     Log("[config] section_rescue=%d", c.section_rescue ? 1 : 0);
@@ -1131,7 +1179,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] sub_relay=%d", c.sub_relay ? 1 : 0);
     Log("[config] mission_watch=%d mission_hold=%d", c.mission_watch ? 1 : 0, c.mission_hold ? 1 : 0);
     Log("[config] timer_hold=%d timer_sync=%d", c.timer_hold ? 1 : 0, c.timer_sync ? 1 : 0);
-    Log("[config] native_notices=%d overlay_banners=%d startup_hint=%d notice_language=%s", c.native_notices ? 1 : 0, c.overlay_banners ? 1 : 0,
+    Log("[config] native_notices=%d overlay_banners=%d overlay_layers=%d startup_hint=%d notice_language=%s", c.native_notices ? 1 : 0, c.overlay_banners ? 1 : 0, c.overlay_layers ? 1 : 0,
         c.startup_hint ? 1 : 0, c.notice_language < 0 ? "auto" : c.notice_language == loc::kJapanese ? "ja" : "en");
     Log("[config] held_items=%d (%s)", c.held_items,
         c.held_items == 2 ? "every item in a hand drawn on the other screen" : c.held_items == 1 ? "ladder, PCC, climbing anchor" : "off: cutscene-prop weapons only");

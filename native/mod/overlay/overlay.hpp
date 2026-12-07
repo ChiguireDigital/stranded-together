@@ -44,6 +44,9 @@ struct Options {
     // window, SetCursorPos/ClipCursor never reach the system, the menu ignores
     // focus loss and the game cannot go exclusive fullscreen.
     bool automation = false;
+    // GitHub issue #4: false (the default) = no drawing while OptiScaler or a frame-generation layer wraps the game's
+    // swapchain (overlay_layer_rules.hpp); session.ini overlay_layers=1 draws anyway.
+    bool draw_over_layers = false;
 };
 
 // Bootstrap thread. False = no overlay this run (reason logged).

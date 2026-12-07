@@ -1,0 +1,83 @@
+# GitHub issue #2 B, phase 1 (docs/coop-session.md "Cutscenes together", "Her own trigger waits for the host"): the guest walks
+# into the prologue's rain shelter first (a goto alone starts nothing: the trigger wants a walk-in, run 20261207-093814). Her
+# in-game cutscene runs; her mission's set of the demo's play fact
+# (ldf_00010_Cs00S00200_play) is held back by the bool set detour (the network keeps waiting) and she sends CUTASK. The host,
+# ~80 m away at the spawn, answers from a read-only probe of his registry (his copy: present / absent / never: the probe for a
+# phase 2) and gets one info-log line; nothing is written to his save. 15 s later the host walks in the same way: his own
+# in-game cutscene and demo, his CUTPLAN (path A), and her held set is made at that plan: both play the demo linked; after it
+# her mission goes on (node 0x77258230). Seed and run as two-games-cutscene-follow-prologue:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-relay-guest-first -SeedSaves story-pack -GuestSeed profile-only -Id i2-relay
+# covers: cut-follow cutscene story host-save
+role host
+graphics low
+timeout 480
+launcherini local-test
+start story 15 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[config\] cut_relay=1 cut_relay_wait_s=120
+waitlog 5 \[scene\] cut follow on \(host: .*cut relay on
+@guest waitlog 5 \[scene\] cut relay on \(guest: the FactDatabase bool set detour in
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner caps \(caps2 0x[89A-F][0-9A-F]{7}\)
+@guest waitlog 60 \[scene\] cut relay: her own demo triggers are held for the host \(open\)
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+action log_positions
+@guest action log_positions
+# ---- 1. the guest walks into the shelter first: her in-game cutscene; her demo's play fact set is held
+log GUEST: TO THE SHELTER, WALK IN
+?@guest goto prologue-rain-cargo
+@guest until 40 2500 \[mission\] cutscene start: cut #[0-9]+ kind 2 => pad none 1500 ly=32767
+@guest waitlog 30 \[scene\] cut relay: her mission set the play fact of cs00_s00200 \(row 1\): held here; CUTASK #1 sent to the host
+waitlog 10 \[scene\] cut relay: the guest waits at cs00_s00200 \(row 1\) .*your copy: (present|absent|never); reply
+@guest waitlog 10 \[scene\] cut relay: the host answers CUTASK #1: wait
+wait 15000
+@guest action log_positions
+screenshot 02-host-guest-waits
+@guest screenshot 02-guest-held
+@guest nolog \[scene\] cut relay: released
+@guest nolog \[scene\] cut relay: dropped
+# ---- 2. the host walks in the same way: his cutscene starts it for both
+log HOST: TO THE SHELTER, WALK IN
+?goto prologue-rain-cargo
+until 40 2500 \[mission\] cutscene start: cut #[0-9]+ kind 2 => pad none 1500 ly=32767
+waitlog 30 \[story\] play fact watch: cs00_s00200 \(row 1\): the mission set its play fact ldf_00010_Cs00S00200_play \(0 -> 1\)
+waitlog 15 \[scene\] cut follow: host started network 37abf773-e1d8-7746-87a8-33417173ef24 \(play fact e894e017-.*CUTPLAN sent; demo scene cs00_s00200
+@guest waitlog 10 \[scene\] cut follow: the host plays network 37abf773-e1d8-7746-87a8-33417173ef24 \(play fact
+@guest waitlog 20 \[scene\] cut follow: this game starts the same network 37abf773-e1d8-7746-87a8-33417173ef24 \(her held play fact set released at the host's plan\)
+waitlog 30 \[scene\] linked \(guid
+@guest waitlog 30 \[scene\] linked \(guid
+wait 5000
+screenshot 03-host-playing
+@guest screenshot 03-guest-playing
+# ---- 3. the host skips: the skip reaches her. cs00_s00200 runs straight into the prologue's next demo ("My name is Fragile",
+# run 20261207-105753: the seek-all ends the segment, the chain goes on as cut #2 on both), so "the followed cutscene is over"
+# and her Order 1 node come only after that chain, past this run.
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+@guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, guid [0-9a-f-]+.*\): skipping here too
+@guest waitlog 30 \[scene\] host skipped: skipped here too
+wait 5000
+screenshot 04-host-after
+@guest screenshot 04-guest-after
+@both action scene 1 0
+@guest nolog \[scene\] cut relay: released
+@guest nolog \[scene\] cut relay: dropped
+@guest nolog \[scene\] cut follow: held:
+nolog \[scene\] cut follow: held:
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest quit
+wait 3000
+quit

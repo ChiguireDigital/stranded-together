@@ -17,6 +17,7 @@
 #include "log.hpp"
 #include "mouse_lock.hpp"
 #include "overlay_keys.hpp"
+#include "overlay_layer_rules.hpp"
 #include "overlay_positions.hpp"
 #include "player_sync.hpp"
 
@@ -637,6 +638,33 @@ void TestMouseLock() {
     for (int w = 0; w <= static_cast<int>(Why::clipping); ++w) CHECK(WhyText(static_cast<Why>(w))[0] != '?');
 }
 
+// GitHub issue #4: the swapchain-layer rule (OptiScaler / frame generation blocks drawing; the game's own upscalers do not).
+void TestSwapchainLayers() {
+    using namespace st::overlay::layers;
+    // the reporter's modules (Intel Arc B580): OptiScaler as dxgi.dll with its ini, XeSS FG, FSR FG, OptiPatcher
+    CHECK(Classify(L"dxgi.dll", false, true, false) == Kind::optiscaler_proxy);
+    CHECK(Classify(L"DXGI.DLL", false, true, false) == Kind::optiscaler_proxy);
+    CHECK(Classify(L"libxess_fg.dll", false, false, false) == Kind::frame_gen);
+    CHECK(Classify(L"libxell.dll", false, false, false) == Kind::frame_gen);
+    CHECK(Classify(L"amd_fidelityfx_framegeneration_dx12.dll", false, false, false) == Kind::frame_gen);
+    CHECK(Classify(L"OptiPatcher.asi", false, false, false) == Kind::frame_gen);
+    CHECK(BlocksDrawing(Kind::frame_gen, false) && BlocksDrawing(Kind::optiscaler_proxy, false));
+    CHECK(!BlocksDrawing(Kind::frame_gen, true) && !BlocksDrawing(Kind::optiscaler_proxy, true));  // overlay_layers=1
+    // the game's own files and Windows' DLLs never block
+    CHECK(Classify(L"libxess.dll", false, false, false) == Kind::none);
+    CHECK(Classify(L"igxess.dll", false, false, false) == Kind::none);
+    CHECK(Classify(L"XeFX.dll", false, false, false) == Kind::none);
+    CHECK(Classify(L"nvngx_dlss.dll", false, false, false) == Kind::none);
+    CHECK(Classify(L"amd_fidelityfx_dx12.dll", false, false, false) == Kind::none);
+    CHECK(Classify(L"dxgi.dll", true, false, false) == Kind::none);
+    CHECK(Classify(L"d3d12.dll", true, true, false) == Kind::none);
+    // our own winhttp.dll proxy is not a layer; another proxy without OptiScaler's ini (ReShade) is logged, not blocking
+    CHECK(Classify(L"winhttp.dll", false, false, true) == Kind::none);
+    CHECK(Classify(L"dxgi.dll", false, false, false) == Kind::other_proxy);
+    CHECK(!BlocksDrawing(Kind::other_proxy, false) && !BlocksDrawing(Kind::none, false));
+    CHECK(Classify(nullptr, false, false, false) == Kind::none);
+}
+
 }  // namespace
 
 int main() {
@@ -651,6 +679,7 @@ int main() {
     TestPositions();
     TestKeys();
     TestMouseLock();
+    TestSwapchainLayers();
     std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

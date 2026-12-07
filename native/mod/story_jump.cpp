@@ -6,6 +6,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -568,13 +569,22 @@ int CallBoolGet(std::uintptr_t db, std::uintptr_t fact) noexcept {  // 0 / 1, -1
         return -1;
     }
 }
-bool CallBoolSet(std::uintptr_t db, std::uintptr_t fact, std::uint8_t v) noexcept {
+// GitHub issue #2: the guest's cut relay detours the bool set (cut_follow.cpp) and holds back her mission's set of an armed play
+// fact; the mod's own sets (a followed cutscene's fact, its restore, story_cut's) are marked on their thread and pass through.
+thread_local bool t_mod_set = false;
+bool CallBoolSetRaw(std::uintptr_t db, std::uintptr_t fact, std::uint8_t v) noexcept {
     __try {
         reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uint8_t)>(A(kBoolSet))(db, A(kGlobalCtx), fact, v);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+bool CallBoolSet(std::uintptr_t db, std::uintptr_t fact, std::uint8_t v) noexcept {
+    t_mod_set = true;
+    const bool ok = CallBoolSetRaw(db, fact, v);
+    t_mod_set = false;
+    return ok;
 }
 // round 35 rematch (story_scene)
 int CallBoolGetCtx(std::uintptr_t db, std::uintptr_t ctx, std::uintptr_t fact) noexcept {  // 0 / 1, -1 fault
@@ -1931,9 +1941,11 @@ struct FactWatch {
 FactWatch g_fw[32];
 int g_fw_n = 0;
 double g_fw_next = 0;
+bool g_fw_pass_ok = false;  // issue #2: the last pass read the whole registry (g_fw is this world's)
 void WatchPlayFacts(double now_ms) {
     if (now_ms < g_fw_next) return;
     g_fw_next = now_ms + 250;
+    g_fw_pass_ok = false;
     if ((g_features & (kFCut | kFCutFact)) != (kFCut | kFCutFact)) return;
     const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
     const std::uintptr_t reg = mem::Q(A(kNetRegGlobal));
@@ -1973,6 +1985,7 @@ void WatchPlayFacts(double now_ms) {
         const bool rose = w.was == 0 && v == 1;
         w.was = static_cast<std::uint8_t>(v);
         if (!rose || (g_cut.fact_set && g_cut.fact == w.fact && !g_cut_as_mission)) continue;  // ours: FactStart reported it
+        if (g_cut.on && g_cut.follow && g_cut.fact == w.fact) continue;  // issue #2: the guest's held set, made at the host's plan
         NetInfo x;
         if (!ReadNet(w.inst, &x) || x.Idle() || !x.started) continue;  // not in its wait loop
         Log("[story] play fact watch: %s (row %d): the mission set its play fact %s (0 -> 1); its network leaves its wait loop", d->name, w.row, d->play_name);
@@ -1982,6 +1995,7 @@ void WatchPlayFacts(double now_ms) {
     for (int k = 0; k < g_fw_n; ++k)
         if (g_fw[k].seen) g_fw[m++] = g_fw[k];
     g_fw_n = m;
+    g_fw_pass_ok = true;
 }
 // Is `inst` still in the registry? A torn-down network must not be read or stopped.
 bool NetRegistered(std::uintptr_t inst) {
@@ -1994,6 +2008,27 @@ bool NetRegistered(std::uintptr_t inst) {
     for (int i = 0; i < n; ++i)
         if (ptrs[i] == inst) return true;
     return false;
+}
+// GitHub issue #2, the guest's armed play facts: each watched catalogued play fact that read 0 in the last pass while its
+// network waits in its loop (started, busy), boss-fight rows left out. The bool set detour (cut_follow.cpp, any thread, maybe
+// inside another set's listener) compares a fact pointer against this table and nothing else: atomics only, written here.
+constexpr int kArmedN = 32;
+std::atomic<std::uintptr_t> g_armed[kArmedN];
+void ClearArmed() {
+    for (auto& a : g_armed) a.store(0, std::memory_order_release);
+}
+void PublishArmed() {
+    int k = 0;
+    for (int i = 0; i < g_fw_n && k < kArmedN; ++i) {
+        const FactWatch& w = g_fw[i];
+        const cat::DemoRow* d = cat::Demo(w.row);
+        if (!d || w.was != 0 || !w.fact || scenerules::BossFightCutMission(d->play_name)) continue;
+        if (g_cut.on && g_cut.fact == w.fact) continue;  // the mod's own run of it
+        NetInfo x;
+        if (!ReadNet(w.inst, &x) || x.Idle() || !x.started) continue;  // not in its wait loop
+        g_armed[k++].store(w.fact, std::memory_order_release);
+    }
+    for (; k < kArmedN; ++k) g_armed[k].store(0, std::memory_order_release);
 }
 bool PutU8(std::uintptr_t va, std::uint8_t v) noexcept {
     __try {
@@ -2900,6 +2935,42 @@ bool FollowAreaAtPose(int area, const double pos[3], const float rot[9], const c
 
 void CheckNow() noexcept { Check(); }
 void HostWatchPlayFacts(double now_ms) noexcept { WatchPlayFacts(now_ms); }
+void GuestWatchPlayFacts(double now_ms, bool publish) noexcept {
+    const double next = g_fw_next;
+    WatchPlayFacts(now_ms);
+    if (!publish) return ClearArmed();
+    if (g_fw_next == next) return;  // no pass this tick: the table stands
+    if (g_fw_pass_ok) PublishArmed();
+    else ClearArmed();  // a load, the registry unreadable: no stale pointer stays armed
+}
+bool PlayFactArmed(std::uintptr_t fact) noexcept {
+    if (!fact) return false;
+    for (const auto& a : g_armed)
+        if (a.load(std::memory_order_acquire) == fact) return true;
+    return false;
+}
+bool ArmedFactOf(std::uintptr_t fact, std::uintptr_t* inst, int* row) noexcept {
+    for (int i = 0; fact && i < g_fw_n; ++i)
+        if (g_fw[i].fact == fact) {
+            if (inst) *inst = g_fw[i].inst;
+            if (row) *row = g_fw[i].row;
+            return true;
+        }
+    return false;
+}
+void DisarmFact(std::uintptr_t fact) noexcept {
+    for (auto& a : g_armed) {
+        std::uintptr_t want = fact;
+        if (fact) a.compare_exchange_strong(want, 0, std::memory_order_acq_rel);
+    }
+}
+bool ModSetting() noexcept { return t_mod_set; }
+bool PlayFactStepOk() noexcept {
+    Check();
+    return (g_features & (kFCut | kFCutFact)) == (kFCut | kFCutFact);
+}
+bool NetInRegistry(std::uintptr_t inst) noexcept { return NetRegistered(inst); }
+std::uintptr_t GlobalFactCtx() noexcept { return A(kGlobalCtx); }
 
 int PressLoadingAccept() noexcept {
     Check();
@@ -2974,8 +3045,34 @@ bool FollowCutsceneScene(const std::uint8_t (&net)[16], const std::uint8_t (&pla
     return Put(msg, cap, "%s (row %d), origin %.1f %.1f, radius %.0f m", d->name, row, si.pos[0], si.pos[1], si.radius), true;
 }
 
+namespace {
+bool CallHeld(const HeldSet& h) noexcept {
+    __try {
+        h.call(h.db, h.ctx, h.fact, 1);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+}  // namespace
+
+bool MakeHeldSet(const HeldSet& h, int* before, int* after, bool* global_too) noexcept {
+    *before = CallBoolGet(h.db, h.fact);
+    *global_too = false;
+    if (!CallHeld(h)) return false;
+    *after = CallBoolGet(h.db, h.fact);
+    // the replay passes the static Global GUID, so this should read back 1; if it does not, the mod's own Global set (story_cut's
+    // and the cut follow's proven one) makes it
+    if (*after == 0) {
+        *global_too = true;
+        if (!CallBoolSet(h.db, h.fact, 1)) return false;
+        *after = CallBoolGet(h.db, h.fact);
+    }
+    return true;
+}
+
 CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std::uint8_t (&play)[16], char* how, std::size_t how_cap, char* msg,
-                        std::size_t cap) noexcept {
+                        std::size_t cap, const HeldSet* held) noexcept {
     g_now = now_ms;
     Put(how, how_cap, "%s", "-");
     // round 35 puppet phase 2 (design-final 4.2): a boss-fight mission's cutscene (615 / 20615 / 20610) is never followed (cut_follow
@@ -2994,8 +3091,9 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
         return g_cut.follow ? (Put(msg, cap, "the last followed cutscene is still being watched"), CutStart::wait)
                             : (Put(msg, cap, "a story_cut play (row %d) is being watched here", g_cut.row), CutStart::refused);
     char b[200];
-    // sam_ok: the cutscene binds Sam itself (as the mission's start does); a ride or a menu here is the game's own business
-    if (const char* w = WorldGate(false, b, sizeof(b), true)) return Put(msg, cap, "%s", w), CutStart::wait;
+    // sam_ok: the cutscene binds Sam itself (as the mission's start does); a ride or a menu here is the game's own business.
+    // Issue #2: a held set is her own mission's trigger: her in-game cutscene before it may still run (cut_ok)
+    if (const char* w = WorldGate(held != nullptr, b, sizeof(b), true)) return Put(msg, cap, "%s", w), CutStart::wait;
     const int nn = ReadNets(g_nets, 1024);
     if (nn < 0) return Put(msg, cap, "the sequence network registry is unreadable"), CutStart::wait;
     char gt[40], pt[40];
@@ -3005,6 +3103,42 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
     const int k = ng.k, pick = ng.pick, waiting = ng.waiting, other = ng.other;
     if (k == 0) return Put(msg, cap, "network %s is not in this game's registry (%d networks): its scene is not streamed in here", gt, nn), CutStart::wait;
     const bool fact = !scenerules::GuidZero(play);
+    if (held && waiting >= 0 && fact) {
+        // issue #2: her mission's own set, held back until the host's plan: the same call now, nothing restored after it (her
+        // mission asked for the fact; the watch below only follows the run)
+        if (!(g_features & kFCutFact)) return Put(msg, cap, "the play fact step is off (a byte check)"), CutStart::refused;
+        if (!held->call || !held->fact || !NetRegistered(held->inst)) return Put(msg, cap, "the held set's network is gone"), CutStart::refused;
+        // the watch follows the instance that runs the wait loop now (the held one may have been replaced since the hold)
+        const std::uintptr_t live = g_nets[waiting].inst;
+        g_cut = CutRun{};
+        g_cut.on = true;
+        g_cut.follow = true;
+        g_cut.net = live;
+        g_cut.row = cat::FindDemoNet(net, play);
+        g_cut.t0 = g_cut.phase_t0 = g_now;
+        g_cut.cur0 = NetCur(live);
+        int before = -1, after = -1;
+        bool global_too = false;
+        if (!MakeHeldSet(*held, &before, &after, &global_too)) {
+            g_cut = CutRun{};
+            FactDbFaulted("the guest's held play fact set");
+            return Put(msg, cap, "the held set FAULTED (the play fact step off for this run)"), CutStart::refused;
+        }
+        char nt[200];
+        NetText(g_nets[waiting], nt, sizeof(nt));
+        Log("[story] cut follow: her held play fact set made (%s%s): the fact read %d before, %d after; the network in its wait loop is "
+            "%s (%d instance(s) of it here): %s",
+            held->ctx == A(kGlobalCtx) ? "the Global context" : "ANOTHER context than the Global one",
+            global_too ? "; it read 0 after it, so the mod's own Global set was made too" : "", before, after,
+            live == held->inst ? "the held one" : "ANOTHER instance than the held one", k, nt);
+        g_cut.fact = held->fact;
+        g_cut.fact_set = false;  // hers: never put back
+        g_cut.fact_at = g_now;
+        g_cut.phase = CutRun::playing;
+        g_cut.net_started = true;
+        Put(how, how_cap, "her held play fact set released at the host's plan");
+        return Put(msg, cap, "her mission's set made; watching"), CutStart::started;
+    }
     if (waiting >= 0 && fact) {
         // the host set the play fact its network waited for: the same one here (restored 1 s after the wait node is left)
         if (!(g_features & kFCutFact)) return Put(msg, cap, "the play fact step is off (a byte check)"), CutStart::refused;

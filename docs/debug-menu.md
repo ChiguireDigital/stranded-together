@@ -157,6 +157,17 @@ last resort only. Any init/draw failure (renderer init, 300 consecutive failed f
 an exception) calls `Disable`: one `[overlay] DISABLED for this run: <reason>` line,
 the menu closes, input is restored and every later Present goes straight to the game.
 
+**Swapchain layers (GitHub issue #4, v1.0.2).** On an Intel Arc B580 with OptiScaler (a `dxgi.dll` proxy in the game
+folder, OptiPatcher.asi) and its XeSS / FSR frame-generation libraries loaded, the GPU device was removed the moment the
+overlay drew its first frame (4 of 4 runs: `first frame drawn`, then `device lost (hr=0x887A0005)`, then the game's crash
+report at ds.exe+0x18F7D85). Before the renderer is built, `LayerAllowsDrawing` (overlay.cpp) scans the loaded modules
+(`overlay_layer_rules.hpp`): a frame-generation module (`libxess_fg.dll`, `libxell.dll`,
+`amd_fidelityfx_framegeneration_dx12.dll`, `ffx_frameinterpolation_x64.dll`, `dlssg_to_fsr3_amd_is_better.dll`,
+`nvngx_dlssg.dll`, `OptiScaler.*`, `OptiPatcher.asi`) or a proxy DLL outside the Windows folder with `OptiScaler.ini`
+beside it disables the overlay for the run (`[overlay] DISABLED for this run: ... is loaded (...)`): no menu, hint or name
+tags, the game runs on. The game's own XeSS / DLSS files never count; another proxy (ReShade as `dxgi.dll`) is only
+logged. `overlay_layers=1` in `session.ini` draws anyway. The install line logs what was found.
+
 ### Input
 
 How ds.exe reads input (static analysis; imports confirmed in the binary): keyboard via

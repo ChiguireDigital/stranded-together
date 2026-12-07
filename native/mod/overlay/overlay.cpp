@@ -2,6 +2,7 @@
 #include "overlay.hpp"
 
 #include <windows.h>
+#include <psapi.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
@@ -20,6 +21,7 @@
 #include "overlay_renderer.hpp"
 #include "overlay_font.hpp"
 #include "overlay_tags.hpp"
+#include "overlay_layer_rules.hpp"
 
 // ImGui assertion sink (overlay_imconfig.h): log once per site, keep running.
 void StOverlayImGuiAssert(const char* expr, const char* file, int line) {
@@ -476,6 +478,73 @@ ID3D12CommandQueue* FindQueue(IDXGISwapChain* chain, ID3D12Device* device) noexc
     return nullptr;
 }
 
+// GitHub issue #4: a swapchain-wrapping layer (OptiScaler, frame generation) in the process. Writes the first blocking
+// module (else the first other proxy, for the log) into `out`; returns the strongest kind found.
+layers::Kind FindSwapchainLayer(char* out, std::size_t cap) noexcept {
+    if (cap) out[0] = 0;
+    HMODULE mods[512];
+    DWORD bytes = 0;
+    if (!K32EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &bytes)) return layers::Kind::none;
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&FindSwapchainLayer), &self);
+    wchar_t windir[MAX_PATH] = {};
+    const UINT wl = GetWindowsDirectoryW(windir, MAX_PATH);
+    layers::Kind best = layers::Kind::none;
+    for (DWORD i = 0; i < bytes / sizeof(HMODULE) && i < 512; ++i) {
+        wchar_t path[MAX_PATH] = {};
+        if (!GetModuleFileNameW(mods[i], path, MAX_PATH)) continue;
+        wchar_t* slash = wcsrchr(path, L'\\');
+        const wchar_t* name = slash ? slash + 1 : path;
+        const bool system = wl && _wcsnicmp(path, windir, wl) == 0;
+        bool ini = false;
+        if (slash && layers::IsProxyName(name) && !system) {
+            wchar_t dir[MAX_PATH] = {};
+            wcsncpy_s(dir, path, static_cast<std::size_t>(slash - path));
+            wchar_t probe[MAX_PATH + 32] = {};
+            _snwprintf_s(probe, _TRUNCATE, L"%s\\OptiScaler.ini", dir);
+            ini = GetFileAttributesW(probe) != INVALID_FILE_ATTRIBUTES;
+        }
+        const layers::Kind k = layers::Classify(name, system, ini, mods[i] == self);
+        if (k == layers::Kind::none) continue;
+        const bool stronger = best == layers::Kind::none || (best == layers::Kind::other_proxy && k != layers::Kind::other_proxy);
+        if (stronger) {
+            best = k;
+            if (cap) std::snprintf(out, cap, "%ls%s", name, k == layers::Kind::optiscaler_proxy ? " (OptiScaler)" : "");
+        }
+    }
+    return best;
+}
+
+const char* LayerKindText(layers::Kind k) noexcept {
+    switch (k) {
+        case layers::Kind::frame_gen: return "a frame-generation layer";
+        case layers::Kind::optiscaler_proxy: return "OptiScaler's swapchain proxy";
+        case layers::Kind::other_proxy: return "a graphics proxy DLL";
+        default: return "nothing";
+    }
+}
+
+// Before the renderer is built on the game's swapchain: refuses (disables the overlay for the run) while a layer that wraps
+// the swapchain is loaded. Render lock held.
+bool LayerAllowsDrawing() noexcept {
+    char name[96];
+    const layers::Kind k = FindSwapchainLayer(name, sizeof(name));
+    if (!layers::BlocksDrawing(k, g_opt.draw_over_layers)) {
+        static bool logged = false;
+        if (k != layers::Kind::none && !logged)
+            Log("[overlay] %s is loaded (%s): drawing anyway (%s)", LayerKindText(k), name,
+                g_opt.draw_over_layers ? "session.ini overlay_layers=1" : "it is not known to wrap the swapchain");
+        logged = true;
+        return true;
+    }
+    char reason[200];
+    std::snprintf(reason, sizeof(reason), "%s is loaded (%s): the overlay does not draw over it (GitHub issue #4; overlay_layers=1 draws anyway)",
+                  LayerKindText(k), name);
+    Disable(reason);
+    return false;
+}
+
 bool InitRenderer(IDXGISwapChain* chain) noexcept {
     IDXGISwapChain3* chain3 = nullptr;
     if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&chain3))) || !chain3) {
@@ -640,7 +709,7 @@ void FrameMain(IDXGISwapChain* chain) noexcept {
         Log("[overlay] the game presents on a new swapchain: rebuilding the renderer");
         ReleaseRenderer();
     }
-    if (!g_renderer.Ready() && !InitRenderer(chain)) return;
+    if (!g_renderer.Ready() && (!LayerAllowsDrawing() || !InitRenderer(chain))) return;
 
     UINT w = 0, h = 0;
     DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
@@ -1212,6 +1281,14 @@ bool Install(const Options& options) noexcept {
         g_orig_resize1 ? "+ResizeBuffers1" : "", create_hooks ? ", CreateSwapChain(ForHwnd)" : "",
         input_hooks ? ", SetCursorPos, ClipCursor" : "", ist.xinput14_hook ? ", XInputGetState(xinput1_4)" : "",
         options.automation ? "; AUTOMATION: virtual pad only, GetForegroundWindow, cursor isolated, no exclusive fullscreen" : "");
+    {
+        char name[96];
+        const layers::Kind k = FindSwapchainLayer(name, sizeof(name));
+        if (k != layers::Kind::none)
+            Log("[overlay] %s is loaded (%s): %s", LayerKindText(k), name,
+                layers::BlocksDrawing(k, options.draw_over_layers) ? "the menu, hint and name tags will not be drawn (it wraps the game's swapchain; overlay_layers=1 draws anyway)"
+                                                                     : "drawing stays on");
+    }
     return true;
 }
 

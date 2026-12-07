@@ -1,0 +1,64 @@
+# GitHub issue #1 ("Guest not showing as Fragile in a New Game"), the default path on the launcher's own ini, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-self-load-keep -SeedSaves complete-100
+# The launcher's Local test (launcherini local-test, the guest's my_character from the launcher settings: fragile_suit;
+# no ini line may change it). While the host's save loads, the guest's local player entity changes A -> null -> B with the
+# first self spawn in flight. v1.0.1 tore that spawn down (realizing and removing the loaded entity) and respawned it in the
+# same tick on the still-resident resource, which never finished; a New Game first save had no later player change to rescue
+# it, so the 20 s timeout refused the body and the guest saw Sam (docs/real-partner-body.md section 8.8).
+# Pass: the guest keeps the load across the player change (self_keep_load defaults to 1 without the launcher writing it), the
+# kept body goes live, no realize-and-remove teardown on a player change, no stall, no refusal, the self view stays on, and the
+# host shows the guest as the real 'fragile_suit'. Check 01-guest-self-fragile: the guest sees Fragile, not Sam.
+# covers: self-view
+role host
+graphics low
+timeout 360
+launcherini local-test
+waitready 90
+@guest waitready 120
+waitlog 120 \[overlay\] input attached
+@guest waitlog 120 \[overlay\] input attached
+waitlog 10 \[config\] host_save=1
+@guest waitlog 10 \[config\] host_save=1
+# Fragile's textures (round 6): the launcher writes the player's own textures folder (textures_dir); a hidden run never
+# gets it (HiddenIniFromLauncher drops it), so neither game reads the player's Documents.
+waitlog 10 \[config\] textures_dir=- \(none\)
+@guest waitlog 10 \[config\] textures_dir=- \(none\)
+waitlog 10 \[mod\] local two-instance test: input host
+@guest waitlog 10 \[mod\] local two-instance test: input guest
+waitlog 10 \[coop\] host-held save session ON \(host
+@guest waitlog 10 \[coop\] host-held save session ON \(guest
+waitlog 60 \[vshare\] shared real vehicles ON \(host
+@guest waitlog 60 \[vshare\] shared real vehicles ON \(guest
+waitlog 10 \[vdrive\] remote driving ON \(host
+@guest waitlog 10 \[vdrive\] remote driving ON \(guest
+waitlog 10 \[ride\] riding together ON \(host
+@guest waitlog 10 \[ride\] riding together ON \(guest
+waitlog 10 \[vhit\] vehicle hits ON \(host
+@guest waitlog 10 \[vhit\] vehicle hits ON \(guest
+# ---- M1: the guest waits behind its waiting screen until the host starts the world
+wait 22000
+waitlog 30 \[link\] CONNECTED
+@guest screenshot W1-guest-waiting
+screenshot W1-host-title
+pad A 150
+waitlog 30 \[coop\] host: title Continue
+@guest waitlog 120 \[coop\] guest: wrote the host's save #1 as manualsave5
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+# ---- issue #1: the first self spawn is kept across the load's player change and goes live
+@guest waitlog 30 \[self\] the local player changed while 'fragile_suit' loads: the load is kept
+@guest waitlog 60 \[self\] 'fragile_suit' is live
+wait 15000
+@guest nolog \[self\] teardown \(local player changed\): body 'fragile_suit': loaded entity realized and removed
+@guest nolog will not be tried again
+@guest nolog \[self\] self view off: body
+@guest nolog \[self\] 'fragile_suit' stalled
+waitlog 60 \[sync\] partner body: real 'fragile_suit'
+@guest screenshot 01-guest-self-fragile
+screenshot 01-host-sees-guest
+@both action log_status
+@guest quit
+wait 3000
+quit

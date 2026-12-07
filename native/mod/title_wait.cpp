@@ -40,6 +40,13 @@ constexpr std::uintptr_t kMenuSysGlobal = 0x1457965F8;
 constexpr std::uintptr_t kUiGlobalsRead = 0x1430125B9;  // in GetUIGlobals: mov rax, [UI globals] (names the global)
 constexpr std::uintptr_t kUiGlobals = 0x147C00128;      // *(u64*): UI globals; +0x2D0 = the title menu's state
 constexpr std::uintptr_t kUiTitleState = 0x2D0, kTitleLabelsDirty = 0x81;   // state+0x81: DS::Update rewrites the 8 labels
+// GitHub issue #3 (New Game together): the game's own "start a new game?" dialog. 0x14327B4A0(this, kind) is what OnNewGame calls
+// (kind 3 with a save, else 1; the OK handler 0x14327A370 treats both alike, only the wording differs): it shows the dialog panel
+// this+0xC0. Its OK branch 0x14327B0D0 hides the menu panel this+0xA8 and shows the difficulty panel this+0xB0, so "the plain
+// title" is +0xA8 visible with +0xB0 and +0xC0 hidden (each tag's visible byte at +0xB0).
+constexpr std::uintptr_t kOpenDialog = 0x14327B4A0;
+constexpr std::uintptr_t kDialogOkBranch = 0x14327B0D0;
+constexpr std::uintptr_t kTmfMenuPanel = 0xA8, kTmfDifficultyPanel = 0xB0, kTmfDialogPanel = 0xC0;
 
 // The boot logos (DSUISplashScreenMenuFunction, the page before the title page; docs/coop-session.md "The guest's title
 // screen"): its Update's state 0 holds the game's own "skip the whole splash" branch (0x1432787CC: a platform check that
@@ -100,6 +107,11 @@ constexpr Site kSkipSites[] = {
     {kSplashOnDecima,   "C7 81 F8 00 00 00 00 00 00 00 48 8B 0D 27 EA 51 02 E9 8A 6F 8A FE", "splash OnFinishDecimaLogo"},
     {kPageFinished,     "48 89 5C 24 08 57 48 83 EC 30 48 8B F9 48 8D 0D 4C F8 D6 02 E8 77 27 ED", "menu page finished"},
     {kSetFocus,         "48 8B 0D 21 7E C4 03 45 0F B6 C8 45 33 C0 48 8B 89 B8 00 00 00 E9 16 27", "menu SetFocus"},
+};
+// GitHub issue #3: the invite's dialog (a mismatch leaves only the automatic dialog off: pressing the label still opens it).
+constexpr Site kInviteSites[] = {
+    {kOpenDialog,     "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 0F B6 F2 48 8B D9", "open the title dialog"},
+    {kDialogOkBranch, "40 53 48 83 EC 20 48 8B D9 33 D2 48 8B 89 A8 00 00 00 E8 69 B7 8D FE 48 8B 8B B0 00 00 00 B2 01", "the dialog's OK branch (panel offsets)"},
 };
 // clang-format on
 
@@ -170,6 +182,14 @@ std::atomic<bool> g_label_on{false};      // the label is in the current data so
 std::atomic<unsigned> g_ignored{0};       // presses on the label ignored
 std::atomic<unsigned> g_hidden_count{0};
 std::atomic<unsigned> g_faults{0};
+// GitHub issue #3 (New Game together). g_invite: game thread -> menu thread; g_inv_events: menu thread -> game thread (bits).
+std::atomic<std::uint32_t> g_invite{0};
+std::atomic<unsigned> g_inv_events{0};
+bool g_dialog_ok = false;            // kInviteSites passed (Install)
+// Menu thread only:
+std::uint32_t g_dialog_for = 0;      // the invite our dialog was opened for (once per invite)
+bool g_inv_open = false;             // the dialog (or the pages after it) is up for the invite, not back on the plain title yet
+double g_plain_since = 0;            // since when the plain title has been on screen again (0: not now)
 
 bool Want() noexcept { return g_installed && g_want.load(); }
 
@@ -396,6 +416,8 @@ void Revalidate(std::uintptr_t self, std::uintptr_t list, TmfState& s, double ga
         gap_ms / 1000.0, s.n_hide, old.n_hide);
 }
 
+void InviteStep(std::uintptr_t self, double now) noexcept;   // GitHub issue #3 (below)
+
 void H_tmf(std::uintptr_t self, float dt) {
     o_tmf(self, dt);
     std::uintptr_t vt = 0;
@@ -423,6 +445,7 @@ void H_tmf(std::uintptr_t self, float dt) {
     if (!g_installed) return;  // InstallObserver: watching only
     const bool want = Want();
     if (want) {
+        InviteStep(self, now);   // GitHub issue #3
         if (!s.resolved) Resolve(self, list, s);
         int now_hidden = 0;
         for (int i = 0; i < s.n_hide; ++i) {
@@ -458,6 +481,62 @@ void H_tmf(std::uintptr_t self, float dt) {
     }
     if (any) Log("[title] the hidden title menu items are visible again");
     s.told = false;
+}
+
+// ---------------------------------------------------------------- GitHub issue #3: the New Game together invite
+// 1 the plain title (the menu panel visible, the dialog and the difficulty panels hidden), 0 not, -1 unreadable.
+int PlainTitle(std::uintptr_t self) noexcept {
+    std::uint8_t v[3] = {};
+    const std::uintptr_t offs[3] = {kTmfMenuPanel, kTmfDifficultyPanel, kTmfDialogPanel};
+    for (int i = 0; i < 3; ++i) {
+        std::uintptr_t tag = 0;
+        if (!mem::Rd(self + offs[i], tag) || !tag || !mem::Rd(tag + kTagVisible, v[i])) return -1;
+    }
+    return v[0] && !v[1] && !v[2] ? 1 : 0;
+}
+bool CallOpenDialog(std::uintptr_t self) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, std::uint32_t)>(A(kOpenDialog))(self, 1);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// The title menu's Update post-hook (menu thread), the label in the page: the dialog once per invite on the plain title; back on
+// the plain title for 1.5 s after it (her Cancel on the dialog or the difficulty page): declined.
+void InviteStep(std::uintptr_t self, double now) noexcept {
+    const std::uint32_t inv = g_invite.load();
+    if (!inv) {
+        g_inv_open = false;
+        g_plain_since = 0;
+        return;
+    }
+    const int plain = PlainTitle(self);
+    if (g_inv_open) {
+        if (plain != 1) {
+            g_plain_since = 0;
+        } else if (!g_plain_since) {
+            g_plain_since = now;
+        } else if (now - g_plain_since >= 1500) {
+            g_inv_open = false;
+            g_plain_since = 0;
+            g_inv_events.fetch_or(kInviteDeclined);
+            Log("[title] New Game together #%u: back on the plain title (the dialog or the difficulty page cancelled): declined; NEW GAME "
+                "opens it again",
+                inv);
+        }
+        return;
+    }
+    if (g_dialog_for == inv || !g_dialog_ok || plain != 1 || !g_label_on.load()) return;
+    g_dialog_for = inv;
+    if (!CallOpenDialog(self)) {
+        Log("[title] FAULT opening the game's own New Game dialog for the invite #%u: pressing NEW GAME opens it", inv);
+        return;
+    }
+    g_inv_open = true;
+    g_plain_since = 0;
+    g_inv_events.fetch_or(kInviteOpened);
+    Log("[title] New Game together #%u: the game's own \"start a new game?\" dialog is open (0x14327B4A0, kind 1)", inv);
 }
 
 // ---------------------------------------------------------------- the boot logos: the splash's own skip-all branch
@@ -508,6 +587,15 @@ void Ignored(const char* what) noexcept {
     if (n <= 20 || n % 50 == 0) Log("[title] %s pressed on the waiting title: ignored #%u (the guest waits for the host)", what, n);
 }
 void H_newgame(std::uintptr_t self) {
+    if (Want() && g_invite.load()) {
+        // GitHub issue #3: the host's New Game together invite is open: the game's own dialog (the start flow passes the gate once)
+        Log("[title] NEW GAME pressed while the host's New Game together #%u invite is open: the game's own dialog", g_invite.load());
+        o_newgame(self);
+        g_inv_open = true;
+        g_plain_since = 0;
+        g_inv_events.fetch_or(kInviteOpened);
+        return;
+    }
     if (Want()) return Ignored("the label (NEW GAME)");
     o_newgame(self);
 }
@@ -599,6 +687,13 @@ bool Install(char* why, std::size_t cap, bool skip_logos) noexcept {
     Log("[title] the guest's title in the game's own menu: %u byte checks ok, hooks in (title data source / menu Update, "
         "OnNewGame / OnContinueGame / OnSelectLoadSlot); EXIT GAME untouched",
         static_cast<unsigned>(sizeof(kSites) / sizeof(kSites[0])));
+    {
+        const char* bad = nullptr;
+        for (const Site& s : kInviteSites)
+            if (!mem::CodeMatches(A(s.va), s.sig)) bad = s.name;
+        g_dialog_ok = !bad;
+        if (bad) Log("[title] New Game together: the automatic dialog is OFF (%s byte check failed): NEW GAME opens it when pressed", bad);
+    }
     if (skip_logos) InstallSkip();
     else Log("[title] boot-logo skip off (guest_skip_logos=0): the logos play");
     return true;
@@ -668,6 +763,9 @@ bool LabelMissing(double now_ms) noexcept {
 }
 
 unsigned Faults() noexcept { return g_faults.load(); }
+
+void SetInvite(std::uint32_t ng_id) noexcept { g_invite.store(g_installed ? ng_id : 0); }
+unsigned TakeInviteEvents() noexcept { return g_inv_events.exchange(0); }
 
 void Describe(char* out, std::size_t cap) noexcept {
     const double now = link::NowMsPrecise();

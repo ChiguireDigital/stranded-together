@@ -184,6 +184,9 @@ bool SendLook(const scenerules::LookMsg& m) noexcept;
 // our difficulty (false: not taken, the link, the encoder).
 bool PeerTakesSettings() noexcept;
 bool SendSettings(const scenerules::SetsMsg& m) noexcept;
+// GitHub issue #3 (newgame_together.hpp; any thread): the partner takes STX1 NGT (its scene CAPS say kCap2NewGameTogether, and
+// this game takes it too).
+bool PeerTakesNewGameTogether() noexcept;
 // Round 45 (M11 G87): the partner's HELLO and CAPS have arrived on this link (its caps2 are known: an old peer says none).
 bool PeerCapsKnown() noexcept;
 bool PeerHelloKnown() noexcept;
@@ -221,10 +224,21 @@ struct CutSync {
     std::uint8_t partner_guid[16] = {};
     bool linked = false;              // the presence's episode is linked (both play the same root sequence)
     double linked_ms = 0;             // since (local clock)
+    // GitHub issue #2: the demo segments so far (a kind change into kind 1 inside a running cut; every cut) and the newest one's
+    // begin (local clock); the partner's CAPS say kCap2CutRelay; the guest: the host is down, his fresh AREA's area (0xFFFF none)
+    std::uint32_t seg_no = 0;
+    double seg_ms = 0;
+    bool peer_relay = false;
+    bool host_down = false;
+    std::uint16_t host_area = 0xFFFF;
 };
 CutSync GetCutSync() noexcept;
 // Sends the host's CUTPLAN (game thread). false and why: not sent (no partner taking CUTPLAN, the link, the encoder).
 bool SendCutPlan(const scenerules::CutPlanMsg& m, const char** why) noexcept;
+// GitHub issue #2 (cut_follow.cpp, game thread): the guest's CUTASK, the host's CUTANS (false and why: not sent: no partner
+// taking them, the link, the encoder).
+bool SendCutAsk(const scenerules::CutAskMsg& m, const char** why) noexcept;
+bool SendCutAns(const scenerules::CutAnsMsg& m, const char** why) noexcept;
 // Debug action "scene" (debug_actions.cpp; game thread): 0 the state once; 1 <1|0> the probe; hidden runs or dev_tools:
 // 2 [mode] open the cutscene pause (DemoPause, mode default 3), 3 close it (OnContinue), 4 skip (OnSkip, while it is open);
 // 5 / 6 pause / resume (Stage C); 7 the linear section state once (Stage E, any mode).

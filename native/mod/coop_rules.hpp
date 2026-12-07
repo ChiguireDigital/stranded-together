@@ -138,7 +138,14 @@ struct TitleLabelIn {
     bool have_host_state = false;
     stx::HostPhase host_phase = stx::HostPhase::title;
     bool new_game_pending = false;
+    bool ngt_invited = false;        // GitHub issue #3: the host's New Game together invite is open (ngt::InviteLabel)
 };
+// GitHub issue #3 (New Game together): the label while the host's invite is open: "<host> started a New Game: select to join",
+// or the shorter "New Game with <host>: select to join" when that would be longer than 46 characters.
+inline std::string InviteLabel(const std::string& host) {
+    const std::string longer = host + " started a New Game: select to join";
+    return longer.size() <= 46 ? longer : "New Game with " + host + ": select to join";
+}
 inline std::string TitleLabel(const TitleLabelIn& in) {
     const std::string& h = in.host;
     if (in.version_mismatch) return "Game versions differ: update both games";
@@ -151,6 +158,7 @@ inline std::string TitleLabel(const TitleLabelIn& in) {
     }
     if (in.no_reply) return "No reply from " + h + "'s save session";
     if (!in.have_host_state) return "Waiting for " + h + "...";
+    if (in.ngt_invited) return InviteLabel(h);
     if (in.new_game_pending) return "Waiting for " + h + "'s first save";
     switch (in.host_phase) {
         case stx::HostPhase::loading: return "Waiting while " + h + " loads the game";
@@ -761,5 +769,68 @@ inline bool IsQuickSaveDirName(const wchar_t* n) noexcept {
     if (digits < 1 || digits > 3) return false;
     return !(digits > 1 && d[0] == L'0');
 }
+
+// ---- GitHub issue #3: New Game together (newgame_together.cpp; docs/coop-session.md "New Game together").
+// When the host starts a New Game the guest starts her own in her sandbox; whoever decides the birthday page first is held on
+// the game's own decided panel until the partner is there too. Stages: stx::NgtStage (save_xfer.hpp).
+namespace ngt {
+inline constexpr double kFreshMs = 10000;      // a partner's stage counts this long after its last NGT message (heartbeat 2 s)
+inline constexpr double kHeartbeatMs = 2000;   // stages 1..4 are sent again this often
+inline constexpr double kStaleMs = 20000;      // a held page goes on when nothing came from the partner for this long
+inline constexpr double kLinkDownMs = 20000;   // ... or the link has been down this long
+inline constexpr double kPageAliveMs = 1000;   // the birthday page's update seen this recently: a release from it can be made
+
+// Hold my decided birthday page? Only while the partner is still on her way to her own (stage 1 title pages, 2 loading, 3
+// prompts) and said so within kFreshMs, the link is up, and the release path is proved (the page's own update runs).
+// Stage 0 (never started), 4 / 5 (already there), 6 (declined) and 7 (passed without a hold): never held.
+inline bool ShouldHold(std::uint8_t partner_stage, double partner_msg_age_ms, bool link_up, bool page_alive) noexcept {
+    return link_up && page_alive && partner_stage >= 1 && partner_stage <= 3 && partner_msg_age_ms < kFreshMs;
+}
+
+enum class Release : std::uint8_t { hold, together, partner_passed, declined, aborted, link, stale, timeout };
+inline const char* ReleaseName(Release r) noexcept {
+    switch (r) {
+        case Release::hold: return "held";
+        case Release::together: return "together";
+        case Release::partner_passed: return "alone: the partner's opening started without a birthday page";
+        case Release::declined: return "alone: the partner declined or left the New Game";
+        case Release::aborted: return "alone: the New Game together was cancelled";
+        case Release::link: return "alone: the link has been down for 20 s";
+        case Release::stale: return "alone: no word from the partner for 20 s";
+        case Release::timeout: return "alone: the partner did not finish within newgame_together_wait_s";
+    }
+    return "?";
+}
+// A held birthday page goes on: together on the partner's stage 4 / 5; alone on her stage 7, 0 or 6, an ABORT, a link down
+// kLinkDownMs, no message for kStaleMs, or after wait_s.
+inline Release ReleaseNow(double held_ms, int wait_s, std::uint8_t partner_stage, double link_down_ms, double partner_msg_age_ms,
+                          bool aborted) noexcept {
+    if (partner_stage == 4 || partner_stage == 5) return Release::together;
+    if (partner_stage == 7) return Release::partner_passed;
+    if (aborted) return Release::aborted;
+    if (partner_stage == 6 || partner_stage == 0) return Release::declined;
+    if (link_down_ms >= kLinkDownMs) return Release::link;
+    if (partner_msg_age_ms >= kStaleMs) return Release::stale;
+    if (held_ms >= wait_s * 1000.0) return Release::timeout;
+    return Release::hold;
+}
+
+// The guest adopts the host's first save without a load (newgame_together_adopt=1 only): the same New Game together, both
+// pages went on together, her world not reloaded since the co-start, the host's story crc known and equal to hers, she is
+// in the world and playable, and the host allowed it (FIRST_SAVE flags). Anything false: the save is loaded as always.
+struct AdoptIn {
+    bool key = false;                 // newgame_together_adopt=1 here
+    bool host_allows = false;         // FIRST_SAVE kNgtFlagAdopt for this load counter
+    bool same_id = false;             // co-started for this ng_id
+    bool released_together = false;
+    bool world_unchanged = false;     // LocalWorldSerial as at the co-start
+    std::uint32_t host_story_crc = 0, my_story_crc = 0;   // 0 unknown
+    bool in_world_playable = false;
+};
+inline bool Adopt(const AdoptIn& a) noexcept {
+    return a.key && a.host_allows && a.same_id && a.released_together && a.world_unchanged && a.host_story_crc != 0 &&
+           a.host_story_crc == a.my_story_crc && a.in_world_playable;
+}
+}  // namespace ngt
 
 }  // namespace st::coop::rules

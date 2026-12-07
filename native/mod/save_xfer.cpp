@@ -147,6 +147,31 @@ const char* KindName(Kind k) noexcept {
         case Kind::result: return "RESULT";
         case Kind::abort: return "ABORT";
         case Kind::story: return "STORY";
+        case Kind::ngt: return "NGT";
+    }
+    return "?";
+}
+
+const char* NgtOpName(NgtOp o) noexcept {
+    switch (o) {
+        case NgtOp::invite: return "INVITE";
+        case NgtOp::stage: return "STAGE";
+        case NgtOp::abort: return "ABORT";
+        case NgtOp::first_save: return "FIRST_SAVE";
+    }
+    return "?";
+}
+
+const char* NgtStageName(std::uint8_t stage) noexcept {
+    switch (static_cast<NgtStage>(stage)) {
+        case NgtStage::none: return "none";
+        case NgtStage::title: return "title";
+        case NgtStage::loading: return "loading";
+        case NgtStage::prompts: return "prompts";
+        case NgtStage::held: return "held";
+        case NgtStage::released: return "released";
+        case NgtStage::declined: return "declined";
+        case NgtStage::passed: return "passed";
     }
     return "?";
 }
@@ -438,6 +463,21 @@ std::size_t EncodeStory(std::uint32_t xfer_id, const Story& s, std::uint8_t* out
     return w.Done();
 }
 
+std::size_t EncodeNgt(const Ngt& n, std::uint8_t* out, std::size_t cap) noexcept {
+    const std::uint8_t op = static_cast<std::uint8_t>(n.op);
+    if (op < 1 || op > 4 || n.stage > kNgtStageMax || !n.ng_id) return 0;
+    Writer w(out, cap);
+    Head(w, Kind::ngt, 0);
+    w.U8(op);
+    w.U32(n.ng_id);
+    w.U8(n.stage);
+    w.U8(n.reason);
+    w.U32(n.load_counter);
+    w.U8(n.flags);
+    w.U32(n.story_crc);
+    return w.Done();
+}
+
 // ---- decode ------------------------------------------------------------------------------------------------------
 bool Decode(const std::uint8_t* data, std::size_t size, Message& out) noexcept {
     if (!data || size < kHeaderSize || size > kMaxMessage) return false;
@@ -447,10 +487,10 @@ bool Decode(const std::uint8_t* data, std::size_t size, Message& out) noexcept {
     const std::uint8_t kind = r.U8();
     out.h.flags = r.U8();
     out.h.xfer_id = r.U32();
-    if (kind < 1 || kind > 9 || out.h.flags != 0) return false;
+    if (kind < 1 || kind > 10 || out.h.flags != 0) return false;
     out.h.kind = static_cast<Kind>(kind);
     const std::size_t body = size - kHeaderSize;
-    const bool control = out.h.kind == Kind::state || out.h.kind == Kind::gstate;
+    const bool control = out.h.kind == Kind::state || out.h.kind == Kind::gstate || out.h.kind == Kind::ngt;
     if (control ? out.h.xfer_id != 0 : out.h.xfer_id == 0) return false;
     switch (out.h.kind) {
         case Kind::state: {
@@ -542,6 +582,20 @@ bool Decode(const std::uint8_t* data, std::size_t size, Message& out) noexcept {
             s.sub_done = r.U16();
             s.done_crc = r.U32();
             if (s.load_counter == 0 || (s.episode > 15 && s.episode != 0xFF)) return false;
+            break;
+        }
+        case Kind::ngt: {  // GitHub issue #3
+            if (body != kNgtBody) return false;
+            Ngt& n = out.ngt;
+            const std::uint8_t op = r.U8();
+            n.ng_id = r.U32();
+            n.stage = r.U8();
+            n.reason = r.U8();
+            n.load_counter = r.U32();
+            n.flags = r.U8();
+            n.story_crc = r.U32();
+            if (op < 1 || op > 4 || n.stage > kNgtStageMax || n.ng_id == 0) return false;
+            n.op = static_cast<NgtOp>(op);
             break;
         }
     }

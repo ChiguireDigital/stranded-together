@@ -11,6 +11,7 @@
 #include "coop_session.hpp"
 #include "game_actions.hpp"
 #include "log.hpp"
+#include "newgame_together.hpp"
 #include "order_relay.hpp"
 #include "partner_source.hpp"
 #include "story_state.hpp"
@@ -119,6 +120,16 @@ sr::LockKind Classify(std::uintptr_t ms, std::uint64_t id, int* order_out) noexc
 
 bool Refuse(std::uintptr_t ms, std::uint64_t id, bool success) noexcept {
     if (!g_on.load() || !coop::Active()) return false;
+    // GitHub issue #3: a guest who co-started the host's New Game plays her own opening in her sandbox world (her saves redirected and
+    // refused, the game server gated) until the host's first save comes; its scripted Order 1 start is what runs that opening, and the
+    // host cannot lead a story of a world he is not in. The lock is back as soon as she loads (or adopts) his save.
+    if (ngt::GuestCoStarted()) {
+        static std::atomic<unsigned> s_logged{0};
+        if (s_logged.fetch_add(1) < 8)
+            Log("[story] guest lock: the game's %s of order id %llu runs: her own New Game opening (New Game together) is not the host's story",
+                success ? "completion" : "start", static_cast<unsigned long long>(id));
+        return false;
+    }
     int order = 0;
     const sr::LockKind kind = Classify(ms, id, &order);
     const int bits = g_bits.load();

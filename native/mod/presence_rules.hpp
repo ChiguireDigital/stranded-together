@@ -73,6 +73,14 @@ inline ActEv ActivityTick(ActivityWatch& w, double now, bool notice_on) noexcept
     return ActEv::none;
 }
 inline void Reset(ActivityWatch& w) noexcept { w = ActivityWatch{}; }
+// GitHub issue #1 (host side): while the partner's game is in a system pause (its loads: it sends positions but no joint frames,
+// STJ1) and her character is already known, the partner body that would glide in a frozen pose is taken away and nothing stands
+// in for it, instead of the Bridges guard hologram (FD1B3326) the fallback chain shows: on the host a loading guest read as
+// "not Fragile". The hologram stays for a partner that plays and still sends no joint frames, and for one whose character is
+// not known yet (no STJ1 at all this link session). The code ages out like the rest (wire::kStopFreshMs without a pose with it).
+inline bool NoBodyWhileLoading(const ActivityWatch& w, double now, bool character_known) noexcept {
+    return character_known && w.shown == wire::Activity::system_pause && wire::StopFresh(w.last_rx, now);
+}
 // "<name> is in the map" (the opt-in notice; a stable text so nativeui's de-duplication works; loc_rules.hpp: the game's
 // written language where the table has it).
 inline loc::Msg ActivityMsg(wire::Activity a) noexcept {

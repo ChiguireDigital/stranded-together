@@ -91,12 +91,12 @@ void TestCaps() {
     EncodeCaps(3, kCap2Hey, b, sizeof(b));
     HelloMsg hr;
     CHECK(!DecodeHello(b, kScnCapsSize, hr));
-    CHECK(ScnSizeOf(kScnCaps) == kScnCapsSize && ScnSizeOf(kScnLike) == kScnLikeSize && ScnSizeOf(kScnLook) == kScnLookSize && ScnSizeOf(kScnSets) == kScnSetsSize && ScnSizeOf(15) == 0);
+    CHECK(ScnSizeOf(kScnCaps) == kScnCapsSize && ScnSizeOf(kScnLike) == kScnLikeSize && ScnSizeOf(kScnLook) == kScnLookSize && ScnSizeOf(kScnSets) == kScnSetsSize && ScnSizeOf(17) == 0);
     static_assert(kCap2Known == (kCap2Hey | kCap2WorldCargo | kCap2Handover | kCap2Delivery | kCap2VehicleCargo | kCap2MuleTheft | kCap2Bots |
                                  kCap2Carriers | kCap2VehicleBattery | kCap2Garage | kCap2OnlineVehicles | kCap2WorldPods | kCap2Roads | kCap2EnemyIdtab |
                                  kCap2EnemyCorpse | kCap2EnemyCarry | kCap2EnemyMelee | kCap2EnemyAlert | kCap2TruckRam | kCap2Throw | kCap2BtSense |
                                  kCap2CatcherLink | kCap2LinkCensus | kCap2TitanLink | kCap2WarShells | kCap2BtHunt | kCap2Time | kCap2Like | kCap2Look |
-                                 kCap2Settings),
+                                 kCap2Settings | kCap2NewGameTogether | kCap2CutRelay),
                   "the caps2 this build knows");
     static_assert(kCap2Bots == 64 && (kCap2Bots & (kCap2Hey | kCap2WorldCargo | kCap2Handover | kCap2Delivery | kCap2VehicleCargo | kCap2MuleTheft)) == 0,
                   "round 44 (G75): the bots' bit");
@@ -128,12 +128,14 @@ void TestCaps() {
     static_assert(kCap2Like == 0x8000000, "round 48 (M14 G123): the guest's likes (LIKE, SCN1 type 12)");
     static_assert(kCap2Look == 0x10000000, "round 48 (M14 G120 / G128): the partner's look (LOOK, SCN1 type 13)");
     static_assert(kCap2Settings == 0x20000000, "round 48 (M14 G126): the partner's settings (SETS, SCN1 type 14)");
-    static_assert(kCap2Known == 0x3FFFFFFF, "caps2 0x3FFFFFFF since M14 G126");
+    static_assert(kCap2CutRelay == 0x80000000u, "GitHub issue #2: the cut relay (CUTASK / CUTANS, SCN1 types 15 / 16)");
+    static_assert(kCap2NewGameTogether == 0x40000000, "GitHub issue #3: New Game together (STX1 kind 10 NGT)");
+    static_assert(kCap2Known == 0xFFFFFFFFu, "caps2 0xFFFFFFFF since GitHub issue #3: every bit is taken");
     {
         // an older peer's decoder takes the new bit (unknown bits are carried, never a refusal)
         std::uint32_t got = 0;
         const std::size_t cn = EncodeCaps(4, kCap2Known, b, sizeof(b));
-        CHECK(cn == kScnCapsSize && DecodeCaps(b, cn, got) && got == 0x3FFFFFFFu && (got & kCap2Settings) && (got & kCap2Look) && (got & kCap2Like) && (got & kCap2Time) && (got & kCap2BtHunt) && (got & kCap2WarShells) && (got & kCap2TitanLink) && (got & kCap2LinkCensus) && (got & kCap2CatcherLink) && (got & kCap2BtSense) && (got & kCap2Throw) && (got & kCap2TruckRam) && (got & kCap2EnemyCorpse) && (got & kCap2EnemyCarry) && (got & kCap2EnemyMelee) &&
+        CHECK(cn == kScnCapsSize && DecodeCaps(b, cn, got) && got == 0xFFFFFFFFu && (got & kCap2NewGameTogether) && (got & kCap2CutRelay) && (got & kCap2Settings) && (got & kCap2Look) && (got & kCap2Like) && (got & kCap2Time) && (got & kCap2BtHunt) && (got & kCap2WarShells) && (got & kCap2TitanLink) && (got & kCap2LinkCensus) && (got & kCap2CatcherLink) && (got & kCap2BtSense) && (got & kCap2Throw) && (got & kCap2TruckRam) && (got & kCap2EnemyCorpse) && (got & kCap2EnemyCarry) && (got & kCap2EnemyMelee) &&
               (got & kCap2EnemyAlert));
     }
 }
@@ -174,6 +176,220 @@ void TestCut() {
     CHECK(!DecodeCut(b, n, r));
     m.kind = 4;
     CHECK(EncodeCut(1, m, b, sizeof(b)) == 0);
+}
+
+// GitHub issue #2 A: the prologue's rain (host.log of the report): the cut began at 234.53 s (an in-game cutscene), the decision
+// "no CUTPLAN" at 236.531, the demo state (kind 2 -> 1, the same cut) at 243.25, the play fact watch at 243.438.
+void TestPlanReopen() {
+    PlanReopenIn in;
+    in.decided = true;
+    in.cut_on = true;
+    in.seg_no = 5;
+    in.decided_seg = 5;
+    in.decided_ms = 236531;
+    in.begin_ms = 234530;
+    CHECK(PlanReopen(in).why == Reopen::none);  // nothing new since the decision
+    // (a) the in-game cutscene runs on into its demo: a new segment
+    in.seg_no = 6;
+    in.seg_ms = 243250;
+    PlanReopenOut o = PlanReopen(in);
+    CHECK(o.why == Reopen::segment && o.begin_ms == 243250 && std::fabs(o.after_s - 8.72) < 0.01);
+    // its play fact (0.19 s later) is inside the re-opened window; the 8.9 s late fact was outside the cut's own
+    PlanCand pc[1] = {{243438, kPlanFact, 1, true}};
+    CHECK(PickPlanStart(pc, 1, o.begin_ms).index == 0);
+    CHECK(PickPlanStart(pc, 1, 234530).index == -1);
+    // at most one re-open per segment
+    in.reopened = true;
+    in.reopen_seg = 6;
+    CHECK(PlanReopen(in).why == Reopen::none);
+    in.fact_at = 243438;  // not even for a fact in the same segment
+    CHECK(PlanReopen(in).why == Reopen::none);
+    in.seg_no = 7;  // a later segment opens again
+    in.seg_ms = 250000;
+    CHECK(PlanReopen(in).why == Reopen::segment);
+    // (b) a catalogued play fact start after the decision, no kind change seen (yet)
+    in = PlanReopenIn{};
+    in.decided = true;
+    in.cut_on = true;
+    in.seg_no = in.decided_seg = 5;
+    in.decided_ms = 236531;
+    in.fact_at = 243438;
+    o = PlanReopen(in);
+    CHECK(o.why == Reopen::fact && o.begin_ms == 243438 && std::fabs(o.after_s - 6.907) < 0.01);
+    CHECK(PickPlanStart(pc, 1, o.begin_ms).index == 0);
+    in.fact_at = 236000;  // a fact before the decision: the decision saw it
+    CHECK(PlanReopen(in).why == Reopen::none);
+    in.fact_at = 0;  // a GUID change inside the demo is no segment and no fact: nothing
+    CHECK(PlanReopen(in).why == Reopen::none);
+    // a cut that already has its plan, a cut that ended, an open decision: never
+    in.fact_at = 243438;
+    in.plan_sent = true;
+    CHECK(PlanReopen(in).why == Reopen::none);
+    in.plan_sent = false;
+    in.cut_on = false;
+    CHECK(PlanReopen(in).why == Reopen::none);
+    in.cut_on = true;
+    in.decided = false;
+    CHECK(PlanReopen(in).why == Reopen::none);
+    in.decided = true;
+    // (c) one retry of a plan the link refused, at the same begin
+    in.fact_at = 0;
+    in.begin_ms = 234530;
+    in.send_failed = true;
+    o = PlanReopen(in);
+    CHECK(o.why == Reopen::retry && o.begin_ms == 234530);
+    in.retried = true;
+    CHECK(PlanReopen(in).why == Reopen::none);
+    CHECK(std::strcmp(ReopenName(Reopen::segment), "a demo segment began") == 0);
+}
+
+void TestCutRelayWire() {
+    std::uint8_t b[kScnMax];
+    CutAskMsg m;
+    m.ask_no = 3;
+    m.row = 1;
+    m.area = 0;
+    for (int i = 0; i < 16; ++i) m.net[i] = static_cast<std::uint8_t>(0x37 + i), m.play[i] = static_cast<std::uint8_t>(0xE8 - i);
+    m.pos[0] = 200.5f, m.pos[1] = 169.0f, m.pos[2] = 189.25f;
+    const std::size_t n = EncodeCutAsk(4, m, b, sizeof(b));
+    CHECK(n == kScnCutAskSize && n == 60 && b[5] == kScnCutAsk && b[5] == 15);
+    CutAskMsg r;
+    CHECK(DecodeCutAsk(b, n, r) && r.ask_no == 3 && r.row == 1 && r.area == 0 && std::memcmp(r.net, m.net, 16) == 0 && std::memcmp(r.play, m.play, 16) == 0 &&
+          r.pos[0] == 200.5f && r.pos[2] == 189.25f);
+    CHECK(!DecodeCutAsk(b, n - 1, r));
+    CutAnsMsg not_ans;
+    CHECK(!DecodeCutAns(b, n, not_ans));  // the types do not cross
+    m.ask_no = 0;  // ask numbers start at 1
+    CHECK(EncodeCutAsk(1, m, b, sizeof(b)) == 0);
+    m.ask_no = 3;
+    m.row = -1;
+    CHECK(EncodeCutAsk(1, m, b, sizeof(b)) == 0);
+    m.row = 1;
+    std::memset(m.play, 0, 16);  // a relayed trigger is a play fact one
+    CHECK(EncodeCutAsk(1, m, b, sizeof(b)) == 0);
+    m.play[0] = 1;
+    m.pos[1] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(EncodeCutAsk(1, m, b, sizeof(b)) == 0);
+    m.pos[1] = 0;
+    CHECK(EncodeCutAsk(1, m, b, kScnCutAskSize - 1) == 0);
+    // CUTANS
+    CutAnsMsg a;
+    a.ask_no = 3;
+    a.verdict = kAnsRefused;
+    a.reason = kAnsWhyPlayed;
+    a.here = 2;
+    const std::size_t an = EncodeCutAns(5, a, b, sizeof(b));
+    CHECK(an == kScnCutAnsSize && an == 16 && b[5] == kScnCutAns && b[5] == 16);
+    CutAnsMsg ar;
+    CHECK(DecodeCutAns(b, an, ar) && ar.ask_no == 3 && ar.verdict == kAnsRefused && ar.reason == kAnsWhyPlayed && ar.here == 2);
+    CutAskMsg wrong;
+    CHECK(!DecodeCutAsk(b, an, wrong));  // the types do not cross
+    b[15] = 1;  // the pad
+    CHECK(!DecodeCutAns(b, an, ar));
+    b[15] = 0;
+    b[12] = 3;  // an unknown verdict
+    CHECK(!DecodeCutAns(b, an, ar));
+    b[12] = kAnsWait;
+    b[14] = 4;  // an unknown here-state
+    CHECK(!DecodeCutAns(b, an, ar));
+    a.verdict = 0;
+    CHECK(EncodeCutAns(1, a, b, sizeof(b)) == 0);
+    a.verdict = kAnsWait;
+    a.ask_no = 0;
+    CHECK(EncodeCutAns(1, a, b, sizeof(b)) == 0);
+    CHECK(ScnSizeOf(kScnCutAsk) == 60 && ScnSizeOf(kScnCutAns) == 16 && ScnSizeOf(17) == 0);
+    // the cap: the last free caps2 bit (bit 30 is another fix's), and the CAPS message still carries it
+    static_assert(kCap2CutRelay == 0x80000000u && (kCap2Known & kCap2CutRelay) != 0, "the cut relay's caps2 bit");
+    std::uint32_t c = 0;
+    CHECK(EncodeCaps(1, kCap2Hey | kCap2CutRelay, b, sizeof(b)) == kScnCapsSize && DecodeCaps(b, kScnCapsSize, c) && c == (kCap2Hey | kCap2CutRelay));
+    CHECK(std::strcmp(CutHereName(0), "present") == 0 && std::strcmp(CutHereName(2), "never") == 0 && std::strcmp(CutHereName(9), "unknown") == 0);
+}
+
+void TestCutRelayRules() {
+    // the guest's hold gate
+    CutRelayHoldIn h;
+    h.enabled = h.local_guest = h.session = h.link_up = h.peer_cap = h.in_world = true;
+    CHECK(CutRelayHoldGate(h).step == CutFollowStep::start);
+    h.following = true;
+    CHECK(CutRelayHoldGate(h).step == CutFollowStep::held && std::strcmp(CutRelayHoldGate(h).why, "a followed cutscene runs") == 0);
+    h.following = false;
+    h.area_change = true;
+    CHECK(CutRelayHoldGate(h).step == CutFollowStep::held);
+    h.area_change = false;
+    h.in_world = false;
+    CHECK(std::strcmp(CutRelayHoldGate(h).why, "not in the world") == 0);
+    h.in_world = true;
+    h.peer_cap = false;  // an older host: she plays her trigger alone
+    CHECK(CutRelayHoldGate(h).step == CutFollowStep::held && std::strncmp(CutRelayHoldGate(h).why, "the host does not take CUTASK", 29) == 0);
+    h.peer_cap = true;
+    h.link_up = false;
+    CHECK(std::strcmp(CutRelayHoldGate(h).why, "no link") == 0);
+    h.link_up = true;
+    h.session = false;
+    CHECK(std::strcmp(CutRelayHoldGate(h).why, "the co-op save session is off") == 0);
+    h.session = true;
+    h.fact_ok = false;
+    CHECK(CutRelayHoldGate(h).step == CutFollowStep::held);
+    h.fact_ok = true;
+    h.local_guest = false;
+    CHECK(std::strcmp(CutRelayHoldGate(h).why, "not a guest") == 0);
+    h.enabled = false;
+    CHECK(std::strcmp(CutRelayHoldGate(h).why, "cut_relay is off") == 0);
+    // the release
+    CutRelayReleaseIn r;
+    r.held_at = 1000;
+    r.now = 1000 + 119000;
+    r.host_area = r.local_area = 0;
+    CHECK(CutRelayRelease(r).act == RelayAct::keep);
+    r.now = 1000 + 120001;  // cut_relay_wait_s
+    CHECK(CutRelayRelease(r).act == RelayAct::replay && std::strcmp(CutRelayRelease(r).why, "the host did not reach it within cut_relay_wait_s") == 0);
+    r.wait_s = 0;  // no timeout
+    CHECK(CutRelayRelease(r).act == RelayAct::keep);
+    r.host_area = 500;
+    CHECK(CutRelayRelease(r).act == RelayAct::replay && std::strcmp(CutRelayRelease(r).why, "the host is in another area") == 0);
+    r.host_area = -1;  // unknown: no area check
+    CHECK(CutRelayRelease(r).act == RelayAct::keep);
+    r.host_down = true;
+    CHECK(CutRelayRelease(r).act == RelayAct::replay && std::strcmp(CutRelayRelease(r).why, "the host is down") == 0);
+    r.host_down = false;
+    r.refused = true;
+    CHECK(CutRelayRelease(r).act == RelayAct::replay && std::strcmp(CutRelayRelease(r).why, "the host refused") == 0);
+    r.link_up = false;
+    CHECK(CutRelayRelease(r).act == RelayAct::replay && std::strcmp(CutRelayRelease(r).why, "the link is down") == 0);
+    // her world gone under the hold: dropped, before any replay reason
+    r.session = false;
+    CHECK(CutRelayRelease(r).act == RelayAct::drop && std::strcmp(CutRelayRelease(r).why, "the co-op save session ended") == 0);
+    r.host_save_coming = true;
+    CHECK(CutRelayRelease(r).act == RelayAct::drop && std::strncmp(CutRelayRelease(r).why, "the host's save is on its way", 29) == 0);
+    r.world_changed = true;
+    CHECK(CutRelayRelease(r).act == RelayAct::drop && std::strncmp(CutRelayRelease(r).why, "her world changed", 17) == 0);
+    // the host's answer (read only)
+    CutAskIn a;
+    a.enabled = true;
+    a.row = 1;
+    a.here = CutNetHere::absent;  // his scene is not streamed in: he leads, she waits
+    a.host_area = a.ask_area = 0;
+    CutAnsMsg v = CutAskVerdict(a, 7);
+    CHECK(v.ask_no == 7 && v.verdict == kAnsWait && v.reason == kAnsWhyNone && v.here == 1);
+    a.here = CutNetHere::present;  // his copy waits for his own trigger
+    CHECK(CutAskVerdict(a, 7).verdict == kAnsWait);
+    a.here = CutNetHere::never;  // his copy has played (or runs): it cannot be for both
+    v = CutAskVerdict(a, 7);
+    CHECK(v.verdict == kAnsRefused && v.reason == kAnsWhyPlayed && v.here == 2);
+    a.here = CutNetHere::present;
+    a.host_area = 500;
+    CHECK(CutAskVerdict(a, 7).reason == kAnsWhyArea);
+    a.host_area = -1;
+    CHECK(CutAskVerdict(a, 7).verdict == kAnsWait);
+    a.boss = true;
+    CHECK(CutAskVerdict(a, 7).reason == kAnsWhyBoss);
+    a.boss = false;
+    a.row = -1;
+    CHECK(CutAskVerdict(a, 7).reason == kAnsWhyRow);
+    a.row = 1;
+    a.enabled = false;
+    CHECK(CutAskVerdict(a, 7).verdict == kAnsRefused && CutAskVerdict(a, 7).reason == kAnsWhyOff);
+    CHECK(std::strcmp(CutAnsReasonText(kAnsWhyNone), "his copy is not played yet: he leads") == 0);
 }
 
 void TestReserved() {
@@ -278,9 +494,11 @@ void TestReserved() {
         CHECK(!DecodeStoryTag(b, n, r));
     }
     // an unknown type
-    std::uint8_t u[12] = {'S', 'C', 'N', '1', 1, 15, 0, 0, 0, 0, 0, 0};
+    std::uint8_t u[12] = {'S', 'C', 'N', '1', 1, 17, 0, 0, 0, 0, 0, 0};
     ScnHeader h;
-    CHECK(!DecodeScnHeader(u, sizeof(u), h) && ScnSizeOf(15) == 0);
+    CHECK(!DecodeScnHeader(u, sizeof(u), h) && ScnSizeOf(17) == 0);
+    u[5] = kScnCutAsk;  // type 15 is CUTASK since GitHub issue #2: a 12-byte one is not a CUTASK
+    CHECK(!DecodeScnHeader(u, sizeof(u), h));
     // type 13 is LOOK since round 48: a 12-byte one is not a LOOK
     u[5] = kScnLook;
     CHECK(!DecodeScnHeader(u, sizeof(u), h) && ScnSizeOf(kScnLook) == kScnLookSize);
@@ -2317,6 +2535,9 @@ int main() {
     TestSectionHoldFollow();
     TestFaint();
     TestFastTravel();
+    TestPlanReopen();
+    TestCutRelayWire();
+    TestCutRelayRules();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

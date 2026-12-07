@@ -215,6 +215,7 @@ add_library(st_mod SHARED
   native/mod/save_xfer_io.cpp
   native/mod/coop_session.cpp
   native/mod/title_wait.cpp
+  native/mod/newgame_together.cpp
   native/mod/dev_tools.cpp
   native/mod/quickstart.cpp
   native/mod/story_state.cpp
@@ -478,6 +479,14 @@ target_include_directories(st_room_outfit_tests PRIVATE native/mod)
 target_compile_options(st_room_outfit_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_room_outfit_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_room_outfit_tests COMMAND st_room_outfit_tests)
+
+# ---- GitHub issue #1, the self view's load rules (native/mod/self_load_rules.hpp): keep a load across a player change, the
+# stall detector, the load-failure count and the new-world reset (docs/real-partner-body.md section 8.3).
+add_executable(st_self_load_rules_tests tests/self_load_rules_tests.cpp)
+target_include_directories(st_self_load_rules_tests PRIVATE native/mod)
+target_compile_options(st_self_load_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_self_load_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_self_load_rules_tests COMMAND st_self_load_rules_tests)
 
 # ---- The cutscene presence, the pure part (native/mod/scene_rules.hpp, round 32 B): the kind from the game state, the SCN1
 # codecs, linked, the guest hold, the banner and GUID text.

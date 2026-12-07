@@ -70,6 +70,27 @@ void CheckNow() noexcept;
 // Round 33 S3, the host of a cut follow session (cut_follow.cpp, game thread): 4 Hz, the catalogued demo networks' play facts;
 // a 0 -> 1 set by the mission while its network waits is reported as cutfollow::NoteFactStart. Read only.
 void HostWatchPlayFacts(double now_ms) noexcept;
+// GitHub issue #2, the guest's cut relay (cut_follow.cpp): the same 4 Hz watch on the guest (its NoteFactStart is the host's
+// only), and after each pass the armed table: the watched play facts that read 0 while their network waits in its loop (no
+// boss-fight row, not the mod's own run). publish false (the hold gate shut), a load or an unreadable registry: the table empty.
+// Game thread.
+void GuestWatchPlayFacts(double now_ms, bool publish) noexcept;
+// Any thread, the bool set detour: `fact` is in the armed table (atomics only: no game memory read, no FactDatabase call).
+bool PlayFactArmed(std::uintptr_t fact) noexcept;
+// Game thread: the watched instance and catalogue row of play fact `fact` (false: not watched now).
+bool ArmedFactOf(std::uintptr_t fact, std::uintptr_t* inst, int* row) noexcept;
+// Game thread: `fact` leaves the armed table now (a held set released or dropped; the next pass arms it again only while it
+// still reads 0 with its network waiting).
+void DisarmFact(std::uintptr_t fact) noexcept;
+// Any thread: this thread is inside one of the mod's own bool sets (story_jump's FactSet / FactRestore): the detour passes it.
+bool ModSetting() noexcept;
+// The play fact step's byte checks passed (the checks run now if they have not; bootstrap or game thread).
+bool PlayFactStepOk() noexcept;
+// The Global fact context's GUID (0x1448887B0, relocated): every play fact lives in that store; a set of the same fact with
+// another context (the mission scene's, the goals') writes another store and is not what a demo network waits for.
+std::uintptr_t GlobalFactCtx() noexcept;
+// Game thread: `inst` is still in the network registry.
+bool NetInRegistry(std::uintptr_t inst) noexcept;
 // Round 33 S3, the guest plays the host's cutscene (cut_follow.cpp, on the host's CUTPLAN; no dev-tools tier gate, the same
 // world gate and byte checks as story_cut): finds the sequence network `net` in this game's registry [0x147BD3050] by GUID and
 // starts it the way the host did. A network in its wait loop with a non-zero `play`: that play fact set (back 1 s after the
@@ -78,8 +99,19 @@ void HostWatchPlayFacts(double now_ms) noexcept;
 // started: `how` names the way ("play fact <guid>" / "idle start"), msg the result; wait: not now (the network is not here
 // yet, the world gate, the game's cutscene refusal; the caller retries); refused: never for this plan (msg why). Game thread.
 enum class CutStart : std::uint8_t { started, wait, refused };
+// GitHub issue #2: the guest's held play fact set (cut_follow.cpp's bool set detour kept her mission's call back): the call's
+// own arguments, the network instance, and the original bool set (the detour's trampoline). FollowCutscene with `held` makes
+// that call instead of its own fact set (no restore after it: her mission asked for the fact), with the world gate's cutscene
+// step skipped (her own in-game cutscene may still run before the demo).
+struct HeldSet {
+    std::uintptr_t db = 0, ctx = 0, fact = 0, inst = 0;
+    void (*call)(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uint8_t) = nullptr;
+};
+// Game thread: makes a held set (its own call, with the static Global GUID), reads the fact back and, if it still reads 0,
+// makes the mod's own Global set too (`global_too`). False: a call faulted. `before` / `after`: 0 / 1, -1 unread.
+bool MakeHeldSet(const HeldSet& h, int* before, int* after, bool* global_too) noexcept;
 CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std::uint8_t (&play)[16], char* how, std::size_t how_cap, char* msg,
-                        std::size_t cap) noexcept;
+                        std::size_t cap, const HeldSet* held = nullptr) noexcept;
 bool FollowCutsceneRunning() noexcept;  // the FollowCutscene run is still watched
 // Review fixes (cut_follow.cpp asks these before it teleports or starts anything; read only, game thread):
 // whether network `net` is in this game's registry and startable the way the plan says (present: idle and never started, or
