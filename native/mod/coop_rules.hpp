@@ -130,6 +130,7 @@ struct TitleLabelIn {
     std::string host = "the host";   // SafeHostName
     bool connected = false, ever_connected = false;
     bool version_mismatch = false;
+    std::string reject;              // round 49 (G11): the host refused the link, in plain words (netstats::RejectTitle, <= 46 chars)
     bool loading = false;            // the guest's own load of the host's save runs (or the game took it)
     bool receiving = false;
     std::uint32_t have = 0, size = 0;
@@ -141,6 +142,7 @@ struct TitleLabelIn {
 inline std::string TitleLabel(const TitleLabelIn& in) {
     const std::string& h = in.host;
     if (in.version_mismatch) return "Game versions differ: update both games";
+    if (!in.connected && !in.reject.empty()) return in.reject;
     if (in.loading) return "Loading " + h + "'s save...";
     if (!in.connected) return (in.ever_connected ? "Reconnecting to " : "Connecting to ") + h + "...";
     if (in.receiving && in.size) {
@@ -210,9 +212,16 @@ inline std::uint32_t StoryKey(std::uint32_t done_crc, int episode) noexcept {
 // Round 32 E (design section 7): a linear section's start, end or move (scene_sync's host area tracker) arms the trigger
 // whatever the story (StorySectionArm): the game's next save after it is offered at once (no kStoryMinGapMs), so the guest
 // follows into the section, and back out of it, by save. A story that goes back to the partner's then does not disarm it.
-enum class SectionArm : std::uint8_t { none = 0, start = 1, end = 2, moved = 3 };
+// Round 38 (G34): `repatriation`, the host's Retry from the game's in-memory checkpoint (no file): the guest loads his newest
+// autosave at once (approx) and is teleported to him; the game's next save after the retry is armed the same way (no gap), so
+// his mission state as the retry left it reaches her at his next save. Never set by scene_sync's section edges.
+// Round 47 (M13 G112): postgame, the host's post-game return after the staff roll (section_content.cpp): armed whatever the story.
+enum class SectionArm : std::uint8_t { none = 0, start = 1, end = 2, moved = 3, repatriation = 4, postgame = 5 };
 inline const char* SectionArmName(SectionArm a) noexcept {
-    return a == SectionArm::start ? "section start" : a == SectionArm::end ? "section end" : a == SectionArm::moved ? "section moved" : "";
+    return a == SectionArm::start ? "section start" : a == SectionArm::end ? "section end" : a == SectionArm::moved ? "section moved"
+         : a == SectionArm::repatriation                                                                          ? "repatriation"
+         : a == SectionArm::postgame                                                                              ? "post-game return"
+                                                                                                                   : "";
 }
 struct StoryTrigger {
     bool have_base = false;
@@ -229,12 +238,20 @@ struct StoryTrigger {
     bool told_no_save = false;
     SectionArm section = SectionArm::none;    // armed by a section edge (round 32 E)
     SectionArm q_section = SectionArm::none;  // the queued save is a section's: no gap
+    // Round 39 (M5 G44): the "major" part of the key (the story without the world progress: done_crc, the orders in progress,
+    // the episode). An arm whose major part is the partner's (target_major == base_major) is the world progress alone: low
+    // priority (StoryLow), its save offered at most once per the larger gap (StoryDue's low_gap_ms).
+    std::uint32_t base_major = 0, target_major = 0;
+    bool q_low = false;                       // the queued save is a low-priority one
 };
 enum class StoryEvent : std::uint8_t { none, armed, coalesced, back };
-inline StoryEvent StoryObserve(StoryTrigger& t, double now_ms, std::uint32_t story) noexcept {
+// `major` (round 39, G44): the key without the world progress (the callers that do not split it pass the key itself: never
+// low priority).
+inline StoryEvent StoryObserve(StoryTrigger& t, double now_ms, std::uint32_t story, std::uint32_t major) noexcept {
     if (!t.have_base) {
         t.have_base = true;
         t.base = story;
+        t.base_major = major;
         return StoryEvent::none;
     }
     if (!t.armed) {
@@ -242,6 +259,7 @@ inline StoryEvent StoryObserve(StoryTrigger& t, double now_ms, std::uint32_t sto
         t.armed = true;
         t.armed_ms = now_ms;
         t.target = story;
+        t.target_major = major;
         t.changes = 1;
         t.snap = false;
         t.told_no_save = false;
@@ -255,21 +273,31 @@ inline StoryEvent StoryObserve(StoryTrigger& t, double now_ms, std::uint32_t sto
         return StoryEvent::back;
     }
     t.target = story;
+    t.target_major = major;
     ++t.changes;
     return StoryEvent::coalesced;
 }
+inline StoryEvent StoryObserve(StoryTrigger& t, double now_ms, std::uint32_t story) noexcept { return StoryObserve(t, now_ms, story, story); }
+// Round 39 (G44): armed by the world progress alone (a standard order's delivery, a level up, a prepper joining, a new network
+// area: done_crc, the orders and the episode as the partner has them). Not a section's arm.
+inline bool StoryLow(const StoryTrigger& t) noexcept {
+    return t.armed && t.section == SectionArm::none && t.target_major == t.base_major;
+}
 // The partner's story differs after a story-follow load (its GSTATE story_mismatch): armed again on the current story.
-inline void StoryRearm(StoryTrigger& t, double now_ms, std::uint32_t story) noexcept {
+inline void StoryRearm(StoryTrigger& t, double now_ms, std::uint32_t story, std::uint32_t major) noexcept {
     t.have_base = true;
     t.base = ~story;
+    t.base_major = ~major;   // the partner's story differs: a normal arm, never low priority
     t.armed = false;
-    StoryObserve(t, now_ms, story);
+    StoryObserve(t, now_ms, story, major);
 }
+inline void StoryRearm(StoryTrigger& t, double now_ms, std::uint32_t story) noexcept { StoryRearm(t, now_ms, story, story); }
 // A section edge: armed on the current story (a save that started before it is not the section's: the snap goes).
-inline void StorySectionArm(StoryTrigger& t, double now_ms, std::uint32_t story, SectionArm kind) noexcept {
+inline void StorySectionArm(StoryTrigger& t, double now_ms, std::uint32_t story, SectionArm kind, std::uint32_t major) noexcept {
     if (!t.have_base) {
         t.have_base = true;
         t.base = story;
+        t.base_major = major;
     }
     if (!t.armed) {
         t.armed = true;
@@ -278,41 +306,61 @@ inline void StorySectionArm(StoryTrigger& t, double now_ms, std::uint32_t story,
         t.told_no_save = false;
     }
     t.target = story;
+    t.target_major = major;
     ++t.changes;
     t.snap = false;
     t.section = kind;
 }
+inline void StorySectionArm(StoryTrigger& t, double now_ms, std::uint32_t story, SectionArm kind) noexcept {
+    StorySectionArm(t, now_ms, story, kind, story);
+}
 // A save started (the save system went busy): the story read at that moment (observed first, so a change and its save in
 // the same second still arm).
-inline StoryEvent StorySaveStarted(StoryTrigger& t, double now_ms, std::uint32_t story) noexcept {
-    const StoryEvent e = StoryObserve(t, now_ms, story);
+inline StoryEvent StorySaveStarted(StoryTrigger& t, double now_ms, std::uint32_t story, std::uint32_t major) noexcept {
+    const StoryEvent e = StoryObserve(t, now_ms, story, major);
     if (t.armed) {
         t.snap = true;
         t.snap_story = story;
     }
     return e;
 }
+inline StoryEvent StorySaveStarted(StoryTrigger& t, double now_ms, std::uint32_t story) noexcept { return StorySaveStarted(t, now_ms, story, story); }
 // A save finished: true when it is the target's (ok, a manual or auto slot, started while armed with the target's story):
 // queued, and the partner's story is the target from now on.
 inline bool StorySaveFinished(StoryTrigger& t, bool ok, int type, int index) noexcept {
     const bool match = t.armed && t.snap && t.snap_story == t.target && ok && index >= 0 && (type == 1 || type == 4);
     t.snap = false;
     if (!match) return false;
+    // A newer save replacing a queued one keeps the queued one's priority: a normal (or a section's) save still waiting is
+    // never turned low priority by a world-progress-only arm landing on it, and a section's offer-at-once stays.
+    const bool was_normal = t.queued && !t.q_low;
+    const SectionArm was_section = t.queued ? t.q_section : SectionArm::none;
+    const bool low = StoryLow(t) && !was_normal;
     t.queued = true;
     t.q_type = type;
     t.q_index = index;
-    t.q_section = t.section;
+    t.q_section = t.section != SectionArm::none ? t.section : was_section;
+    t.q_low = low;
     t.section = SectionArm::none;
     t.base = t.target;
+    t.base_major = t.target_major;
     t.armed = false;
     return true;
 }
+// Round 39 (G44): the world progress's own minimum gap (story_progress_gap_s, default 120 s): a low-priority save is offered
+// at most this long after the last story offer of any kind.
+inline constexpr double kStoryProgressGapMs = 120000;
 // The queued save is offered now: the partner can take it and the gap since the last story offer is over (a section's save:
-// at once).
-inline bool StoryDue(StoryTrigger& t, double now_ms, bool can_send) noexcept {
+// at once; a low-priority one: low_gap_ms, never less than kStoryMinGapMs).
+inline double StoryGapMs(const StoryTrigger& t, double low_gap_ms) noexcept {
+    if (t.q_section != SectionArm::none) return 0;
+    return t.q_low && low_gap_ms > kStoryMinGapMs ? low_gap_ms : kStoryMinGapMs;
+}
+inline bool StoryDue(StoryTrigger& t, double now_ms, bool can_send, double low_gap_ms = kStoryProgressGapMs) noexcept {
     if (!t.queued || !can_send) return false;
-    if (t.q_section == SectionArm::none && now_ms - t.last_offer_ms < kStoryMinGapMs) return false;
+    if (now_ms - t.last_offer_ms < StoryGapMs(t, low_gap_ms)) return false;
     t.queued = false;
+    t.q_low = false;
     t.last_offer_ms = now_ms;
     return true;
 }
@@ -342,10 +390,207 @@ inline bool StoryNoSave(StoryTrigger& t, double now_ms) noexcept {
     return true;
 }
 
+// ---------------------------------------------------------------- Round 39 (M5 G42): order edges and the host's follow save
+// docs/coop-session.md "Order changes and the host's follow save". The story key (StoryKey) also folds the host's orders in
+// progress (story::ReadNow's progress ids: main and sub, the mission state "in progress"), so a main or sub order START and
+// a FAIL (or cancel: the order leaves the list, done_crc unchanged) arm the trigger like a completion; they coalesce with any
+// change already armed and share kStoryMinGapMs. ProgressKey is order-independent (the ids sorted) and 0 for no order.
+inline std::uint32_t ProgressKey(const std::uint64_t* ids, int n) noexcept {
+    if (!ids || n <= 0) return 0;
+    std::uint64_t s[8] = {};
+    const int k = n > 8 ? 8 : n;
+    for (int i = 0; i < k; ++i) s[i] = ids[i];
+    std::sort(s, s + k);
+    std::uint32_t h = 2166136261u;  // FNV-1a over the sorted ids' bytes
+    for (int i = 0; i < k; ++i)
+        for (int b = 0; b < 8; ++b) {
+            h ^= static_cast<std::uint8_t>(s[i] >> (8 * b));
+            h *= 16777619u;
+        }
+    return h ? h : 1u;
+}
+// What changed between two reads of the host's orders: ids that came into progress (started), ids that left it (ended) and
+// whether done_crc moved (completed). An ended order with done_crc unchanged is a fail (or a cancel).
+struct OrderEdge {
+    int started = 0, ended = 0;
+    bool completed = false;
+    std::uint64_t start_id = 0, end_id = 0;  // the first of each (the log)
+};
+inline OrderEdge DiffOrders(const std::uint64_t* before, int nb, std::uint32_t done_before, const std::uint64_t* after, int na,
+                            std::uint32_t done_after) noexcept {
+    OrderEdge e;
+    auto has = [](const std::uint64_t* l, int n, std::uint64_t id) {
+        for (int i = 0; i < n; ++i)
+            if (l && l[i] == id) return true;
+        return false;
+    };
+    for (int i = 0; i < na; ++i)
+        if (after && !has(before, nb, after[i]) && e.started++ == 0) e.start_id = after[i];
+    for (int i = 0; i < nb; ++i)
+        if (before && !has(after, na, before[i]) && e.ended++ == 0) e.end_id = before[i];
+    e.completed = done_before != done_after;
+    return e;
+}
+inline bool AnyOrderEdge(const OrderEdge& e) noexcept { return e.started > 0 || e.ended > 0 || e.completed; }
+inline const char* OrderEdgeName(const OrderEdge& e) noexcept {
+    if (e.completed) return e.started ? "completed (and another started)" : "completed";
+    if (e.started && e.ended) return "changed (one started, one ended)";
+    if (e.started) return "started";
+    if (e.ended) return "failed or cancelled";
+    return "none";
+}
+
+// The host's follow save (story_follow_quicksave=1, the default; the user's decision in docs/coop-roadmap.md "Decisions for
+// you" 4): right after an order edge, at the host's next safe point, the mod asks the host's game for its OWN autosave (the
+// request the mission scripts post at their checkpoints: DSCreateSaveGame type 4, save_guard.cpp FollowSave), so the guest
+// follows within seconds instead of at his next save. Never a save file of ours: the game's processor decides, writes it and
+// may refuse it (its refusal reasons: enemy territory and combat, no-save areas, the autosave cooldown, ...). The safe point
+// (FollowSaveBlock): no cutscene, menu, terminal, private room, radio call, boss fight, result screen, Game Over, Knot Space,
+// faint, load or area change, not riding or driving, no save of the game's own pending or running; then the game's own rules.
+inline const char* FollowSaveBlock(std::uint64_t gs, bool gs_ok, bool loading, bool carried, bool driving) noexcept {
+    if (!gs_ok) return "no game state";
+    if (roomoutfit::CutsceneState(gs)) return (gs & roomoutfit::kGsMovie) ? "Movie" : (gs & roomoutfit::kGsInGameCut) ? "InGameCutscene" : "Cutscene";
+    struct Bit {
+        int bit;
+        const char* name;
+    };
+    static constexpr Bit kBits[] = {
+        {0, "TerminalOperation"}, {1, "TerminalOperationSimple"}, {2, "PauseMenu"}, {3, "PrivateRoom"}, {4, "BaggageSelect"},
+        {5, "HandcuffDevice"},    {7, "WeaponSelector"},          {8, "Subspace"},  {9, "KnotSpace"},   {10, "StrideAreaEvent"},
+        {11, "Result"},           {12, "FastTravel"},             {13, "GameOver"}, {14, "Faint"},      {15, "BossBattle"},
+        {16, "AfterBeatBoss"},    {17, "Annihilation"},           {20, "InGameActing"}, {21, "RelocateBaggage"}, {22, "Loading"},
+        {23, "HeartmanRoom"},     {24, "Renovation"},             {25, "Onsen"},    {26, "Setup"},      {27, "CallingRadio"},
+        {28, "SystemPause"},      {29, "AreaChanging"},           {30, "DirectIntoPrivateRoom"}, {34, "HiggsFight"}, {39, "StayPrivateRoom"},
+        {42, "PlayerDied"},
+        {51, "MemoriesOfCliff"},  {52, "EndingStaffRoll"},   // round 47 (M13 G112): the ending's memories and staff roll
+    };
+    for (const Bit& b : kBits)
+        if (gs & (1ull << b.bit)) return b.name;
+    if (loading) return "Loading";
+    if (carried) return "riding";
+    if (driving) return "driving";
+    return nullptr;
+}
+inline constexpr double kFollowSaveSettleMs = 3000;   // after the edge: the game's own save may come first, a flicker goes back
+inline constexpr double kFollowSaveCleanMs = 2000;    // the safe point held this long
+inline constexpr double kFollowSaveRetryMs = 10000;   // after the game refused, or a request of ours wrote nothing that matched
+inline constexpr double kFollowSaveMaxMs = 300000;    // then given up: the host's next own save carries it (as before)
+inline constexpr double kFollowSaveGapMs = kStoryMinGapMs;  // between two requests of ours
+struct FollowSave {
+    bool pending = false;       // an order edge waits for its save
+    double edge_ms = 0;         // the first edge of this wait (later edges coalesce)
+    int edges = 0;
+    double clean_since = 0;     // the safe point since (0: blocked)
+    double next_try_ms = 0;     // not before (a refusal's retry)
+    double posted_ms = 0;       // a request of ours is in the game's hands (0: none)
+    bool posted_busy = false;   // ... and the game's save system went busy with it
+    double last_post_ms = -1e18;
+    int posts = 0, refusals = 0;
+};
+enum class FollowSaveStep : std::uint8_t { idle, wait, post, done, give_up };
+inline const char* FollowSaveStepName(FollowSaveStep s) noexcept {
+    switch (s) {
+        case FollowSaveStep::idle: return "idle";
+        case FollowSaveStep::wait: return "wait";
+        case FollowSaveStep::post: return "post";
+        case FollowSaveStep::done: return "done";
+        case FollowSaveStep::give_up: return "give up";
+    }
+    return "?";
+}
+// An order edge (with the switch on and a partner linked): the wait starts, or a running one takes it (coalesced).
+inline void FollowSaveEdge(FollowSave& f, double now_ms) noexcept {
+    ++f.edges;
+    if (f.pending) return;
+    f.pending = true;
+    f.edge_ms = now_ms;
+    f.edges = 1;
+    f.clean_since = 0;
+    f.next_try_ms = 0;
+    f.posted_ms = 0;
+    f.posted_busy = false;
+}
+// The caller's answer to `post`: accepted (the game's holder took it) or refused (try again after kFollowSaveRetryMs).
+inline void FollowSavePosted(FollowSave& f, double now_ms, bool accepted) noexcept {
+    if (accepted) {
+        f.posted_ms = now_ms;
+        f.posted_busy = false;
+        f.last_post_ms = now_ms;
+        ++f.posts;
+    } else {
+        f.next_try_ms = now_ms + kFollowSaveRetryMs;
+        ++f.refusals;
+    }
+}
+// Each tick while pending. `armed`: the story trigger still waits for a save of the new story (false: a save matched,
+// the game's own or ours, or the story went back: done). `linked`: a partner is linked (else nothing to follow: give up).
+// `save_busy`: a save is pending or running in the game. `block`: FollowSaveBlock's reason (nullptr: safe).
+inline FollowSaveStep FollowSaveTick(FollowSave& f, double now_ms, bool armed, bool linked, bool save_busy, const char* block) noexcept {
+    if (!f.pending) return FollowSaveStep::idle;
+    if (!armed || !linked || now_ms - f.edge_ms > kFollowSaveMaxMs) {
+        f.pending = false;
+        f.posted_ms = 0;   // ours (if any) is over with the wait (the gap since it stays: last_post_ms)
+        f.posted_busy = false;
+        return !armed ? FollowSaveStep::done : FollowSaveStep::give_up;
+    }
+    if (f.posted_ms > 0) {   // ours is in the game's hands: it ends with the trigger (a matching save) or the save going idle
+        if (save_busy) {
+            f.posted_busy = true;
+            return FollowSaveStep::wait;
+        }
+        if (!f.posted_busy && now_ms - f.posted_ms < kFollowSaveCleanMs) return FollowSaveStep::wait;   // not taken up yet
+        f.posted_ms = 0;
+        f.posted_busy = false;
+        f.next_try_ms = now_ms + kFollowSaveRetryMs;   // it wrote nothing that matched (or was dropped): later again
+        return FollowSaveStep::wait;
+    }
+    if (save_busy) {   // the game's own save runs: it may be the one (the trigger then disarms)
+        f.clean_since = 0;
+        return FollowSaveStep::wait;
+    }
+    if (block) {
+        f.clean_since = 0;
+        return FollowSaveStep::wait;
+    }
+    if (f.clean_since <= 0) f.clean_since = now_ms;
+    if (now_ms - f.edge_ms < kFollowSaveSettleMs || now_ms - f.clean_since < kFollowSaveCleanMs) return FollowSaveStep::wait;
+    if (now_ms < f.next_try_ms || now_ms - f.last_post_ms < kFollowSaveGapMs) return FollowSaveStep::wait;
+    return FollowSaveStep::post;
+}
+// The guest's banner while the host's story follow waits for his save (ORD1 kFlagFollowWait).
+inline std::string FollowWaitBanner(const std::string& host) { return "Waiting for " + host + " to save: you follow their story then"; }
+
+// ---------------------------------------------------------------- Round 38 (G34): the host's Retry, the guest's repatriation
+// The host's Retry (0x14362D750 index -2: the game's in-memory checkpoint, no file) is offered as his newest autosave (approx,
+// reason retry). Once that load reaches her world, the guest is teleported to the host's post-retry position: only after the
+// host's STATE says he is in the world again (his own checkpoint load may outlast hers) and his pose is known, at the earliest
+// kRepatTpDelayMs after her load; at kRepatTpMaxMs without his world: to his last known position (`late`), else none.
+inline constexpr double kRepatTpDelayMs = 2000;
+inline constexpr double kRepatTpMaxMs = 60000;
+enum class RepatTp : std::uint8_t { wait, go, late, give_up };
+inline RepatTp RepatriationTpStep(double now_ms, double tp_at_ms, double tp_until_ms, bool host_in_world, bool host_pos) noexcept {
+    if (now_ms < tp_at_ms) return RepatTp::wait;
+    if (host_in_world && host_pos) return RepatTp::go;
+    if (now_ms < tp_until_ms) return RepatTp::wait;
+    return host_pos ? RepatTp::late : RepatTp::give_up;
+}
+inline const char* RepatTpName(RepatTp t) noexcept {
+    return t == RepatTp::go ? "go" : t == RepatTp::late ? "late" : t == RepatTp::give_up ? "give up" : "wait";
+}
+
+// Round 39 (M5 G43): the guest's own game in a fight. The game's own "in danger" query 0x14339DF50 (what its save refusal
+// reasons test as bit 1 and its fast-travel refusal as code 5) reads two bytes its danger manager [0x147BF83C0] refreshes
+// every update (0x142E19FB0): +0x60F "combat" (from three inputs not decoded further: Sam's status +0x3A0 below 1000, his
+// status flag +4 0x4000, the state 1..3 of the manager [0x147BF9A48]) and +0x60E a BT catcher (the catcher manager
+// [0x147BEE060] holds an active one). The game refuses a save and fast travel while either is set. Bits for StoryFollowBlock:
+inline constexpr std::uint8_t kStoryCombat = 1, kStoryCatcher = 2;
 // The guest's gate for a story-follow load (in the world only): the first reason its game is not in a clean state, or
 // nullptr. A cutscene first (roomoutfit::CutsceneState: the playable private room is not one, it is "PrivateRoom"), then
-// the DSGameState flags (current | requested) that a load must not cut into, a load or setup, a ride.
-inline const char* StoryFollowBlock(std::uint64_t gs, bool gs_ok, bool loading, bool carried) noexcept {
+// the DSGameState flags (current | requested) that a load must not cut into, a load or setup, a ride or a drive, a fight.
+// Round 39 (G43): also BaggageSelect 4, RelocateBaggage 21, HeartmanRoom 23, Renovation 24, Onsen 25, CallingRadio 27,
+// DirectIntoPrivateRoom 30, HiggsFight 34, driving a shared vehicle and the game's own combat / BT catcher flags.
+inline const char* StoryFollowBlock(std::uint64_t gs, bool gs_ok, bool loading, bool carried, bool driving = false,
+                                    std::uint8_t combat = 0) noexcept {
     if (!gs_ok) return "no game state";
     if (roomoutfit::CutsceneState(gs)) return (gs & roomoutfit::kGsMovie) ? "Movie" : (gs & roomoutfit::kGsInGameCut) ? "InGameCutscene" : "Cutscene";
     struct Bit {
@@ -358,18 +603,23 @@ inline const char* StoryFollowBlock(std::uint64_t gs, bool gs_ok, bool loading, 
         {26, "Setup"},      {28, "SystemPause"}, {20, "InGameActing"},     {8, "Subspace"},          {9, "KnotSpace"},
         {0, "TerminalOperation"}, {1, "TerminalOperationSimple"}, {2, "PauseMenu"}, {3, "PrivateRoom"}, {39, "StayPrivateRoom"},
         {5, "HandcuffDevice"},   // the cuff menu (the pad's START; run 20261128-145520)
+        {30, "DirectIntoPrivateRoom"}, {23, "HeartmanRoom"}, {24, "Renovation"}, {25, "Onsen"}, {27, "CallingRadio"},
+        {4, "BaggageSelect"}, {21, "RelocateBaggage"}, {34, "HiggsFight"},   // round 39 (G43)
     };
     for (const Bit& b : kBits)
         if (gs & (1ull << b.bit)) return b.name;
     if (loading) return "Loading";
     if (carried) return "riding";
+    if (driving) return "driving";
+    if (combat & kStoryCombat) return "combat";
+    if (combat & kStoryCatcher) return "BT catcher";
     return nullptr;
 }
-// The never-cut-into set, for the cap (story_follow_wait_s) and for the re-check just before the load call: the first
-// reason, or nullptr. Without the game state nothing is known (no cutscene check is possible): never loaded then. A
-// cutscene; the states that end in the game's own load or retry (KnotSpace 9, FastTravel 12, GameOver 13, Faint 14,
-// Annihilation 17); a load, a setup or an area change (22, 26, 29); LoadOrSetup.
-inline const char* StoryCapBlock(std::uint64_t gs, bool gs_ok, bool loading) noexcept {
+// The hard never-cut-into set: the first reason, or nullptr. Without the game state nothing is known (no cutscene check is
+// possible): never loaded then. A cutscene; the states that end in the game's own load or retry (KnotSpace 9, FastTravel 12,
+// GameOver 13, Faint 14, Annihilation 17); a load, a setup or an area change (22, 26, 29); LoadOrSetup. Also what holds a
+// load while she is down (rescue::rules::StoryLoadWhileDown: the Seam alone does not).
+inline const char* StoryCapHardBlock(std::uint64_t gs, bool gs_ok, bool loading) noexcept {
     if (!gs_ok) return "no game state";
     if (roomoutfit::CutsceneState(gs)) return (gs & roomoutfit::kGsMovie) ? "Movie" : (gs & roomoutfit::kGsInGameCut) ? "InGameCutscene" : "Cutscene";
     struct Bit {
@@ -384,15 +634,132 @@ inline const char* StoryCapBlock(std::uint64_t gs, bool gs_ok, bool loading) noe
     if (loading) return "Loading";
     return nullptr;
 }
+// The never-cut-into set, for the cap (story_follow_wait_s) and for the re-check just before the load call after a cap: the
+// hard set, then (round 39, G43) what a cap load must not cut into either and that she leaves by herself: a boss fight and its
+// end (BossBattle 15, AfterBeatBoss 16, HiggsFight 34), the result screen (11), a terminal (0, 1), the pause menu (2), the
+// private room (3, 30, 39), the cuff menu (5), a ride as a passenger or a drive. These hold the cap load until they end; a
+// fight in the open world, a radio call, the baggage menus and the onsen hold only the clean gate (a 10 s countdown first).
+inline const char* StoryCapBlock(std::uint64_t gs, bool gs_ok, bool loading, bool carried = false, bool driving = false) noexcept {
+    if (const char* hard = StoryCapHardBlock(gs, gs_ok, loading)) return hard;
+    struct Bit {
+        int bit;
+        const char* name;
+    };
+    static constexpr Bit kBits[] = {
+        {15, "BossBattle"}, {16, "AfterBeatBoss"}, {34, "HiggsFight"}, {11, "Result"}, {0, "TerminalOperation"}, {1, "TerminalOperationSimple"},
+        {2, "PauseMenu"},   {3, "PrivateRoom"},    {30, "DirectIntoPrivateRoom"}, {39, "StayPrivateRoom"}, {5, "HandcuffDevice"},
+    };
+    for (const Bit& b : kBits)
+        if (gs & (1ull << b.bit)) return b.name;
+    if (carried) return "riding";
+    if (driving) return "driving";
+    return nullptr;
+}
 // Load now: clean for kStoryCleanMs and the banner up for kStoryBannerMs; or past the cap (story_follow_wait_s) unless a
 // cutscene or a load runs (those are never cut into: the caller passes StoryCapBlock != nullptr as `cutscene`).
+// Round 39 (G43): with `count_since` (the caller's countdown start, 0 = none) a cap load comes only after a 10 s countdown
+// (the guest's banner counts it down): past the cap, the first tick without a cap block starts it (`countdown`), a cap block
+// stops it (back to 0: it starts again once the block ends), and the load (`load_cap`) comes when it ran out. Past the cap the
+// clean gate no longer loads by itself: every load then has its countdown. Without `count_since`: the cap loads at once.
 inline constexpr double kStoryCleanMs = 3000;
 inline constexpr double kStoryBannerMs = 5000;
-enum class StoryGate : std::uint8_t { wait, load, load_cap };
-inline StoryGate StoryFollowGate(double now_ms, double since_ms, double clean_since_ms, double cap_ms, bool cutscene, bool loading) noexcept {
-    if (clean_since_ms > 0 && now_ms - clean_since_ms >= kStoryCleanMs && now_ms - since_ms >= kStoryBannerMs) return StoryGate::load;
-    if (now_ms - since_ms >= cap_ms && !cutscene && !loading) return StoryGate::load_cap;
-    return StoryGate::wait;
+inline constexpr double kStoryCapCountdownMs = 10000;
+enum class StoryGate : std::uint8_t { wait, load, load_cap, countdown };
+inline StoryGate StoryFollowGate(double now_ms, double since_ms, double clean_since_ms, double cap_ms, bool cutscene, bool loading,
+                                 double* count_since = nullptr) noexcept {
+    const bool past = now_ms - since_ms >= cap_ms;
+    if (!past || !count_since) {
+        if (count_since) *count_since = 0;
+        if (clean_since_ms > 0 && now_ms - clean_since_ms >= kStoryCleanMs && now_ms - since_ms >= kStoryBannerMs) return StoryGate::load;
+    }
+    if (!past) return StoryGate::wait;
+    if (cutscene || loading) {
+        if (count_since) *count_since = 0;
+        return StoryGate::wait;
+    }
+    if (!count_since) return StoryGate::load_cap;
+    if (*count_since <= 0) {
+        *count_since = now_ms;
+        return StoryGate::countdown;
+    }
+    return now_ms - *count_since >= kStoryCapCountdownMs ? StoryGate::load_cap : StoryGate::countdown;
+}
+// The countdown's seconds left (rounded up, at least 1 while it runs) and the guest's banner.
+inline int StoryCountdownLeft(double now_ms, double count_since) noexcept {
+    if (count_since <= 0) return 0;
+    const double left = kStoryCapCountdownMs - (now_ms - count_since);
+    if (left <= 0) return 1;
+    const int s = static_cast<int>((left + 999.0) / 1000.0);
+    return s < 1 ? 1 : s;
+}
+inline std::string StoryCountdownBanner(const std::string& host, int secs) {
+    return "Syncing story with " + host + " in " + std::to_string(secs) + " s: their save loads then";
+}
+
+// Round 38 (G32, docs/coop-session.md "The guest's Game Over"): an in-world load request 0x14362D750 on the guest. Her
+// Game Over Continue, the Game Over manager's checkpoint Retry, the Load page and a mission retry never load a save of her
+// own copy: the request is swallowed and the host's newest save she has loads instead (one that waits for her first, else
+// the one she is in), then she is teleported to him. The game's own follow-up inside a load and any caller not known pass.
+enum class GuestReqCaller : std::uint8_t { retry, cont, load, mission_retry, test_retry, follow_up, other };
+enum class GuestReqAct : std::uint8_t {
+    pass,     // the game's own request goes on (the mod's own load call, the title, a follow-up, a caller not known)
+    swallow,  // a load of the host's save is already on its way: the request is dropped
+    pending,  // the host's save that waits for her (received, not loaded yet) is loaded instead
+    current,  // the host's save she is in is loaded again instead
+    none,     // no host save to load: the game's own request goes on (logged)
+};
+struct GuestReqIn {
+    bool own = false;        // the mod's own load call (CallPauseLoad) is running
+    bool in_world = false;   // a game session (not the title)
+    GuestReqCaller caller = GuestReqCaller::other;
+    bool load_busy = false;  // the guest's load state machine is not idle (a host save is being loaded)
+    bool pending = false;    // a received host save waits (ready, not taken)
+    int current_slot = -1;   // the host save the world came from (manualsaveN), -1 none
+};
+inline GuestReqAct DecideGuestReq(const GuestReqIn& in) noexcept {
+    if (in.own || !in.in_world) return GuestReqAct::pass;
+    if (in.caller == GuestReqCaller::follow_up || in.caller == GuestReqCaller::other) return GuestReqAct::pass;
+    if (in.load_busy) return GuestReqAct::swallow;
+    if (in.pending) return GuestReqAct::pending;
+    if (in.current_slot >= 0) return GuestReqAct::current;
+    return GuestReqAct::none;
+}
+inline const char* GuestReqCallerName(GuestReqCaller c) noexcept {
+    switch (c) {
+        case GuestReqCaller::retry: return "Retry";
+        case GuestReqCaller::cont: return "Continue";
+        case GuestReqCaller::load: return "Load";
+        case GuestReqCaller::mission_retry: return "mission retry";
+        case GuestReqCaller::test_retry: return "TEST: retry";
+        case GuestReqCaller::follow_up: return "the load's follow-up";
+        case GuestReqCaller::other: return "caller not known";
+    }
+    return "?";
+}
+inline const char* GuestReqActName(GuestReqAct a) noexcept {
+    switch (a) {
+        case GuestReqAct::pass: return "pass";
+        case GuestReqAct::swallow: return "swallow";
+        case GuestReqAct::pending: return "pending";
+        case GuestReqAct::current: return "current";
+        case GuestReqAct::none: return "none";
+    }
+    return "?";
+}
+// The game's own quick-save slot folders in the guest's co-op folder: quicksave<N>, N = 0..999 without leading zeros (as
+// the game names them). Only their files are removed (the post-load quick save the no-save bit does not cover).
+inline bool IsQuickSaveDirName(const wchar_t* n) noexcept {
+    if (!n) return false;
+    const wchar_t* k = L"quicksave";
+    int i = 0;
+    for (; k[i]; ++i)
+        if (n[i] != k[i]) return false;
+    const wchar_t* d = n + i;
+    int digits = 0;
+    for (; d[digits]; ++digits)
+        if (d[digits] < L'0' || d[digits] > L'9') return false;
+    if (digits < 1 || digits > 3) return false;
+    return !(digits > 1 && d[0] == L'0');
 }
 
 }  // namespace st::coop::rules

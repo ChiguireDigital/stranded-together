@@ -151,3 +151,8 @@ int main(int argc, char** argv) {
     if (a.role != "host" && a.role != "guest") return Usage();
     return RunPeer(a);
 }
+
+// Round 49 (M15 G131): link.cpp tells a rejection in the game's own info log; the fake peer has no game UI.
+namespace st::nativeui {
+bool Post(const char*) noexcept { return false; }
+}  // namespace st::nativeui

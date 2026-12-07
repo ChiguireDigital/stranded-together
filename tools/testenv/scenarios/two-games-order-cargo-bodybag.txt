@@ -1,0 +1,32 @@
+# Round 40 M6 G50, for later (no seed yet): the body bag (Order 3 "[TOP SECRET] Cremation: President's Body", id 30) and a
+# bomb are order cargo too; their after-load strip needs a post-pickup save, which the story library does not have
+# (docs/coop-roadmap.md G51: point 11 is pre-pickup; Story-Library.ps1 -FromSandbox makes one). Once a seed exists
+# (story point <N>, Order 3 in progress with the bag on Sam), run:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-order-cargo-bodybag -SeedSaves story-pack -GuestSeed profile-only -Id g50-bag
+# with 'start story 12' below changed to that point (12 is a placeholder: Order 3 done, no bag; this scenario is not run
+# yet and is not in any batch). Expected: her pass lists the bag (attribute 0, order 30, its case: BodyBag) as order cargo and
+# strips it, or, when the strip takes her Order 3 out of progress (a lost body), logs BROKE and locks it on the next load.
+# select: probe
+# covers: order-cargo
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 12 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+action order_cargo 0
+waitnew 10 \[cargo\] census: Sam carries [0-9]+ piece\(s\)
+@guest waitlog 30 \[cargo\] guest: load #[0-9]+ \(her world ready\): her Sam carries [0-9]+ piece\(s\)
+?@guest waitlog 5 \[cargo\] guest:   #[0-9]+: 0x[0-9A-F]{8} attr 0 case [0-9]+ vol [0-9]+ order 30 state [0-9]+( body bag)?: order cargo -> (stripped|locked)
+?@guest waitlog 20 \[cargo\] guest: her order id 30 after the strip \(\+15 s\): state [0-9]+ -> [0-9]+
+@guest action order_cargo 0
+@guest waitnew 10 \[cargo\] census: Sam carries [0-9]+ piece\(s\)
+@guest screenshot 01-guest-after-pass
+@guest nolog \[cargo\] byte check FAILED
+@guest nolog \[cargo\] .*FAULTED
+@guest quit
+wait 3000
+quit

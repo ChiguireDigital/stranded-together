@@ -1,0 +1,43 @@
+# Round 40 (M6 G52 + G50 + G46, docs/playthrough-plan.md Episode 3 row): the nuke (mission 00270) on a bomb seed. NOT RUN YET:
+# it needs the `ep3-bomb` story-library seed (docs/playthrough-plan.md "Seeds to capture" 2: the bomb on Sam's back, its
+# timer running; captured from Local-test play, packed as the next free entry; 'start story 16' below is that entry's
+# placeholder). Then:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-bomb -SeedSaves story-pack -GuestSeed profile-only -Id g52-bomb
+# Expected: no bomb on her Sam after the load (her copy, contents 3: a bomb, stripped or locked: a second bomb timer in her
+# world is the thing to avoid); the host's barrel drawn on his partner body (22 BombBarrel, volume 3); his mission timer in
+# ORD1 (G46 kFlagTimers: her log 'host's timers: ... mission 270'; held / synced by order_timers); ORD1 carries the bomb as
+# his story cargo; his disposal (tar or the sea: the game deletes the piece; dev_cargo 9 1 is the stand-in) is her info-log
+# line "<host> disposed of the bomb". 0 game-server writes, his saves unchanged.
+# select: probe
+# covers: order-cargo orders hip-cargo
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 16 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+waitlog 30 \[orders\] host's own story cargo: bomb [0-9]+ \(#[0-9]+, order 270\) carried
+@guest waitlog 30 \[cargo\] guest: load #[0-9]+ \(her world ready\): her Sam carries [0-9]+ piece\(s\)
+@guest waitlog 5 \[cargo\] guest:   #[0-9]+: 0x[0-9A-F]{8} attr 0 case [0-9]+ vol [0-9]+ order 270 state [0-9]+ bomb: order cargo -> (stripped|locked)
+@guest waitlog 20 \[orders\] host's story cargo: bomb [0-9]+ \(#[0-9]+, order 270\) carried
+?@guest waitlog 20 \[orders\] host's timers: .*270
+@guest waitlog 30 \[gear\] baggage model .* of the config's model 22 \('BombBarrel'\)
+@guest action timers 0
+@guest action order_cargo 0
+@guest waitnew 10 \[cargo\] census: Sam carries [0-9]+ piece\(s\)
+action collision 3 6
+@guest action collision 6 2.6
+wait 2000
+@guest screenshot 01-guest-sees-host-bomb
+action dev_cargo 9 1
+waitlog 5 \[dev\] cargo dispose: piece #[0-9]+ .* deleted with the game's DeleteBaggage
+@guest waitlog 10 \[orders\] guest: notice: ".* disposed of the bomb"
+@guest screenshot 02-guest-disposed-notice
+@guest nolog \[cargo\] byte check FAILED
+@guest nolog \[cargo\] .*FAULTED
+@guest quit
+wait 3000
+quit

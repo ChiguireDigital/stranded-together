@@ -23,9 +23,11 @@
 #include "game_actions.hpp"
 #include "link.hpp"
 #include "log.hpp"
+#include "mule_theft.hpp"
 #include "partner_source.hpp"
 #include "real_body.hpp"
 #include "sam_damage.hpp"
+#include "scene_sync.hpp"
 
 namespace st::ephit {
 namespace mem = partner::mem;
@@ -270,7 +272,8 @@ CSlot g_cring[kCRing];
 std::atomic<std::uint64_t> g_chead{0};
 std::uint64_t g_ctail = 0;                    // game thread
 std::atomic<std::uint32_t> g_c_tested{0};     // MULE melee queries tested while armed (any body)
-constexpr std::uint8_t kCGrab = 3;            // w0's kind for a grab engaged at her body (logged only)
+constexpr std::uint8_t kCGrab = 3;            // w0's kind for a grab engaged at her body (round 45 M11 G93: relayed as a held escape)
+std::atomic<bool> g_more{false};              // round 45 (M11 G93): enemy_melee_more with the relay on (the more attacks watched)
 
 bool Armed() noexcept { return g_armed.load(std::memory_order_relaxed) && !g_stopped.load(std::memory_order_relaxed); }
 
@@ -291,7 +294,8 @@ void Candidate(pr::Query q, void* ret_slot, std::uintptr_t ctx, const double* a,
     std::uint32_t attacker = pr::kNoActor;
     std::memcpy(&attack, p + 0x0C, 2);
     std::memcpy(&attacker, p + 0x20, 4);
-    if (!pr::IsMuleId(attacker) || !pr::PhitAttackOk(attack)) return;
+    const bool more = g_more.load(std::memory_order_relaxed);
+    if (!pr::IsMuleId(attacker) || !pr::PhitAttackOkEx(attack, more)) return;
     g_c_tested.fetch_add(1, std::memory_order_relaxed);
     double ca[3] = {}, cb[3] = {};
     if (!a || !mem::Read(reinterpret_cast<std::uintptr_t>(a), ca, sizeof(ca))) return;
@@ -304,7 +308,7 @@ void Candidate(pr::Query q, void* ret_slot, std::uintptr_t ctx, const double* a,
     const pr::V3 va{ca[0], ca[1], ca[2]}, vb{cb[0], cb[1], cb[2]};
     if (!pr::Finite(va) || (cap && !pr::Finite(vb))) return;
     const double gap = cap ? pr::CapsuleGap(va, vb, radius, pb) : pr::SphereGap(va, radius, pb);
-    if (!pr::PhitCandidate(false, attacker, attack, gap)) return;
+    if (!pr::PhitCandidateEx(false, attacker, attack, gap, more)) return;
     const pr::V3 c = pr::ContactPoint(cap, va, vb, pb);
     // the attacker's root (ctx+0x68 holds its entity + 0x20): the strike's direction; else the contact from her feet
     const std::uintptr_t r = mem::Q(ctx + 0x68);
@@ -440,10 +444,12 @@ std::uint64_t H_Grab(std::uintptr_t self) {
     if (armed && static_cast<std::uint32_t>(ret) == 0) {
         // E2: a grab engaged at her body is logged only (none in the P1 runs)
         const std::uintptr_t pb = g_pbody_ent.load(std::memory_order_relaxed);
-        if (pb && (ActorEntity(mem::Q(self + 0x60)) == pb || ActorEntity(mem::Q(self + 0x68)) == pb)) {
+        const std::uintptr_t ea = ActorEntity(mem::Q(self + 0x60)), eb = ActorEntity(mem::Q(self + 0x68));
+        if (pb && (ea == pb || eb == pb)) {
             std::uint64_t w[kCWords] = {};
             w[0] = static_cast<std::uint64_t>(pr::kNoActor) | (static_cast<std::uint64_t>(kCGrab) << 48);
             w[1] = VaOf(*static_cast<const std::uintptr_t*>(ret_slot));
+            w[2] = ea == pb ? eb : ea;  // round 45 (M11 G93): the grabbing MULE's entity (the tick finds its id)
             w[9] = pr::Pack(0, static_cast<std::uint32_t>(GetTickCount64()));
             CPut(w);
         }
@@ -805,6 +811,7 @@ bool ReadFeet(std::uintptr_t e, pr::V3* out) noexcept {
 int g_cfg_mode = 0;                 // session.ini enemy_partner_melee (phrules::PartnerMeleeMode)
 int g_mode_override = -1;           // enemy_tgt 14 8 (hidden runs)
 bool g_face_key = false;            // session.ini enemy_melee_face (enemy_target.cpp reads its own copy: redirect bit 64)
+bool g_theft_grab = false;          // round 43 (G73): the host's grab detour feeds mule_theft (mtheft::WantsGrab)
 bool g_obs_in = false;              // our observer on Sam's damage handler
 std::uint8_t g_role = 0;
 std::atomic<std::uintptr_t> g_apply_ctx{0};       // the last PHIT apply's attack context (IsOwnApply)
@@ -817,6 +824,8 @@ int Mode() noexcept { return g_mode_override >= 0 ? g_mode_override : g_cfg_mode
 struct RelayState {
     // the host
     std::uint32_t cands = 0, sent = 0, deduped = 0, capped = 0, not_ours = 0, no_world = 0, send_fail = 0, grabs = 0, stale = 0;
+    std::uint32_t more_sent = 0, more_off = 0, grabs_sent = 0, grabs_lost = 0, forced = 0;  // round 45 (M11 G93)
+    bool more_off_logged = false;
     std::uint32_t seq = 0, scb_seq = 0, hellos_rx = 0, hellos_off = 0;
     double hello_at = -1e18;
     bool hello_ok = false;          // the guest's last hello said she applies PHIT
@@ -833,6 +842,7 @@ struct RelayState {
     std::uint8_t tx_flags = 0;               // its flags (0: none sent this session, or the last said "no")
     std::uint32_t hellos_tx = 0, rx = 0, applied = 0, hurt = 0, nodrop = 0, dodged = 0, refused = 0, faults = 0, bad = 0, wrong_role = 0;
     std::uint32_t stale_rx = 0, deduped_rx = 0, capped_rx = 0;  // her own caps on what arrives (a channel-6 backlog lands at once)
+    std::uint32_t grabs_rx = 0;                                 // round 45 (M11 G93): grabs relayed to her (held escapes)
     pr::PhitDedupe dd_rx;
     pr::PhitRate rate_rx;
     pr::PhitLag lag_rx;
@@ -850,7 +860,7 @@ Rx g_rx[kRxMax];
 unsigned g_rx_n = 0;
 
 struct Pending {
-    bool on = false;
+    bool on = false, grab = false;
     std::uint32_t seq = 0, id = 0, msgs0 = 0;
     std::uint16_t attack = 0;
     float h0 = -1;
@@ -881,9 +891,9 @@ void ApplyObserver(std::uintptr_t sam, std::uintptr_t msg) {
 
 bool SendPhit(const ewire::Phit& p, bool need_world) noexcept {
     const esync::GateView gv = esync::Gate();
-    if (need_world && !gv.guids) return false;
+    if (need_world && !gv.key_guids) return false;
     ewire::ScbHeader h;
-    h.guids_fp = gv.guids, h.seq = g_r.scb_seq + 1;
+    h.guids_fp = gv.key_guids, h.seq = g_r.scb_seq + 1;
     std::uint8_t buf[ewire::kScbHeader + ewire::kPhitSize];
     const std::size_t size = ewire::EncodePhit(h, p, buf, sizeof(buf));
     if (!size || !link::SendCombat(buf, size)) return false;
@@ -901,9 +911,12 @@ void FinishPending(double now, bool forced) noexcept {
     const std::uint32_t msgs = g_obs_msgs.load() - g_pend.msgs0;
     if (hurt) ++g_r.hurt;
     else ++g_r.nodrop;
-    Log("[phit] PHIT applied #%u id=%05X attack 0x%X %s: health %.1f -> %.1f (%s), damage messages %u (amount %.1f)%s", g_pend.seq, g_pend.id,
-        g_pend.attack, pr::AttackName(g_pend.attack), static_cast<double>(g_pend.h0), static_cast<double>(h), hurt ? "hurt" : "no drop", msgs,
-        static_cast<double>(pr::BitsF(g_obs_amount.load())), g_obs_in ? "" : " (no damage observer)");
+    // round 45 (M11 G93): mode 1's message amount is -1 (the game takes the attack entry's own when it resolves the hit; the observer
+    // read 0.0 though her health dropped): what the strike dealt is the drop; her state after it (down: the game's own down state)
+    Log("[phit] PHIT applied #%u id=%05X attack 0x%X %s%s: health %.1f -> %.1f (%s), dealt %.1f, damage messages %u (message amount %.1f%s); her state: %s%s",
+        g_pend.seq, g_pend.id, g_pend.attack, pr::AttackName(g_pend.attack), g_pend.grab ? " (a grab: the held escape)" : "", static_cast<double>(g_pend.h0),
+        static_cast<double>(h), hurt ? "hurt" : "no drop", static_cast<double>(pr::PhitDealt(g_pend.h0, h)), msgs, static_cast<double>(pr::BitsF(g_obs_amount.load())),
+        Mode() == 1 ? ": -1 resolved by the game, read 0" : "", esync::OurDownNow() ? "down" : "on her feet", g_obs_in ? "" : " (no damage observer)");
 }
 
 // The guest: one received (or test) strike on her real Sam.
@@ -933,7 +946,13 @@ void ApplyOne(const Rx& x, const ecombat::TickIn& in, double now) noexcept {
     pr::PhitIn g;
     g.key = mode != 0 && !g_r.stopped;
     g.world = x.test || (x.guids && x.msg_guids == x.guids);
-    g.valid = pr::PhitValid(p.id, p.attack, point, her);
+    g.valid = p.kind == ewire::kPhitGrab ? g_more.load() && p.attack == pr::kGrabEscapeAttack && pr::PhitValidEx(p.id, p.attack, point, her, true)
+                                         : pr::PhitValidEx(p.id, p.attack, point, her, g_more.load());
+    if (p.kind == ewire::kPhitGrab) {
+        ++g_r.grabs_rx;
+        Log("[phit] grab relayed #%u id=%05X: the host's MULE grabbed her body there; here a held escape (%s 0x%X on her Sam)%s", p.seq, p.id,
+            pr::AttackName(p.attack), p.attack, x.test ? " (test)" : "");
+    }
     g.sam = sam_ok;
     g.on_foot = sam_ok && mem::Q(sam + 0x70) == 0;  // no parent entity (a vehicle, a carrier)
     g.down = esync::OurDownNow();
@@ -998,6 +1017,72 @@ void ApplyOne(const Rx& x, const ecombat::TickIn& in, double now) noexcept {
         p.seq, p.id, p.attack, pr::AttackName(p.attack), x.test ? " (test)" : "", mode, a.owner ? "its mirror" : "none",
         static_cast<double>(a.amount), o.seen, o.kept, static_cast<int>(o.part), g.moved_m);
     g_pend.on = true, g_pend.seq = p.seq, g_pend.id = p.id, g_pend.attack = p.attack, g_pend.h0 = h0, g_pend.at = now, g_pend.msgs0 = msgs0;
+    g_pend.grab = p.kind == ewire::kPhitGrab;
+}
+
+// Round 45 (M11 G93; the host, game thread): the id of the host's realized MULE whose entity is e (a grab's other actor), else
+// kNoActor. Only the enemies near the guest (esync::NearEnemies: realized within the mirror radius).
+std::uint64_t g_forced_key = 0;  // round 45 (M11 G93): the newest forced strike's id << 16 | attack (its sent line says "(forced)")
+std::uint32_t MuleIdOfEntity(std::uintptr_t e) noexcept {
+    if (!e) return pr::kNoActor;
+    std::uint32_t ids[128];
+    std::uintptr_t actors[128];
+    const unsigned n = esync::NearEnemies(ids, actors, 128);
+    for (unsigned i = 0; i < n; ++i) {
+        const std::uintptr_t ref = mem::Q(actors[i] + 0x68);
+        if (ref > 0x20 && ref - 0x20 == e) return ids[i];
+    }
+    return pr::kNoActor;
+}
+// Round 45 (M11 G93; the host, hidden runs): enemy_tgt 14 9 <attack | 0 a grab>: a strike of that MULE (the newest enemy_look's,
+// else the nearest realized MULE to her body) reaching her body now, put in the candidate ring as a detour would (a forced id:
+// the relay's own send path, dedupe, rate, gates and the guest's apply). False with the reason.
+bool ForceStrike(std::uint16_t attack, char* msg, std::size_t cap) noexcept {
+    if (g_role != 1) return std::snprintf(msg, cap, "the host only"), false;
+    if (attack && !pr::PhitAttackOkEx(attack, true)) return std::snprintf(msg, cap, "attack 0x%X is not a relayed MULE strike", attack), false;
+    pr::V3 pb, sm;
+    std::uint32_t ok = 0;
+    ReadBodies(&pb, &sm, &ok);
+    if (!(ok & 1)) return std::snprintf(msg, cap, "no partner body"), false;
+    std::uint32_t ids[128];
+    std::uintptr_t actors[128];
+    const unsigned n = esync::NearEnemies(ids, actors, 128);
+    std::uint32_t id = pr::kNoActor;
+    std::uintptr_t ent = 0;
+    double best = 1e18;
+    const std::uint32_t look = esync::LookId();
+    for (unsigned i = 0; i < n; ++i) {
+        const std::uintptr_t ref = mem::Q(actors[i] + 0x68);
+        const std::uintptr_t e = ref > 0x20 ? ref - 0x20 : 0;
+        pr::V3 f;
+        if (!pr::IsMuleId(ids[i]) || !e || !ReadFeet(e, &f)) continue;
+        const double d = ids[i] == look ? -1.0 : pr::Len(pr::Sub(f, pb));
+        if (d < best) best = d, id = ids[i], ent = e;
+    }
+    if (!pr::IsMuleId(id)) return std::snprintf(msg, cap, "no realized MULE near her body"), false;
+    std::uint64_t w[kCWords] = {};
+    if (!attack) {
+        w[0] = static_cast<std::uint64_t>(id) | (static_cast<std::uint64_t>(kCGrab) << 48);
+        w[2] = ent;
+        w[9] = pr::Pack(0, static_cast<std::uint32_t>(GetTickCount64()));
+    } else {
+        const pr::V3 c{pb.x, pb.y, pb.z + pr::kChestDz};
+        pr::V3 af;
+        float dx = 0, dy = 0;
+        if (ReadFeet(ent, &af)) pr::StrikeDir(af, c, &dx, &dy);
+        w[0] = static_cast<std::uint64_t>(id) | (static_cast<std::uint64_t>(attack) << 32) | (static_cast<std::uint64_t>(1) << 48);
+        w[1] = ent;
+        w[2] = pr::DBits(c.x), w[3] = pr::DBits(c.y), w[4] = pr::DBits(c.z);
+        w[5] = pr::DBits(pb.x), w[6] = pr::DBits(pb.y), w[7] = pr::DBits(pb.z);
+        w[8] = pr::Pack(pr::FBits(-0.10f), pr::FBits(dx));
+        w[9] = pr::Pack(pr::FBits(dy), static_cast<std::uint32_t>(GetTickCount64()));
+    }
+    CPut(w);
+    ++g_r.forced;
+    g_forced_key = (static_cast<std::uint64_t>(id) << 16) | (attack ? attack : pr::kGrabEscapeAttack);
+    Log("[phit] forced strike queued (test): id=%05X %s%s 0x%X, her body at %.1f %.1f %.1f (the relay's own send path)", id, attack ? "attack " : "a grab: ",
+        attack ? pr::AttackName(attack) : "MulePush", attack ? attack : pr::kGrabEscapeAttack, pb.x, pb.y, pb.z);
+    return std::snprintf(msg, cap, "forced %s queued (id %05X)", attack ? "strike" : "grab", id), true;
 }
 
 void DrainCands(double now, bool armed) noexcept {
@@ -1021,7 +1106,41 @@ void DrainCands(double now, bool armed) noexcept {
         if (!same || !armed) continue;
         const std::uint8_t kind = static_cast<std::uint8_t>((w[0] >> 48) & 0xFF);
         if (kind == kCGrab) {
-            if (++g_r.grabs <= 8) Log("[phit] grab engaged at her body (caller 0x%llX): not relayed (logged only)", static_cast<unsigned long long>(w[1]));
+            // round 45 (M11 G93): relayed as a held escape to a guest that takes it (kCap2EnemyMelee); the theft step as before
+            const int gate = pr::PhitMoreGate(pr::kGrabEscapeAttack, true, g_more.load(), scene::PeerTakesEnemyMelee());
+            const std::uint32_t gid = static_cast<std::uint32_t>(w[0] & 0xFFFFFFFFu) != pr::kNoActor ? static_cast<std::uint32_t>(w[0] & 0xFFFFFFFFu)
+                                                                                                    : MuleIdOfEntity(static_cast<std::uintptr_t>(w[2]));
+            if (++g_r.grabs <= 8)
+                Log("[phit] grab engaged at her body (caller 0x%llX, MULE %05X): %s%s", static_cast<unsigned long long>(w[1]), gid,
+                    g_theft_grab ? "the MULE theft's step (mule_theft); " : "",
+                    gate == 1 ? "not relayed (enemy_melee_more=0)" : gate == 2 ? "not relayed (the guest does not take grabs: no kCap2EnemyMelee)"
+                    : !pr::IsMuleId(gid) ? "not relayed (no MULE of ours found for it)" : "relayed as a held escape");
+            if (g_theft_grab && w[1]) mtheft::OnGrab(w[1]);  // round 43 (G73): the host's theft step (her proxy into his MULE post)
+            if (gate != 0 || !pr::IsMuleId(gid)) {
+                ++g_r.grabs_lost;
+                continue;
+            }
+            pr::V3 pb, sm;
+            std::uint32_t ok = 0;
+            ReadBodies(&pb, &sm, &ok);
+            if (!(ok & 1) || !g_r.dd.Take(gid, 0, now) || esync::OwnedHere(gid) || !g_r.rate.Take(gid, now) || !esync::Gate().key_guids) {
+                ++g_r.grabs_lost;
+                continue;
+            }
+            ewire::Phit p;
+            p.id = gid, p.seq = g_r.seq + 1, p.attack = ewire::kPhitGrabAttack, p.kind = ewire::kPhitGrab;
+            p.point[2] = static_cast<float>(pr::kChestDz);
+            p.her[0] = pb.x, p.her[1] = pb.y, p.her[2] = pb.z;
+            p.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(now > 0 ? now : 0));
+            if (!SendPhit(p, true)) {
+                ++g_r.send_fail, ++g_r.grabs_lost;
+                continue;
+            }
+            ++g_r.seq, ++g_r.sent, ++g_r.grabs_sent;
+            const bool forced = g_forced_key == ((static_cast<std::uint64_t>(gid) << 16) | pr::kGrabEscapeAttack);
+            if (forced) g_forced_key = 0;
+            Log("[phit] PHIT sent #%u id=%05X grab (a held escape: MulePush 0x170 on her Sam), her at %.1f %.1f %.1f%s", p.seq, gid, pb.x, pb.y, pb.z,
+                forced ? " (forced)" : "");
             continue;
         }
         const std::uint32_t id = static_cast<std::uint32_t>(w[0] & 0xFFFFFFFFu);
@@ -1042,6 +1161,14 @@ void DrainCands(double now, bool armed) noexcept {
             ++g_r.not_ours;  // the guest's own copy fights her there
             continue;
         }
+        // round 45 (M11 G93): a push 0x15E or an ElectricZone 0x17B only to a guest that takes them (kCap2EnemyMelee)
+        if (const int gate = pr::PhitMoreGate(attack, false, g_more.load(), scene::PeerTakesEnemyMelee()); gate != 0) {
+            ++g_r.more_off;
+            if (!g_r.more_off_logged)
+                g_r.more_off_logged = true, Log("[phit] PHIT not sent id=%05X attack 0x%X %s: %s (logged once)", id, attack, pr::AttackName(attack),
+                                                gate == 1 ? "enemy_melee_more=0" : "the guest does not take it (her build: no kCap2EnemyMelee)");
+            continue;
+        }
         if (!g_r.rate.Take(id, now)) {
             ++g_r.capped;
             continue;
@@ -1056,7 +1183,7 @@ void DrainCands(double now, bool armed) noexcept {
         p.depth_m = std::isfinite(gap) && gap < 0 ? -gap : 0.0f;
         p.dir[0] = pr::BitsF(pr::Hi(w[8])), p.dir[1] = pr::BitsF(pr::Lo(w[9]));
         p.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(now > 0 ? now : 0));
-        if (!esync::Gate().guids) {
+        if (!esync::Gate().key_guids) {
             ++g_r.no_world;
             continue;
         }
@@ -1066,24 +1193,29 @@ void DrainCands(double now, bool armed) noexcept {
             continue;
         }
         ++g_r.seq, ++g_r.sent;
-        if (g_r.sent <= 32)
-            Log("[phit] PHIT sent #%u id=%05X attack 0x%X %s (%s) depth %.2f m, her at %.1f %.1f %.1f", p.seq, id, attack, pr::AttackName(attack),
-                kind == 2 ? "capsule" : "sphere", static_cast<double>(p.depth_m), her.x, her.y, her.z);
+        if (pr::PhitAttackMore(attack)) ++g_r.more_sent;
+        const bool forced = g_forced_key == ((static_cast<std::uint64_t>(id) << 16) | attack);
+        if (forced) g_forced_key = 0;
+        if (g_r.sent <= 32 || forced)
+            Log("[phit] PHIT sent #%u id=%05X attack 0x%X %s (%s) depth %.2f m, her at %.1f %.1f %.1f%s", p.seq, id, attack, pr::AttackName(attack),
+                kind == 2 ? "capsule" : "sphere", static_cast<double>(p.depth_m), her.x, her.y, her.z, forced ? " (forced)" : "");
     }
 }
 
 void RelayLine(const char* when) noexcept {
     if (g_role == 1)
         Log("[phit] relay (host)%s%s: %s; queries tested %u, at her %u, sent %u, deduped %u, capped %u, not ours %u, stale %u, no world %u, send "
-            "failed %u, grabs at her %u; hellos %u (no %u)",
+            "failed %u, grabs at her %u; hellos %u (no %u); more %s (push / zone sent %u, not sent %u; grabs sent %u, not %u; forced %u)",
             when ? " " : "", when ? when : "", g_armed.load() ? "armed" : g_r.unarmed, g_c_tested.load(), g_r.cands, g_r.sent, g_r.deduped,
-            g_r.capped, g_r.not_ours, g_r.stale, g_r.no_world, g_r.send_fail, g_r.grabs, g_r.hellos_rx, g_r.hellos_off);
+            g_r.capped, g_r.not_ours, g_r.stale, g_r.no_world, g_r.send_fail, g_r.grabs, g_r.hellos_rx, g_r.hellos_off,
+            !g_more.load() ? "off" : scene::PeerTakesEnemyMelee() ? "on (the guest takes them)" : "on (the guest does not take them)", g_r.more_sent,
+            g_r.more_off, g_r.grabs_sent, g_r.grabs_lost, g_r.forced);
     else
         Log("[phit] relay (guest)%s%s: mode %d%s; hellos sent %u; PHIT rx %u, applied %u (hurt %u, no drop %u), dodged %u, refused %u, faults %u, bad %u; "
-            "stale_rx %u, deduped_rx %u, capped_rx %u; apply path %s",
+            "stale_rx %u, deduped_rx %u, capped_rx %u; apply path %s; more %s (grabs %u)",
             when ? " " : "", when ? when : "", Mode(), g_r.stopped ? " (STOPPED)" : "", g_r.hellos_tx, g_r.rx, g_r.applied, g_r.hurt, g_r.nodrop,
             g_r.dodged, g_r.refused, g_r.faults, g_r.bad, g_r.stale_rx, g_r.deduped_rx, g_r.capped_rx,
-            ecombat::PhitApplyReady() ? "ready" : "not ready");
+            ecombat::PhitApplyReady() ? "ready" : "not ready", g_more.load() ? "taken (kCap2EnemyMelee)" : "off", g_r.grabs_rx);
 }
 
 void RelayTick(const ecombat::TickIn& in, double now) noexcept {
@@ -1116,7 +1248,7 @@ void RelayTick(const ecombat::TickIn& in, double now) noexcept {
     // counts each one as a bad message). It says "applies PHIT" only while her combat drain and apply group run (else the strikes
     // would be dropped unread), and "no" once when that stops, so the host disarms.
     if (g_role == 2 && in.net) {
-        const std::uint32_t gen = link::Generation(), guids = esync::Gate().guids;
+        const std::uint32_t gen = link::Generation(), guids = esync::Gate().key_guids;
         if (gen != g_r.tx_gen) g_r.tx_gen = gen, g_r.tx_flags = 0, g_r.tx_guids = 0, g_r.hello_next = 0;  // a new session: nothing said yet
         const bool ready = mode && !g_r.stopped && guids && ecombat::PhitApplyReady();
         const std::uint8_t want = ready ? ewire::kPhitCapApply : 0;
@@ -1213,17 +1345,26 @@ void Install(const Config& c) noexcept {
     // only the host observes and relays the hits: the guest gets no detour from the key (its watch and probe ops put theirs in),
     // and the grab detour is the probe's and the watch's alone
     if (c.role == Role::host) {
-        HooksIn(kGSphere | kGCapsule);
-        if (!(g_in.load() & kGGrab)) g_text[2] = "off (the probe's)";
+        // round 43 (G73): the grab detour on the host for the MULE theft (mule_theft=1 with the hand-over); else the probe's alone
+        // round 45 (M11 G93): and for the grabs relayed as a held escape (enemy_melee_more)
+        g_theft_grab = mtheft::WantsGrab(c);
+        HooksIn(kGSphere | kGCapsule | (g_theft_grab || c.enemy_melee_more ? kGGrab : 0u));
+        if (!(g_in.load() & kGGrab))
+            g_text[2] = g_theft_grab ? "off (FAILED: no MULE theft trigger)" : c.enemy_melee_more ? "off (FAILED: no grab relay)" : "off (the probe's)";
     } else {
         Checks();  // the byte checks alone (the status line's numbers)
         for (unsigned i = 0; i < 3; ++i)
             if (!(g_in.load() & (1u << i))) g_text[i] = "off (the guest: not needed)";  // the puppet's hits may have put two in
     }
     g_obs_in = samdmg::Ensure("ephit") && samdmg::Observe(&ApplyObserver);
+    g_more.store(c.enemy_melee_more);  // round 45 (M11 G93): the push 0x15E, ElectricZone 0x17B and grabs (both games: CAPS kCap2EnemyMelee)
     Log("[phit] relay key on: enemy_partner_melee=%d (%s), enemy_melee_face=%d; sphere %s capsule %s grab %s; byte checks %u/%u%s; damage observer %s",
         g_cfg_mode, g_cfg_mode == 1 ? "the MULE's mirror, the game's amount" : "no attacker, the entry's amount", g_face_key ? 1 : 0, g_text[0], g_text[1],
         g_text[2], g_check_ok, g_check_n, g_check_ok == g_check_n ? " ok" : "", g_obs_in ? "on" : samdmg::Installed() ? "table full" : samdmg::OffReason());
+    Log("[phit] more strikes (round 45, M11 G93): %s", !c.enemy_melee_more ? "off (enemy_melee_more=0)"
+        : c.role == Role::host ? ((g_in.load() & kGGrab) ? "on: a MULE's push 0x15E, ElectricZone 0x17B and grabs (a held escape) to a guest that takes them (kCap2EnemyMelee)"
+                                                          : "on: push 0x15E and ElectricZone 0x17B; grabs NOT relayed (no grab detour)")
+        : "on: this game takes a MULE's push 0x15E, ElectricZone 0x17B and grabs (a held escape: MulePush 0x170 on her Sam)");
 }
 
 void Tick(const ecombat::TickIn& in, double now) noexcept {
@@ -1287,7 +1428,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     if (g_stopped.load()) return std::snprintf(msg, cap, "the attack probe is stopped (the emergency stop)"), false;
     const int op = static_cast<int>(v[1]);
     if (op != 3 && !automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only (op 3: the status)"), false;
-    const bool relay_op = op >= 5 && op <= 8;
+    const bool relay_op = op >= 5 && op <= 9;
     if (relay_op && !g_cfg_mode) return std::snprintf(msg, cap, "the PHIT relay is off (session.ini enemy_partner_melee=0)"), false;
     if (!relay_op && op != 3 && !g_key) return std::snprintf(msg, cap, "the attack probe is off (session.ini enemy_phit_probe=0)"), false;
     const double now = g_now;  // the last tick's (Command runs on the game thread between ticks)
@@ -1303,7 +1444,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
             const std::uint32_t id = esync::LookId();
             const std::uintptr_t sam = g_last_sam;
             pr::V3 sf;
-            if (!pr::IsMuleId(id) || !pr::PhitAttackOk(attack)) return std::snprintf(msg, cap, "no enemy_look MULE, or attack 0x%X not relayed", attack), false;
+            if (!pr::IsMuleId(id) || !pr::PhitAttackOkEx(attack, g_more.load())) return std::snprintf(msg, cap, "no enemy_look MULE, or attack 0x%X not relayed", attack), false;
             if (!sam || !ReadFeet(sam, &sf)) return std::snprintf(msg, cap, "no Sam"), false;
             if (g_rx_n >= kRxMax) return std::snprintf(msg, cap, "the queue is full"), false;
             Rx& x = g_rx[g_rx_n++];
@@ -1318,6 +1459,10 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         case 7: {
             RelayLine("status");
             return std::snprintf(msg, cap, "relay status logged"), true;
+        }
+        case 9: {  // round 45 (M11 G93): a forced strike (or 0: a grab) of a MULE at her body, through the relay's own send path
+            const double a = v[2];
+            return ForceStrike(static_cast<std::uint16_t>(a > 0 && a < 65536 ? a : 0), msg, cap);
         }
         case 8: {
             const int m = static_cast<int>(v[2]);
@@ -1357,7 +1502,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
                                  g_check_n, hidden ? "" : " (status only: the hooks go in in hidden runs)"),
                    hidden ? g_in.load() != 0 : true;
         }
-        default: return std::snprintf(msg, cap, "enemy_tgt 14 <1 [s] | 0 | 2 | 3 | 5 <m> | 6 <attack> | 7 | 8 <mode>>"), false;
+        default: return std::snprintf(msg, cap, "enemy_tgt 14 <1 [s] | 0 | 2 | 3 | 5 <m> | 6 <attack> | 7 | 8 <mode> | 9 <attack | 0 grab>>"), false;
     }
 }
 
@@ -1409,6 +1554,7 @@ void OnScb(const std::uint8_t* d, std::size_t n, std::uint32_t guids) noexcept {
 }
 
 bool RelayArmed() noexcept { return Armed(); }
+bool TakesMore() noexcept { return g_more.load() && g_cfg_mode != 0 && !g_stopped.load(); }
 
 bool PuppetHooksIn() noexcept { return g_pup_key && (g_in.load() & (kGSphere | kGCapsule)) && !g_stopped.load(); }
 

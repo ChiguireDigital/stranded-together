@@ -17,6 +17,7 @@ graphics low
 timeout 360
 launcherini local-test
 ini bt_sync=2
+ini bt_markers=1
 ini bt_rain=1
 start control 200
 waitlog 60 \[vshare\] host: world ready

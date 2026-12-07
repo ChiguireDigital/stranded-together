@@ -10,6 +10,13 @@
 //        c1 = alphabet[d[0] >> 3], c2 = alphabet[((d[0] & 7) << 2) | (d[1] >> 6)]
 //   id64 = 17 decimal digits, no leading zero, an individual account
 //
+// Round 49 (M15 G131, M2 G11): an optional "#<version>" after the SteamID names
+// the mod version of the code's maker (digits and dots, 1..11 characters, e.g.
+// "DST1-...-CC@76561198000000000#1.0.0"). It is not covered by CC: the HELLO's
+// build check stays the authority; the version only lets the launcher and the
+// game say "different versions" before a connection is tried. Codes without it
+// (every code before round 49) parse as before with an empty version.
+//
 // Parse tolerance (as MGS1): blanks anywhere, case, dashes, O->0 and I/L->1.
 // The invite / rich-presence connect string is "+stranded_join " + the code.
 // Neither the secret nor the code is ever logged.
@@ -24,25 +31,36 @@ inline constexpr char kInvitePrefix[] = "+stranded_join ";
 inline constexpr std::size_t kInvitePrefixSize = sizeof(kInvitePrefix) - 1;
 // "DST1" + 4 x "-SSSSS" + "-CC" + "@" + 17 digits = 49 characters.
 inline constexpr std::size_t kCodeChars = 49;
+// Round 49: "#" + a version of at most kVersionChars characters may follow (61 characters in all).
+inline constexpr std::size_t kVersionChars = 11;
 inline constexpr std::size_t kCodeBuffer = 64;
-// "+stranded_join " + code: 63 characters (Steam's limit is 256).
+// "+stranded_join " + code: 63 characters (76 with a version; Steam's limit is 256).
 inline constexpr std::size_t kInviteBuffer = 80;
 
-enum class Status : std::uint8_t { ok, empty, bad_prefix, bad_char, bad_length, bad_check, bad_steamid };
+enum class Status : std::uint8_t { ok, empty, bad_prefix, bad_char, bad_length, bad_check, bad_steamid, bad_version };
 const char* StatusName(Status status) noexcept;
 
 struct Code {
     char secret[link::kSecretChars + 1];  // NUL-terminated canonical secret
     std::uint64_t host;                   // the host's SteamID64
+    char version[kVersionChars + 1];      // round 49: the maker's mod version ("" for a code without one)
 };
+
+// Round 49: a version as a code carries it: 1..kVersionChars characters, digits and dots, starting with a digit.
+bool ValidVersion(const char* text, std::size_t size) noexcept;
+// The numeric part of a build id ("1.0.0+abc1234-xx" -> "1.0.0"); false (out "") when it is not a valid version.
+bool VersionOfBuild(const char* build, char (&out)[kVersionChars + 1]) noexcept;
 
 // The two check characters (NUL-terminated).
 void Check(const char (&secret)[link::kSecretChars], std::uint64_t host, char (&out)[3]) noexcept;
 // Formats the canonical code; false for a non-canonical secret, a host that is
 // not an individual SteamID or a short buffer (out[0] = 0).
 bool Format(const char (&secret)[link::kSecretChars], std::uint64_t host, char* out, std::size_t capacity) noexcept;
+// Round 49: the same with "#<version>" after the SteamID (an empty or null version: the plain code; an invalid one: false).
+bool Format(const char (&secret)[link::kSecretChars], std::uint64_t host, const char* version, char* out, std::size_t capacity) noexcept;
 // "+stranded_join " + Format(...).
 bool FormatInvite(const char (&secret)[link::kSecretChars], std::uint64_t host, char* out, std::size_t capacity) noexcept;
+bool FormatInvite(const char (&secret)[link::kSecretChars], std::uint64_t host, const char* version, char* out, std::size_t capacity) noexcept;
 // Parses a pasted code (tolerant, see above). On anything but ok `out` is zeroed.
 Status Parse(const char* text, std::size_t size, Code& out) noexcept;
 

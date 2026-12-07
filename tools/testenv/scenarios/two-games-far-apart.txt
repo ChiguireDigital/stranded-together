@@ -1,0 +1,80 @@
+# Round 41 (M7 G61, docs/coop-session.md "Far apart"): the players far apart (far_apart.cpp). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-far-apart -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed); far_notice=1 (the default), enemy_mirror_radius
+# 250 (far beyond 350 m for 5 s, back within 250 m for 1 s). Both at the MULE Camp Southwest of Lake Knot City (area 200), every
+# MULE resurrected, both Sams invulnerable.
+# A. Together at the camp: her frozen mirrors of the host's MULEs; no far line.
+# B. She goes to the Craftsman (438 m from the host): within 5 s + a step her info log says "<host> is far away: enemies and
+#    vehicles are not shared" (the [nativeui] post of that text); meanwhile the host spawns a truck beside him (dev_vehicle).
+# C. She teleports to him (Teleport to partner): "<host> is back in range: enemies and vehicles are shared again" in her info
+#    log; the shared vehicles ask for the host's table at once (regroup) and it comes; 5 s after the return the [far] line shows
+#    frozen mirrors again and the host's table received after the return.
+# The host: "[far] host: far notice off on the host", no [far] guest line. Another open region (20 s, section_follow_area=0) is
+# unit-tested only (complete-100 starts in area 200 and a cross-region move needs the area change).
+# Pass: every step; no FAULT / FAILED lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: far-apart vehicle-share enemy-mirror host-save
+role host
+graphics low
+timeout 330
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[config\] far_notice=1
+@guest waitlog 5 \[far\] guest: far notice on
+waitlog 5 \[far\] host: far notice off on the host
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+# ---- A. together at the camp
+log BOTH: TO THE MULE CAMP SW OF LAKE KNOT CITY
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+wait 3000
+?@both action dev_god 2
+@both action dev_enemies 1
+waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+@guest waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+waitlog 40 \[enemy\] sync on \(host\).*\(equal
+@guest waitlog 40 \[enemy\] sync on \(guest\).*\(equal
+@guest waitlog 40 \[enemy\] mirror on id=
+@guest waitlog 30 \[vshare\] guest: binding:
+wait 3000
+@both action log_positions
+@guest action far_apart 0
+@guest waitnew 5 \[far\] status \(guest\): on; state in range
+@guest screenshot 01-guest-together
+# ---- B. she goes 438 m away
+log GUEST: GOTO THE CRAFTSMAN (438 M FROM THE HOST)
+@guest goto craftsman
+@guest action log_positions
+@guest waitnew 15 \[far\] guest: in range -> far: the host [0-9]+ m from her
+@guest waitnew 3 \[far\] guest: notice \(far\): ".* is far away: enemies and vehicles are not shared" \(queued for the info log\)
+@guest waitlog 10 \[nativeui\] post: .*is far away: enemies and vehicles are not shared
+@guest screenshot 02-guest-far
+log HOST: A TRUCK BESIDE HIM WHILE SHE IS FAR
+?action dev_vehicle 2 0 12
+wait 6000
+@guest action far_apart 0
+@guest waitnew 5 \[far\] status \(guest\): on; state far
+# ---- C. back with him
+log GUEST: TELEPORT TO THE HOST
+@guest action teleport_to_partner
+@guest waitworld 30
+@guest action log_positions
+@guest waitlog 10 \[far\] guest: far -> in range: the host [0-9]+ m from her
+@guest waitlog 3 \[far\] guest: notice \(back in range\): ".* is back in range: enemies and vehicles are shared again" \(queued for the info log\)
+@guest waitlog 3 \[far\] guest: back in range: enemy mirrors [0-9]+ now; vehicles: shared
+@guest waitlog 5 \[vshare\] guest: regroup \(the host is back in range\): asking the host for its vehicles now
+@guest waitlog 5 \[vshare\] guest: regroup: the host's table came [0-4]\.[0-9] s after the ask
+@guest waitlog 10 \[nativeui\] post: .*is back in range: enemies and vehicles are shared again
+@guest waitlog 10 \[far\] guest: 5 s after back in range: enemy mirrors [1-9][0-9]* .*the host's table came after the return
+@guest screenshot 03-guest-back
+@guest action far_apart 0
+@guest waitnew 5 \[far\] status \(guest\): on; state in range .* lines: far 1, other region 0, back 1
+@both action log_positions
+nolog \[far\] guest
+@guest nolog \[far\].*FAULT
+@guest nolog \[vshare\].*FAULT
+nolog \[vshare\].*FAULT
+@guest quit
+wait 3000
+quit

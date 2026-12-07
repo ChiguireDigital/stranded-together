@@ -1,0 +1,76 @@
+# Round 41 (M7 G57, docs/coop-session.md "Fast travel"): a fast travel (DSGameState bit 12) is followed. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-fasttravel-follow -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed), the default ft_follow=1. Both on the
+# highway west of Mountain Knot City (area 200, the guest 4 m beside the host).
+# A. dev_fasttravel 0 on the host (the game's own FastTravel 0x1433C9A10 to the nearest delivery base / shelter of area 200
+#    more than 1 km away whose point has a private room): his FastTravel flow runs (bit 12; the flow goes through that
+#    point's private room: run 20261204-155036 took a terrorist camp without one and stayed black in
+#    PrivateRoom|FastTravel|Setup); his FAST start / end go to the guest.
+#    She posts "<host> fast-travelled <d>: you are taken to them" in her info log and is placed at his position once his
+#    pose is a live one from after the travel and he is on foot. Pass: his move over 500 m in both logs, her info-log line,
+#    her placement within 20 s of his FAST end and her distance check under 10 m of him; the partner body back.
+# B. dev_fasttravel 0 on the guest: never refused; the host's info log says "<guest> fast-travelled <d> away".
+# Pass: every step; no FAULT lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# Status (round 41): not passed. Runs 20261204-155036 (a point without a room) and 20261204-160842 (prepper shelter
+# 'Evo-devo Biologist', point 216, with one): the host's game stayed black in PrivateRoom|FastTravel|Setup|DirectIntoPrivateRoom
+# for 90 / 140 s, so his FAST end never came; FAST start, her "host began" line and the hold were seen. dev_fasttravel now
+# needs the 1 (force) from the open world. A real proof needs a fast travel started from a private room's terminal (G65:
+# the room exit is not scriptable yet).
+# covers: section-follow
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] ft_follow=1
+@guest waitlog 5 \[config\] ft_follow=1
+waitlog 5 \[scene\] fast travel follow on: his fast travel over 500 m takes the guest to him
+@guest waitlog 5 \[scene\] fast travel follow on: the host's fast travel over 500 m takes her to him
+goto road-holo
+@guest goto -1444.20 403.10 0
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+wait 3000
+@both action log_positions
+# ---- A. the host fast-travels: the guest is taken to him
+log HOST: DEV FASTTRAVEL (A)
+action dev_fasttravel 0 1
+waitlog 5 \[dev\] fast travel #1: the game's FastTravel request \(0x1433C9A10\) posted: point [0-9]+
+waitlog 20 \[scene\] fast travel #1: this game's Sam \(his Sam\) began a fast travel \(gs bit 12\).*FAST start sent
+@guest waitlog 10 \[scene\] fast travel: the host began a fast travel \(FAST #1
+screenshot 01-host-travelling
+wait 15000
+screenshot 01b-host-after-15s
+action log_status
+waitlog 120 \[scene\] fast travel #1 over: this game's Sam moved [0-9]+ m \(moved.*FAST end sent: the guest is taken to him
+@guest waitlog 10 \[scene\] fast travel: the host's fast travel #1 over: [0-9]+ m \(moved
+@guest waitlog 5 \[scene\] fast travel follow: '.* fast-travelled .*: you are taken to them' on her info log
+@guest waitlog 10 \[notice\] scene started: ".* fast-travelled .*: you are taken to them"
+?@guest waitlog 20 \[scene\] fast travel follow #1: placed at the host's position
+?@guest waitlog 10 \[scene\] fast travel follow #1 check: she is [0-9]\.[0-9] m from the host
+@guest screenshot 02-guest-with-host
+screenshot 02b-host-after-follow
+action log_status
+?@guest waitlog 30 \[sync\] partner (awake again|fast travelling|out of its cutscene)
+wait 3000
+@both action log_positions
+# ---- B. the guest fast-travels: never refused, announced on the host's info log
+wait 5000
+log GUEST: DEV FASTTRAVEL (B)
+@guest action dev_fasttravel 0 1
+@guest waitlog 5 \[dev\] fast travel #1: the game's FastTravel request \(0x1433C9A10\) posted: point [0-9]+
+@guest waitlog 20 \[scene\] fast travel #1: this game's Sam \(her Fragile\) began a fast travel \(gs bit 12\)
+waitlog 10 \[scene\] fast travel: the guest began a fast travel \(FAST #1
+@guest waitlog 120 \[scene\] fast travel #1 over: this game's Sam moved [0-9]+ m \(moved.*her own fast travel: never refused
+waitlog 10 \[scene\] fast travel: '.* fast-travelled .* away' on your info log \(the guest's own fast travel: never refused
+waitlog 10 \[notice\] scene started: ".* fast-travelled .* away"
+screenshot 03-host-guest-away
+wait 2000
+@both action log_positions
+nolog \[(scene|coop|dev|enemy)\].*FAULT
+@guest nolog \[(scene|coop|dev|enemy|rescue)\].*FAULT
+@guest nolog \[scene\] fast travel follow: the teleport failed
+@guest quit
+wait 3000
+quit

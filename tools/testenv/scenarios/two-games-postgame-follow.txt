@@ -1,0 +1,77 @@
+# Round 47 (M13 G112, docs/coop-session.md "The post-game return"): the forced follow at the post-game return. After the host's
+# staff roll (the ending, EndingStaffRoll gs bit 52) ends, at the first 5 s out of the private room, cutscenes and loads, his
+# story follow is armed whatever the story and his game is asked for its own autosave (the follow save), so the guest's story
+# follow lands her in his post-game world. No seed reaches the ending (Order 70, Episode 14: G26), so a stand-in stands for the
+# roll: `section_content 2 1` / `2 0` on the host (hidden runs only) sets EndingStaffRoll for the post-game watch and the follow
+# save's safe point only; nothing in the game changes. Two games, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-postgame-follow -SeedSaves story-pack -GuestSeed profile-only -Id g112-postgame
+# The launcher's Local test files (host_save=1; story_follow_quicksave=1, section_content=1, postgame_follow=1 are the defaults).
+# The host loads story point 13; the guest gets it. The stand-in roll on, 3 s, off: the roll's start and end lines (roll #1: the
+# first in the run), the post-game return #1 at least 5 s after the end, coop_session's arm ("armed whatever the story") and the
+# follow save's request 1, the game's own autosave written ("has the new story": the section arm's target is the story now), offered
+# and loaded by the guest's story follow (verified, teleported to the host). Exactly one follow-save request; no game-server write;
+# the real saves unchanged (the game's own autosave lands in the redirect).
+# covers: section-content story-follow host-save
+role host
+graphics low
+timeout 300
+launcherini local-test
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 10 \[config\] section_content=1 postgame_follow=1
+waitlog 10 \[content\] host: story content and rematch watch on \(6 story items, 12 rematches catalogued; log only\); post-game return on \(postgame_follow=1: after the staff roll your story follow is armed and your game asked for its own save\)
+@guest waitlog 10 \[content\] guest: story content and rematch watch on \(6 story items, 12 rematches catalogued; the host's starts are one line in your info log\); post-game return n/a
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 30 \[coop\] host: story follow on: 
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+wait 5000
+screenshot 01-host-point13
+@guest screenshot 01-guest-point13
+# ---- the stand-in staff roll on the host: on, 3 s, off
+log HOST: STAND-IN STAFF ROLL ON
+action section_content 2 1
+waitlog 5 \[content\] host: section_content 2: the stand-in staff roll ON
+waitlog 10 \[content\] host: the staff roll started \(roll #1\) \(the test stand-in\): the post-game return waits for its end
+wait 3000
+action section_content 0
+waitlog 5 \[content\] section_content: host on; .*post-game on: roll on, 1 roll\(s\), 0 return\(s\), 0 given up; stand-in ON
+log HOST: STAND-IN STAFF ROLL OFF
+action section_content 2 0
+waitlog 5 \[content\] host: section_content 2: the stand-in staff roll off
+waitlog 10 \[content\] host: the staff roll ended \(roll #1\): the post-game return comes at the first 5 s out of the private room, cutscenes and loads
+waitlog 30 \[content\] host: post-game return #1 \(([5-9]|[1-9][0-9])\.[0-9] s after the staff roll ended\): your story follow is armed
+waitlog 5 \[coop\] host: story follow: post-game return \([0-9.]+ s after the staff roll; episode [0-9]+, [0-9]+ completed\): armed whatever the story: your game's next save is offered at once; follow save: the game is asked for its own autosave at your next safe point
+log HOST: POST-GAME RETURN (the guest's follow starts now)
+waitlog 60 \[coop\] host: follow save: asking the game for its own autosave \(request 1, [0-9.]+ s after the order change\): pending
+waitlog 30 \[coop\] host: story follow: your save autosave[0-9]+ has the new story
+waitlog 10 \[coop\] host: follow save: done after [0-9.]+ s: your save autosave[0-9]+ has the new story \(1 request\(s\) of ours
+waitlog 10 \[coop\] host: story follow offer \(autosave[0-9]+, post-game return\): load #[0-9]+
+@guest waitlog 60 \[coop\] guest: story follow verified
+log GUEST: FOLLOWED (POST-GAME RETURN)
+@guest waitlog 30 \[coop\] guest: story follow: teleport to the host
+wait 3000
+action section_content 0
+waitlog 5 \[content\] section_content: host on; .*post-game on: roll off, 1 roll\(s\), 1 return\(s\), 0 given up; stand-in off
+@both action story_follow 0
+waitlog 5 \[coop\] story follow: host: follow save idle \(1 request\(s\), 0 refused
+screenshot 02-host-after
+@guest screenshot 02-guest-after
+nolog \[content\] host: post-game return #2
+nolog \[content\] host: the post-game return given up
+nolog \[coop\] host: follow save: asking the game for its own autosave \(request 2
+nolog \[coop\] host: follow save OFF
+nolog \[coop\] host: follow save: given up
+nolog \[coop\] host: story follow: a new world
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[coop\] guest: story follow not verified
+@guest nolog \[content\] .*notice #
+nolog \[save\] byte check FAILED
+nolog \[story\] byte check FAILED
+@guest nolog \[story\] byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+@guest quit
+wait 3000
+quit

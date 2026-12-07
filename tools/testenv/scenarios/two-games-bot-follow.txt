@@ -1,0 +1,66 @@
+# Round 44 (M10 G75, docs/coop-session.md "Bots"): buddy and delivery bots in a host_save=1 session, hidden, on the launcher's
+# own Local test files (both games sandboxed; dev tools on):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-bot-follow -SeedSaves complete-100 -GuestSeed profile-only
+# The complete-100 seed has one delivery bot in both worlds, in the hangar of Lake Knot City (id 0x042000, GUID AA5AC99E...).
+# Both Sams stand on the road by Mountain Knot City (mknot-road; the guest 4 m beside), outdoors, so the host can walk.
+# A. Both games: bot sync on (the byte checks); the census of each world's bots (id, GUID, AI mode, dock, a88, place).
+# A2. The guest dispatches her copy of the bot (dev op 'bots 4': her sandbox's bot launched beside her with the game's own launch):
+#    the next scan refuses it: held hidden and asleep (a88 0x3), ONE line in her game's own info log.
+# B. The host calls his bot to follow him (dev op 'bots 2': the seed's bot is in his hangar: placed beside his Sam, the game's own
+#    launch, then the AI-mode setter, Follow) and walks about 50 m; his BOT1 carries it (owner: the host). The guest's copy of it
+#    (held since A2) is matched by GUID and mirrored: shown, asleep, posed at his place. (Without A2 her copy is still in her
+#    hangar: it is launched the same way in her sandbox first; run g75-bots-3.)
+# C. The guest: the place error (p50 / p95 / max) and the status line: no bot of her world out in Follow mode and awake after the
+#    hold (wrong_sam after hold 0), no hide / sleep / teleport fault.
+# Pass: every step; no FAILED / FAULTED line; no OTGC write; the run's own checks (host saves unchanged, 0 game-server writes,
+# steam stats guard).
+# covers: bots
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[bots\] host: bot sync on \(
+@guest waitlog 5 \[bots\] guest: bot sync on \(.*mirrors of the host's bots on
+goto mknot-road
+@guest goto -1221.21 291.45 0
+wait 6000
+@guest waitlog 30 \[bots\] guest: linked
+@both action bots 1 0 0
+waitnew 10 \[bots\] host: census: [1-9][0-9]* bot
+@guest waitlog 10 \[bots\] guest: census: [1-9][0-9]* bot
+@guest action bots 4 5000 0
+@guest waitnew 10 \[bots\] guest: dev dispatch: her bot id [0-9A-F]+ .*launched ok: now dock Undocked, state 2
+@guest waitlog 10 \[bots\] guest: her bot id [0-9A-F]+ came out of her hangar .*her dispatch is REFUSED
+@guest waitlog 5 \[bots\] guest: native info log: "Bot dispatch is on hold in co-op
+wait 2500
+@guest action bots 1 0 0
+@guest waitnew 10 \[bots\] guest:   bot id [0-9A-F]+ .*dock Undocked .*a88 0x3 state 2 .* HELD
+@guest screenshot 00-guest-dispatch-held
+action bots 2 5000 0
+waitnew 10 \[bots\] host: dev call: bot id [0-9A-F]+ .*-> Follow .*now dock (Undocked|LaunchBay), state 2
+waitlog 10 \[bots\] host: BOT1 #[0-9]+: [1-9]
+@guest waitlog 15 \[bots\] guest: her bot id [0-9A-F]+ g:[0-9A-F]+ \(dock \w+\) mirrors the host's bot id
+screenshot 01-host-called
+@guest screenshot 01-guest-mirror
+pad none 16500 ly=32767
+wait 4000
+screenshot 02-host-walked
+@guest screenshot 02-guest-mirror
+@both action bots 1 0 0
+@both action bots 0 0 0
+waitnew 10 \[bots\] host: status: on;
+@guest waitnew 10 \[bots\] guest: status: on; linked 1;.*wrong_sam found [0-9]+, after hold 0 \(max 0\)
+@guest action bots 3 0 0
+@guest waitnew 10 \[bots\] guest: place error: p50
+nolog \[bots\] .*FAILED
+@guest nolog \[bots\] .*FAILED
+@guest nolog \[bots\] .*FAULTED
+@guest nolog \[bots\] guest: bot id [0-9A-F]+ is out in Follow mode and AWAKE
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

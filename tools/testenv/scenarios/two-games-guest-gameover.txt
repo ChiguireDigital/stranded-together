@@ -1,0 +1,60 @@
+# Round 38 (M4 G32, docs/coop-session.md "The guest's Game Over"): the guest's Game Over Continue / Retry never loads a save of
+# her own copy: her in-world load request (0x14362D750) is swallowed and the host's newest save she has loads instead (the one
+# she is in: no checkpoint since her fresh load), then she is teleported to the host. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-gameover -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed). Both on the highway west of Mountain Knot
+# City (area 200, the guest 4 m beside the host).
+# A. Her Retry right after her fresh load (no checkpoint: the game itself would ignore it): coop_session 7 2 on the guest is
+#    the Game Over screen's checkpoint Retry as the redirect sees it: the host's save #1 (the one she is in) loads instead;
+#    the teleport to the host. Pass: the redirect line, the new world, the teleport, her position near his.
+# B. A real Game Over: dev_gameover on the guest (the game's own GameOver request, type 1 reason 13 as a voidout's), then her
+#    pad A on the Game Over screen (Continue, or the Load page's first slot; the voidout's Seam, cutscenes and Game Over
+#    take ~90 s first, and her G31 down ask has the host's save #2 waiting by then): the request is redirected to the save
+#    that waits for her (else the one she is in). Pass:
+#    the redirect line, the new world, the teleport, no stuck screen (screenshots), her position near his.
+# Pass: every step; no FAULT lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: host-save story-follow
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[coop\] guest: in-world load redirect ON \(0x14362D750; 5 callers byte-checked\)
+goto road-holo
+@guest goto -1444.20 403.10 0
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+wait 3000
+@both action log_positions
+# ---- A. her Retry right after a fresh load (no checkpoint)
+log GUEST: TEST RETRY (A)
+@guest action coop_session 7 2
+@guest waitlog 5 \[coop\] guest: in-world load request #1 \(TEST: retry: type 0x4, index -2, reason 5\) -> the host's newest save #1 \(manualsave[56], the one you are in\) loads instead
+@guest waitlog 90 \[coop\] guest: in-world load request #1 \(TEST: retry\): the host's save #1 is loaded instead
+@guest waitlog 30 \[coop\] guest: Game Over: teleport to the host \(debug action #[0-9]+: Teleport to partner\)
+wait 4000
+@both action log_positions
+@guest screenshot 01-guest-back-a
+# ---- B. a real Game Over, then her pad A on its screen
+wait 5000
+log GUEST: DEV GAMEOVER (B)
+@guest action dev_gameover
+@guest waitlog 5 \[dev\] game over #1: the game's GameOver request \(0x1433C9A60: type 1, reason 13, no mission\) posted
+wait 12000
+@guest screenshot 02-guest-gameover
+@guest untilnew 180 4000 \[coop\] guest: in-world load request #2 \((Continue|Retry|Load|mission retry): .*-> the host's newest save #[0-9]+ \(manualsave[56], => pad A 150
+@guest screenshot 03-guest-after-pad
+@guest waitnew 90 \[coop\] guest: in-world load request #2 \((Continue|Retry|Load|mission retry)\): the host's save #[0-9]+ is loaded instead
+@guest waitnew 30 \[coop\] guest: Game Over: teleport to the host \(debug action #[0-9]+: Teleport to partner\)
+wait 4000
+@both action log_positions
+@guest screenshot 04-guest-back-b
+screenshot 04-host
+@guest nolog \[coop\] guest: in-world load request .*(FAULTED|MISSING|no host save)
+@guest nolog \[coop\] guest: .*no position of the host within 15 s
+nolog \[(scene|coop|dev)\].*FAULT
+@guest nolog \[(scene|coop|dev|rescue)\].*FAULT
+@guest quit
+wait 3000
+quit

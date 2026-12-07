@@ -1,0 +1,85 @@
+# Round 41 (M7 G60, docs/coop-session.md "Pings"): pings, native only (ping_relay.cpp). A user marker a player places on the
+# map pings the partner: the guest's game shows it 15 s as one of its own user markers, the host's game as one info-log line.
+# Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-ping -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed); ping_relay=1 (the default). Both in Central
+# (area 200) at Mountain Knot City.
+# A. The host places a map marker 60 m north of his Sam (dev_marker 1: the game's own add, as the map screen's), standing in for
+#    the player's pin: his '[ping] host: sent', her rx, her ping marker placed within 1 m of his marker's spot (her pool holds it
+#    once), her info-log line, her world and map screenshots; 15 s after it was placed it is removed (the game's own remove) and
+#    her pool holds none.
+# B. The guest places one 60 m west of hers: the host's rx and his info-log line ("... marked a spot 60 m west of you"), no marker
+#    put on his map (his pool count unchanged).
+# Pass: every step; no FAULT / FAILED lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: ping host-save
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[config\] ping_relay=1
+@guest waitlog 5 \[ping\] guest: pings on: the partner's pings as one of this game's own user markers
+waitlog 5 \[ping\] host: pings on: the partner's pings as one line in this game's own info log
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+wait 3000
+@both action log_positions
+@both action ping 0
+waitnew 5 \[ping\] status \(host\): .*partner takes PNG1: yes
+@guest waitlog 5 \[ping\] status \(guest\): .*partner takes PNG1: yes
+waitlog 5 \[ping\] pool: [0-9]+ user marker\(s\)
+# ---- A. the host pings a spot 60 m north
+log HOST: A MAP MARKER 60 M NORTH
+action dev_marker 1 0 60
+waitnew 5 \[dev\] marker add [A-E][0-9] .*: added
+waitlog 5 \[ping\] host: sent #1 \(seq [0-9]+\): this player's new map marker [A-E][0-9]
+@guest waitlog 5 \[ping\] guest: rx #1 from the host \(seq [0-9]+\): a new map marker
+@guest waitlog 5 \[ping\] guest: ping marker [A-E]0 \(id [0-9]+\) placed at .*, 0\.[0-9]+ m from the ping's spot
+@guest waitlog 5 \[ping\] guest: notice: ".* marked a spot [0-9]+ m [a-z-]+ of you: route [A-E], 15 s"
+@guest action ping 0
+@guest waitnew 5 \[ping\] pool: [0-9]+ user marker\(s\), 1 of them the ping marker
+@guest screenshot 01-guest-world
+# her map (START; A closes the save's 'new ranked event' notice): the E marker north of Mountain Knot City; the map stays open
+# while the 15 s run out (the removal works with the map open), then it is shot again without the marker and closed
+@guest pad START 150
+@guest wait 2500
+@guest pad A 150
+@guest wait 1500
+@guest screenshot 02-guest-map
+@guest waitlog 20 \[ping\] guest: ping marker [A-E]0 removed: shown 15 s \(1[5-6]\.[0-9] s after it was placed\)
+@guest wait 1000
+@guest screenshot 03-guest-map-after-15s
+@guest pad B 150
+@guest wait 1500
+@guest pad B 150
+@guest wait 2500
+@guest action ping 0
+@guest waitnew 5 \[ping\] pool: [0-9]+ user marker\(s\), 0 of them the ping marker
+@guest screenshot 03b-guest-world-after
+# ---- B. the guest pings a spot 60 m west: the host's info log only
+log GUEST: A MAP MARKER 60 M WEST
+action dev_marker 0
+waitnew 5 \[dev\] markers: [0-9]+ active in the pool
+@guest action dev_marker 1 -60 0
+@guest waitnew 5 \[dev\] marker add [A-E][0-9] .*: added
+@guest waitlog 5 \[ping\] guest: sent #[0-9]+ \(seq [0-9]+\): this player's new map marker [A-E][0-9] .*, 60 m west of Sam
+waitlog 5 \[ping\] host: rx #[0-9]+ from the guest \(seq [0-9]+\): a new map marker .* [0-9]+ m (west|south-west|north-west) of Sam
+waitlog 5 \[ping\] host: no marker on the host's map
+waitlog 5 \[ping\] host: notice: ".* marked a spot [0-9]+ m (west|south-west|north-west) of you"
+screenshot 04-host-infolog
+action dev_marker 0
+waitnew 5 \[dev\] markers: [0-9]+ active in the pool
+@both action ping 0
+waitnew 5 \[ping\] status \(host\): .* 0 placed
+@both action log_positions
+nolog \[ping\] guest:
+nolog \[ping\] host: sent #2
+nolog \[ping\].*(FAILED|NOT sent|bad PNG1)
+@guest nolog \[ping\].*(FAILED|NOT sent|bad PNG1)
+@guest nolog \[dev\] map markers: the game's user marker (add|remove) faulted
+nolog \[dev\].*FAULT
+@guest nolog \[dev\].*FAULT
+@guest quit
+wait 3000
+quit

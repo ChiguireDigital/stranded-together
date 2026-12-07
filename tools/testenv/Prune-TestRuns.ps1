@@ -16,6 +16,9 @@
     * a run holding files a restore moved out of the real saves or the game folder (saves-added\, game-new\, or a
       saves-restored.txt that does not say "unchanged"): those folders hold the only copy;
     * a run holding a file named keep.txt (pin a run you want to keep);
+    * a protected run: one holding a file named protect.txt, or one named in tools\testenv\protected-runs.txt (-ProtectList).
+      Use these for runs that docs cite as evidence (docs/coop-roadmap.md "Runs:" and "Status" lines); protect.txt should
+      name the doc. If the list exists but cannot be read, nothing is deleted;
     * a folder not named like a run (yyyyMMdd-HHmmss-<name>), a link or junction, and anything outside the runs folder.
   Nothing is pruned while a supervisor runs. Turn it off for one run with Start-TestRun.ps1 -NoPrune, or for good with the
   environment variable ST_TESTENV_KEEP_ALL=1. Every deletion is listed in <runs>\prune.log.
@@ -27,6 +30,8 @@ param(
     [ValidateRange(0.0001, 100000)][double]$MaxGB = 20,
     [ValidateRange(1, 100000)][int]$KeepNewest = 25,
     [switch]$DryRun,
+    # Run folder names that are never deleted (one per line; '#' starts a comment). Default tools\testenv\protected-runs.txt.
+    [string]$ProtectList,
     # Tests only: "now" for the age rules (a fixed clock), and no supervisor check (the test's runs folder is its own).
     [datetime]$Now = (Get-Date),
     [switch]$IgnoreSupervisor
@@ -39,6 +44,18 @@ if ((Split-Path $RunsDir -Leaf) -ne 'runs') { throw "prune: refusing a folder no
 if ($env:ST_TESTENV_KEEP_ALL -eq '1') { Write-Host 'prune: ST_TESTENV_KEEP_ALL=1, nothing deleted'; return }
 if (-not $DryRun -and -not $IgnoreSupervisor -and (Get-Process -Name st_testenv_supervisor -ErrorAction SilentlyContinue)) {
     Write-Host 'prune: a supervisor runs, nothing deleted'; return
+}
+
+# Protected runs named in the list (docs-cited evidence). A missing list protects nothing; an unreadable one stops the prune.
+if (-not $ProtectList) { $ProtectList = Join-Path $PSScriptRoot 'protected-runs.txt' }
+$listed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+if (Test-Path -LiteralPath $ProtectList) {
+    try {
+        foreach ($line in Get-Content -LiteralPath $ProtectList -ErrorAction Stop) {
+            $name = ($line -replace '#.*$', '').Trim()
+            if ($name) { [void]$listed.Add(($name -split '\s+')[0].TrimEnd('\', '/')) }
+        }
+    } catch { Write-Host "prune: cannot read the protected-run list ($ProtectList), nothing deleted"; return }
 }
 
 function Test-Ok([string]$dir, [string]$name) {
@@ -93,6 +110,8 @@ for ($i = 0; $i -lt $runs.Count; $i++) {
         elseif ($r.Dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { 'a link' }
         elseif ($r.Dir.Parent.FullName.TrimEnd('\') -ne $RunsDir) { 'outside' }
         elseif (Test-Path -LiteralPath (Join-Path $r.Dir.FullName 'keep.txt')) { 'keep.txt' }
+        elseif (Test-Path -LiteralPath (Join-Path $r.Dir.FullName 'protect.txt')) { 'protected (protect.txt)' }
+        elseif ($listed.Contains($r.Dir.Name)) { 'protected (listed in ' + (Split-Path $ProtectList -Leaf) + ')' }
         elseif (Get-Unrestored $r.Dir.FullName) { 'restore not finished' }
         elseif (Get-HoldsMovedFiles $r.Dir.FullName) { 'holds files moved out of the saves or game folder' }
         else { $null })

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <mutex>
 #include <thread>
 
@@ -129,6 +130,7 @@ DebugOptions DebugOptionsFromSettings(const json::Value& settings) {
     // Only an explicit "sam" keeps Sam's voice: missing or unknown keeps the default (auto).
     o.mute_sam_voice = d->Str("self_voice") != "sam";
     o.partner_voice_sync = d->Bool("voice_sync", o.partner_voice_sync);
+    o.partner_subtitles = d->Bool("voice_subtitles", o.partner_subtitles);
     o.partner_sound_sync = d->Bool("sound_sync", o.partner_sound_sync);
     o.partner_volume = whole("partner_volume", o.partner_volume, 0, 100);
     o.name_tags = d->Bool("name_tags", o.name_tags);
@@ -139,6 +141,11 @@ DebugOptions DebugOptionsFromSettings(const json::Value& settings) {
     o.host_save = d->Bool("host_save", o.host_save);
     o.backup_host_saves = d->Bool("backup_host_saves", o.backup_host_saves);
     o.share_world = d->Bool("share_world", o.share_world);
+    o.guest_orders_lock = d->Bool("guest_orders_lock", o.guest_orders_lock);
+    o.strip_order_cargo = d->Bool("strip_order_cargo", o.strip_order_cargo);
+    o.guest_kit = d->Bool("guest_kit", o.guest_kit);
+    o.resource_ledger = d->Bool("resource_ledger", o.resource_ledger);
+    o.follow_quicksave = d->Bool("follow_quicksave", o.follow_quicksave);
     return ClampDebugOptions(o);
 }
 
@@ -158,6 +165,7 @@ void DebugOptionsToSettings(const DebugOptions& o, json::Value& settings) {
     d["self_character"] = o.self_character;
     d["self_voice"] = o.mute_sam_voice ? "auto" : "sam";
     d["voice_sync"] = o.partner_voice_sync;
+    d["voice_subtitles"] = o.partner_subtitles;
     d["sound_sync"] = o.partner_sound_sync;
     d["partner_volume"] = o.partner_volume;
     d["name_tags"] = o.name_tags;
@@ -168,6 +176,11 @@ void DebugOptionsToSettings(const DebugOptions& o, json::Value& settings) {
     d["host_save"] = o.host_save;
     d["backup_host_saves"] = o.backup_host_saves;
     d["share_world"] = o.share_world;
+    d["guest_orders_lock"] = o.guest_orders_lock;
+    d["strip_order_cargo"] = o.strip_order_cargo;
+    d["guest_kit"] = o.guest_kit;
+    d["resource_ledger"] = o.resource_ledger;
+    d["follow_quicksave"] = o.follow_quicksave;
     settings["debug"] = d;
 }
 
@@ -226,6 +239,9 @@ void MakeLocalTestInis(const DebugOptions& options, const LocalTestChoices& choi
     guest.local_input = "guest";
     guest.local_window = "right";
     guest.my_character = GuestCharacter(choices.guest_character, options.allow_other_characters);
+    guest.story_guest_lock = options.guest_orders_lock ? 3 : 0;   // round 39 G41 (written with host_save)
+    guest.strip_order_cargo = options.strip_order_cargo ? 1 : 0;  // round 40 G50 (written with host_save)
+    guest.guest_kit = options.guest_kit ? 1 : 0;                  // round 42 G62 (written with host_save)
 }
 
 void ApplyDebugOptions(const DebugOptions& o, SessionIni& ini) {
@@ -245,6 +261,7 @@ void ApplyDebugOptions(const DebugOptions& o, SessionIni& ini) {
     // auto: the mod mutes Sam's voice only when this player's character is not Sam (never for a host).
     ini.self_voice = o.mute_sam_voice ? "auto" : "sam";
     ini.voice_sync = o.partner_voice_sync;
+    ini.voice_subtitles = o.partner_voice_sync && o.partner_subtitles;  // round 48 (M14 G124): only with the voice
     ini.sound_sync = o.partner_sound_sync;
     ini.partner_volume = o.partner_volume;
 
@@ -252,6 +269,8 @@ void ApplyDebugOptions(const DebugOptions& o, SessionIni& ini) {
     ini.partner_collision = o.partner_collision;
     ini.partner_vehicle_damage = o.partner_vehicle_damage;
     ini.shots_sync = o.partner_gunfire;
+    ini.story_follow_quicksave = o.follow_quicksave;   // round 39 G42: written for host_save hosts only (Host, the Local test's host)
+    ini.resource_ledger = o.resource_ledger ? 1 : 0;   // round 42 G63: written for host_save hosts and guests (Host, Join, the Local test)
     ini.one_shot = true;
 }
 
@@ -282,6 +301,7 @@ public:
         ReadSettings(paths_, settings_);
         LoadChoices();
         crash_present_ = IsFile(paths_.crash_report);
+        UpdateCrashNotice();   // round 49 (M15 G132)
         Recheck();
         LauncherLog(*env_, paths_, std::string("window=open phase=") + PhaseName(phase_));
         InitUpdate();
@@ -338,11 +358,22 @@ public:
             return false;
         }
         const std::uint64_t self = OwnSteamId(*env_);
-        const std::string secret = NewSecret();
-        const std::string code = FormatJoinCode(secret, self);
+        // Round 49 (M2 G09): the host's secret is kept (launcher-settings.json "host_secret", never logged; Collect logs
+        // redacts it): Host again gives the same code, so the partner's saved code keeps working. "New code" drops it.
+        std::string secret = SavedSecret();
+        const bool fresh = secret.empty();
+        if (fresh) secret = NewSecret();
+        const std::string code = FormatJoinCode(secret, self, JoinCodeVersion(ST_LAUNCHER_VERSION));
         if (code.empty()) {
             error_out = "Could not make a join code from your Steam account. Restart Steam, then try again.";
             return false;
+        }
+        if (fresh) {
+            settings_["host_secret"] = secret;
+            SaveChoices();
+            LauncherLog(*env_, paths_, "host_code=new");
+        } else {
+            LauncherLog(*env_, paths_, "host_code=kept");
         }
         SessionIni ini = BaseIni("host");
         ini.secret = secret;
@@ -355,7 +386,27 @@ public:
         return true;
     }
 
-    CodeCheck check_code(const std::string& code) const override { return CheckJoinCode(code, OwnSteamId(*env_)); }
+    CodeCheck check_code(const std::string& code) const override {
+        return CheckJoinCode(code, OwnSteamId(*env_), JoinCodeVersion(ST_LAUNCHER_VERSION));
+    }
+
+    // Round 49 (M2 G09): the kept host secret ("" when none or not a canonical secret).
+    std::string SavedSecret() const {
+        const std::string s = settings_.Str("host_secret");
+        return FormatJoinCode(s, kSteamIdBase + 1).empty() ? std::string() : s;
+    }
+    bool has_saved_code() const override { return !SavedSecret().empty(); }
+    bool new_code(std::string& error_out) override {
+        error_out.clear();
+        if (phase_ == Phase::launching || phase_ == Phase::in_game) {
+            error_out = "End the session first: the running game uses the current code.";
+            return false;
+        }
+        settings_["host_secret"] = NewSecret();
+        SaveChoices();
+        LauncherLog(*env_, paths_, "host_code=renewed");
+        return true;
+    }
 
     bool join(const std::string& code, std::string& error_out) override {
         if (!ReadyFor(error_out)) return false;
@@ -379,6 +430,9 @@ public:
         // host's and the Local test's only; the mod refuses any guest without the redirect.
         if (!PrepareCoopGuest(ini, error_out)) return false;
         ini.world_sync = debug_.share_world;   // shared structures, ladders and ropes: both games must have it (the mod's HELLO)
+        ini.story_guest_lock = debug_.guest_orders_lock ? 3 : 0;   // round 39 G41: her copy never completes orders alone
+        ini.strip_order_cargo = debug_.strip_order_cargo ? 1 : 0;  // round 40 G50: her copy of his order cargo goes after each load
+        ini.guest_kit = debug_.guest_kit ? 1 : 0;                  // round 42 G62: her own kit across loads of his save
         return StartSession(ini, Role::join, error_out);
     }
 
@@ -442,6 +496,12 @@ public:
     Role session_role() const override { return role_; }
     Transport session_transport() const override { return session_transport_; }
     std::string join_code() const override { return role_ == Role::host && SessionPhase() ? code_ : std::string(); }
+    // Round 48 (M14 G25): a code from Steam's Join Game (join-request.txt), once.
+    std::string take_join_request() override {
+        std::string out;
+        out.swap(join_request_);
+        return out;
+    }
     LinkView link() const override { return link_; }
     bool session_pending() const override { return pending_; }
 
@@ -501,7 +561,17 @@ public:
         return true;
     }
 
-    bool collect_logs(std::string& path_out, std::string& error_out) override {
+    // Round 49 (M15 G132): the once-per-crash notice (core_install FindCrashEvidence against settings "crash_seen_ms").
+    std::string crash_notice() const override { return crash_notice_; }
+    void dismiss_crash_notice() override {
+        if (crash_notice_.empty()) return;
+        crash_notice_.clear();
+        settings_["crash_seen_ms"] = crash_newest_ms_;
+        SaveChoices();
+        LauncherLog(*env_, paths_, "crash_notice=dismissed");
+    }
+
+    bool collect_logs(bool include_dumps, std::string& path_out, std::string& error_out) override {
         std::string summary;
         summary += "Stranded Together launcher " + version() + "\n";
         summary += "Windows " + env_->OsVersion() + "\n";
@@ -523,9 +593,95 @@ public:
         }
         if (SessionPhase()) summary += "session_role=" + RoleIniName(role_) + " link_state=" + link_.state + "\n";
         if (!last_error_.empty()) summary += "last_error=" + last_error_ + "\n";
-        const bool ok = CollectLogs(*env_, paths_, summary, path_out, error_out);
-        LauncherLog(*env_, paths_, std::string("collect_logs ok=") + (ok ? "1" : "0"));
+        CollectOptions options;
+        options.summary = summary;
+        options.include_dumps = include_dumps;
+        if (local_.running) options.role = "local";
+        else if (SessionPhase()) options.role = role_ == Role::host ? "host" : role_ == Role::join ? "guest" : "solo";
+        CollectResult result;
+        const bool ok = CollectLogs(*env_, paths_, options, result, error_out);
+        path_out = result.path;
+        LauncherLog(*env_, paths_, std::string("collect_logs ok=") + (ok ? "1" : "0") + " files=" + std::to_string(result.entries.size()) +
+                                       " missing=" + std::to_string(result.missing.size()) + " dumps=" + std::to_string(result.dumps.size()) +
+                                       (result.dumps_packed ? " (packed)" : ""));
+        if (ok) dismiss_crash_notice();   // the notice asked for exactly this
         return ok;
+    }
+
+    // ---- Round 49 (M15 G133 = M2 G23): Tools > Save backups --------------------------------------------------------
+    std::vector<SaveBackupRow> save_backups() const override {
+        const std::int64_t now = env_->NowMs();
+        if (backups_dirty_ || now < backups_at_ || now - backups_at_ >= 3000) {
+            backups_dirty_ = false;
+            backups_at_ = now;
+            backups_.clear();
+            const std::uint32_t me = Account();
+            for (const HostBackupInfo& b : ListHostBackups(paths_)) {
+                SaveBackupRow row;
+                row.name = Utf8(b.name);
+                row.when = BackupWhen(b.name);
+                row.kind = b.reason == "restore" ? "Before a restore (undo)" : "Before co-op";
+                const double mb = static_cast<double>(b.bytes) / (1024.0 * 1024.0);
+                char size[32];
+                if (mb >= 10.0) std::snprintf(size, sizeof size, "%.0f MB", mb);
+                else if (mb >= 0.1) std::snprintf(size, sizeof size, "%.1f MB", mb);
+                else std::snprintf(size, sizeof size, "%llu KB", static_cast<unsigned long long>((b.bytes + 1023) / 1024));
+                row.detail = std::to_string(b.slots) + (b.slots == 1 ? " save slot, " : " save slots, ") + size;
+                if (b.reason == "restore" && !b.restored_from.empty()) row.detail += "; then " + BackupWhen(b.restored_from) + " was restored";
+                row.restorable = me != 0 && std::find(b.accounts.begin(), b.accounts.end(), me) != b.accounts.end();
+                if (!row.restorable)
+                    row.note = me == 0 ? "Start Steam and log in to restore" : b.accounts.empty() ? "Holds no saves" : "Another Steam account's saves";
+                backups_.push_back(row);
+            }
+        }
+        return backups_;
+    }
+    std::string save_backups_dir() const override { return Utf8(HostBackupsDir(paths_)); }
+
+    bool restore_save_backup(const std::string& name, std::string& message_out, std::string& error_out) override {
+        message_out.clear();
+        backups_dirty_ = true;
+        if (UpdateRunning()) {
+            error_out = kUpdateRunningText;
+            return false;
+        }
+        // any ds.exe (also one of another game folder: it would use the same save folder)
+        if (SessionPhase() || local_.running || AnyGameRunningIn(*env_, paths_.game) || !env_->GameProcesses().empty()) {
+            error_out = "DEATH STRANDING is running (or a co-op session is on). Quit the game first: a restore replaces the save "
+                        "folder the game uses.";
+            return false;
+        }
+        const std::uint32_t account = Account();
+        if (!account) {
+            error_out = "Start Steam and log in first: a backup goes back into your Steam account's save folder.";
+            return false;
+        }
+        const std::wstring wname = Wide(name);
+        const std::string stamp = FormatStamp(env_->LocalTime(env_->NowMs()));
+        HostRestoreReport report;
+        const bool ok = RestoreHostBackup(paths_, RealSaveRoot(), account, wname, stamp, kHostBackupsKept, report, error_out);
+        // the backup names are local time stamps; no account, path or file name goes into the log
+        const auto stamp_like = [](const std::string& s) {
+            if (s.size() < 15 || s.size() > 18) return false;
+            for (char c : s)
+                if ((c < '0' || c > '9') && c != '-') return false;
+            return true;
+        };
+        LauncherLog(*env_, paths_, std::string("save_restore ok=") + (ok ? "1" : "0") + " from=" + (stamp_like(name) ? name : std::string("?")) +
+                                       " undo=" + (report.undo_dir.empty() ? std::string("none") : Utf8(LeafOf(report.undo_dir))) +
+                                       " slots=" + std::to_string(report.slots) + " files=" + std::to_string(report.files) +
+                                       " autocloud=" + (report.kept_autocloud ? "kept" : "none") + " verified=" + (report.verified ? "1" : "0") +
+                                       (report.old_left ? " old_left=1" : ""));
+        if (!ok) return false;
+        message_out = "Your saves are back as they were on " + BackupWhen(wname) + " (" + std::to_string(report.slots) +
+                      (report.slots == 1 ? " save slot)." : " save slots).");
+        message_out += report.undo_dir.empty() ? std::string(" You had no saves before, so there is nothing to undo.")
+                                               : " To undo this, restore the backup of " + BackupWhen(LeafOf(report.undo_dir)) +
+                                                     " (Before a restore).";
+        message_out += " If Steam asks about a cloud conflict when the game starts, keep the files on this PC (Local).";
+        if (report.old_left)
+            message_out += " The replaced folder (DeathStrandingDC\\<your account number>.st-old) could not be deleted; you can delete it.";
+        return true;
     }
 
     // ---- Updates ------------------------------------------------------------------------
@@ -1159,6 +1315,33 @@ public:
         TickAutoExtract();
     }
 
+    // Round 48 (M14 G25): the mod wrote <mod>/join-request.txt (Steam's Join Game started the game with a code, or a running
+    // game got a friend's join request; native/mod/steam_invite_rules.hpp). Taken once (deleted) while no session runs here:
+    // the code goes into the Join tab (take_join_request); the player still presses Join. Stale or bad ones are deleted.
+    void PollJoinRequest(std::int64_t now) {
+        const std::wstring path = paths_.mod + L"\\" + std::wstring(kJoinRequestFile, kJoinRequestFile + sizeof(kJoinRequestFile) - 1);
+        if (!IsFile(path)) return;
+        if (phase_ != Phase::ready && phase_ != Phase::error) return;   // a session runs: it waits (and goes stale after 5 min)
+        std::string text, invite;
+        const bool read = ReadTextShared(path, text, 4096);
+        DeleteFileW(path.c_str());
+        const JoinRequestStatus st = read ? ParseJoinRequestFile(text, now, invite) : JoinRequestStatus::empty;
+        std::fill(text.begin(), text.end(), '\0');
+        if (st != JoinRequestStatus::ok) {
+            LauncherLog(*env_, paths_, std::string("join_request=refused reason=") + JoinRequestStatusName(st));
+            return;
+        }
+        const CodeCheck check = CheckJoinCode(invite, OwnSteamId(*env_));
+        if (!check.ok) {
+            LauncherLog(*env_, paths_, "join_request=refused reason=code");
+            std::fill(invite.begin(), invite.end(), '\0');
+            return;
+        }
+        join_request_ = invite;
+        std::fill(invite.begin(), invite.end(), '\0');
+        LauncherLog(*env_, paths_, "join_request=taken (Steam Join Game): the code is in the Join tab");
+    }
+
     void tick() override {
         TickTextures();
         if (start_.check_on_start && !auto_checked_ && phase_ != Phase::not_in_game_folder) {
@@ -1181,6 +1364,7 @@ public:
             next_check_ms_ = now + kCheckEveryMs;
             checks_.steam_running = SteamClientRunning(*env_);
             crash_present_ = IsFile(paths_.crash_report);
+            if (phase_ != Phase::in_game && phase_ != Phase::launching) UpdateCrashNotice();   // round 49: a crash while this window was open
             if (phase_ == Phase::error || phase_ == Phase::ready) {
                 // The DLL, its .disabled twin, package.json or the exe changed: check them again.
                 if (ModSignature() != mod_sig_) Recheck();
@@ -1190,6 +1374,10 @@ public:
             const bool active = ReadSessionRecord(paths_, r) && RecordIsActive(r);
             pending_ = active || IsFile(paths_.session_ini);
             record_lost_ = SessionPhase() && !(active && r.Str("session_id") == session_id_);
+        }
+        if (now >= next_join_poll_ms_) {  // round 48 (M14 G25): Steam's Join Game, handed over by the mod
+            next_join_poll_ms_ = now + kJoinPollMs;
+            PollJoinRequest(now);
         }
         TickLocalTest(now);
         if (session_sandbox_ && (phase_ == Phase::launching || phase_ == Phase::in_game) && IsFile(SandboxRefusedPath())) {
@@ -1525,6 +1713,7 @@ private:
                                                                         " (the clock was set back: backups are ordered by their seq)"
                                                                   : std::string());
         }
+        backups_dirty_ = true;
         host_nonslot_before_ = NonSlotManifest(SaveTreeManifest(real));
         host_check_ = true;
         LauncherLog(*env_, paths_, "host_save=host backup=" + backup + " nonslot_files=" + std::to_string(SplitLines(host_nonslot_before_).size()));
@@ -1682,6 +1871,19 @@ private:
         LauncherLog(*env_, paths_, "local_test=ended");
     }
 
+    // Round 49 (M15 G132): newer crash evidence than the last one the player saw (or collected) -> the notice's sentence.
+    void UpdateCrashNotice() {
+        const CrashEvidence ev = FindCrashEvidence(paths_);
+        if (!ev.newest_ms || ev.newest_ms <= settings_.Int("crash_seen_ms", 0) || ev.newest_ms == crash_newest_ms_) return;
+        crash_newest_ms_ = ev.newest_ms;
+        const Civil c = env_->LocalTime(ev.newest_ms);
+        char when[48];
+        std::snprintf(when, sizeof(when), "%04d-%02d-%02d %02d:%02d", c.year, c.month, c.day, c.hour, c.minute);
+        crash_notice_ = std::string("DEATH STRANDING crashed (") + when + ": " + ev.what +
+                        "). Press Collect logs and send the zip to the person you test with; it helps find the cause.";
+        LauncherLog(*env_, paths_, "crash_notice=shown");
+    }
+
     void SaveChoices() {
         if (!IsDir(paths_.mod) && !checks_.mod_present) return;   // nothing of ours in the folder yet
         std::string error;
@@ -1755,7 +1957,7 @@ private:
                 for (const std::wstring* path : {&paths_.session_ini, &paths_.session_last_ini}) {
                     if (!IsFile(*path) || !ReadTextShared(*path, text, 1u << 20)) continue;
                     if (!recorded.empty() && Sha256Hex(text) != recorded) continue;
-                    if (ParseSessionIniText(text, ini, error)) code_ = FormatJoinCode(ini.secret, OwnSteamId(*env_));
+                    if (ParseSessionIniText(text, ini, error)) code_ = FormatJoinCode(ini.secret, OwnSteamId(*env_), JoinCodeVersion(ST_LAUNCHER_VERSION));
                     break;
                 }
             }
@@ -1926,6 +2128,7 @@ private:
         l.detail = v.detail;
         l.tone = ToneOf(v.tone);
         l.features_off = v.fresh ? v.features_off : std::string();
+        l.quality = v.fresh ? v.quality : std::string();
         if (!status.is_object() && phase_ == Phase::in_game && now - launch_ms_ > 120000) {
             l.headline = "The mod has not reported in";
             l.detail = "The game runs, but co-op has not written its status. Check that winhttp.dll is the Stranded Together one, "
@@ -1945,6 +2148,12 @@ private:
     ModState logged_mod_state_ = static_cast<ModState>(-1);
     DebugOptions debug_;
     bool crash_present_ = false;
+    std::string crash_notice_;          // round 49 (M15 G132): "" = nothing to say
+    // round 49 (M15 G133): Tools > Save backups, rescanned every 3 s while shown and after a backup or a restore
+    mutable std::vector<SaveBackupRow> backups_;
+    mutable std::int64_t backups_at_ = 0;
+    mutable bool backups_dirty_ = true;
+    std::int64_t crash_newest_ms_ = 0;  // the evidence the notice is about
     Phase phase_ = Phase::ready;
     InstallChecks checks_;
     std::string last_error_, discovered_;
@@ -1985,6 +2194,10 @@ private:
     Transport session_transport_ = Transport::steam;
     std::int64_t launch_ms_ = 0, gone_since_ = 0, after_until_ = 0;
     std::int64_t next_check_ms_ = 0, next_status_ms_ = 0;
+    // Round 48 (M14 G25): <mod>\join-request.txt, polled once a second while no session runs here.
+    static constexpr std::int64_t kJoinPollMs = 1000;
+    std::int64_t next_join_poll_ms_ = 0;
+    std::string join_request_;   // the "+stranded_join <code>" line for the Join tab ("" = none); never logged
     bool pending_ = false;
     bool record_lost_ = false;   // a session phase, but its record was ended elsewhere (helper timeout, End session)
     LinkView link_;
@@ -2049,7 +2262,7 @@ int RunWriteSession(const std::wstring& game_dir, const WriteSessionRequest& req
         ini.role = "host";
         ini.secret = NewSecret();
         if (!self_id) return fail("Steam is not logged in (no ActiveUser): a host code needs your SteamID64");
-        code = FormatJoinCode(ini.secret, self_id);
+        code = FormatJoinCode(ini.secret, self_id, JoinCodeVersion(ST_LAUNCHER_VERSION));
         ini.host_save = host_save;   // no backup here (developer tool); the Host button makes one
     } else if (request.role == "join") {
         ini.role = "guest";
@@ -2065,6 +2278,9 @@ int RunWriteSession(const std::wstring& game_dir, const WriteSessionRequest& req
             ini.sandbox_saves = kCoopGuestSandbox;
             ini.sandbox_foreign_saves = true;
             ini.appdir_settings = true;
+            ini.story_guest_lock = DebugOptionsFromSettings(settings).guest_orders_lock ? 3 : 0;   // round 39 G41, as Join
+            ini.strip_order_cargo = DebugOptionsFromSettings(settings).strip_order_cargo ? 1 : 0;  // round 40 G50, as Join
+            ini.guest_kit = DebugOptionsFromSettings(settings).guest_kit ? 1 : 0;                  // round 42 G62, as Join
         }
     } else if (request.role == "echo" || request.role == "solo") {
         ini.role = request.role;

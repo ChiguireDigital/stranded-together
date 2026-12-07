@@ -1,0 +1,80 @@
+# Round 44 (M10 G83, docs/coop-session.md "Vehicle battery"): a shared vehicle's battery in a host_save=1 session, hidden, on
+# the launcher's own Local test files (both games sandboxed; dev tools on):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-vehicle-battery -SeedSaves complete-100 -GuestSeed profile-only
+# Both Sams start at the complete-100 save's place, beside its truck (the one two-games-veh-handoff boards; bound in both worlds).
+# A. Both games: the battery copy on (the byte checks: the race reset's full-charge site, the notify 0x142F5A260); the partner's
+#    scene CAPS (kCap2VehicleBattery).
+# B. The host drains his truck to 20 % (dev op 'vehicle_battery 2 0.2': +0x898 -> +0x08 and the game's notify); it is his and
+#    parked, so his 1 Hz VBT1 takes it to the guest: her copy reads 20 %.
+# C. The guest gets on with X: her CLAIM, his VOWN grant; at the grant the host sends his battery (handoff); she owns it and
+#    reads the same battery (19.5-20.9 %: the truck's own drain / trickle in a few seconds; run 20261205-060936 read 20.1 %).
+# D. Round 45 (the user's decision 2026-12-05: charging is free, so her charge reaches his world; vehicle_battery_guest_charge
+#    default 1): she owns the truck and charges it in HER sandbox (dev op 'vehicle_battery 2 0.6': the game's notify there); her
+#    1 Hz VBT1 (owner guest) takes it to the host, who applies the rise once ('(her charge, once)'); both games then read the
+#    same battery (59.6-60.5 % each: within 1 %), and his status counts 'her charge applied [1-9]', refused 0.
+# Pass: every step; no FAULT / FAILED line; no OTGC write; the run's own checks (host saves unchanged, 0 game-server writes,
+# steam stats guard).
+# covers: vehicle-battery vehicle-share
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] vehicle_battery_sync=1 vehicle_battery_guest_charge=1
+waitlog 5 \[vbat\] host: vehicle battery copy on \(2/2 byte checks ok\).*the host takes her charge both ways
+@guest waitlog 5 \[vbat\] guest: vehicle battery copy on \(2/2 byte checks ok\)
+waitlog 30 \[scene\] partner caps
+@guest waitlog 30 \[scene\] partner caps
+@guest waitlog 60 \[vshare\] guest: binding:
+wait 8000
+# ---- B. the host drains his parked truck; the guest's copy follows
+log B: HOST DRAINS HIS TRUCK
+@guest log B: HOST DRAINS HIS TRUCK
+action vehicle_sync 8 6 2
+@guest action vehicle_sync 8 9 2
+wait 1500
+action vehicle_battery 1 15
+waitnew 5 \[vbat\] host: read: truck 0x[0-9A-F]+
+action vehicle_battery 2 0.2 15
+waitnew 5 \[vbat\] host: dev set: truck 0x[0-9A-F]+ .*-> 20\.0 %
+@guest waitnew 10 \[vbat\] guest: truck 0x[0-9A-F]+ battery from the host \(periodic, VOWN epoch [0-9]+\): .*-> 20\.0 %
+@guest action vehicle_battery 1 15
+@guest waitnew 5 \[vbat\] guest: read: truck 0x[0-9A-F]+ .*battery 20\.0 %.*VOWN owner host
+# ---- C. the guest takes it: the grant carries his battery
+log C: GUEST TAKES THE TRUCK
+@guest log C: GUEST TAKES THE TRUCK
+@guest action vehicle_sync 8 1.8 2
+wait 1500
+@guest until 20 4000 \[vdrive\] guest: our Sam drives truck => pad X 150
+waitlog 20 \[vdrive\] host: the guest claims truck 0x[0-9A-F]+ \(get on, epoch [0-9]+\): granted
+waitlog 5 \[vbat\] host: truck 0x[0-9A-F]+ handed to the guest \(VOWN epoch [0-9]+\): our battery 20\.0 %
+@guest waitlog 10 \[vbat\] guest: truck 0x[0-9A-F]+ (battery from the host \(handoff|handoff from the host \(VOWN epoch [0-9]+\): battery 20\.0 % here already)
+wait 1000
+@guest action vehicle_battery 1 15
+@guest waitnew 5 \[vbat\] guest: read: truck 0x[0-9A-F]+ .*battery (19\.[5-9]|20\.[0-9]) %.*VOWN owner guest
+@guest screenshot C-guest-on-truck
+# ---- D. her charge reaches his world (once), both read the same battery
+log D: GUEST CHARGES THE TRUCK
+@guest log D: GUEST CHARGES THE TRUCK
+@guest action vehicle_battery 2 0.6 15
+waitnew 15 \[vbat\] host: truck 0x[0-9A-F]+ battery from the guest \(periodic, VOWN epoch [0-9]+\): .*-> (59\.[6-9]|60\.[0-5]) % .*applied \(her charge, once\)
+@guest waitlog 5 \[vbat\] guest: dev set: truck 0x[0-9A-F]+ .*-> 60\.0 %.*VOWN owner guest
+wait 2500
+@guest action vehicle_battery 1 15
+@guest waitnew 5 \[vbat\] guest: read: truck 0x[0-9A-F]+ .*battery (59\.[6-9]|60\.[0-5]) %.*VOWN owner guest
+action vehicle_battery 1 15
+waitnew 5 \[vbat\] host: read: truck 0x[0-9A-F]+ .*battery (59\.[6-9]|60\.[0-5]) %.*VOWN owner guest
+@both action vehicle_battery 0
+waitnew 5 \[vbat\] host: status: on; .*her charge applied [1-9][0-9]* \(again skipped [0-9]+, refused 0\)
+nolog \[vbat\] host: .*her charge is not applied in his world
+nolog \[vbat\].*FAULT
+nolog \[vbat\].*FAILED
+@guest nolog \[vbat\].*FAULT
+@guest nolog \[vbat\].*FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

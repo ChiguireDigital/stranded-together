@@ -20,6 +20,19 @@ struct Snapshot {
     bool gate_on = false;
     std::uint32_t server_writes_blocked = 0;
     std::uint64_t rx = 0, tx = 0;
+    // Round 49 (M15 G131; M2 G07 / G10 / G11 / G15): the link's diagnostics (link::Info): "net":{loss_permille, jitter_ms,
+    // retransmits_per_s, tx_kbs, rx_kbs, kbs:{frames, world, speech, vehicle, save, assets, combat}, connecting_s, reject,
+    // restarts, paced} and on Steam "steam":{pending, send_rate, ping_ms, quality, send_fail, send_limit, send_config}.
+    bool net_valid = false;
+    std::uint32_t loss_permille = 0, jitter_ms = 0, retransmits_x10 = 0, tx_bps = 0, rx_bps = 0, ch_bps[7] = {};
+    std::uint32_t connecting_s = 0, restarts = 0;
+    std::uint64_t paced = 0;
+    char reject[24] = {};
+    bool steam = false;
+    std::int64_t steam_pending = -1;
+    std::int32_t steam_send_rate = -1, steam_ping_ms = -1, steam_quality = -1;
+    std::uint64_t steam_send_fail = 0, steam_send_limit = 0;
+    const char* steam_send_config = "";
     bool local_valid = false;
     double local_pos[3] = {};
 };

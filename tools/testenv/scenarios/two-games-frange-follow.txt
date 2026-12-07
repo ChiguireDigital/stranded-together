@@ -1,0 +1,41 @@
+# Round 41 (M7 G58, docs/coop-session.md "Arrival points"), SEED ONLY (not run: no save in Frange, the nightmares need the
+# story's own state): the host in Frange (area 700, the firing range) with the default frange_follow=0: the guest is not
+# followed there (the safe default: no stuck-free entry is proven) and gets one native info-log line, "<host> is in Frange
+# (the firing range): you stay here", and no hold. Hidden, once a save can reach Frange:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-frange-follow -SeedSaves complete-100 -GuestSeed profile-only
+# story_area 700 has no arrival point of its own (ArrivalPoint: none for 700): the game's own default arrival is taken; the
+# guest's follow with frange_follow=1 would land at the game's firing_entrance_start (FrangeArrival).
+# Nightmares (1100 / 1200 / 1400): no arrival point in the game's data; the follow lands at the host's fresh position, else
+# his last one there on foot (under 5 min), else it waits.
+# covers: section-follow host-save
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[config\] frange_follow=0
+@guest waitlog 5 \[scene\] arrival points on: .*Frange follow off, the safe default
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+wait 3000
+log HOST: AREA JUMP TO 700 (FRANGE)
+action story_area 700
+waitlog 10 \[story\] area jump 200 -> 700 requested
+waitlog 120 \[story\] area jump: in area 700 after
+@guest waitlog 30 \[scene\] section follow: the host is in Frange.*\(area 700\): not followed \(Frange is not followed \(frange_follow=0
+?@guest waitlog 30 \[notice\] .*started: ".* is in Frange.*: you stay here"
+wait 20000
+@guest screenshot 01-guest-stays
+screenshot 01-host-frange
+log HOST: BACK
+action story_area -1
+waitlog 120 \[story\] area jump: in area 200 after
+@guest nolog \[scene\] section hold on
+@guest nolog \[scene\] section follow: the host is in Frange.*this game follows
+@guest nolog \[story\] area jump: in area 700
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+@guest quit
+wait 3000
+quit

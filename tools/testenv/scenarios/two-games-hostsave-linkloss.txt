@@ -1,12 +1,13 @@
 # The host-held save session (docs/coop-session.md, M1.12 #5), hidden:
 #   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario two-games-hostsave-linkloss -SeedSaves complete-100 -GuestSeed profile-only
 # Both start from the host's Continue. Then a 20 s outage (`@both action coop_session 1 20000`: every received datagram
-# is dropped on both sides, hidden runs only): the guest keeps playing with the "Connection to <host> lost.
-# Reconnecting..." banner; when the link is back the host compares (load counter, save) and offers nothing (the guest
+# is dropped on both sides, hidden runs only): the guest keeps playing; round 40: her info log shows "Connection to <host>
+# lost: reconnecting" once (no banner, no countdown; the 60 s count is in the log and the F9 menu); when the link is back the host compares (load counter, save) and offers nothing (the guest
 # is still in the host's world). Then an outage over 60 s (D1-5): the guest goes back to its title (QuitGame) and the
 # waiting screen; when the link is back the host sees the guest waiting and offers its newest save (late join rule),
 # which the guest loads at its title.
-# Check enlarged: 02-guest-reconnecting (the banner), 04-guest-waiting-after-loss, 05-host-world / 05-guest-world.
+# Check enlarged: 02-guest-reconnecting (the info-log line, if still on screen; no banner), 04-guest-waiting-after-loss,
+# 05-host-world / 05-guest-world.
 # covers: host-save link
 role host
 graphics low

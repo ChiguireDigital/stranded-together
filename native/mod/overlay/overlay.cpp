@@ -97,7 +97,7 @@ std::atomic<bool> g_logged_fullscreen{false};
 // Co-op session screens (SetCoopView): a copy under a lock, drawn by the render thread.
 SRWLOCK g_coop_lock = SRWLOCK_INIT;
 CoopView g_coop;
-std::atomic<bool> g_coop_shown{false};  // the waiting panel or a banner is up
+std::atomic<bool> g_coop_shown{false};  // the waiting panel or (overlay_banners=1, round 40) a banner is up
 std::atomic<unsigned> g_coop_requests{0};
 
 // Screenshots (RequestCapture / TakeCapture). Serviced inside Present.
@@ -683,7 +683,7 @@ void FrameMain(IDXGISwapChain* chain) noexcept {
     g_last_frame = t;
     io.DisplaySize = ImVec2(static_cast<float>(w), static_cast<float>(h));
     CoopView coop_view = coop || g_open ? CoopCopy() : CoopView{};
-    if (!coop) coop_view.waiting = false, coop_view.banner[0] = 0;  // the menu header only
+    if (!coop) coop_view.waiting = false;  // the menu header only (its notice line keeps the banner text)
     io.MouseDrawCursor = g_open || (coop_view.waiting && coop_view.leave);
     ApplyScale(h);
     FeedInput(w, h);
@@ -706,10 +706,15 @@ void FrameMain(IDXGISwapChain* chain) noexcept {
         menu::Draw(ctx);
         if (ctx.close) ApplyOpen(false, ctx.close_reason);
         if (ctx.coop_teleport) g_coop_requests.fetch_or(kCoopTeleport);
+        if (ctx.coop_keep) {  // round 38: the hold ends; the menu closes so the game has the input again
+            g_coop_requests.fetch_or(kCoopKeep);
+            ApplyOpen(false, "by Keep playing");
+        }
     } else if (hint && !coop_view.waiting) {
         DrawHint();
     }
-    if (coop_view.banner[0]) DrawCoopBanner(coop_view);
+    // Round 40 (native UI): the banner box is the developer view only (overlay_banners=1); players get info-log lines.
+    if (coop && g_opt.banners && coop_view.banner[0]) DrawCoopBanner(coop_view);
     ImGui::Render();
     ImDrawData* dd = ImGui::GetDrawData();
     if (g_renderer.Draw(dd)) {
@@ -1261,7 +1266,7 @@ void SetCoopView(const CoopView& v) noexcept {
     AcquireSRWLockExclusive(&g_coop_lock);
     g_coop = v;
     ReleaseSRWLockExclusive(&g_coop_lock);
-    g_coop_shown.store(v.waiting || v.banner[0] != 0, std::memory_order_release);
+    g_coop_shown.store(v.waiting || (g_opt.banners && v.banner[0] != 0), std::memory_order_release);
     // The waiting screen keeps the game's input (as the open menu does); only with the menu's input hooks.
     if (g_opt.menu || !v.block_input) input::SetWaitBlock(v.block_input);
 }

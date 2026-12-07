@@ -169,6 +169,178 @@ void TestJumpRule() {
     // the real save beats the lab reason (the stronger refusal shows)
     CHECK(std::strcmp(DecideJump(S(true, false, 0, false), JumpTier::lab, false).why, kJumpRealReason) == 0);
     CHECK(JumpIsHostOnly(S(true, true, 1, true)) && !JumpIsHostOnly(S(true, true, 1, false)) && !JumpIsHostOnly(S(true, true, 0, true)));
+    // round 39 G41: the guest lock's stand-in (story_order 2 on the guest): only the lab tier, only on her sandboxed copy, only
+    // with guest_lock_test; the sandbox tier and every other session keep their refusals
+    CHECK(DecideJump(S(true, true, 2, true), JumpTier::lab, true, true).route == Route::local_only);
+    CHECK(DecideJump(S(true, true, 2, true), JumpTier::lab, false, true).route == Route::local_only);
+    CHECK(std::strcmp(DecideJump(S(true, true, 2, true), JumpTier::lab, true, false).why, kJumpGuestReason) == 0);
+    CHECK(std::strcmp(DecideJump(S(true, true, 2, true), JumpTier::sandbox, true, true).why, kJumpGuestReason) == 0);
+    CHECK(std::strcmp(DecideJump(S(true, false, 2, true), JumpTier::lab, true, true).why, kJumpGuestReason) == 0);
+    CHECK(std::strcmp(DecideJump(S(false, true, 2, true), JumpTier::lab, true, true).why, st::devrules::kOffReason) == 0);
+    CHECK(std::strcmp(DecideJump(S(true, false, 1, true), JumpTier::lab, true, true).why, kJumpRealReason) == 0);
+    CHECK(std::strcmp(DecideJump(S(true, true, 0, false), JumpTier::lab, false, true).why, kJumpLabReason) == 0);
+}
+
+// Round 39 (M5 G41): the guest lock's bits, the kinds it refuses, the session.ini value and the banners.
+void TestGuestLock() {
+    static_assert(kLockDefault == 3 && kLockMain == 1 && kLockSub == 2, "the bits");
+    // the kind: kind 0..1 with an Order No.; category 0 main, any other sub; standard orders (kind 2+) and no Order No.: none
+    CHECK(LockKindOf(0, 0, 5) == LockKind::main && LockKindOf(1, 0, 1) == LockKind::main);
+    CHECK(LockKindOf(0, 1, 6) == LockKind::sub && LockKindOf(1, 3, 12) == LockKind::sub);
+    CHECK(LockKindOf(2, 0, 5) == LockKind::none && LockKindOf(0xFF, 0, 5) == LockKind::none);
+    CHECK(LockKindOf(0, 0, 0) == LockKind::none && LockKindOf(0, 1, -1) == LockKind::none);
+    CHECK(std::strcmp(LockKindName(LockKind::main), "main") == 0 && std::strcmp(LockKindName(LockKind::sub), "sub") == 0);
+    // every bit pattern against every kind
+    for (int bits = 0; bits <= 3; ++bits) {
+        CHECK(LockRefusesSuccess(bits, LockKind::main) == ((bits & 1) != 0));
+        CHECK(LockRefusesSuccess(bits, LockKind::sub) == ((bits & 2) != 0));
+        CHECK(!LockRefusesSuccess(bits, LockKind::none));
+        CHECK(LockRefusesStart(bits, LockKind::main) == ((bits & 1) != 0));
+        CHECK(!LockRefusesStart(bits, LockKind::sub) && !LockRefusesStart(bits, LockKind::none));
+    }
+    // session.ini: 0..3, the words; anything else malformed (the default stays)
+    CHECK(ParseLockBits("0") == 0 && ParseLockBits("1") == 1 && ParseLockBits("2") == 2 && ParseLockBits("3") == 3);
+    CHECK(ParseLockBits("true") == 3 && ParseLockBits("on") == 3 && ParseLockBits("yes") == 3);
+    CHECK(ParseLockBits("false") == 0 && ParseLockBits("off") == 0 && ParseLockBits("no") == 0);
+    CHECK(ParseLockBits("4") == -1 && ParseLockBits("") == -1 && ParseLockBits("13") == -1 && ParseLockBits("-1") == -1 && ParseLockBits(nullptr) == -1);
+    CHECK(std::strcmp(LockBitsText(3), "main and sub orders") == 0 && std::strcmp(LockBitsText(1), "main orders") == 0);
+    CHECK(std::strcmp(LockBitsText(2), "sub orders") == 0 && std::strcmp(LockBitsText(0), "nothing") == 0);
+    // banners
+    char b[160];
+    CHECK(LockBanner(LockNote::delivery, "Sam", b, sizeof(b)) && std::strcmp(b, "Deliveries count on Sam's game; relay comes later") == 0);
+    CHECK(LockBanner(LockNote::delivery, "", b, sizeof(b)) && std::strcmp(b, "Deliveries count on the host's game; relay comes later") == 0);
+    CHECK(LockBanner(LockNote::start, "Sam", b, sizeof(b)) && std::strcmp(b, "Orders start in Sam's game: Sam leads the story") == 0);
+    CHECK(LockBanner(LockNote::terminal, nullptr, b, sizeof(b)) && std::strstr(b, "the host's game; relay comes later") != nullptr);
+    CHECK(LockBanner(LockNote::none, "Sam", b, sizeof(b)) == 0 && b[0] == 0);
+    CHECK(LockBanner(LockNote::delivery, "Sam", b, 8) == 7);  // cut, terminated
+    CHECK(LockNoteOf(true) == LockNote::delivery && LockNoteOf(false) == LockNote::start);
+}
+
+void TestSceneDiff() {
+    // the wide lock: every kind refused, start and success, whatever the bits; off: the bits as before
+    for (int bits = 0; bits <= 3; ++bits)
+        for (LockKind k : {LockKind::none, LockKind::main, LockKind::sub}) {
+            CHECK(LockRefusesSuccessIn(bits, k, true) && LockRefusesStartIn(bits, k, true));
+            CHECK(LockRefusesSuccessIn(bits, k, false) == LockRefusesSuccess(bits, k));
+            CHECK(LockRefusesStartIn(bits, k, false) == LockRefusesStart(bits, k));
+        }
+    CHECK(std::strcmp(LockKindLabel(LockKind::none), "other") == 0 && std::strcmp(LockKindLabel(LockKind::sub), "sub") == 0);
+    // the snapshot from a summary
+    Summary s;
+    s.valid = true;
+    s.episode = 2;
+    s.done_crc = 0xD841EB8A;
+    s.crc = 0x11112222;
+    s.completed_count = 12;
+    s.main_started = 1;
+    s.available = 3;
+    AddProgress(s, 60, 5, true);
+    AddProgress(s, 65, 6, false);
+    SceneSnap a;
+    a.world = 4;
+    SnapStory(a, s);
+    CHECK(a.valid && a.episode == 2 && a.done_crc == 0xD841EB8A && a.state_crc == 0x11112222 && a.completed == 12);
+    CHECK(a.progress_count == 2 && a.progress_id[1] == 65 && a.progress_order[0] == 5 && a.progress_main[0] && !a.progress_main[1]);
+    SceneSnap unread;
+    SnapStory(unread, Summary{});
+    CHECK(!unread.valid);
+    // the held pieces' CRC: order-free, never 0, the order counts
+    const std::uint32_t h1 = HeldPieceHash(0x1234, 60), h2 = HeldPieceHash(0x5678, 0);
+    CHECK(h1 != 0 && h2 != 0 && h1 != h2 && HeldPieceHash(0x1234, 61) != h1 && HeldPieceHash(0x1234, 60) == h1);
+    CHECK(h1 + h2 == h2 + h1);
+    a.held_read = true;
+    a.held = 2;
+    a.order_pieces = 1;
+    a.held_crc = h1 + h2;
+    a.crystals_read = true;
+    a.crystals = 120;
+    // the same: unchanged
+    SceneSnap b = a;
+    SceneDiff d = DiffScenes(a, b);
+    CHECK(d.compared && d.moved == 0 && d.started_n == 0 && d.ended_n == 0);
+    char t[600];
+    CHECK(FormatSceneDiff(d, a, b, t, sizeof(t)) > 0 && std::strstr(t, "unchanged (progress and done crc unchanged") == t);
+    // not compared: unread, a reload in between
+    d = DiffScenes(unread, b);
+    CHECK(!d.compared && std::strstr(d.why, "before") != nullptr);
+    d = DiffScenes(a, unread);
+    CHECK(!d.compared && std::strstr(d.why, "now") != nullptr);
+    b.world = 5;
+    d = DiffScenes(a, b);
+    CHECK(!d.compared && std::strstr(d.why, "loaded in between") != nullptr);
+    CHECK(FormatSceneDiff(d, a, b, t, sizeof(t)) > 0 && std::strstr(t, "not compared: a save of the host's") == t);
+    b.world = a.world;
+    // each part alone
+    b.episode = 3;
+    CHECK(DiffScenes(a, b).moved == kMoveEpisode);
+    b = a;
+    b.done_crc ^= 1;
+    CHECK(DiffScenes(a, b).moved == kMoveDone);
+    b = a;
+    b.completed = 13;
+    CHECK(DiffScenes(a, b).moved == kMoveDone);
+    b = a;
+    b.state_crc ^= 1;
+    CHECK(DiffScenes(a, b).moved == kMoveState);
+    b = a;
+    b.available = 4;
+    CHECK(DiffScenes(a, b).moved == kMoveAvailable);
+    b = a;
+    b.held = 3;
+    CHECK(DiffScenes(a, b).moved == kMoveHeld);
+    b = a;
+    b.held_crc ^= 4;
+    CHECK(DiffScenes(a, b).moved == kMoveHeld);
+    b.held_read = false;  // not read on one side: not counted
+    CHECK(DiffScenes(a, b).moved == 0);
+    b = a;
+    b.crystals = 150;
+    d = DiffScenes(a, b);
+    CHECK(d.moved == kMoveCrystals && (d.moved & kMoveStory) == 0);
+    CHECK(FormatSceneDiff(d, a, b, t, sizeof(t)) > 0 && std::strstr(t, "MOVED (not her story: progress and done crc unchanged): chiral crystals 120 -> 150") == t);
+    b.crystals_read = false;
+    CHECK(DiffScenes(a, b).moved == 0);
+    b = a;
+    b.main_started = 2;
+    CHECK(DiffScenes(a, b).moved == kMoveProgress);
+    // orders in progress: one new, one gone (order-free)
+    b = a;
+    b.progress_id[0] = 65;
+    b.progress_id[1] = 61;
+    d = DiffScenes(a, b);
+    CHECK(d.moved == kMoveProgress && d.started_n == 1 && d.started[0] == 61 && d.ended_n == 1 && d.ended[0] == 60);
+    CHECK(FormatSceneDiff(d, a, b, t, sizeof(t)) > 0 && std::strstr(t, "MOVED (her story): orders in progress (2 -> 2, main started 1 -> 1): + id 61 - id 60") == t);
+    CHECK(t[std::strlen(t) - 1] != ';');
+    b = a;
+    b.progress_id[0] = 65;
+    b.progress_id[1] = 60;
+    CHECK(DiffScenes(a, b).moved == 0);  // the same orders in another order
+    b = a;
+    b.progress_count = 3;
+    b.progress_id[2] = 70;
+    b.done_crc = 7;
+    d = DiffScenes(a, b);
+    CHECK(d.moved == (kMoveProgress | kMoveDone) && d.started_n == 1 && d.started[0] == 70 && d.ended_n == 0);
+    CHECK(FormatSceneDiff(d, a, b, t, sizeof(t)) > 0 && std::strstr(t, "done crc 0xD841EB8A -> 0x00000007 (12 -> 12 completed)") != nullptr);
+    CHECK(FormatSceneDiff(d, a, b, t, 20) == 19 && std::strlen(t) == 19);  // cut, terminated
+    // the snapshot line
+    CHECK(FormatSceneSnap(a, t, sizeof(t)) > 0);
+    CHECK(std::strstr(t, "Episode 2, done crc 0xD841EB8A (12 completed), in progress: Order 5 (main, id 60), Order 6 (sub, id 65), 1 main started, 3 available") == t);
+    CHECK(std::strstr(t, "Sam holds 2 (1 order pieces, crc 0x") != nullptr && std::strstr(t, "chiral crystals 120") != nullptr);
+    a.held_read = a.crystals_read = false;
+    CHECK(FormatSceneSnap(a, t, sizeof(t)) > 0 && std::strstr(t, "Sam's baggage not read; chiral crystals not read") != nullptr);
+    CHECK(FormatSceneSnap(unread, t, sizeof(t)) > 0 && std::strcmp(t, "story not read") == 0);
+    // the wide lock's window and its one extension
+    CHECK(SceneLockUntil(1000, 30) == 31000 && SceneLockUntil(1000, 0) == 0);
+    d = DiffScenes(a, a);
+    CHECK(!SceneLockExtends(d, false));
+    SceneSnap c = a;
+    c.available = 9;
+    d = DiffScenes(a, c);
+    CHECK(SceneLockExtends(d, false) && !SceneLockExtends(d, true));
+    c.world = 99;
+    CHECK(!SceneLockExtends(DiffScenes(a, c), false));  // not compared: no extension
+    static_assert(kSceneDiffAfterMs == 30000 && kSceneLockDefaultS == 30, "the 30 s");
 }
 
 void TestAreas() {
@@ -331,6 +503,49 @@ void TestOrderStart() {
     CHECK(AttemptRunning(4) && AttemptRunning(0x800) && !AttemptRunning(16) && !AttemptRunning(1));
 }
 
+// G29 (round 37): "Order N" is the running record, else the story order, never a nightmare rematch that shares its Order No.
+OrderCandidate Cand(std::uint64_t id, bool order_record, bool has_info, std::uint16_t attempt) {
+    OrderCandidate c;
+    c.id = id;
+    c.order_record = order_record;
+    c.has_info = has_info;
+    c.attempt = attempt;
+    return c;
+}
+void TestOrderPick() {
+    CHECK(NightmareMissionId(25320) && NightmareMissionId(20615) && NightmareMissionId(25130) && !NightmareMissionId(20) && !NightmareMissionId(615) &&
+          !NightmareMissionId(19999) && !NightmareMissionId(30000));
+    CHECK(PickOrderRecord(nullptr, 0) == -1);
+    // point 11 (probe run 20261203-204052): 25320 first in the list, 20 in progress -> 20
+    const OrderCandidate p11[] = {Cand(25320, false, true, 1), Cand(20, true, true, 4)};
+    CHECK(PickOrderRecord(p11, 2) == 1);
+    // the same when the nightmare record reads as an order record too (its RTTI is not known before the run)
+    const OrderCandidate p11b[] = {Cand(25320, true, true, 1), Cand(20, true, true, 4)};
+    CHECK(PickOrderRecord(p11b, 2) == 1);
+    // point 12 before story_order 1 4: nothing runs -> the story order (40), not 25500
+    const OrderCandidate p12[] = {Cand(25500, true, true, 1), Cand(40, true, true, 1)};
+    CHECK(PickOrderRecord(p12, 2) == 1);
+    // a nightmare record that runs (the old lab start of 25500) is what 'story 0' lists: picked while it runs
+    const OrderCandidate p12r[] = {Cand(25500, true, true, 4), Cand(40, true, true, 1)};
+    CHECK(PickOrderRecord(p12r, 2) == 0);
+    const OrderCandidate p12c[] = {Cand(25500, true, true, 0x800), Cand(40, true, true, 1)};
+    CHECK(PickOrderRecord(p12c, 2) == 0);
+    // both run: the story order
+    const OrderCandidate both[] = {Cand(25500, true, true, 4), Cand(40, true, true, 4)};
+    CHECK(PickOrderRecord(both, 2) == 1);
+    // no info: the attempt is not read, so not running
+    const OrderCandidate noinfo[] = {Cand(40, true, false, 4), Cand(41, true, true, 1)};
+    CHECK(PickOrderRecord(noinfo, 2) == 1);
+    // a story order record beats another story-range record of another type; ties keep the list's order
+    const OrderCandidate kinds[] = {Cand(70, false, true, 1), Cand(71, true, true, 1), Cand(72, true, true, 1)};
+    CHECK(PickOrderRecord(kinds, 3) == 1);
+    // one record (a sub order): itself, whatever it reads
+    const OrderCandidate sub[] = {Cand(65, true, true, 4)};
+    CHECK(PickOrderRecord(sub, 1) == 0);
+    const OrderCandidate lone[] = {Cand(25610, false, false, 0)};
+    CHECK(PickOrderRecord(lone, 1) == 0);
+}
+
 void TestCatalogue() {
     using namespace st::storycat;
     static_assert(kCutCount == 611 && kDemoCount == 51 && kMovieCount == 54, "catalogue sizes");
@@ -416,6 +631,72 @@ void TestSlotText() {
     CHECK(std::strlen(t.title) == sizeof(t.title) - 1);
 }
 
+// Round 39 (M5 G44): the world progress (the connection levels, the Q-pid units): its CRC (order-free), the summary, the line,
+// the story key's mix, the sandbox level raise's pick.
+void TestProgress() {
+    using st::storyrules::ProgressItem;
+    using st::storyrules::ProgressKind;
+    ProgressItem a[4] = {
+        {ProgressKind::household, 101, 300, 2, 0}, {ProgressKind::household, 102, 0, 0, 0},
+        {ProgressKind::qpid, 7, 3, 4, 0},          {ProgressKind::qpid, 8, 1, 0, 0},
+    };
+    ProgressItem b[4] = {a[3], a[1], a[0], a[2]};   // another table order
+    const std::uint32_t ca = ProgressCrc(a, 4), cb = ProgressCrc(b, 4);
+    CHECK(ca != 0 && ca == cb);
+    CHECK(ProgressCrc(a, 0) == 0 && ProgressCrc(nullptr, 3) == 0);
+    // Every field counts: a level, points, the delivered flag, a Q-pid state, its bandwidth, the kind.
+    auto changed = [&](void (*f)(ProgressItem*)) {
+        ProgressItem c[4];
+        for (int i = 0; i < 4; ++i) c[i] = a[i];
+        f(c);
+        return ProgressCrc(c, 4) != ca;
+    };
+    CHECK(changed([](ProgressItem* c) { c[0].b = 3; }));
+    CHECK(changed([](ProgressItem* c) { c[0].a = 301; }));
+    CHECK(changed([](ProgressItem* c) { c[1].c = 1; }));
+    CHECK(changed([](ProgressItem* c) { c[3].a = 2; }));
+    CHECK(changed([](ProgressItem* c) { c[2].b = 5; }));
+    CHECK(changed([](ProgressItem* c) { c[3].kind = ProgressKind::household; }));
+    CHECK(changed([](ProgressItem* c) { c[1].id = 103; }));
+    // The summary.
+    Progress p;
+    SummarizeProgress(a, 4, true, true, false, p);
+    CHECK(p.valid && p.places == 2 && p.connected == 1 && p.stars == 2 && p.points == 300);
+    CHECK(p.units == 2 && p.joined == 1 && p.uca == 1 && !p.cut && p.crc == ProgressCrc(b, 4));
+    Progress q;
+    SummarizeProgress(b, 4, true, true, false, q);
+    CHECK(SameProgress(p, q));
+    Progress none;
+    SummarizeProgress(a, 4, false, false, false, none);
+    CHECK(!none.valid && !SameProgress(p, none));
+    char line[200];
+    FormatProgress(none, line, sizeof(line));
+    CHECK(std::strcmp(line, "not read") == 0);
+    FormatProgress(p, line, sizeof(line));
+    CHECK(std::strstr(line, "stars 2 at 2 places (1 connected), points 300") && std::strstr(line, "Q-pid 2 units, 1 joined (1 UCA)"));
+    Progress half;
+    SummarizeProgress(a, 2, true, false, true, half);
+    FormatProgress(half, line, sizeof(line));
+    CHECK(half.valid && std::strstr(line, "Q-pid not read") && std::strstr(line, "(cut)"));
+    char tiny[8];
+    CHECK(FormatProgress(p, tiny, sizeof(tiny)) == 7);
+    // The key's mix: nothing read keeps the key; anything read moves it (never to 0), and differently per CRC.
+    CHECK(ProgressMix(0) == 0 && ProgressMix(1) != 0 && ProgressMix(ca) != 0 && ProgressMix(ca) != ProgressMix(ca ^ 1));
+    // The level raise's pick (story 5 n).
+    const int lv[5] = {-1, 0, 5, 3, 1};
+    const char* why = nullptr;
+    CHECK(PickRaise(lv, 5, 0, &why) == 3 && why && !*why);   // the first connected one below 5 (level 0 is not connected)
+    CHECK(PickRaise(lv, 5, 4, &why) == 3);
+    CHECK(PickRaise(lv, 5, 5, &why) == 4);
+    CHECK(PickRaise(lv, 5, 1, &why) < 0 && std::strstr(why, "no friendship entry"));
+    CHECK(PickRaise(lv, 5, 3, &why) < 0 && std::strstr(why, "level 5 already"));
+    CHECK(PickRaise(lv, 5, 6, &why) < 0 && std::strstr(why, "no such household"));
+    CHECK(PickRaise(lv, 5, 2, &why) == 1);   // by its number: level 0 -> 1 is allowed
+    const int top[2] = {5, 0};
+    CHECK(PickRaise(top, 2, 0, &why) < 0 && std::strstr(why, "no connected household"));
+    CHECK(PickRaise(nullptr, 0, 0, &why) < 0 && std::strstr(why, "residents"));
+}
+
 }  // namespace
 
 // Round 35 puppet phase 2: the cut follow's boss-fight refusal (scenerules::BossFightCutMission) holds for every catalogued row of
@@ -432,6 +713,40 @@ void TestBossFightRows() {
     CHECK(n == 3);
 }
 
+// Round 41 (M7 G58): the facilities the region follow lands at, and Frange's arrival.
+void TestFacilities() {
+    double d = 0;
+    const Facility* f = FacilityNear(100, 1431.92, 701.45, &d);  // the ckc place (tools/testenv/places.txt)
+    CHECK(f && std::strcmp(f->name, "Capital Knot City") == 0 && f->game_arrival && d > 11 && d < 13);
+    f = FacilityNear(200, 2580, 2010, &d);
+    CHECK(f && std::strcmp(f->name, "Lake Knot City") == 0 && d < 6);
+    f = FacilityNear(400, -600, 160);
+    CHECK(f && std::strcmp(f->name, "Edge Knot City") == 0);
+    f = FacilityNear(400, -190, 900);
+    CHECK(f && std::strcmp(f->name, "Distribution Center North of Edge Knot City") == 0);
+    CHECK(!FacilityNear(300, 0, 0, &d) && d == -1);  // the stub: none
+    CHECK(!FacilityNear(600, 0, 0) && !FacilityNear(700, 0, 0) && !FacilityNear(1100, 0, 0) && !FacilityNear(1200, 0, 0) &&
+          !FacilityNear(1400, 0, 0));  // the linear areas: their arrival, never a facility
+    CHECK(FacilityDefault(100) && std::strcmp(FacilityDefault(100)->name, "Port Knot City") == 0);
+    CHECK(FacilityDefault(200) && std::strcmp(FacilityDefault(200)->name, "Lake Knot City") == 0);
+    CHECK(FacilityDefault(400) && std::strcmp(FacilityDefault(400)->name, "Edge Knot City") == 0);
+    CHECK(FacilityDefault(0) && !FacilityDefault(300) && !FacilityDefault(1100) && !FacilityDefault(-1));
+    int n[5] = {};
+    for (const Facility& x : kFacilities) {  // every row: an open region, a name, a sane point
+        CHECK(x.area == 0 || x.area == 100 || x.area == 200 || x.area == 400);
+        CHECK(x.name && x.name[0] && x.pos[2] > 50 && x.pos[2] < 900);
+        n[x.area / 100]++;
+    }
+    CHECK(n[1] >= 2 && n[2] >= 2 && n[4] >= 2 && kFacilityCount == n[0] + n[1] + n[2] + n[4]);
+    ArrivalPose a{};
+    FacilityArrival(*FacilityDefault(200), &a);
+    CHECK(a.pos[0] == 2584.62 && a.pos[2] == 208.63 + 1.0 && a.rot[0] == 1 && a.rot[4] == 1 && a.rot[8] == 1 &&
+          std::strcmp(a.locator, "Lake Knot City") == 0);
+    CHECK(FrangeArrival(&a) && std::strcmp(a.locator, "firing_entrance_start") == 0 && a.pos[0] == 1455.38 &&
+          a.pos[2] == 182.00 + 1.0 && a.rot[1] == 1 && a.rot[3] == -1);
+    CHECK(!ArrivalPoint(700, &a) && !ArrivalPoint(1100, &a) && !ArrivalPoint(1200, &a) && !ArrivalPoint(1400, &a));  // unchanged
+}
+
 int main() {
     TestEpisodes();
     TestCrc();
@@ -440,11 +755,16 @@ int main() {
     TestSummary();
     TestLoadRule();
     TestJumpRule();
+    TestGuestLock();
+    TestSceneDiff();
     TestAreas();
     TestOrderStart();
+    TestOrderPick();
     TestCatalogue();
     TestSlotText();
+    TestProgress();
     TestBossFightRows();
+    TestFacilities();
     std::printf("story_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

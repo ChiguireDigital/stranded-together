@@ -19,6 +19,9 @@ enum class Phase { waiting_for_steam, ready, failed };
 // Host: also register the 1251 SessionRequest CCallback once Steam is ready
 // (backup to the function-pointer dispatch). Call before Pump starts.
 void WantSessionRequests(bool want) noexcept;
+// Round 48 (M14 G25): also register the 337 GameRichPresenceJoinRequested CCallback (steam_net_callbacks' mailbox; the
+// mod's steam_invite takes it on the game thread). Call before Pump starts.
+void WantJoinRequests(bool want) noexcept;
 // Called (game thread) just before the game's SteamAPI_Shutdown runs, so the
 // transport can say goodbye and park before steamclient is torn down.
 void SetShutdownHandler(void (*fn)()) noexcept;
@@ -32,6 +35,21 @@ const char* PersonaName() noexcept;  // empty until ready
 // ready; 0 until steam_api is initialized, when it is not an individual id, or after a fault (SEH; then never again).
 // Game thread (as Pump). Its low 32 bits name the game's save folder (DeathStrandingDC\<account id>).
 std::uint64_t QuerySelfId() noexcept;
+
+// Round 49 (M15 G131, M2 G10): before the link restarts a failed Steam transport. A failed acquisition (Steam never ready,
+// not logged on) goes back to waiting, so Pump() tries again; with `clear_fault` (a transport fault, at most
+// stcoop::lab::kMaxFaultRestarts times a run) the process-wide fault latch is cleared too. Returns the phase after it.
+// Any thread (flags only).
+Phase RetryAfterFailure(bool clear_fault) noexcept;
+// Review M15: true once a call into steam_api/steamclient faulted (acquisition or transport) and the latch is not cleared.
+// Any thread.
+bool Halted() noexcept;
+// Round 49: the in-game Steam self-test (steam_selftest.cpp) asks for Pump() in a UDP game too (Steam is otherwise only
+// acquired for transport=steam). Any thread.
+void WantPump(bool want) noexcept;
+bool PumpWanted() noexcept;
+// The acquired interfaces once ready (all null before): the self-test's own calls go through these.
+stcoop::lab::SteamNetApi Api() noexcept;
 
 // SteamTransportConfig::resolve target: 1 ready, -1 failed, 0 pending.
 int Resolve(void* ctx, stcoop::lab::SteamNetApi& out, const char*& reason) noexcept;

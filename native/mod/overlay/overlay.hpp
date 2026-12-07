@@ -30,7 +30,10 @@ struct Options {
     std::uint32_t toggle_vk = 0x78;  // VK_F9
     std::wstring mod_dir;            // <game>\stranded_together (positions.txt lives here)
     std::string build;               // shown in the menu title
-    bool startup_hint = true;        // "F9: debug menu" toast once Sam is in the world
+    bool startup_hint = true;        // "F9: debug menu" toast once Sam is in the world (round 40: session.ini startup_hint / the Local test)
+    // Round 40 (native UI): session.ini overlay_banners=1 draws the co-op banner box (CoopView::banner) at the top centre, a
+    // developer view; 0 (the default): the notices are the game's own info-log lines and the box is never drawn.
+    bool banners = false;
     // false: the overlay is installed only for the name tags (session.ini debug_menu=0,
     // name_tags=1): no menu, no toggle key, no hint, the game window is not subclassed.
     bool menu = true;
@@ -107,14 +110,15 @@ struct CoopView {
     float progress = -1.0f;            // the transfer bar, 0..1 (< 0: hidden)
     char progress_text[120] = {};
     bool leave = false;                // the Leave button (quits the game)
-    char banner[240] = {};             // a notice at the top centre ("" = none): in the world or over the title
+    char banner[240] = {};             // a notice ("" = none): the F9 menu's header; drawn at the top centre only with overlay_banners=1
     bool banner_warn = false;          // amber instead of white
     bool teleport_offer = false;       // the menu header offers "Teleport to host"
+    bool keep_offer = false;           // round 38: the menu header offers "Keep playing" (held behind the host's cutscene)
     char status[200] = {};             // one line in the menu header
 };
 void SetCoopView(const CoopView& v) noexcept;
-// What the player pressed on the co-op screens since the last call: kCoopLeave, kCoopTeleport.
-inline constexpr unsigned kCoopLeave = 1u, kCoopTeleport = 2u;
+// What the player pressed on the co-op screens since the last call: kCoopLeave, kCoopTeleport, kCoopKeep (round 38).
+inline constexpr unsigned kCoopLeave = 1u, kCoopTeleport = 2u, kCoopKeep = 4u;
 unsigned TakeCoopRequests() noexcept;
 
 }  // namespace st::overlay

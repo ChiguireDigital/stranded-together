@@ -83,6 +83,18 @@ On start the launcher checks, in this order:
   * Off: the host plays the old mode on its own save (no `host_save`, no backup). Join is unchanged (always on the
     host's save from `coop-guest`), so a partner who joins such a host waits for a save that never comes: the Host page
     says so ("A partner who joins always plays on the host's save and waits for it").
+* **The join code** (round 49, M2 G09 / G11; docs/coop-session.md "Steam networking"): Host keeps its secret in
+  launcher-settings.json `host_secret` (never logged; Collect logs redacts it), so Host gives the same code each time and a
+  partner's saved code works again after the host's game restarted. **New code** (Host tab, under Host game; not while a
+  game runs) drops it: the next Host makes a fresh code. A new code ends in `#<version>` (this launcher's numeric version);
+  the Join tab refuses a code of another version with both versions named, and (round 49, M15 G130) a code WITHOUT a
+  version ("This code comes from an older Stranded Together than yours (x.y.z) ... your partner updates (About > Check for
+  updates), then sends a new code."): every code of 0.52 and later carries one (the launcher's Host code, and the game's
+  Steam Join Game / invite code, `link::BuildJoinCode`), so a code without one is from 0.51.0 or older, which the link's HELLO
+  would refuse after both games had started. A Steam Join Game code handed over by the game keeps the host's version
+  (`steam_invite.cpp` InviteOf) and gets the same check in the Join tab. The in-game page adds one quality line
+  (loss, jitter, up / down KB/s) from link-status.json `net`; a guest still connecting after 60 s gets a checklist;
+  `retrying` reads "Waiting for Steam"; a refusal by the host's game names the reason in plain words.
 * **Your character** (Join tab): the character the host sees you as, written as
   `my_character=<key>` (the mod sends it as STJ1 `body_id`; see
   [real-partner-body.md](real-partner-body.md)). **A guest plays Fragile in her porter suit
@@ -117,6 +129,31 @@ On start the launcher checks, in this order:
   `launcher-settings.json`. In LAN mode the guest still pastes the host's code
   (it carries the shared secret).
 
+### Steam Join Game
+
+Round 48 (M14 G25; [coop-session.md](coop-session.md) "Link security and Steam invites"). A host on the Steam transport shows
+"Join Game" to its Steam friends until its first partner has joined (the mod's rich presence `connect` = `+stranded_join
+<code>`; it comes down as soon as she is in, and from then on the host takes only her account). When the partner clicks it:
+
+* **Her game is closed:** Steam starts the game with the code on its command line. The mod writes
+  `stranded_together\join-request.txt` (the code and the time; like session.ini it holds the secret and is never logged), starts
+  this launcher and closes that game at once (a partner's game needs the launcher's set-up first). The launcher (a new window, or
+  the one already open: it looks once a second while no session runs) takes the file once, deletes it, and opens **Play > Join**
+  with the code filled in; she presses **Join** as with a pasted code. A file older than 5 minutes or with a bad code is deleted
+  (`join_request=refused reason=stale|bad_format|code` in launcher.log); a taken one logs `join_request=taken (Steam Join Game)`.
+* **Her co-op game runs:** the mod hands the code to the launcher the same way and says in the game's info log to quit the game
+  and press Join in the launcher (nothing happens when she already is that host's partner). A game started without co-op does not
+  react: quit it, then click Join Game again.
+* session.ini `steam_invite=0` (not written by the launcher) turns the rich presence off. The real Steam Join Game needs two PCs
+  and two accounts: not tested here (the launcher side is covered by `st_launcher_core_tests`).
+
+### Talking to each other
+
+Stranded Together has no voice chat of its own (round 48, M14 G125): the partner's Sam speaks the game's own lines (voice sync,
+the Hey call), nothing from a microphone. Talk over **Discord** (a voice channel or a direct call; the overlay works over the game)
+or **Steam voice chat** (Steam friends list > the partner's name > Start voice chat; Shift+Tab opens it in game). Either runs beside
+the game and the mod; neither needs a setting here.
+
 ## Debug page
 
 Three tabs (`ui::DebugTab`):
@@ -145,7 +182,10 @@ Three tabs (`ui::DebugTab`):
   default on = `voice_sync=1`: your partner's lines, grunts and breathing play from their body when they are near
   you, and yours from yours; a partner who is not Sam is silent (only Sam's voice exists in the game's resident
   lines); unticked writes nothing, the mod's default is off; saved as `"voice_sync": true|false`;
-  docs/audio-research.md section 15); **Hear your partner's footsteps and sounds** (`sound_sync`, default on =
+  docs/audio-research.md section 15); below it, while the voice is ticked, **Show your partner's lines as subtitles
+  (with their name)** (`voice_subtitles`, round 48, default on = `voice_subtitles=1` written with `voice_sync=1`: your
+  partner's lines show in the game's own subtitles as "Name: ..." when your game's subtitles option is on; unticked or
+  with the voice off nothing is written and the mod's default 0 applies; saved as `"voice_subtitles": true|false`); **Hear your partner's footsteps and sounds** (`sound_sync`, default on =
   `sound_sync=1`: your partner's footsteps, movement, cargo and weapon sounds play from their body when they are near
   you, and yours from yours (experimental: footsteps are recognised by position); unticked writes nothing, the mod's
   default is off; saved as `"sound_sync": true|false`; docs/audio-research.md section 16); while it is ticked, the slider
@@ -246,6 +286,20 @@ never clipped at all (its clips are kept from the system: it is the pad player).
 * Hidden runs never clip, move or activate anything (the cursor belongs to the user's desktop): they log `[mouse] lock
   (hidden run, not applied): would hold ...` and `[mouse] F10: would switch to ...` (docs/hidden-testing.md,
   `two-games-launcher-f9`).
+
+## Tools: Save backups (round 49, M15 G133 = M2 G23)
+
+The Tools page's **Save backups** card lists the host backups (`stranded_together\backups`, made by Host, above) newest
+first by `seq`: time, "Before co-op" / "Before a restore (undo)", save slots and size (`core::ListHostBackups`, rescanned
+every 3 s while shown and after a restore). A backup of another Steam account (or with Steam not logged in) is greyed out
+with the reason. **Restore...** asks once ("Replace your saves with the backup of <time>? Your current saves are backed up
+first"), then **Yes, restore** runs `core::RestoreHostBackup`: refused while a game runs, a session or the Local test is
+on, or an update runs; your current account folder is backed up first (`"reason":"restore"`, the restored backup never
+pruned), then the account folder becomes exactly the backup's (Steam's `steam_autocloud.vdf` kept; `remotecache.vdf` and
+every other folder untouched), swapped in by two renames and compared by SHA-256. The result line says how to undo it and
+to keep the local files if Steam reports a cloud conflict. **Open folder** opens `stranded_together\backups`.
+`launcher.log`: `save_restore ok=1 from=<stamp> undo=<stamp> slots=N files=N autocloud=kept|none verified=1`. Details:
+docs/coop-session.md "Undo a session". Screenshot scene `46-tools-save-backups`.
 
 ## Tools: Fragile's textures (round 6)
 
@@ -479,8 +533,11 @@ self_voice=auto|sam             auto: Sam's voice is muted on your game when you
                                 voice when you are not Sam", default on; unticked writes sam; always written). The mod also
                                 takes mute (a test value); a missing key keeps Sam's voice. docs/audio-research.md Phase 1
 voice_sync=1                    each player hears the other's voice (Debug page "Hear your partner's voice", default on;
-                                written only when ticked, the mod's default is off). The mod also reads voice_subtitles=0|1
-                                (not written: 0, the partner's subtitles are not shown). docs/audio-research.md Phase 2
+                                written only when ticked, the mod's default is off). docs/audio-research.md Phase 2
+voice_subtitles=1               your partner's lines show in the game's own subtitles as "Name: ..." (Debug page "Show your
+                                partner's lines as subtitles (with their name)", default on, shown only while "Hear your
+                                partner's voice" is ticked; written together with voice_sync=1; unticked, or the voice off,
+                                writes nothing and the mod's default 0 applies: no partner subtitles)
 sound_sync=1                    each player hears the other's footsteps, foley, cargo and weapon sounds (Debug page "Hear
                                 your partner's footsteps and sounds", default on; written only when ticked, the mod's
                                 default is off). The mod also reads sound_steps=0|1 (not written: 1, footsteps by
@@ -619,9 +676,36 @@ The DDT pattern, slimmed: the record (`v:1`, product
 
 Logs: `stranded_together\launcher.log` (redacted: no codes, secrets, SteamIDs,
 user names or paths; rotated at 1 MB to `launcher.old.log`).
-**Collect logs** makes `stranded-together-logs-<stamp>.zip` on the Desktop with
-`stranded_together.log` (the mod's), the launcher logs, `link-status.json`,
-the session record and a `summary.txt`, every text redacted.
+**Collect logs** (Tools; round 49 M15 G132, DDT style) makes
+`stranded-together-logs-<host|guest|local|none>-<stamp>.zip` on the Desktop (Documents when there is no Desktop),
+shows the path and opens Explorer on it (`core::CollectLogs`). In a folder of the same name:
+
+* `mod/`: `stranded_together.log` (its last 8 MB) and the rotated `.prev`, `.prev2`, `.prev3` logs, `session.ini`,
+  `session.last.ini`, `link-status.json`, `session-record.json`, `package.json`, `launcher-settings.json`,
+  `join-request.txt`, `sandbox-*.txt`, `launcher.log`, `launcher.old.log`; `instances/host/`, `instances/guest/`: the
+  same for the Local test's two games; `*/crash/crash-*.txt`: the mod's minidump notes;
+* `game/error.txt` (the game's crash report) and `game/settings.cfg`;
+* `manifest.txt`: the installed mod files with size and SHA-256 against `package.json`, ds.exe and steam_api64.dll
+  against the tested hashes; `saves.txt`: the guest sandbox's save list (names and sizes only);
+* `summary.txt`: role, launcher and package versions, Windows, GPU, Steam running (steam.exe) and signed in, the newest
+  crash evidence, the partner's `[session] peer:` lines, the minidumps, what was included and what was missing.
+
+Every text goes through the same redaction (`core::Redact` + `RedactWords` with the Windows user name): SteamIDs keep
+`7656119` and the last 4 digits (765612... accounts too), Steam account numbers (the SteamID3: `userdata\<n>`,
+the save folder's `DeathStrandingDC\<n>`, the mod log's `Steam account <n>` / `(account <n>`; review M15), `X:\Users\<user>`, join codes
+(`DST1-<redacted>`), secrets, invites, public IPv4 addresses (`a.b.x.x`, anywhere in the text) and e-mail addresses; this
+covers breakpad's `Steam_SetMinidumpSteamID: Caching Steam ID:` line, crash text, the launcher log, session.ini and
+join-request.txt. Minidumps (`crash-*.dmp`, the game folder's `*.dmp`) are binary and may hold identifiers: always listed,
+packed (the newest 3, at most 256 MB) only when **Include crash dumps (may hold IDs)** is ticked (default off).
+
+**After a crash**: on the next start (and while the game is closed) a new non-test, non-empty mod minidump or a newer
+`error.txt` shows a card on the Play page once: "DEATH STRANDING crashed (...). Press Collect logs ..." with **Collect
+logs** and **Dismiss** (`launcher-settings.json crash_seen_ms`).
+
+**Without the launcher**: `stranded_together\Collect-Logs.bat` (runs `Collect-Logs.ps1`: Windows PowerShell 5.1, ASCII,
+CRLF; `-IncludeDumps`, `-OutputDirectory <dir>`) makes the same zip with the same redaction. Both ship in the package
+under `stranded_together\` (the updater takes only the exe, the dll and `stranded_together/*` from a release zip; the rotated
+logs, `crash/` and `instances/` count as files the mod writes, never from a zip).
 
 ## DLL-search hazard (the launcher lives next to the mod's winhttp.dll)
 
@@ -664,6 +748,8 @@ Developer only (no window, no Steam launch, no helper):
                   [--udp-peer <ip>] [--udp-port-local <n>] [--udp-port-peer <n>] [--game-dir <dir>]
   --write-session local-test --out <dir> [--game-dir <dir>]
   --end-session [--game-dir <dir>]
+  --collect-logs [--out <dir>] [--game-dir <dir>] [--include-dumps]
+                                          the Collect logs zip (default: the Desktop); prints its path and entries
   --update-feed <url> [--update-now]      releases from a loopback test feed; install at once
 Fragile's textures (no window; the Tools card runs the first as its child):
   --extract-textures --out <dir> [--game-dir <dir>] [--no-previews]

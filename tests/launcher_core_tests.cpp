@@ -30,6 +30,7 @@
 #include "launcher_join_code.hpp"
 #include "launcher_model_mock.hpp"
 #include "launcher_ui_logic.hpp"
+#include "zip.hpp"
 #include "mod/sandbox.hpp"   // the mod's side of the coop-guest folder name
 
 using namespace st;
@@ -196,6 +197,22 @@ void JoinCodes() {
     CHECK(!CheckJoinCode(typo, 0).ok);
     CHECK(!CheckJoinCode(code.substr(0, code.find('@')), 0).ok);
     CHECK(FormatJoinCode("short", host).empty());
+    {
+        // Round 49 (M2 G11): the version suffix. Old codes still check; a code of another version is refused with both.
+        CHECK(JoinCodeVersion("0.52.0+git-abc123") == "0.52.0" && JoinCodeVersion("1.0.0") == "1.0.0" && JoinCodeVersion("dev").empty());
+        const std::string vcode = FormatJoinCode(secret, host, "0.52.0");
+        CHECK(vcode == code + "#0.52.0" && FormatJoinCode(secret, host, "") == code && FormatJoinCode(secret, host, "x.y").empty());
+        CHECK(ParseJoinCode(vcode, s, h) && s == secret && h == host);
+        CHECK(CheckJoinCode(vcode, 0, "0.52.0").ok && CheckJoinCode(code, 0).ok && CheckJoinCode(vcode, 0).ok);
+        // Round 49 (M15 G130): a code without a version comes from an older Stranded Together: refused before launch.
+        const CodeCheck older = CheckJoinCode(code, 0, "0.52.0");
+        CHECK(!older.ok && older.message.find("older") != std::string::npos && older.message.find("0.52.0") != std::string::npos);
+        CHECK(!CheckJoinCode("+stranded_join " + code, 0, "1.0.0").ok && CheckJoinCode("+stranded_join " + vcode, 0, "0.52.0").ok);
+        const CodeCheck other = CheckJoinCode(vcode, 0, "0.53.0");
+        CHECK(!other.ok && other.message.find("0.52.0") != std::string::npos && other.message.find("0.53.0") != std::string::npos);
+        CHECK(!CheckJoinCode(code + "#abc", 0).ok && CheckJoinCode(code + "#abc", 0).message.find("version") != std::string::npos);
+        CHECK(ParseJoinCode("+stranded_join " + vcode, s, h) && h == host);
+    }
     CHECK(IsCanonicalSecret(NewSecret()));
 }
 
@@ -209,6 +226,7 @@ void SessionIniText() {
     CHECK(text.find("role=host\n") != std::string::npos);
     CHECK(text.find("shots_") == std::string::npos);  // shots (docs/enemy-sync.md 7.5): on by default, only shots_sync=0 is ever written
     CHECK(text.find("enemy_") == std::string::npos);  // enemy sync (docs/enemy-sync.md 8): no enemy_* key while the mod's defaults hold
+    CHECK(text.find("mule_theft") == std::string::npos);  // round 43 (M9 G73 review fix): opt-in only (default 0); the launcher never writes it
     CHECK(text.find("transport=steam\n") != std::string::npos);
     CHECK(text.find("secret=K7RD3WQ9MP2XVB6TZHN4\n") != std::string::npos);
     CHECK(text.find("send_hz=30\n") != std::string::npos);
@@ -488,6 +506,14 @@ void Characters() {
     host.voice_sync = true;
     CHECK(MakeSessionIniText(host, text, error) && text.find("voice_sync=1\n") != std::string::npos);
     host.voice_sync = false;
+    // Round 48 (M14 G124): voice_subtitles=1 written only when set, parsed back; absent = off.
+    CHECK(!SessionIni{}.voice_subtitles);
+    CHECK(MakeSessionIniText(guest, text, error) && text.find("voice_subtitles") == std::string::npos);
+    CHECK(ParseSessionIniText(text, back, error) && !back.voice_subtitles);
+    guest.voice_subtitles = true;
+    CHECK(MakeSessionIniText(guest, text, error) && text.find("voice_subtitles=1\n") != std::string::npos);
+    CHECK(ParseSessionIniText(text, back, error) && back.voice_subtitles);
+    guest.voice_subtitles = false;
     // Partner sounds (docs/audio-research.md Phase 3): sound_sync=1 written only when set, parsed back; absent = off.
     CHECK(!SessionIni{}.sound_sync);
     CHECK(MakeSessionIniText(guest, text, error) && text.find("sound_sync") == std::string::npos);
@@ -583,6 +609,36 @@ void StatusParse() {
     steam_peer["peer"] = "steam:76561197960370457";
     const StatusView sp = StatusViewOf(steam_peer, true, "host");
     CHECK(sp.headline == "Connected to Steam player ...0457" && sp.headline.find("7656119") == std::string::npos);
+    // Round 49 (M2 G10 / G11 / G15): the mod's "net" object, the Steam restart state, the host's reason, a slow connect.
+    {
+        json::Value n = s;
+        json::Value net;
+        net["loss_permille"] = 12;
+        net["jitter_ms"] = 4;
+        net["tx_kbs"] = 12.5;
+        net["rx_kbs"] = 2.0;
+        net["connecting_s"] = 0;
+        net["reject"] = "";
+        n["net"] = net;
+        n["state"] = "connected";
+        CHECK(StatusViewOf(n, true, "guest").quality == "Loss 1.2 %, jitter 4 ms, up 12.5 KB/s, down 2.0 KB/s");
+        CHECK(StatusViewOf(s, true, "guest").quality.empty());   // an older mod: no net object
+        n["state"] = "connecting";
+        n["transport"] = "steam";
+        CHECK(StatusViewOf(n, true, "guest").detail.find("few seconds") != std::string::npos);
+        n["net"]["connecting_s"] = 75;
+        const StatusView slow = StatusViewOf(n, true, "guest");
+        CHECK(slow.headline.find("Still connecting") == 0 && slow.tone == StatusView::Tone::warn &&
+              slow.detail.find("same Stranded Together version") != std::string::npos && slow.detail.find("Steam is online") != std::string::npos);
+        n["state"] = "retrying";
+        n["net"]["connecting_s"] = 0;
+        const StatusView retry = StatusViewOf(n, true, "guest");
+        CHECK(retry.headline == "Waiting for Steam" && retry.tone == StatusView::Tone::warn);
+        n["state"] = "rejected";
+        n["net"]["reject"] = "build_mismatch";
+        const StatusView rej = StatusViewOf(n, true, "guest");
+        CHECK(rej.tone == StatusView::Tone::bad && rej.detail.find("different Stranded Together versions") != std::string::npos);
+    }
 }
 
 void Discovery() {
@@ -853,6 +909,21 @@ void DebugOptionsPersist() {
     CHECK(json::Parse(json::Dump(settings), back));
     ApplyDebugOptions(DebugOptionsFromSettings(back), ini);
     CHECK(ini.voice_sync);
+    // Round 48 (M14 G124): the partner's subtitles with the name: on by default (older settings files too), only with the voice
+    CHECK(DebugOptions{}.partner_subtitles && DebugOptionsFromSettings(json::Value::Object()).partner_subtitles && ini.voice_subtitles);
+    d.partner_subtitles = false;
+    DebugOptionsToSettings(d, settings);
+    CHECK(json::Parse(json::Dump(settings), back) && !DebugOptionsFromSettings(back).partner_subtitles);
+    ApplyDebugOptions(DebugOptionsFromSettings(back), ini);
+    CHECK(!ini.voice_subtitles && ini.voice_sync);
+    d.partner_subtitles = true;
+    d.partner_voice_sync = false;
+    DebugOptionsToSettings(d, settings);
+    CHECK(json::Parse(json::Dump(settings), back));
+    ApplyDebugOptions(DebugOptionsFromSettings(back), ini);
+    CHECK(!ini.voice_subtitles && !ini.voice_sync);  // no voice, no subtitles
+    d.partner_voice_sync = true;
+    DebugOptionsToSettings(d, settings);
     // Partner sounds: on by default (older settings files too), saved as a bool, copied in.
     CHECK(DebugOptions{}.partner_sound_sync && DebugOptionsFromSettings(json::Value::Object()).partner_sound_sync && ini.sound_sync);
     d.partner_sound_sync = false;
@@ -895,6 +966,187 @@ void Redaction() {
     CHECK(r.find("81.2.x.x") != std::string::npos);
     CHECK(Redact("udp_peer=192.168.1.20").find("192.168.1.20") != std::string::npos);   // private addresses stay
     CHECK(RedactForLog("C:\\Users\\sam\\x.log").find("sam") == std::string::npos);
+    // Round 49 (M2 G09): the kept host secret in launcher-settings.json, and a versioned code.
+    const std::string settings = Redact("{\n  \"host_secret\": \"K7RD3WQ9MP2XVB6TZHN4\",\n  \"name\": \"Sam\"\n}");
+    CHECK(settings.find("K7RD3") == std::string::npos && settings.find("\"host_secret\": \"<redacted>\"") != std::string::npos &&
+          settings.find("\"Sam\"") != std::string::npos);
+    const std::string vr = Redact("code " + FormatJoinCode("K7RD3WQ9MP2XVB6TZHN4", kSteamIdBase + 104729ull, "0.52.0") + " end");
+    CHECK(vr.find("K7RD3") == std::string::npos && vr.find("104729") == std::string::npos && vr.find(" end") != std::string::npos);
+}
+
+// Round 49 (M15 G132): what leaves the PC in Collect logs: the game's breakpad line, every public address, e-mail addresses
+// and the Windows user name.
+void RedactionCollect() {
+    const std::string breakpad = "Steam_SetMinidumpSteamID:  Caching Steam ID:  76561198012345678 [API loaded no]";
+    const std::string r = Redact(breakpad);
+    CHECK(r.find("76561198012345678") == std::string::npos && r.find("7656119XXXXXX5678") != std::string::npos);
+    CHECK(Redact("id 76561202255233023 end").find("76561202255233023") == std::string::npos);   // an individual SteamID64 above 7656119...
+    CHECK(Redact("connect to 81.2.3.4:27015 now").find("81.2.x.x") != std::string::npos);     // anywhere, not only after peer=
+    CHECK(Redact("connect to 81.2.3.4:27015 now").find("3.4") == std::string::npos);
+    CHECK(Redact("lan 192.168.1.20 and 127.0.0.1").find("192.168.1.20") != std::string::npos);
+    CHECK(Redact("mail robinson.x+st@example.co.uk, thanks.") == "mail <email>, thanks.");
+    CHECK(Redact("no mail here: a@b and x@y.z1 and DST1-AAAA@81.2.3.4").find("<email>") == std::string::npos);
+    CHECK(RedactEmails("a me@example.com b you@test.org.") == "a <email> b <email>.");
+    CHECK(RedactWords("C:\\Games\\robin\\x Robin said ROBIN, not robinson", {"robin"}) == "C:\\Games\\<user>\\x <user> said <user>, not robinson");
+    CHECK(RedactWords("ab abc", {"ab"}) == "ab abc");   // under 3 characters: left alone
+    CHECK(Redact("C:\\Users\\Some One\\AppData").find("Some") == std::string::npos);
+    // review M15: the 32-bit Steam account number (the SteamID3) in the save folder and the mod log's lines
+    CHECK(Redact("sandbox/x/DeathStrandingDC/12345678/manualsave0") == "sandbox/x/DeathStrandingDC/<account>/manualsave0");
+    CHECK(Redact("D:\\Saves\\DeathStrandingDC\\\\12345678\\a").find("12345678") == std::string::npos);
+    CHECK(Redact("[coop] the game runs as Steam account 12345678: its save folder") ==
+          "[coop] the game runs as Steam account <account>: its save folder");
+    CHECK(Redact("manualsave2 (account 12345678): disk").find("12345678") == std::string::npos);
+    CHECK(Redact("userdata\\12345678\\1850570").find("12345678") == std::string::npos);
+    CHECK(Redact("DeathStrandingDC\\profile and 12345678 elsewhere").find("12345678") != std::string::npos);   // other numbers stay
+}
+
+// Round 49 (M15 G132 + M2 G13): Collect logs on a fake game folder: every listed file in the zip, every text redacted, the
+// minidumps listed but packed only when asked, the role in the name, the crash evidence and the model's once-per-crash notice.
+std::string ZipText(const ZipReader& z, const std::string& name) {
+    const ZipEntry* e = z.Find(name);
+    if (!e) return std::string();
+    std::vector<std::uint8_t> out;
+    std::string err;
+    if (!z.Extract(*e, out, err)) return std::string();
+    return std::string(out.begin(), out.end());
+}
+
+void CollectLogsZip() {
+    wchar_t temp[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, temp);
+    const std::wstring root = std::wstring(temp) + L"st-collect-" + Wide(RandomHex(6));
+    const std::wstring dir = root + L"\\game", out = root + L"\\out";
+    CHECK(CreateDirectories(dir) && CreateDirectories(out));
+    const InstancePaths paths = GetInstancePaths(dir);
+    std::string error;
+    const std::string sid = "76561198012345678";
+    const std::string code = FormatJoinCode("K7RD3WQ9MP2XVB6TZHN4", kSteamIdBase + 104729ull);
+    CHECK(WriteAtomic(paths.exe, std::string("exe"), true, error));
+    CHECK(WriteAtomic(paths.mod_dll, FakeOurDll(), true, error));
+    CHECK(CreateDirectories(paths.mod));
+    CHECK(WriteAtomic(paths.mod_log, "[mod] start\n[link] peer=81.2.3.4:27015 steam " + sid + " code " + code +
+                                         "\n[session] peer: mod build 1.0.0+abc (ours 1.0.0+abc: the same), link protocol 2\n"
+                                         "path C:\\Users\\Robin\\Documents mail robin@example.com user RobinQ\n",
+                      true, error));
+    CHECK(WriteAtomic(JoinPath2(paths.mod, L"stranded_together.prev.log"), std::string("the run before " + sid + "\n"), true, error));
+    CHECK(WriteAtomic(JoinPath2(paths.mod, L"stranded_together.prev2.log"), std::string("two runs ago\n"), true, error));
+    CHECK(WriteAtomic(paths.session_last_ini, "role=host\nsecret=K7RD3WQ9MP2XVB6TZHN4\npeer_steam_id=" + sid + "\none_shot=1\n", true, error));
+    CHECK(WriteAtomic(paths.launcher_log, "launcher line " + code + "\n", true, error));
+    CHECK(WriteAtomic(JoinPath2(paths.mod, L"join-request.txt"), "+stranded_join " + code + "\r\nutc_ms=1\r\n", true, error));
+    CHECK(WriteAtomic(paths.crash_report, "Steam_SetMinidumpSteamID:  Caching Steam ID:  " + sid + " [API loaded no]\nAn Access Violation\n", true, error));
+    CHECK(WriteAtomic(JoinPath2(dir, L"settings.cfg"), std::string("{ \"Resolution\": 1 }\n"), true, error));
+    const std::wstring crash = JoinPath2(paths.mod, L"crash");
+    CHECK(CreateDirectories(crash));
+    CHECK(WriteAtomic(JoinPath2(crash, L"crash-20261206-090507-1234.dmp"), std::string("MDMP binary ") + sid, true, error));
+    CHECK(WriteAtomic(JoinPath2(crash, L"crash-20261206-090507-1234.txt"), std::string("code 0xC0000005 at ds.exe+0x10\n"), true, error));
+    const std::wstring guest = JoinPath2(paths.mod, L"instances\\guest");
+    CHECK(CreateDirectories(guest));
+    CHECK(WriteAtomic(JoinPath2(guest, L"stranded_together.log"), std::string("guest log\n"), true, error));
+    const std::wstring saves = JoinPath2(paths.mod, L"sandbox\\coop-guest\\saves\\" + Wide(sid));
+    CHECK(CreateDirectories(saves));
+    CHECK(WriteAtomic(JoinPath2(saves, L"checkpoint.dat"), std::string(1234, 'x'), true, error));
+
+    FakeEnv env;
+    CollectOptions o;
+    o.out_dir = out;
+    o.summary = "launcher test\n";
+    o.private_words = {"Robin"};
+    CollectResult res;
+    CHECK(CollectLogs(env, paths, o, res, error));
+    CHECK(LogsRole(paths) == "host");
+    CHECK(res.path.find("stranded-together-logs-host-") != std::string::npos && EndsWith(res.path, ".zip"));
+    CHECK(res.dumps.size() == 1 && !res.dumps_packed);
+    ZipReader z;
+    ZipLimits limits;
+    CHECK(z.OpenFile(Wide(res.path), limits, error));
+    const std::string folder = res.path.substr(res.path.find("stranded-together-logs-"), res.path.size() - 4 - res.path.find("stranded-together-logs-"));
+    for (const char* n : {"mod/stranded_together.log", "mod/stranded_together.prev.log", "mod/stranded_together.prev2.log", "mod/session.last.ini",
+                          "mod/launcher.log", "mod/join-request.txt", "mod/crash/crash-20261206-090507-1234.txt", "instances/guest/stranded_together.log",
+                          "game/error.txt", "game/settings.cfg", "manifest.txt", "saves.txt", "summary.txt"})
+        CHECK(z.Find(folder + "/" + n) != nullptr);
+    CHECK(z.Find(folder + "/mod/crash/crash-20261206-090507-1234.dmp") == nullptr);   // listed, not packed
+    std::string all;
+    for (const ZipEntry& e : z.entries()) all += ZipText(z, e.name);
+    CHECK(all.find(sid) == std::string::npos);
+    CHECK(all.find("K7RD3") == std::string::npos);
+    CHECK(all.find("81.2.3.4") == std::string::npos && all.find("81.2.x.x") != std::string::npos);
+    CHECK(all.find("robin@example.com") == std::string::npos && all.find("<email>") != std::string::npos);
+    CHECK(all.find("\\Robin\\") == std::string::npos && all.find(" Robin ") == std::string::npos);
+    CHECK(all.find("RobinQ") != std::string::npos);   // another word: whole words only
+    CHECK(all.find("7656119XXXXXX5678") != std::string::npos);
+    const std::string summary = ZipText(z, folder + "/summary.txt");
+    CHECK(summary.find("launcher test") != std::string::npos && summary.find("[session] peer: mod build 1.0.0+abc") != std::string::npos);
+    CHECK(summary.find("minidumps found: 1") != std::string::npos && summary.find("missing (") != std::string::npos);
+    CHECK(summary.find("newest crash evidence:") != std::string::npos);
+    const std::string manifest = ZipText(z, folder + "/manifest.txt");
+    CHECK(manifest.find("winhttp.dll: ") != std::string::npos && manifest.find("ds.exe: 3 bytes") != std::string::npos);
+    CHECK(manifest.find("DIFFERS") != std::string::npos);   // ds.exe is not the tested build
+    CHECK(ZipText(z, folder + "/saves.txt").find("checkpoint.dat  1234") != std::string::npos);
+    CHECK(ZipText(z, folder + "/mod/session.last.ini").find("secret=<redacted>") != std::string::npos);
+    // with the tick: the dump itself, as it is
+    o.include_dumps = true;
+    CollectResult res2;
+    CHECK(CollectLogs(env, paths, o, res2, error) && res2.dumps_packed && res2.path != res.path);
+    ZipReader z2;
+    CHECK(z2.OpenFile(Wide(res2.path), limits, error));
+    bool dump = false;
+    for (const ZipEntry& e : z2.entries()) dump = dump || EndsWith(e.name, "/mod/crash/crash-20261206-090507-1234.dmp");
+    CHECK(dump);
+    // a newer Local test instance: the role is local
+    env.SleepMs(2000);
+    Sleep(1100);
+    CHECK(WriteAtomic(JoinPath2(guest, L"session.last.ini"), std::string("role=guest\n"), true, error));
+    CHECK(LogsRole(paths) == "local");
+    // the crash evidence: the mod's dump (not a test dump), or error.txt, whichever is newer
+    const CrashEvidence ev = FindCrashEvidence(paths);
+    CHECK(ev.newest_ms != 0 && !ev.what.empty());
+    // the model: the notice once, gone after Dismiss and not shown again for the same crash
+    {
+        auto envp = std::make_shared<FakeEnv>();
+        auto m = MakeRealModelWithEnv(dir, envp);
+        CHECK(!m->crash_notice().empty());
+        m->dismiss_crash_notice();
+        CHECK(m->crash_notice().empty());
+    }
+    {
+        auto m = MakeRealModelWithEnv(dir, std::make_shared<FakeEnv>());
+        CHECK(m->crash_notice().empty());   // seen (launcher-settings.json crash_seen_ms)
+    }
+    // a test dump is no crash
+    {
+        Sleep(1100);
+        CHECK(WriteAtomic(JoinPath2(crash, L"crash-20261207-000000-9-test.dmp"), std::string("MDMP"), true, error));
+        auto m = MakeRealModelWithEnv(dir, std::make_shared<FakeEnv>());
+        CHECK(m->crash_notice().empty());
+        // an empty dump (a writer the process end cut off; the round 49 hidden run found one at the game's exit) is no crash
+        Sleep(1100);
+        CHECK(WriteAtomic(JoinPath2(crash, L"crash-20261207-000000-8.dmp"), std::string(), true, error));
+        auto m0 = MakeRealModelWithEnv(dir, std::make_shared<FakeEnv>());
+        CHECK(m0->crash_notice().empty());
+        Sleep(1100);
+        CHECK(WriteAtomic(JoinPath2(crash, L"crash-20261207-000001-9.dmp"), std::string("MDMP"), true, error));
+        auto m2 = MakeRealModelWithEnv(dir, std::make_shared<FakeEnv>());
+        CHECK(m2->crash_notice().find("crash-20261207-000001-9.dmp") != std::string::npos);
+    }
+    RemoveTree(root);
+}
+
+// Round 48 (M14 G25): the mod's join-request.txt (native/mod/steam_invite_rules.hpp FormatJoinRequest writes it).
+void JoinRequestFile() {
+    const std::int64_t now = 1763208000000;
+    std::string invite;
+    CHECK(ParseJoinRequestFile("+stranded_join DST1-AAAAA\r\nutc_ms=1763207990000\r\n", now, invite) == JoinRequestStatus::ok &&
+          invite == "+stranded_join DST1-AAAAA");
+    CHECK(ParseJoinRequestFile("+stranded_join DST1-AAAAA\nutc_ms=1763207990000", now, invite) == JoinRequestStatus::ok);   // LF, no last newline
+    CHECK(ParseJoinRequestFile("", now, invite) == JoinRequestStatus::empty && invite.empty());
+    CHECK(ParseJoinRequestFile("DST1-AAAAA\r\nutc_ms=1763207990000\r\n", now, invite) == JoinRequestStatus::bad_format);
+    CHECK(ParseJoinRequestFile("+stranded_join DST1-AAAAA\r\n", now, invite) == JoinRequestStatus::bad_format);
+    CHECK(ParseJoinRequestFile("+stranded_join DST1-AAAAA\r\nutc_ms=12x4\r\n", now, invite) == JoinRequestStatus::bad_format);
+    CHECK(ParseJoinRequestFile("+stranded_join \r\nutc_ms=1763207990000\r\n", now, invite) == JoinRequestStatus::bad_format);
+    CHECK(ParseJoinRequestFile("+stranded_join DST1-AAAAA\r\nutc_ms=1763207600000\r\n", now, invite) == JoinRequestStatus::stale && invite.empty());   // 400 s old
+    CHECK(ParseJoinRequestFile("+stranded_join DST1-AAAAA\r\nutc_ms=1763208120000\r\n", now, invite) == JoinRequestStatus::stale);   // 2 min ahead
+    CHECK(ParseJoinRequestFile(std::string(600, 'x'), now, invite) == JoinRequestStatus::bad_format);
+    CHECK(std::string(JoinRequestStatusName(JoinRequestStatus::stale)) == "stale");
 }
 
 void UiLogic() {
@@ -958,7 +1210,7 @@ void UiLogic() {
     CHECK(!ui::ParseCommandLine({L"--write-session", L"local-test"}).error.empty());
     CHECK(!ui::ParseCommandLine({L"--write-session", L"host", L"--out", L"C:\\x"}).error.empty());
     CHECK(!ui::ParseCommandLine({L"--out", L"C:\\x"}).error.empty());
-    CHECK(ui::SceneCount() == static_cast<int>(ui::Scene::count) && ui::SceneCount() == 45);
+    CHECK(ui::SceneCount() == static_cast<int>(ui::Scene::count) && ui::SceneCount() == 46);
     CHECK(std::string(ui::SceneName(ui::Scene::debug_options_coop)) == "41-debug-options-coop" &&
           std::string(ui::SceneName(ui::Scene::debug_local_test_off)) == "42-debug-local-test-off");
     CHECK(std::string(ui::SceneName(ui::Scene::debug_test_saves)) == "36-debug-test-saves" &&
@@ -1084,6 +1336,31 @@ void RealModelFlow() {
     CHECK(WriteAtomic(paths.mod_dll, FakeOurDll(), true, error));
     auto m = MakeRealModelWithEnv(dir, env);
     CHECK(m->phase() == Phase::ready);
+    // Round 48 (M14 G25): Steam's Join Game handed over by the mod (join-request.txt): taken once into the Join tab; a
+    // stale one is deleted, not taken.
+    {
+        CHECK(CreateDirectories(paths.mod));
+        const std::string partner = FormatJoinCode("7QK2MX9RT4PB8WZ3HCNA", kSteamIdBase + 7919ull, JoinCodeVersion(m->version()));
+        const std::wstring jr = JoinPath2(paths.mod, L"join-request.txt");
+        CHECK(WriteAtomic(jr, "+stranded_join " + partner + "\r\n" + "utc_ms=" + std::to_string(env->now - 2000) + "\r\n", true, error));
+        m->tick();
+        const std::string got = m->take_join_request();
+        CHECK(got == "+stranded_join " + partner && !IsFile(jr));
+        CHECK(m->take_join_request().empty());   // once
+        CHECK(m->check_code(got).ok);
+        // round 49 (M15 G130): a Steam Join Game code of an older host (no version) is taken, then refused with a reason
+        const CodeCheck older = m->check_code("+stranded_join " + FormatJoinCode("7QK2MX9RT4PB8WZ3HCNA", kSteamIdBase + 7919ull));
+        CHECK(!older.ok && older.message.find("older Stranded Together") != std::string::npos);
+        CHECK(WriteAtomic(jr, "+stranded_join " + partner + "\r\n" + "utc_ms=" + std::to_string(env->now - 6 * 60 * 1000) + "\r\n", true, error));
+        env->now += 1000;
+        m->tick();
+        CHECK(m->take_join_request().empty() && !IsFile(jr));
+        CHECK(WriteAtomic(jr, "+stranded_join DST1-NOT-A-CODE" "\r\n" + std::string("utc_ms=") + std::to_string(env->now) + "\r\n", true, error));
+        env->now += 1000;
+        m->tick();
+        CHECK(m->take_join_request().empty() && !IsFile(jr));
+        env->now += 60000;   // the flow below expects its next tick to run the start-up checks again
+    }
     CHECK(m->checks().mod_present && m->checks().mod_state == ModState::dev_build && !m->checks().version_tested && !m->checks().steam_running);
     std::string code;
     CHECK(!m->host(code, error) && error.find("Steam") != std::string::npos);
@@ -1096,7 +1373,16 @@ void RealModelFlow() {
     std::string text;
     SessionIni ini;
     CHECK(ReadTextShared(paths.session_ini, text) && ParseSessionIniText(text, ini, error));
-    CHECK(ini.role == "host" && ini.transport == "steam" && FormatJoinCode(ini.secret, kSteamIdBase + 104729ull) == code);
+    CHECK(ini.role == "host" && ini.transport == "steam" && code.rfind(FormatJoinCode(ini.secret, kSteamIdBase + 104729ull), 0) == 0);
+    // Round 49 (M2 G09 / G11): the code carries this build's version, and the host's secret is kept for the next Host.
+    CHECK(code.find('#') != std::string::npos && m->has_saved_code());
+    {
+        std::string settings_text;
+        CHECK(ReadTextShared(paths.settings, settings_text) && settings_text.find("\"host_secret\"") != std::string::npos &&
+              settings_text.find(ini.secret) != std::string::npos);
+        CHECK(Redact(settings_text).find(ini.secret) == std::string::npos);   // Collect logs never carries it
+    }
+    CHECK(!m->new_code(error) && error.find("End the session") != std::string::npos);   // not while the game starts
     CHECK(ini.one_shot && ini.debug_menu && ini.debug_menu_key == 9);
     CHECK(ini.my_character == "sam" && ini.partner_body == "real" && m->my_character() == "fragile_suit");   // the host is Sam
     CHECK(!m->check_code(code).ok);   // own code
@@ -1137,7 +1423,7 @@ void RealModelFlow() {
 
     // Join, cancel; solo test; LAN mode.
     CHECK(!m->join("DST1-nonsense", error));
-    const std::string partner = FormatJoinCode("7QK2MX9RT4PB8WZ3HCNA", kSteamIdBase + 7919ull);
+    const std::string partner = FormatJoinCode("7QK2MX9RT4PB8WZ3HCNA", kSteamIdBase + 7919ull, JoinCodeVersion(m->version()));
     m->set_my_character("diehardman");   // fixed without "Allow other characters"
     CHECK(m->my_character() == "fragile_suit");
     {
@@ -1154,6 +1440,7 @@ void RealModelFlow() {
     CHECK(ini.self_character && text.find("self_character=1\n") != std::string::npos);   // the default: see yourself as your character
     CHECK(ini.self_voice == "auto" && text.find("self_voice=auto\n") != std::string::npos);  // the default: Sam's voice muted for a non-Sam
     CHECK(ini.voice_sync && text.find("voice_sync=1\n") != std::string::npos);  // the default: each hears the other's voice
+    CHECK(ini.voice_subtitles && text.find("voice_subtitles=1\n") != std::string::npos);  // round 48: with the name in the subtitles
     CHECK(ini.sound_sync && text.find("sound_sync=1\n") != std::string::npos);  // the default: each hears the other's sounds
     CHECK(ini.partner_volume == 100 && text.find("partner_volume") == std::string::npos);  // the default: full volume, no key
 
@@ -1487,13 +1774,14 @@ void TestSaves() {
         // so all four were off in the user's play test and nothing said so.
         CHECK(ini.host_save && ini.sandbox_foreign_saves && text.find("host_save=1\n") != std::string::npos);
         CHECK(ini.mouse_lock && text.find("mouse_lock=1\n") != std::string::npos);   // the mouse lock (Debug default on)
-        for (const char* off : {"partner_vehicle_damage=0", "partner_collision=0", "ride_together", "vehicle_sync"})
+        for (const char* off : {"partner_vehicle_damage=0", "partner_collision=0", "ride_together", "vehicle_sync", "mule_theft"})
             CHECK(text.find(off) == std::string::npos);
         {
             SessionIni hi;
             std::string ht;
             CHECK(ReadTextShared(host_ini, ht) && ParseSessionIniText(ht, hi, error) && hi.host_save && hi.sandbox_saves == "local-host" &&
                   hi.sandbox_foreign_saves && ht.find("host_save=1\n") != std::string::npos);
+            CHECK(ht.find("mule_theft") == std::string::npos);   // round 43 (G73 review fix): the MULE theft is opt-in (default 0)
         }
         // The guest's folder is prepared like coop-guest: its own profile, no save slot (the host's save arrives over the
         // link); the host plays its local-host copy of the test save: no backup of the real saves is made.
@@ -1698,6 +1986,144 @@ void MouseLockSettings() {
         hs.host_save = true;
         hs.world_sync = true;
         CHECK(MakeSessionIniText(hs, text, error) && text.find("world_sync=1\n") != std::string::npos);
+    }
+    // Round 39 (G41): the guest lock, written for every host_save guest (3 on by default, 0 off), never for a host; strict 0..3;
+    // the Debug option round-trips through the settings.
+    {
+        const std::string keep = text;
+        DebugOptions lo;
+        CHECK(lo.guest_orders_lock && DebugOptionsFromSettings(json::Value::Object()).guest_orders_lock);
+        MakeLocalTestInis(lo, choices, host, guest);
+        CHECK(guest.story_guest_lock == 3 && guest.host_save);
+        CHECK(MakeSessionIniText(guest, text, error) && text.find("story_guest_lock=3\n") != std::string::npos);
+        CHECK(ParseSessionIniText(text, back, error) && back.story_guest_lock == 3);
+        CHECK(MakeSessionIniText(host, text, error) && text.find("story_guest_lock") == std::string::npos);
+        lo.guest_orders_lock = false;
+        MakeLocalTestInis(lo, choices, host, guest);
+        CHECK(MakeSessionIniText(guest, text, error) && text.find("story_guest_lock=0\n") != std::string::npos);
+        CHECK(ParseSessionIniText(text, back, error) && back.story_guest_lock == 0);
+        CHECK(!ParseSessionIniText(text + "story_guest_lock=4\n", back, error) && error.find("story_guest_lock") != std::string::npos);
+        CHECK(!ParseSessionIniText(text + "story_guest_lock=on\n", back, error));
+        CHECK(ParseSessionIniText(text + "story_guest_lock=2\n", back, error) && back.story_guest_lock == 2);
+        SessionIni bad = guest;
+        bad.story_guest_lock = 7;
+        CHECK(!MakeSessionIniText(bad, text, error) && error.find("story_guest_lock") != std::string::npos);
+        json::Value lset = json::Value::Object(), lb;
+        DebugOptionsToSettings(lo, lset);
+        CHECK(json::Parse(json::Dump(lset), lb) && !DebugOptionsFromSettings(lb).guest_orders_lock);
+        // without host_save the guest's file does not carry it (the mod: no host-held session, no lock)
+        DebugOptions nohs;
+        nohs.host_save = false;
+        MakeLocalTestInis(nohs, choices, host, guest);
+        CHECK(MakeSessionIniText(guest, text, error) && text.find("story_guest_lock") == std::string::npos);
+        text = keep;
+    }
+    // Round 40 (G50): her copy of the host's order cargo, written for every host_save guest (1 on by default, 0 off), never for a
+    // host; strict 0..2; the Debug option round-trips through the settings.
+    {
+        const std::string keep = text;
+        DebugOptions so;
+        CHECK(so.strip_order_cargo && DebugOptionsFromSettings(json::Value::Object()).strip_order_cargo);
+        MakeLocalTestInis(so, choices, host, guest);
+        CHECK(guest.strip_order_cargo == 1 && guest.host_save);
+        CHECK(MakeSessionIniText(guest, text, error) && text.find("strip_order_cargo=1\n") != std::string::npos);
+        CHECK(ParseSessionIniText(text, back, error) && back.strip_order_cargo == 1);
+        CHECK(MakeSessionIniText(host, text, error) && text.find("strip_order_cargo") == std::string::npos);
+        so.strip_order_cargo = false;
+        MakeLocalTestInis(so, choices, host, guest);
+        CHECK(MakeSessionIniText(guest, text, error) && text.find("strip_order_cargo=0\n") != std::string::npos);
+        CHECK(ParseSessionIniText(text, back, error) && back.strip_order_cargo == 0);
+        CHECK(!ParseSessionIniText(text + "strip_order_cargo=3\n", back, error) && error.find("strip_order_cargo") != std::string::npos);
+        CHECK(!ParseSessionIniText(text + "strip_order_cargo=on\n", back, error));
+        CHECK(ParseSessionIniText(text + "strip_order_cargo=2\n", back, error) && back.strip_order_cargo == 2);
+        SessionIni bad = guest;
+        bad.strip_order_cargo = 5;
+        CHECK(!MakeSessionIniText(bad, text, error) && error.find("strip_order_cargo") != std::string::npos);
+        json::Value sset = json::Value::Object(), sb;
+        DebugOptionsToSettings(so, sset);
+        CHECK(json::Parse(json::Dump(sset), sb) && !DebugOptionsFromSettings(sb).strip_order_cargo);
+        DebugOptions nohs;
+        nohs.host_save = false;
+        MakeLocalTestInis(nohs, choices, host, guest);
+        CHECK(MakeSessionIniText(guest, text, error) && text.find("strip_order_cargo") == std::string::npos);
+        text = keep;
+    }
+    // Round 42 (G62): her own kit across loads, written for every host_save guest (1 on by default, 0 off), never for a host;
+    // strict 0..2; the Debug option round-trips through the settings.
+    {
+        const std::string keep = text;
+        DebugOptions ko;
+        CHECK(ko.guest_kit && DebugOptionsFromSettings(json::Value::Object()).guest_kit);
+        MakeLocalTestInis(ko, choices, host, guest);
+        CHECK(guest.guest_kit == 1 && guest.host_save);
+        CHECK(MakeSessionIniText(guest, text, error) && text.find("guest_kit=1\n") != std::string::npos);
+        CHECK(ParseSessionIniText(text, back, error) && back.guest_kit == 1);
+        CHECK(MakeSessionIniText(host, text, error) && text.find("guest_kit") == std::string::npos);
+        ko.guest_kit = false;
+        MakeLocalTestInis(ko, choices, host, guest);
+        CHECK(MakeSessionIniText(guest, text, error) && text.find("guest_kit=0\n") != std::string::npos);
+        CHECK(ParseSessionIniText(text, back, error) && back.guest_kit == 0);
+        CHECK(!ParseSessionIniText(text + "guest_kit=3\n", back, error) && error.find("guest_kit") != std::string::npos);
+        CHECK(ParseSessionIniText(text + "guest_kit=2\n", back, error) && back.guest_kit == 2);
+        SessionIni bad = guest;
+        bad.guest_kit = -1;
+        CHECK(!MakeSessionIniText(bad, text, error) && error.find("guest_kit") != std::string::npos);
+        json::Value kset = json::Value::Object(), kb;
+        DebugOptionsToSettings(ko, kset);
+        CHECK(json::Parse(json::Dump(kset), kb) && !DebugOptionsFromSettings(kb).guest_kit);
+        // Round 42 (G63): the host pays, written for every host_save host and guest (1 by default, 0 off); strict 0..1.
+        DebugOptions lo;
+        CHECK(lo.resource_ledger && DebugOptionsFromSettings(json::Value::Object()).resource_ledger);
+        MakeLocalTestInis(lo, choices, host, guest);
+        CHECK(host.resource_ledger == 1 && guest.resource_ledger == 1);
+        CHECK(MakeSessionIniText(host, text, error) && text.find("resource_ledger=1\n") != std::string::npos);
+        CHECK(MakeSessionIniText(guest, text, error) && text.find("resource_ledger=1\n") != std::string::npos);
+        CHECK(ParseSessionIniText(text, back, error) && back.resource_ledger == 1);
+        CHECK(!ParseSessionIniText(text + "resource_ledger=2\n", back, error) && error.find("resource_ledger") != std::string::npos);
+        lo.resource_ledger = false;
+        MakeLocalTestInis(lo, choices, host, guest);
+        CHECK(MakeSessionIniText(host, text, error) && text.find("resource_ledger=0\n") != std::string::npos);
+        CHECK(ParseSessionIniText(text, back, error) && back.resource_ledger == 0);
+        DebugOptions lnohs;
+        lnohs.host_save = false;
+        MakeLocalTestInis(lnohs, choices, host, guest);
+        CHECK(MakeSessionIniText(host, text, error) && text.find("resource_ledger") == std::string::npos);
+        json::Value lset = json::Value::Object(), lb;
+        DebugOptionsToSettings(lo, lset);
+        CHECK(json::Parse(json::Dump(lset), lb) && !DebugOptionsFromSettings(lb).resource_ledger);
+        DebugOptions nohs;
+        nohs.host_save = false;
+        MakeLocalTestInis(nohs, choices, host, guest);
+        CHECK(MakeSessionIniText(guest, text, error) && text.find("guest_kit") == std::string::npos);
+        text = keep;
+    }
+    // Round 39 (G42): the host's follow save, written for every host_save host (1 on by default, 0 off), never for a guest;
+    // strict 0 / 1; the Debug option round-trips through the settings.
+    {
+        const std::string keep = text;
+        DebugOptions fo;
+        CHECK(fo.follow_quicksave && DebugOptionsFromSettings(json::Value::Object()).follow_quicksave);
+        MakeLocalTestInis(fo, choices, host, guest);
+        CHECK(host.story_follow_quicksave && host.host_save);
+        CHECK(MakeSessionIniText(host, text, error) && text.find("story_follow_quicksave=1\n") != std::string::npos);
+        CHECK(ParseSessionIniText(text, back, error) && back.story_follow_quicksave);
+        CHECK(MakeSessionIniText(guest, text, error) && text.find("story_follow_quicksave") == std::string::npos);
+        fo.follow_quicksave = false;
+        MakeLocalTestInis(fo, choices, host, guest);
+        CHECK(MakeSessionIniText(host, text, error) && text.find("story_follow_quicksave=0\n") != std::string::npos);
+        CHECK(ParseSessionIniText(text, back, error) && !back.story_follow_quicksave);
+        CHECK(!ParseSessionIniText(text + "story_follow_quicksave=2\n", back, error) && error.find("story_follow_quicksave") != std::string::npos);
+        CHECK(!ParseSessionIniText(text + "story_follow_quicksave=on\n", back, error));
+        CHECK(ParseSessionIniText(text + "story_follow_quicksave=1\n", back, error) && back.story_follow_quicksave);
+        json::Value fset = json::Value::Object(), fb;
+        DebugOptionsToSettings(fo, fset);
+        CHECK(json::Parse(json::Dump(fset), fb) && !DebugOptionsFromSettings(fb).follow_quicksave);
+        // without host_save the host's file does not carry it (the mod: no host-held session, no story follow)
+        DebugOptions nohs;
+        nohs.host_save = false;
+        MakeLocalTestInis(nohs, choices, host, guest);
+        CHECK(MakeSessionIniText(host, text, error) && text.find("story_follow_quicksave") == std::string::npos);
+        text = keep;
     }
     // Strict: 0 / 1 only.
     CHECK(ParseSessionIniText(text + "mouse_lock=0\n", back, error) && !back.mouse_lock);
@@ -1971,7 +2397,7 @@ void HostSaveSession() {
 
         // Join: the guest's game runs only on coop-guest (seeded, its keys together in session.ini).
         WriteFile(JoinPath2(gacct, L"manualsave6\\checkpoint.dat"), "last session");
-        const std::string partner = FormatJoinCode("7QK2MX9RT4PB8WZ3HCNA", kSteamIdBase + 7919ull);
+        const std::string partner = FormatJoinCode("7QK2MX9RT4PB8WZ3HCNA", kSteamIdBase + 7919ull, JoinCodeVersion(m->version()));
         CHECK(m->join(partner, error));
         CHECK(ReadTextShared(paths.session_ini, text) && ParseSessionIniText(text, ini, error));
         CHECK(ini.role == "guest" && ini.host_save && ini.sandbox_saves == "coop-guest" && ini.sandbox_foreign_saves && !ini.second_instance);
@@ -2052,7 +2478,7 @@ void HostSaveSession() {
     {
         auto nosteam = std::make_shared<FakeEnv>();
         auto m = MakeRealModelWithEnv(dir, nosteam);
-        const std::string partner = FormatJoinCode("7QK2MX9RT4PB8WZ3HCNA", kSteamIdBase + 7919ull);
+        const std::string partner = FormatJoinCode("7QK2MX9RT4PB8WZ3HCNA", kSteamIdBase + 7919ull, JoinCodeVersion(m->version()));
         CHECK(!m->join(partner, error) && error.find("Steam") != std::string::npos && !IsFile(paths.session_ini));
     }
     CHECK(SaveTreeManifest(real) == real_before);   // after everything: the real tree untouched
@@ -2783,6 +3209,186 @@ void AutoExtractLive() {
     }
 }
 
+// Round 49 (M15 G133 = M2 G23): Tools > Save backups: ListHostBackups, RestoreHostBackup (undoable, Steam's file kept, links
+// refused, leftovers of an interrupted restore handled) and the model's rows and refusals. Own temp folders only.
+void HostSaveRestore() {
+    const std::wstring local = NewTempDir(L"st-launcher-rs-local-");
+    wchar_t old_local[1024]{};
+    const DWORD had = GetEnvironmentVariableW(L"LOCALAPPDATA", old_local, 1024);
+    SetEnvironmentVariableW(L"LOCALAPPDATA", local.c_str());
+    const std::wstring real = JoinPath2(local, L"KojimaProductions");
+    const std::wstring dc = JoinPath2(real, L"DeathStrandingDC");
+    const std::wstring acct = JoinPath2(dc, L"104729");
+    WriteFile(JoinPath2(acct, L"profile\\profile.dat"), "own profile");
+    WriteFile(JoinPath2(acct, L"bindings.cfg"), "own bindings");
+    WriteFile(JoinPath2(acct, L"autosave0\\checkpoint.dat"), "slot 0 before co-op");
+    WriteFile(JoinPath2(acct, L"manualsave1\\checkpoint.dat"), "manual 1 before co-op");
+    WriteFile(JoinPath2(acct, L"steam_autocloud.vdf"), "steam");
+    WriteFile(JoinPath2(dc, L"555\\autosave0\\checkpoint.dat"), "another account's save");
+    WriteFile(JoinPath2(real, L"DeathStranding\\104729\\transfer\\x.dat"), "transfer");
+    std::string text, error;
+    const std::wstring dir = NewTempDir(L"st-launcher-rs-game-");
+    CHECK(WriteAtomic(JoinPath2(dir, L"ds.exe"), std::string(), true, error));
+    CHECK(WriteAtomic(JoinPath2(dir, L"winhttp.dll"), FakeOurDll(), true, error));
+    const InstancePaths paths = GetInstancePaths(dir);
+    const std::string before_coop = SaveTreeManifest(acct);
+    const std::string other_before = SaveTreeManifest(JoinPath2(dc, L"555")) + SaveTreeManifest(JoinPath2(real, L"DeathStranding"));
+
+    // ---- The backup before co-op, then the session changes the saves (and Steam its own file) ----
+    CHECK(ListHostBackups(paths).empty());
+    HostBackupReport br;
+    CHECK(BackupHostSaves(paths, real, 104729, "20261201-100000", 5, br, error) && !br.dir.empty());
+    CHECK(ReadTextShared(JoinPath2(br.dir, L"backup.json"), text) && text.find("\"reason\":\"co-op\"") != std::string::npos &&
+          text.find("\"from\"") == std::string::npos);
+    WriteFile(JoinPath2(acct, L"autosave0\\checkpoint.dat"), "slot 0 after co-op");
+    WriteFile(JoinPath2(acct, L"autosave1\\checkpoint.dat"), "a new slot from the session");
+    WriteFile(JoinPath2(acct, L"bindings.cfg"), "bindings changed in co-op");
+    WriteFile(JoinPath2(acct, L"steam_autocloud.vdf"), "steam, changed by Steam");
+    const std::string after_coop = SaveTreeManifest(acct);
+    CHECK(after_coop != before_coop);
+    {
+        const std::vector<HostBackupInfo> list = ListHostBackups(paths);
+        CHECK(list.size() == 1 && list[0].name == L"20261201-100000" && list[0].reason == "co-op" && list[0].restored_from.empty());
+        CHECK(list.size() == 1 && list[0].accounts.size() == 1 && list[0].accounts[0] == 104729u && list[0].slots == 2 && list[0].files == 4 &&
+              list[0].bytes > 0);
+    }
+    CHECK(BackupWhen(L"20261201-100000") == "2026-12-01 10:00:00" && BackupWhen(L"20261201-100000-2") == "2026-12-01 10:00:00 (2)" &&
+          BackupWhen(L"notes") == "notes");
+
+    // ---- Refusals: nothing changes ----
+    HostRestoreReport rr;
+    CHECK(!RestoreHostBackup(paths, real, 104729, L"..\\..\\x", "20261201-110000", 5, rr, error) && error.find("not one") != std::string::npos);
+    CHECK(!RestoreHostBackup(paths, real, 0, L"20261201-100000", "20261201-110000", 5, rr, error) && error.find("Steam") != std::string::npos);
+    CHECK(!RestoreHostBackup(paths, L"", 104729, L"20261201-100000", "20261201-110000", 5, rr, error));
+    CHECK(!RestoreHostBackup(paths, real, 104729, L"20261130-100000", "20261201-110000", 5, rr, error) && error.find("gone") != std::string::npos);
+    WriteFile(JoinPath2(HostBackupsDir(paths), L"20261130-090000\\DeathStrandingDC\\104729\\autosave0\\checkpoint.dat"), "not ours");
+    CHECK(!RestoreHostBackup(paths, real, 104729, L"20261130-090000", "20261201-110000", 5, rr, error));   // no backup.json: not ours
+    CHECK(ListHostBackups(paths).size() == 1);   // never listed either
+    CHECK(!RestoreHostBackup(paths, real, 31337, L"20261201-100000", "20261201-110000", 5, rr, error) &&
+          error.find("another Steam account") != std::string::npos);
+    {
+        // a link in the backup, or in your save folder: refused before anything is copied
+        const std::wstring elsewhere = NewTempDir(L"st-launcher-rs-link-");
+        WriteFile(JoinPath2(elsewhere, L"checkpoint.dat"), "elsewhere");
+        const std::wstring in_backup = JoinPath2(br.dir, L"DeathStrandingDC\\104729\\autosave7");
+        CHECK(MakeJunction(in_backup, elsewhere));
+        CHECK(!RestoreHostBackup(paths, real, 104729, L"20261201-100000", "20261201-110000", 5, rr, error) && error.find("link") != std::string::npos);
+        CHECK(RemoveDirectoryW(in_backup.c_str()) != 0);
+        const std::wstring in_real = JoinPath2(acct, L"autosave7");
+        CHECK(MakeJunction(in_real, elsewhere));
+        CHECK(!RestoreHostBackup(paths, real, 104729, L"20261201-100000", "20261201-110000", 5, rr, error) && error.find("link") != std::string::npos);
+        CHECK(RemoveDirectoryW(in_real.c_str()) != 0);
+        CHECK(IsFile(JoinPath2(elsewhere, L"checkpoint.dat")));
+        RemoveTree(elsewhere);
+    }
+    CHECK(SaveTreeManifest(acct) == after_coop && ListHostBackups(paths).size() == 1);   // no undo backup was made by a refusal
+
+    // ---- The restore: your saves as they were before co-op, Steam's file as Steam left it, the undo backup first ----
+    WriteFile(JoinPath2(dc, L"104729.st-restore\\half.dat"), "a half-done copy of an earlier restore");
+    CHECK(RestoreHostBackup(paths, real, 104729, L"20261201-100000", "20261201-110000", 5, rr, error));
+    CHECK(rr.verified && rr.kept_autocloud && !rr.old_left && rr.slots == 2 && rr.files == 4);
+    CHECK(IEquals(rr.undo_dir, JoinPath2(HostBackupsDir(paths), L"20261201-110000")));
+    CHECK(ReadTextShared(JoinPath2(acct, L"autosave0\\checkpoint.dat"), text) && text == "slot 0 before co-op");
+    CHECK(ReadTextShared(JoinPath2(acct, L"bindings.cfg"), text) && text == "own bindings");
+    CHECK(!IsDir(JoinPath2(acct, L"autosave1")));   // made by the session: gone (it is in the undo backup)
+    CHECK(ReadTextShared(JoinPath2(acct, L"steam_autocloud.vdf"), text) && text == "steam, changed by Steam");   // never restored
+    CHECK(!PathExists(JoinPath2(dc, L"104729.st-restore")) && !PathExists(JoinPath2(dc, L"104729.st-old")));
+    {
+        // exactly the backup apart from Steam's file
+        std::string expected = before_coop, now = SaveTreeManifest(acct);
+        CHECK(now.find("steam_autocloud.vdf\t") != std::string::npos);
+        CHECK(ManifestChanges(before_coop, now).size() == 1);   // only steam_autocloud.vdf (changed by Steam) differs
+    }
+    CHECK(SaveTreeManifest(JoinPath2(dc, L"555")) + SaveTreeManifest(JoinPath2(real, L"DeathStranding")) == other_before);
+    {
+        const std::vector<HostBackupInfo> list = ListHostBackups(paths);
+        CHECK(list.size() == 2 && list[0].name == L"20261201-110000" && list[0].reason == "restore" &&
+              list[0].restored_from == L"20261201-100000" && list[0].slots == 3);
+        CHECK(list.size() == 2 && list[1].name == L"20261201-100000" && list[1].reason == "co-op");
+        CHECK(ReadTextShared(JoinPath2(list[0].dir, L"backup.json"), text) && text.find("\"reason\":\"restore\"") != std::string::npos &&
+              text.find("\"from\":\"20261201-100000\"") != std::string::npos);
+    }
+
+    // ---- Undo: the backup made before the restore puts the session's saves back ----
+    CHECK(RestoreHostBackup(paths, real, 104729, L"20261201-110000", "20261201-120000", 5, rr, error) && rr.verified && rr.slots == 3);
+    CHECK(SaveTreeManifest(acct) == after_coop);   // byte for byte the folder before the restore (Steam's file the same too)
+    CHECK(ListHostBackups(paths).size() == 3);
+
+    // ---- The restored backup is never pruned by the undo backup it makes (it is the oldest of more than 5) ----
+    for (int i = 1; i <= 2; ++i) CHECK(BackupHostSaves(paths, real, 104729, "2026120" + std::to_string(i + 1) + "-100000", 5, br, error));
+    CHECK(ListHostBackups(paths).size() == 5 && ListHostBackups(paths).back().name == L"20261201-100000");
+    CHECK(RestoreHostBackup(paths, real, 104729, L"20261201-100000", "20261205-100000", 5, rr, error) && rr.verified);
+    {
+        const std::vector<HostBackupInfo> list = ListHostBackups(paths);
+        CHECK(list.size() == 5 && list.front().name == L"20261205-100000" && list.back().name == L"20261201-100000");
+    }
+    CHECK(ManifestChanges(before_coop, SaveTreeManifest(acct)).size() == 1);
+
+    // ---- An earlier restore stopped between its renames: the old folder is put back first, then backed up ----
+    CHECK(MovePath(acct, JoinPath2(dc, L"104729.st-old"), error));
+    CHECK(RestoreHostBackup(paths, real, 104729, L"20261201-100000", "20261205-110000", 5, rr, error) && rr.verified && !rr.undo_dir.empty());
+    CHECK(!PathExists(JoinPath2(dc, L"104729.st-old")) && ManifestChanges(before_coop, SaveTreeManifest(acct)).size() == 1);
+
+    // ---- No save folder yet (a fresh PC): restored, nothing to undo ----
+    CHECK(RemoveTree(acct));
+    CHECK(RestoreHostBackup(paths, real, 104729, L"20261201-100000", "20261205-120000", 5, rr, error) && rr.verified && rr.undo_dir.empty() &&
+          !rr.kept_autocloud);
+    CHECK(ReadTextShared(JoinPath2(acct, L"autosave0\\checkpoint.dat"), text) && text == "slot 0 before co-op" &&
+          !IsFile(JoinPath2(acct, L"steam_autocloud.vdf")));
+    WriteFile(JoinPath2(acct, L"steam_autocloud.vdf"), "steam");
+    CHECK(SaveTreeManifest(acct) == before_coop);
+
+    // ---- The model: the rows, the refusals, the restore and its log line ----
+    {
+        auto env = std::make_shared<FakeEnv>();
+        env->steam = true;
+        auto m = MakeRealModelWithEnv(dir, env);
+        std::vector<SaveBackupRow> rows = m->save_backups();
+        CHECK(rows.size() == 5 && rows[0].name == "20261205-110000" && rows[0].kind == "Before a restore (undo)" && rows[0].restorable);
+        CHECK(rows.size() == 5 && rows[0].when == "2026-12-05 11:00:00" && rows[0].detail.find("save slots") != std::string::npos &&
+              rows[0].detail.find("then 2026-12-01 10:00:00 was restored") != std::string::npos);
+        CHECK(rows.size() == 5 && rows[4].name == "20261201-100000" && rows[4].kind == "Before co-op" && rows[4].detail.find("2 save slots") == 0);
+        CHECK(IEquals(Wide(m->save_backups_dir()), HostBackupsDir(paths)));
+        std::string message;
+        env->game_running = true;
+        env->game.pid = 9;
+        env->game.path = paths.exe;
+        CHECK(!m->restore_save_backup("20261201-100000", message, error) && error.find("running") != std::string::npos);
+        env->game.path = JoinPath2(local, L"another-copy\\ds.exe");   // a ds.exe of another folder uses the same saves
+        CHECK(!m->restore_save_backup("20261201-100000", message, error) && error.find("running") != std::string::npos);
+        env->game.path = paths.exe;
+        env->game_running = false;
+        CHECK(SaveTreeManifest(acct) == before_coop);
+        WriteFile(JoinPath2(acct, L"autosave0\\checkpoint.dat"), "slot 0 after another session");
+        CHECK(m->restore_save_backup("20261201-100000", message, error));
+        CHECK(message.find("2026-12-01 10:00:00") != std::string::npos && message.find("To undo this") != std::string::npos);
+        CHECK(ReadTextShared(JoinPath2(acct, L"autosave0\\checkpoint.dat"), text) && text == "slot 0 before co-op");
+        rows = m->save_backups();   // rescanned after the restore (the clock did not move)
+        CHECK(!rows.empty() && rows[0].kind == "Before a restore (undo)" && rows.back().name == "20261201-100000");
+        CHECK(ReadTextShared(paths.launcher_log, text) && text.find("save_restore ok=1 from=20261201-100000 undo=20251115-120000 ") != std::string::npos);
+        {
+            const std::size_t at = text.find("save_restore ok=1");
+            const std::string line = at == std::string::npos ? std::string() : text.substr(at, text.find('\n', at) - at);
+            CHECK(line.find("verified=1") != std::string::npos && line.find("autocloud=kept") != std::string::npos &&
+                  line.find("104729") == std::string::npos && line.find("Kojima") == std::string::npos);
+        }
+        CHECK(!m->restore_save_backup("..\\x", message, error));
+    }
+    {
+        // Steam not running: the rows say so, the restore refuses
+        auto m = MakeRealModelWithEnv(dir, std::make_shared<FakeEnv>());
+        const std::vector<SaveBackupRow> rows = m->save_backups();
+        CHECK(!rows.empty() && !rows[0].restorable && rows[0].note.find("Steam") != std::string::npos);
+        std::string message;
+        CHECK(!m->restore_save_backup(rows.empty() ? std::string() : rows[0].name, message, error) && error.find("Steam") != std::string::npos);
+    }
+    CHECK(SaveTreeManifest(JoinPath2(dc, L"555")) + SaveTreeManifest(JoinPath2(real, L"DeathStranding")) == other_before);
+
+    SetEnvironmentVariableW(L"LOCALAPPDATA", had ? old_local : nullptr);
+    RemoveTree(dir);
+    RemoveTree(local);
+}
+
 int main() {
     JoinCodes();
     SessionIniText();
@@ -2792,18 +3398,22 @@ int main() {
     PackageAndMod();
     DebugOptionsPersist();
     Redaction();
+    RedactionCollect();
+    JoinRequestFile();
     UiLogic();
     MockFlow();
     SessionRoundTrip();
     WithFakeSaveRoot(&RealModelFlow);
     TestSaves();
     HostSaveSession();
+    HostSaveRestore();
     LocalTestSettings();
     MouseLockSettings();
     TexturesSettings();
     AutoExtractRules();
     WithFakeSaveRoot(&AutoExtractModel);
     AutoExtractLive();
+    WithFakeSaveRoot(&CollectLogsZip);
     std::printf("launcher core tests: %d/%d passed\n", g_checks - g_failures, g_checks);
     return g_failures == 0 ? 0 : 1;
 }

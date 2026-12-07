@@ -8,12 +8,15 @@
 
 #include "boss_rules.hpp"
 #include "bt_rules.hpp"
+#include "bt_catlink_rules.hpp"
 #include "config_values.hpp"
 #include "give_rules.hpp"
+#include "loc_rules.hpp"
 #include "log.hpp"
 #include "room_outfit_rules.hpp"
 #include "sandbox.hpp"
 #include "scene_rules.hpp"
+#include "story_rules.hpp"
 
 namespace st {
 namespace {
@@ -81,9 +84,16 @@ Config LoadConfig(const std::wstring& dir) {
         if (eq == std::string::npos) continue;
         const std::string k = Trim(line.substr(0, eq));
         const std::string v = Trim(line.substr(eq + 1));
+        if (c.ini_keys.size() < 400) c.ini_keys.emplace_back(k, v);  // round 49 (M15 G132): the session header
         // Round 20 keys, outside the else-if chain below (MSVC's limit on nested blocks: C1061).
         if (k == "story_lab") {  // early keys: the else-if chain below is at the compiler's nesting limit
             c.story_lab = ParseBool(v);
+            continue;
+        }
+        // round 44 (M10 G77 / G79): world sync's pods, partner printer, refund and pick-up keys (world_share.cpp)
+        if (k == "world_pods" || k == "world_partner_printer" || k == "world_refund" || k == "world_pickup_one") {
+            const bool b = ParseBool(v);
+            (k == "world_pods" ? c.world_pods : k == "world_partner_printer" ? c.world_partner_printer : k == "world_refund" ? c.world_refund : c.world_pickup_one) = b;
             continue;
         }
         if (k == "boss_probe") {  // round 34 P0a (boss_probe.hpp)
@@ -93,6 +103,7 @@ Config LoadConfig(const std::wstring& dir) {
         if (cfgval::SetBossZeroKey(c.boss_probe_zero_amount, k, ParseBool(v))) continue;  // round 35 puppet probe 1 (boss_probe.cpp)
         if (cfgval::SetBossPuppetHitsKey(c.boss_puppet_hits, k, ParseBool(v))) continue;  // round 35 puppet phase 3 (boss_puppet.cpp)
         if (cfgval::SetBossPuppetLifeLineKey(c.boss_puppet_life_line, k, ParseBool(v))) continue;  // round 35 puppet (boss_puppet.cpp)
+        if (cfgval::SetBossPuppetStoryKey(c.boss_puppet_tar, c.boss_puppet_tar_m, c.boss_puppet_fight_hits, k, v, ParseBool(v))) continue;  // round 47 M13 G109
         if (k == "enemy_hits_lethal_section") {  // round 34 E (erules::LethalAllowed)
             c.enemy_hits_lethal_section = ParseBool(v);
             continue;
@@ -109,11 +120,29 @@ Config LoadConfig(const std::wstring& dir) {
             c.story_movie = ParseBool(v);
             continue;
         }
+        // Round 40 (M6 G54) key, outside the else-if chain (C1061)
+        if (k == "cargo_exact") {
+            c.cargo_exact = ParseBool(v);
+            continue;
+        }
+        if (k == "war_gimmicks") {  // round 47 (M13 G111): war_gimmicks.cpp (the war sections' launchers frozen on her side, his shells drawn)
+            c.war_gimmicks = ParseBool(v);
+            continue;
+        }
+        if (k == "section_content" || k == "postgame_follow") {  // round 47 (M13 G112 + G113): section_content.cpp
+            (k == "section_content" ? c.section_content : c.postgame_follow) = ParseBool(v);
+            continue;
+        }
+        if (k == "cargo_cond") {  // round 40 M6 G55 (partner_gear.cpp: the STC1 condition trailer)
+            c.cargo_cond = ParseBool(v);
+            continue;
+        }
         // Round 34 F / G keys (boss_sync.hpp, boss_buff.hpp), outside the else-if chain (C1061)
         if (k == "boss_sync" || k == "boss_status_banner" || k == "boss_hits_lethal" || k == "boss_buff" || k == "boss_buff_test_partner" ||
-            k == "boss_share") {
+            k == "boss_share" || k == "boss_link_census") {
             bool& f = k == "boss_sync" ? c.boss_sync : k == "boss_status_banner" ? c.boss_status_banner : k == "boss_hits_lethal" ? c.boss_hits_lethal
-                    : k == "boss_buff" ? c.boss_buff : k == "boss_share" ? c.boss_share : c.boss_buff_test_partner;
+                    : k == "boss_buff" ? c.boss_buff : k == "boss_share" ? c.boss_share : k == "boss_link_census" ? c.boss_link_census  // round 47 (M13 G106)
+                    : c.boss_buff_test_partner;
             f = ParseBool(v);
             continue;
         }
@@ -129,6 +158,12 @@ Config LoadConfig(const std::wstring& dir) {
                 }
                 continue;
             }
+        }
+        if (k == "catcher_link_types") {  // round 47 (M13 G106 / G107): the catcher types the link pairs and the puppet draws
+            unsigned bad = 0;
+            c.catcher_link_types = btrules::catlink::ParseTypes(v.c_str(), &bad);
+            if (bad) Log("[config] catcher_link_types: %u unknown type name(s) ignored (octopus, quad, whale, titan, ghost, all, none)", bad);
+            continue;
         }
         if (k == "boss_shared_classes" || k == "boss_buff_classes") {
             unsigned bad = 0;
@@ -159,12 +194,30 @@ Config LoadConfig(const std::wstring& dir) {
             c.partner_cutscene_hide = ParseBool(v);
             continue;
         }
+        if (k == "partner_room_hide") {  // round 42 (M8 G65)
+            c.partner_room_hide = ParseBool(v);
+            continue;
+        }
+        if (k == "partner_activity_notice") {  // round 48 (M14 G122): presence_rules.hpp (opt-in info-log line after 30 s)
+            c.partner_activity_notice = ParseBool(v);
+            continue;
+        }
+        if (k == "npc_double_guard") {  // round 48 (M14 G129): npc_double.cpp
+            c.npc_double_guard = ParseBool(v);
+            continue;
+        }
         if (k == "cutscene_sync") {  // round 32 B (section 44)
             c.cutscene_sync = ParseBool(v);
             continue;
         }
         if (k == "cutscene_hold") {
             c.cutscene_hold = ParseBool(v);
+            continue;
+        }
+        if (k == "cutscene_hold_max_s") {  // round 38 (M4 G33)
+            const int s = scenerules::ParseHoldMaxS(v.c_str());
+            if (s < 0) Log("[config] cutscene_hold_max_s=%s is not 0 or 10..600: %d", v.c_str(), c.cutscene_hold_max_s);
+            else c.cutscene_hold_max_s = s;
             continue;
         }
         if (k == "story_follow") {  // round 32 D (docs/coop-session.md "Story follow")
@@ -177,8 +230,82 @@ Config LoadConfig(const std::wstring& dir) {
             else c.story_follow_wait_s = s;
             continue;
         }
-        if (k == "story_guest_lock") {
-            c.story_guest_lock = ParseBool(v);
+        if (k == "story_follow_quicksave") {  // round 39 G42: the host's follow save after an order edge
+            c.story_follow_quicksave = ParseBool(v);
+            continue;
+        }
+        if (k == "story_progress_gap_s") {  // round 39 G44: the world progress's low-priority story follow (0 off)
+            const int s = std::atoi(v.c_str());
+            if (s != 0 && (s < 30 || s > 3600)) Log("[config] story_progress_gap_s=%s is not 0 or 30..3600: %d", v.c_str(), c.story_progress_gap_s);
+            else c.story_progress_gap_s = s;
+            continue;
+        }
+        if (k == "road_follow") {  // round 44 M10 G80: a completed auto-paver arms the story follow
+            c.road_follow = ParseBool(v);
+            continue;
+        }
+        if (k == "road_contrib") {  // round 45 M10 G80 phase B: her auto-paver devotes go to the host (host pays)
+            c.road_contrib = ParseBool(v);
+            continue;
+        }
+        if (k == "enemy_idtab") {  // round 45 M11 G87: the open world's per-GUID enemy id table
+            c.enemy_idtab = ParseBool(v);
+            continue;
+        }
+        if (k == "enemy_reinforce_guard") {  // round 45 M11 G87: her reinforcement calls refused while synced
+            c.enemy_reinforce_guard = ParseBool(v);
+            continue;
+        }
+        if (k == "enemy_corpses") {  // round 45 M11 G90: the host's corpses kept lying on her mirrors (SCB1 CORPSE)
+            c.enemy_corpses = ParseBool(v);
+            continue;
+        }
+        if (k == "enemy_hits_lethal_stagger") {  // round 45 M11 G89 (opt-in, only with enemy_hits_lethal=0): her refused lethal rounds sent as non-lethal staggers
+            c.enemy_hits_lethal_stagger = ParseBool(v);
+            continue;
+        }
+        if (k == "enemy_owned_lethal_guard") {  // round 45 M11 G90: her lethal rounds on the enemies she owns dropped (lethal refused)
+            c.enemy_owned_lethal_guard = ParseBool(v);
+            continue;
+        }
+        if (k == "enemy_melee_more") {  // round 45 M11 G93: the PHIT relay's more strikes (0x15E, 0x17B, grabs as a held escape)
+            c.enemy_melee_more = ParseBool(v);
+            continue;
+        }
+        if (k == "enemy_truck_rams") {  // round 45 M11 G99: a truck the host's MULE drives hits her Sam (her V3 follower; STH1 to the host)
+            c.enemy_truck_rams = ParseBool(v);
+            continue;
+        }
+        if (k == "enemy_hit_feedback") {  // round 45 M11 G97: the MULE she hits posed first (the host) and her feedback line (the guest)
+            c.enemy_hit_feedback = ParseBool(v);
+            continue;
+        }
+        if (k == "enemy_tie_keep") {  // round 45 M11 G91: a partner's tie-up kept full this many seconds (0..600; 0: the one fill only)
+            const int t = std::atoi(v.c_str());
+            c.enemy_tie_keep = t < 0 ? 0 : t > 600 ? 600 : t;  // (erules::ClampTieKeep)
+            continue;
+        }
+        if (k == "enemy_carry") {  // round 45 M11 G100: the host's carried down MULEs hidden on her mirrors (CORPSE kCorpseDown)
+            c.enemy_carry = ParseBool(v);
+            continue;
+        }
+        if (k == "enemy_pause_keep_s") {  // round 45 M11 G94: her camps kept while her game is stopped (0..600 s; 0: the old rules)
+            const int t = std::atoi(v.c_str());
+            c.enemy_pause_keep_s = t < 0 ? 0 : t > 600 ? 600 : t;  // (erules::ClampPauseKeepS)
+            continue;
+        }
+        if (k == "shots_replay_noise") {  // round 45 M11 G98: 0 drops a replay's impact noise (outside the else-if chain: C1061)
+            c.shots_replay_noise = ParseBool(v);
+            continue;
+        }
+        if (k == "enemy_camp_alert") {  // round 45 M11 G95: her camp alert on a host-owned camp relayed (ALERT)
+            c.enemy_camp_alert = ParseBool(v);
+            continue;
+        }
+        if (k == "story_guest_lock") {  // round 39 G41: bits 1 main, 2 sub (storyrules::ParseLockBits)
+            const int b = storyrules::ParseLockBits(v.c_str());
+            if (b < 0) Log("[config] story_guest_lock=%s is not 0..3: %d", v.c_str(), c.story_guest_lock);
+            else c.story_guest_lock = b;
             continue;
         }
         if (k == "story_warn") {
@@ -209,6 +336,20 @@ Config LoadConfig(const std::wstring& dir) {
             c.cut_follow = ParseBool(v);
             continue;
         }
+        if (k == "world_mirror_loaded") {  // round 39 G49: world_share.cpp (the guest's mirrors 'loaded', +0x644)
+            c.world_mirror_loaded = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_diff") {  // round 39 G47: cut_diff.cpp
+            c.cut_diff = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_diff_lock_s") {  // round 39 G47: the wide guest lock after a followed cutscene (0 off)
+            const int s = std::atoi(v.c_str());
+            if (s < 0 || s > 300) Log("[config] cut_diff_lock_s=%s is not 0..300: %d", v.c_str(), c.cut_diff_lock_s);
+            else c.cut_diff_lock_s = s;
+            continue;
+        }
         if (k == "section_follow_area") {  // round 33 S2
             c.section_follow_area = ParseBool(v);
             continue;
@@ -219,6 +360,200 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "section_rescue") {  // round 35 S0: scene_sync.cpp (the guest's fall rescue, death guard and down timeout)
             c.section_rescue = ParseBool(v);
+            continue;
+        }
+        if (k == "down_rejoin") {  // round 38 G31: scene_sync.cpp / coop_session.cpp (the guest down in the open world)
+            c.down_rejoin = ParseBool(v);
+            continue;
+        }
+        if (k == "ft_follow") {  // round 41 G57: scene_sync.cpp (fast travel followed)
+            c.ft_follow = ParseBool(v);
+            continue;
+        }
+        if (k == "partner_map_marker") {  // round 41 G59: partner_map.cpp (the host on the guest's map)
+            c.partner_map_marker = ParseBool(v);
+            continue;
+        }
+        if (k == "world_cargo") {  // round 43 (M9 G68): world_cargo.cpp (cargo on the ground in both worlds)
+            c.world_cargo = ParseBool(v);
+            continue;
+        }
+        if (k == "handover") {  // round 43 (M9 G69): handover.cpp (one of the host's pieces carried by the guest as a proxy)
+            c.handover = ParseBool(v);
+            continue;
+        }
+        if (k == "delivery") {  // round 43 (M9 G67): delivery.cpp (her delivery of the host's piece completed in his world)
+            c.delivery = ParseBool(v);
+            continue;
+        }
+        if (k == "vehicle_cargo") {  // round 43 (M9 G71): vehicle_cargo.cpp (the host's cargo in shared vehicles)
+            c.vehicle_cargo = ParseBool(v);
+            continue;
+        }
+        if (k == "store_guard") {  // round 43 (M9 G70 + G72): store_guard.cpp (her lockers, posts and recycling refused)
+            c.store_guard = ParseBool(v);
+            continue;
+        }
+        if (k == "mule_theft") {  // round 43 (M9 G73; opt-in since the round 43 review fix): mule_theft.cpp (a MULE's grab steals her proxy into his MULE post)
+            c.mule_theft = ParseBool(v);
+            continue;
+        }
+        if (k == "mule_guard") {  // round 43 (M9 G73 review fix): mule_theft.cpp (her sandbox's moves into a MULE / post refused in his camps)
+            c.mule_guard = ParseBool(v);
+            continue;
+        }
+        if (k == "bot_sync") {  // round 44 (M10 G75): bot_share.cpp (her copies of the host's bots held / mirrored; her dispatch refused)
+            c.bot_sync = ParseBool(v);
+            continue;
+        }
+        if (k == "carrier_sync") {  // round 44 (M10 G76): carrier_share.cpp (the floating carriers shared: CAR1, claims, mirrors)
+            c.carrier_sync = ParseBool(v);
+            continue;
+        }
+        if (k == "vehicle_battery_sync") {  // round 44 (M10 G83): vehicle_battery.cpp (the VOWN owner's battery, VBT1)
+            c.vehicle_battery_sync = ParseBool(v);
+            continue;
+        }
+        if (k == "garage_sync") {  // round 44 (M10 G82): garage_share.cpp (PARK, the parking census)
+            c.garage_sync = ParseBool(v);
+            continue;
+        }
+        if (k == "garage_guard") {  // round 44 (M10 G82): garage_share.cpp (her store of a shared vehicle refused)
+            c.garage_guard = ParseBool(v);
+            continue;
+        }
+        if (k == "vehicle_online_share") {  // round 44 (M10 G85): vehicle_share.cpp (the host admits online vehicles, the guest mirrors)
+            c.vehicle_online_share = ParseBool(v);
+            continue;
+        }
+        if (k == "vehicle_battery_guest_charge") {  // round 44 (M10 G83): the host takes her charge too (default 1 since round 45: the user's decision 2026-12-05)
+            c.vehicle_battery_guest_charge = ParseBool(v);
+            continue;
+        }
+        if (k == "hey_relay") {  // round 42 (G60 follow-up): hey_relay.cpp (the 'Hey' call played from the partner body)
+            c.hey_relay = ParseBool(v);
+            continue;
+        }
+        if (k == "steam_send_rate_min_kbs" || k == "steam_send_rate_max_kbs" || k == "steam_send_buffer_kb") {  // round 49 (M15 G131)
+            const unsigned long n = std::strtoul(v.c_str(), nullptr, 10);
+            const unsigned kb = n > 65536 ? 65536u : static_cast<unsigned>(n);  // at most 64 MB/s or 64 MB
+            (k == "steam_send_rate_min_kbs" ? c.steam_send_rate_min_kbs : k == "steam_send_rate_max_kbs" ? c.steam_send_rate_max_kbs : c.steam_send_buffer_kb) = kb;
+            continue;
+        }
+        if (k == "pin_guest") {  // round 48 (M14 G24): link.cpp (the Steam host takes only its first guest SteamID)
+            c.pin_guest = ParseBool(v);
+            continue;
+        }
+        if (k == "log_redact") {  // round 48 (M14 G24): log.cpp (no SteamID, public IP or code in the raw log)
+            c.log_redact = ParseBool(v);
+            continue;
+        }
+        if (k == "steam_invite") {  // round 48 (M14 G25): steam_invite.cpp (rich presence, Join Game)
+            c.steam_invite = ParseBool(v);
+            continue;
+        }
+        if (k == "settings_match") {  // round 48 (M14 G126): settings_match.cpp (the difficulty compared between the two games)
+            c.settings_match = ParseBool(v);
+            continue;
+        }
+        if (k == "difficulty_follow") {  // round 48 (M14 G126): settings_match.cpp (opt-in: a sandboxed guest follows the host's difficulty)
+            c.difficulty_follow = ParseBool(v);
+            continue;
+        }
+        if (k == "look_sync") {  // round 48 (M14 G120 / G128): partner_look.cpp (the partner's skeleton light and paint, presentation only)
+            c.look_sync = ParseBool(v);
+            continue;
+        }
+        if (k == "like_relay") {  // round 48 (M14 G123): like_relay.cpp (the guest's likes shown on the host, presentation only)
+            c.like_relay = ParseBool(v);
+            continue;
+        }
+        if (k == "throw_sync") {  // round 46 (M12 G101): throw_sync.cpp (the partner's throws drawn as props along their arc)
+            c.throw_sync = ParseBool(v);
+            continue;
+        }
+        if (k == "held_stream") {  // round 46 (M12 G102): held_items.cpp (an item in the partner's hand we do not own: streamed by GUID)
+            c.held_stream = v == "2" || v == "fallback" ? 2 : (ParseBool(v) ? 1 : 0);
+            continue;
+        }
+        if (k == "ping_relay") {  // round 41 G60: ping_relay.cpp (a new map marker pings the partner)
+            c.ping_relay = ParseBool(v);
+            continue;
+        }
+        if (k == "far_notice") {  // round 41 G61: far_apart.cpp (the host far away / back in range)
+            c.far_notice = ParseBool(v);
+            continue;
+        }
+        if (k == "frange_follow") {  // round 41 G58: scene_sync.cpp (Frange followed; 0 the safe default)
+            c.frange_follow = ParseBool(v);
+            continue;
+        }
+        if (k == "faint_regroup") {  // round 38 G35: scene_sync.cpp (the faint's banner and the regroup after it)
+            c.faint_regroup = ParseBool(v);
+            continue;
+        }
+        if (k == "order_relay") {  // round 39 G40: order_relay.cpp (the host's orders on the guest's screen)
+            c.order_relay = ParseBool(v);
+            continue;
+        }
+        if (k == "order_track_mirror") {  // round 40: order_relay.cpp (her order list follows the host's show / hide)
+            c.order_track_mirror = ParseBool(v);
+            continue;
+        }
+        if (k == "strip_order_cargo") {  // round 40 M6 G50: cargo_strip.cpp (her copy of the order cargo after each load)
+            if (v == "0" || v == "1" || v == "2") c.strip_order_cargo = v[0] - '0';
+            else Log("[config] strip_order_cargo=%s is not 0..2: %d", v.c_str(), c.strip_order_cargo);
+            continue;
+        }
+        if (k == "guest_kit") {  // round 42 M8 G62: guest_kit.cpp (her own kit across loads of the host's save)
+            if (v == "0" || v == "1" || v == "2") c.guest_kit = v[0] - '0';
+            else Log("[config] guest_kit=%s is not 0..2: %d", v.c_str(), c.guest_kit);
+            continue;
+        }
+        if (k == "bb_state") {  // round 42 M8 G64: bb_state.cpp (the partner's BB on the partner body's pod)
+            if (v == "0" || v == "1") c.bb_state = v[0] - '0';
+            else Log("[config] bb_state=%s is not 0..1: %d", v.c_str(), c.bb_state);
+            continue;
+        }
+        if (k == "resource_ledger") {  // round 42 M8 G63: res_ledger.cpp (the host pays for what the guest spends)
+            if (v == "0" || v == "1") c.resource_ledger = v[0] - '0';
+            else Log("[config] resource_ledger=%s is not 0..1: %d", v.c_str(), c.resource_ledger);
+            continue;
+        }
+        if (k == "sub_relay") {  // round 39 G48: sub_relay.cpp (the host's subtitle lines in the guest's own subtitles)
+            c.sub_relay = ParseBool(v);
+            continue;
+        }
+        if (k == "native_notices") {  // round 40: native_ui.cpp (the mod's notices in the game's info log)
+            c.native_notices = ParseBool(v);
+            continue;
+        }
+        if (k == "notice_language") {  // round 48 (M14 G124): loc_rules.hpp (auto | en | ja)
+            c.notice_language = loc::ParseNoticeLanguage(v.c_str(), c.notice_language);
+            continue;
+        }
+        if (k == "overlay_banners") {  // round 40: the old banner box, a developer view (overlay.cpp DrawCoopBanner)
+            c.overlay_banners = ParseBool(v);
+            continue;
+        }
+        if (k == "startup_hint") {  // round 40: the "F9: debug menu" toast (default off; the Local test keeps it)
+            c.startup_hint = ParseBool(v);
+            continue;
+        }
+        if (k == "mission_watch") {  // round 39 G45: mission_watch.cpp (the mission steps, NODE)
+            c.mission_watch = ParseBool(v);
+            continue;
+        }
+        if (k == "mission_hold") {  // round 39 G45: mission_watch.cpp (the guest's hold at the host's order steps)
+            c.mission_hold = ParseBool(v);
+            continue;
+        }
+        if (k == "timer_hold") {  // round 39 G46: order_timers.cpp (the guest's timer waits for the host's)
+            c.timer_hold = ParseBool(v);
+            continue;
+        }
+        if (k == "timer_sync") {  // round 39 G46: order_timers.cpp (her native timer follows the host's)
+            c.timer_sync = ParseBool(v);
             continue;
         }
         if (k == "cutscene_pause_sync") {  // round 32 C (section 45)
@@ -338,9 +673,16 @@ Config LoadConfig(const std::wstring& dir) {
                 };
                 static const LevelKey kLevels[] = {
                     {"bt_weather", &Config::bt_weather, 2}, {"bt_rain", &Config::bt_rain, 1},       {"bt_tar", &Config::bt_tar, 2},
+                    {"bt_rain_cargo", &Config::bt_rain_cargo, 1},  // round 40 M6 G55
                     {"bt_gazer_mirror", &Config::bt_gazer_mirror, 1}, {"bt_void", &Config::bt_void, 2}, {"bt_catcher", &Config::bt_catcher, 1},
                     {"bt_crystals", &Config::bt_crystals, 1}, {"bt_respawn", &Config::bt_respawn, 1}, {"bt_sky", &Config::bt_sky, 1},
-                    {"bt_kill_look", &Config::bt_kill_look, 1}};
+                    {"bt_kill_look", &Config::bt_kill_look, 1},
+                    {"bt_sense", &Config::bt_sense, 1}, {"bt_sense_marker", &Config::bt_sense_marker, 1},  // round 46 M12 G103 / G104
+                    {"bt_sense_hunt", &Config::bt_sense_hunt, 1},                                  // round 47 M13 D3
+                    {"bt_sense_hunt_hold", &Config::bt_sense_hunt_hold, 1},                        // round 48 (M13 D3 carry-over)
+                    {"time_sync", &Config::time_sync, 1},                                          // round 48 (M14 G115)
+                    {"catcher_link", &Config::catcher_link, 1},                                    // round 46 M12 G105
+                    {"catcher_puppet", &Config::catcher_puppet, 1}};                               // round 47 M13 G106
                 bool took = false;
                 for (const LevelKey& lk : kLevels)
                     if (k == lk.name) {
@@ -737,20 +1079,67 @@ Config LoadConfig(const std::wstring& dir) {
         c.boots_own_porter ? 1 : 0, c.fragile_suit_colour ? 1 : 0, c.exo_carrier ? 1 : 0, c.room_outfit_black ? "black" : "suit",
         c.fragile_hood, c.hood_hair ? 1 : 0);
     Log("[config] hood_colour=%d hood_fold_hide=%d fragile_logo=%d", c.hood_colour ? 1 : 0, c.hood_fold_hide ? 1 : 0, c.fragile_logo ? 1 : 0);
-    Log("[config] self_cutscene=%d (%s) partner_cutscene_hide=%d", c.self_cutscene, roomoutfit::SelfCutsceneName(c.self_cutscene),
-        c.partner_cutscene_hide ? 1 : 0);
+    Log("[config] self_cutscene=%d (%s) partner_cutscene_hide=%d partner_room_hide=%d partner_activity_notice=%d npc_double_guard=%d", c.self_cutscene,
+        roomoutfit::SelfCutsceneName(c.self_cutscene), c.partner_cutscene_hide ? 1 : 0, c.partner_room_hide ? 1 : 0,
+        c.partner_activity_notice ? 1 : 0, c.npc_double_guard ? 1 : 0);
     Log("[config] cutscene_sync=%d cutscene_hold=%d cutscene_pause_sync=%d cutscene_guest_skip=%s", c.cutscene_sync ? 1 : 0, c.cutscene_hold ? 1 : 0,
         c.cutscene_pause_sync ? 1 : 0, scenerules::GuestSkipName(c.cutscene_guest_skip));
-    Log("[config] story_follow=%d story_follow_wait_s=%d story_guest_lock=%d story_warn=%d", c.story_follow ? 1 : 0, c.story_follow_wait_s,
-        c.story_guest_lock ? 1 : 0, c.story_warn ? 1 : 0);
+    Log("[config] cutscene_hold_max_s=%d", c.cutscene_hold_max_s);
+    // (story_follow_quicksave last: the older scenarios match the line's start)
+    Log("[config] story_follow=%d story_follow_wait_s=%d story_guest_lock=%d story_warn=%d story_follow_quicksave=%d story_progress_gap_s=%d",
+        c.story_follow ? 1 : 0, c.story_follow_wait_s, c.story_guest_lock, c.story_warn ? 1 : 0, c.story_follow_quicksave ? 1 : 0,
+        c.story_progress_gap_s);
+    Log("[config] road_follow=%d road_contrib=%d", c.road_follow ? 1 : 0, c.road_contrib ? 1 : 0);
     Log("[config] section_follow=%d section_hold=%d section_follow_area=%d", c.section_follow ? 1 : 0, c.section_hold ? 1 : 0,
         c.section_follow_area ? 1 : 0);
     Log("[config] cut_follow=%d", c.cut_follow ? 1 : 0);
+    Log("[config] cut_diff=%d cut_diff_lock_s=%d", c.cut_diff ? 1 : 0, c.cut_diff_lock_s);
     Log("[config] section_intro_link=%d", c.section_intro_link ? 1 : 0);
     Log("[config] section_rescue=%d", c.section_rescue ? 1 : 0);
+    Log("[config] down_rejoin=%d", c.down_rejoin ? 1 : 0);
+    Log("[config] faint_regroup=%d", c.faint_regroup ? 1 : 0);
+    Log("[config] ft_follow=%d", c.ft_follow ? 1 : 0);
+    Log("[config] frange_follow=%d", c.frange_follow ? 1 : 0);
+    Log("[config] partner_map_marker=%d", c.partner_map_marker ? 1 : 0);
+    Log("[config] ping_relay=%d", c.ping_relay ? 1 : 0);
+    Log("[config] hey_relay=%d", c.hey_relay ? 1 : 0);
+    Log("[config] like_relay=%d", c.like_relay ? 1 : 0);  // round 48 (M14 G123)
+    Log("[config] look_sync=%d", c.look_sync ? 1 : 0);    // round 48 (M14 G120 / G128)
+    Log("[config] settings_match=%d difficulty_follow=%d", c.settings_match ? 1 : 0, c.difficulty_follow ? 1 : 0);  // round 48 (M14 G126)
+    Log("[config] pin_guest=%d log_redact=%d steam_invite=%d", c.pin_guest ? 1 : 0, c.log_redact ? 1 : 0, c.steam_invite ? 1 : 0);  // round 48 (M14 G24 / G25)
+    Log("[config] steam_send_rate_min_kbs=%u steam_send_rate_max_kbs=%u steam_send_buffer_kb=%u", c.steam_send_rate_min_kbs, c.steam_send_rate_max_kbs,
+        c.steam_send_buffer_kb);  // round 49 (M15 G131)
+    Log("[config] throw_sync=%d war_gimmicks=%d", c.throw_sync ? 1 : 0, c.war_gimmicks ? 1 : 0);  // round 47 (M13 G111): war_gimmicks
+    Log("[config] section_content=%d postgame_follow=%d", c.section_content ? 1 : 0, c.postgame_follow ? 1 : 0);  // round 47 (M13 G112 + G113)
+    Log("[config] world_cargo=%d", c.world_cargo ? 1 : 0);
+    Log("[config] handover=%d", c.handover ? 1 : 0);
+    Log("[config] delivery=%d", c.delivery ? 1 : 0);
+    Log("[config] store_guard=%d", c.store_guard ? 1 : 0);
+    Log("[config] mule_theft=%d", c.mule_theft ? 1 : 0);
+    Log("[config] mule_guard=%d", c.mule_guard ? 1 : 0);
+    Log("[config] bot_sync=%d", c.bot_sync ? 1 : 0);
+    Log("[config] carrier_sync=%d", c.carrier_sync ? 1 : 0);
+    Log("[config] vehicle_battery_sync=%d vehicle_battery_guest_charge=%d", c.vehicle_battery_sync ? 1 : 0, c.vehicle_battery_guest_charge ? 1 : 0);
+    Log("[config] garage_sync=%d garage_guard=%d vehicle_online_share=%d", c.garage_sync ? 1 : 0, c.garage_guard ? 1 : 0, c.vehicle_online_share ? 1 : 0);
+    Log("[config] vehicle_cargo=%d", c.vehicle_cargo ? 1 : 0);
+    Log("[config] far_notice=%d", c.far_notice ? 1 : 0);
+    Log("[config] order_relay=%d order_track_mirror=%d", c.order_relay ? 1 : 0, c.order_track_mirror ? 1 : 0);
+    Log("[config] strip_order_cargo=%d", c.strip_order_cargo);
+    Log("[config] guest_kit=%d", c.guest_kit);
+    Log("[config] resource_ledger=%d", c.resource_ledger);
+    Log("[config] bb_state=%d", c.bb_state);
+    Log("[config] sub_relay=%d", c.sub_relay ? 1 : 0);
+    Log("[config] mission_watch=%d mission_hold=%d", c.mission_watch ? 1 : 0, c.mission_hold ? 1 : 0);
+    Log("[config] timer_hold=%d timer_sync=%d", c.timer_hold ? 1 : 0, c.timer_sync ? 1 : 0);
+    Log("[config] native_notices=%d overlay_banners=%d startup_hint=%d notice_language=%s", c.native_notices ? 1 : 0, c.overlay_banners ? 1 : 0,
+        c.startup_hint ? 1 : 0, c.notice_language < 0 ? "auto" : c.notice_language == loc::kJapanese ? "ja" : "en");
     Log("[config] held_items=%d (%s)", c.held_items,
         c.held_items == 2 ? "every item in a hand drawn on the other screen" : c.held_items == 1 ? "ladder, PCC, climbing anchor" : "off: cutscene-prop weapons only");
-    Log("[config] waist_cargo=%d cargo_cases_any_slot=%d", c.waist_cargo ? 1 : 0, c.cargo_cases_any_slot ? 1 : 0);
+    Log("[config] held_stream=%d (%s)", c.held_stream,
+        c.held_stream == 2 ? "an item we do not own: its class fallback prop only"
+        : c.held_stream == 1 ? "an item we do not own: streamed by GUID, else its class fallback prop"
+                             : "off: an item we do not own is not drawn");
+    Log("[config] waist_cargo=%d cargo_cases_any_slot=%d cargo_exact=%d", c.waist_cargo ? 1 : 0, c.cargo_cases_any_slot ? 1 : 0, c.cargo_exact ? 1 : 0);
     Log("[config] exo_rig=%d exo_rig_extra=%d", c.exo_rig ? 1 : 0, c.exo_rig_extra);
     Log("[config] shots_sync=%d shots_muzzle=%d shots_sound=%d shots_friendly_fire=%d shots_npc_drop=%d shots_hit_drop=%d shots_bt_drop=%d", c.shots_sync ? 1 : 0,
         c.shots_muzzle ? 1 : 0, c.shots_sound, c.shots_friendly_fire ? 1 : 0, c.shots_npc_drop ? 1 : 0, c.shots_hit_drop ? 1 : 0, c.shots_bt_drop ? 1 : 0);
@@ -759,6 +1148,12 @@ Config LoadConfig(const std::wstring& dir) {
         c.enemy_place_far ? 1 : 0, c.enemy_shots ? 1 : 0, c.enemy_shots_hurt ? 1 : 0, c.enemy_shots_sound ? 1 : 0, c.enemy_mirror_guard ? 1 : 0);
     Log("[config] enemy_host_guard=%d enemy_entry_err_max=%.0f enemy_host_far=%.0f enemy_host_hide=%d", c.enemy_host_guard ? 1 : 0, c.enemy_entry_err_max,
         c.enemy_host_far, c.enemy_host_hide ? 1 : 0);
+    Log("[config] enemy_idtab=%d enemy_reinforce_guard=%d", c.enemy_idtab ? 1 : 0, c.enemy_reinforce_guard ? 1 : 0);
+    Log("[config] enemy_corpses=%d enemy_hits_lethal_stagger=%d enemy_owned_lethal_guard=%d", c.enemy_corpses ? 1 : 0, c.enemy_hits_lethal_stagger ? 1 : 0,
+        c.enemy_owned_lethal_guard ? 1 : 0);
+    Log("[config] enemy_tie_keep=%d enemy_carry=%d", c.enemy_tie_keep, c.enemy_carry ? 1 : 0);
+    Log("[config] enemy_pause_keep_s=%d enemy_camp_alert=%d shots_replay_noise=%d", c.enemy_pause_keep_s, c.enemy_camp_alert ? 1 : 0,
+        c.shots_replay_noise ? 1 : 0);
     Log("[config] enemy_hits=%d%s owner=%s path=%s lethal=%d rate=%d", c.enemy_hits ? 1 : 0, c.enemy_hits_set ? "" : " (default: on with enemy_sync)",
         cfgval::HitOwnerName(c.enemy_hit_owner), c.enemy_hit_path == 1 ? "query" : "direct", c.enemy_hits_lethal ? 1 : 0, c.enemy_hit_rate);
     Log("[config] enemy_owner=%d%s outcomes=%d hits=%d follow_guard=%d attack_registry=%d", c.enemy_owner ? 1 : 0,
@@ -772,7 +1167,8 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] enemy_down_hold=%d enemy_down_hold_radius=%.0f", c.enemy_down_hold ? 1 : 0, c.enemy_down_hold_radius);
     Log("[config] enemy_m2_probes=%d", c.enemy_m2_probes ? 1 : 0);
     Log("[config] enemy_phit_probe=%d", c.enemy_phit_probe ? 1 : 0);
-    Log("[config] enemy_partner_melee=%d enemy_melee_face=%d", c.enemy_partner_melee, c.enemy_melee_face ? 1 : 0);
+    Log("[config] enemy_partner_melee=%d enemy_melee_face=%d enemy_melee_more=%d enemy_hit_feedback=%d", c.enemy_partner_melee, c.enemy_melee_face ? 1 : 0,
+        c.enemy_melee_more ? 1 : 0, c.enemy_hit_feedback ? 1 : 0);
     Log("[config] odradek_probe=%d", c.odradek_probe ? 1 : 0);
     Log("[config] boss_probe=%d boss_probe_zero_amount=%d", c.boss_probe ? 1 : 0, c.boss_probe_zero_amount ? 1 : 0);
     {
@@ -787,6 +1183,8 @@ Config LoadConfig(const std::wstring& dir) {
         boss::ClassesText(c.boss_puppet_classes, pc, sizeof(pc));
         Log("[config] boss_puppet_classes=%s boss_puppet_hits=%d boss_puppet_life_line=%d", pc, c.boss_puppet_hits ? 1 : 0,
             c.boss_puppet_life_line ? 1 : 0);
+        Log("[config] boss_puppet_tar=%d boss_puppet_tar_m=%.1f boss_puppet_fight_hits=%d", c.boss_puppet_tar ? 1 : 0,
+            static_cast<double>(c.boss_puppet_tar_m), c.boss_puppet_fight_hits ? 1 : 0);
     }
     Log("[config] enemy_hits_lethal_section=%d boss_watch=%d boss_fallback=%d", c.enemy_hits_lethal_section ? 1 : 0, c.boss_watch ? 1 : 0,
         c.boss_fallback ? 1 : 0);
@@ -811,22 +1209,31 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] vehicle_sync=%d%s vehicle_overlap_hide=%d vehicle_look=%d vehicle_packs=%d vehicle_real_native=%d", c.vehicle_sync,
         c.vehicle_sync_set ? "" : " (default: 5 real with host_save=1 when its checks pass, else 1)", c.vehicle_overlap_hide ? 1 : 0,
         c.vehicle_look ? 1 : 0, c.vehicle_packs ? 1 : 0, c.vehicle_real_native ? 1 : 0);
-    Log("[config] ride_together=%d ride_pose=%d ride_camera=%d ride_hide_pack=%d partner_vehicle_damage=%d", c.ride_together ? 1 : 0, c.ride_pose,
-        c.ride_camera ? 1 : 0, c.ride_hide_pack ? 1 : 0, c.partner_vehicle_damage ? 1 : 0);
-    Log("[config] world_sync=%d%s contrib=%d ladders=%d ziplines=%d anim=%s%s%s", c.world_sync ? 1 : 0, c.world_sync_set ? "" : " (default: on with host_save=1)",
-        c.world_contrib ? 1 : 0, c.world_ladders ? 1 : 0, c.world_ziplines ? 1 : 0,
-        c.world_anim == 1 ? "bits" : c.world_anim == 2 ? "loaded" : c.world_anim == 3 ? "off" : "645", c.world_test_fail.empty() ? "" : " test_fail=",
-        c.world_test_fail.c_str());
+    Log("[config] ride_together=%d ride_pose=%d ride_camera=%d ride_hide_pack=%d partner_vehicle_damage=%d enemy_truck_rams=%d", c.ride_together ? 1 : 0, c.ride_pose,
+        c.ride_camera ? 1 : 0, c.ride_hide_pack ? 1 : 0, c.partner_vehicle_damage ? 1 : 0, c.enemy_truck_rams ? 1 : 0);
+    Log("[config] world_sync=%d%s contrib=%d ladders=%d ziplines=%d pods=%d anim=%s mirror_loaded=%d partner_printer=%d refund=%d pickup_one=%d%s%s",
+        c.world_sync ? 1 : 0, c.world_sync_set ? "" : " (default: on with host_save=1)",
+        c.world_contrib ? 1 : 0, c.world_ladders ? 1 : 0, c.world_ziplines ? 1 : 0, c.world_pods ? 1 : 0,
+        c.world_anim == 1 ? "bits" : c.world_anim == 2 ? "loaded" : c.world_anim == 3 ? "off" : "645", c.world_mirror_loaded ? 1 : 0,
+        c.world_partner_printer ? 1 : 0, c.world_refund ? 1 : 0, c.world_pickup_one ? 1 : 0,
+        c.world_test_fail.empty() ? "" : " test_fail=", c.world_test_fail.c_str());
     if (c.audio_probe) Log("[config] audio_probe=1 (logging only)");
     if (c.bt_probe) Log("[config] bt_probe=%d (BT census, logging only)", c.bt_probe);
     if (c.bt_sync) Log("[config] bt_sync=%d (BT field sync: FIELD / NOTICED / VOID%s)", c.bt_sync, c.bt_sync >= 2 ? " / RESET applied on the guest" : "");
     if (c.bt_sync) Log("[config] bt_trouble=%d bt_markers=%d bt_kill=%d (%s)", c.bt_trouble ? 1 : 0, c.bt_markers ? 1 : 0, c.bt_kill,
                        c.bt_kill >= 2 ? "partner kills applied" : c.bt_kill == 1 ? "kills relayed, not applied" : "kills off");
     if (c.bt_sync)
-        Log("[config] bt_weather=%d bt_rain=%d bt_tar=%d bt_gazer_mirror=%d bt_void=%d bt_catcher=%d bt_crystals=%d bt_respawn=%d bt_sky=%d "
+        Log("[config] bt_weather=%d bt_rain=%d bt_rain_cargo=%d bt_tar=%d bt_gazer_mirror=%d bt_void=%d bt_catcher=%d bt_crystals=%d bt_respawn=%d bt_sky=%d "
             "bt_kill_look=%d bt_void_flash_m=%d bt_test_real_save=%d%s",
-            c.bt_weather, c.bt_rain, c.bt_tar, c.bt_gazer_mirror, c.bt_void, c.bt_catcher, c.bt_crystals, c.bt_respawn, c.bt_sky, c.bt_kill_look,
+            c.bt_weather, c.bt_rain, c.bt_rain_cargo, c.bt_tar, c.bt_gazer_mirror, c.bt_void, c.bt_catcher, c.bt_crystals, c.bt_respawn, c.bt_sky, c.bt_kill_look,
             c.bt_void_flash_m, c.bt_test_real_save ? 1 : 0, c.bt_test_real_save ? " (a hidden-run guest counts as on her own real save)" : "");
+    if (c.bt_sync) Log("[config] bt_sense=%d bt_sense_marker=%d bt_sense_hunt=%d catcher_link=%d", c.bt_sense, c.bt_sense_marker, c.bt_sense_hunt, c.catcher_link);  // round 46 (M12 G103-G105)
+    if (c.bt_sync) Log("[config] time_sync=%d", c.time_sync);  // round 48 (M14 G115)
+    if (c.bt_sync) {  // round 47 (M13 G106 / G107)
+        char ty[64];
+        btrules::catlink::TypesText(c.catcher_link_types, ty, sizeof(ty));
+        Log("[config] catcher_link_types=%s catcher_puppet=%d boss_link_census=%d", ty, c.catcher_puppet, c.boss_link_census ? 1 : 0);
+    }
     Log("[config] self_voice=%s voice_sync=%d voice_subtitles=%d sound_sync=%d sound_steps=%d partner_volume=%d vehicle_sound=%d",
         selfvoice::ModeName(c.self_voice), c.voice_sync ? 1 : 0, c.voice_subtitles ? 1 : 0, c.sound_sync ? 1 : 0, c.sound_steps ? 1 : 0, c.partner_volume,
         c.vehicle_sound ? 1 : 0);

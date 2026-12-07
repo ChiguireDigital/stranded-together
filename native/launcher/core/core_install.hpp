@@ -16,6 +16,8 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "core_env.hpp"
 #include "core_json.hpp"
@@ -93,9 +95,50 @@ bool ReadSettings(const InstancePaths& paths, json::Value& out);    // an object
 bool SaveSettings(const InstancePaths& paths, const json::Value& settings, std::string& error);
 
 // ---- Collect logs -----------------------------------------------------------------------
-// A zip on the Desktop (stranded-together-logs-<stamp>.zip): the mod's log, the
-// launcher logs, link-status.json and the session record, every text redacted
-// (no join codes, secrets, SteamIDs, user names), plus summary.txt.
-bool CollectLogs(Env& env, const InstancePaths& paths, const std::string& summary, std::string& path_out, std::string& error);
+// Round 49 (M15 G132 + M2 G13), Diamond Dogs Together's Collect-Logs for this mod. One zip,
+// stranded-together-logs-<host|guest|local|none>-<yyyyMMdd-HHmmss>.zip on the Desktop (Documents when there is no Desktop;
+// out_dir overrides both), with one folder inside:
+//   mod/        the mod log and its rotated ones (.prev, .prev2, .prev3), session.ini, session.last.ini, link-status.json,
+//               session-record.json, package.json, launcher-settings.json, join-request.txt, sandbox-*.txt, launcher.log
+//               and launcher.old.log
+//   instances/host/, instances/guest/   the same for the Local test's two games (when their folders exist)
+//   crash/      the mod's minidump notes (crash-*.txt); the dumps themselves (crash-*.dmp, the game's own *.dmp) only with
+//               include_dumps (they hold the game's memory: identifiers may be in them)
+//   game/       the game's error.txt (its crash report) and settings.cfg
+//   manifest.txt   every installed mod file and the game's ds.exe / steam_api64.dll: size, SHA-256, package.json's value
+//   saves.txt      the guest sandbox's save list (names and sizes only, never a save)
+//   summary.txt    role, versions, Windows, GPU, Steam running, the partner's build from the mod log, included / missing files
+// Every text is redacted (Redact: SteamIDs, join codes, secrets, public addresses, e-mail addresses, X:\Users\<name>; then
+// RedactWords with the Windows user name). Never collected: the side seats' pose cache (mule_ride_lib), saves, anything else.
+inline constexpr char kLogsZipPrefix[] = "stranded-together-logs-";
+struct CollectOptions {
+    std::string role;                     // host | guest | local | none ("" = LogsRole(paths))
+    bool include_dumps = false;           // pack the minidumps themselves (default off)
+    std::wstring out_dir;                 // "" = Desktop, else Documents
+    std::string summary;                  // the caller's lines for summary.txt (the launcher's state)
+    std::vector<std::string> private_words;   // empty = WindowsUserWords()
+};
+struct CollectResult {
+    std::string path;                     // the zip
+    std::vector<std::string> entries;     // its entries, in order
+    std::vector<std::string> missing;     // expected files that were not there
+    std::vector<std::string> dumps;       // minidumps found ("instances/guest/crash/crash-....dmp (2048 KB)"), packed or not
+    bool dumps_packed = false;
+};
+bool CollectLogs(Env& env, const InstancePaths& paths, const CollectOptions& options, CollectResult& result, std::string& error);
+// host | guest | local | none from the session files: the newest of session.ini / session.last.ini in the mod folder and the
+// Local test's instances (an instance newer than the main one: local).
+std::string LogsRole(const InstancePaths& paths);
+// The mod folders a game of this folder logs into: <mod> ("mod") and the Local test's instances\host and instances\guest
+// ("instances/host", "instances/guest") that exist.
+std::vector<std::pair<std::string, std::wstring>> ModLogFolders(const InstancePaths& paths);
+// The Windows user name and the profile folder's name (Collect logs replaces them with <user>).
+std::vector<std::string> WindowsUserWords();
+// The newest crash evidence: the mod's minidumps (not test dumps) in every mod folder's crash\ and the game's error.txt.
+struct CrashEvidence {
+    std::int64_t newest_ms = 0;           // 0: none
+    std::string what;                     // "the game's crash report (error.txt)" / "a crash dump of the mod (crash-....dmp)"
+};
+CrashEvidence FindCrashEvidence(const InstancePaths& paths);
 
 }  // namespace st::core

@@ -1,0 +1,161 @@
+Stranded Together @VERSION@: guide for the player who joins
+===========================================================
+
+Stranded Together lets two people play DEATH STRANDING DIRECTOR'S CUT together
+online. One of you HOSTS (plays on their own save), the other JOINS (plays in
+the host's world). This guide is for the player who joins. It takes about ten
+minutes. It is a fan project, not made by Kojima Productions, 505 Games or Sony.
+
+
+1. WHAT YOU NEED
+----------------
+- DEATH STRANDING DIRECTOR'S CUT bought on Steam and installed, on Windows 10
+  or 11. (The Epic Games Store version does not work.)
+- Steam running and logged in, on both PCs, each with their own account.
+- The host and you are friends on Steam.
+- The SAME Stranded Together version as the host: this zip is @VERSION@. The
+  launcher tells you if the versions differ.
+- You do not need a save of your own: you play in the host's world.
+
+
+2. INSTALL
+----------
+1. Quit the game.
+2. Open the game folder: in Steam, right-click DEATH STRANDING DIRECTOR'S CUT,
+   then Manage > Browse local files. It is the folder with ds.exe in it.
+3. Extract everything from the zip into that folder. You get three things
+   next to ds.exe: StrandedTogether.exe, winhttp.dll and the stranded_together
+   folder. If Windows asks to replace winhttp.dll the very first time you
+   install, say No and tell the host: another mod already uses that file.
+   (When you install a newer Stranded Together over an older one, say Yes.)
+4. Double-click StrandedTogether.exe (the launcher). If Windows SmartScreen
+   says "Windows protected your PC", click More info, then Run anyway: the
+   launcher is not signed.
+
+The launcher checks its folder, the game version and its own files by itself.
+A green Play page means you are ready. Keep this zip: it is also your backup.
+
+Starting the game from Steam on its own runs it WITHOUT the mod. Co-op is only
+on when you start the game from the launcher.
+
+
+3. JOIN THE HOST
+----------------
+1. The host presses Host game in their launcher. Their game starts and they
+   get a join code that looks like
+       DST1-XXXXX-XXXXX-XXXXX-XXXXX-XX@7656...#@VERSION@
+   They send it to you (Steam chat, Discord...). The code is like a password
+   for their game: do not post it in public.
+2. In your launcher: Play > Join, press Paste (or paste the code with Ctrl+V).
+   The line under the box must say "The code looks right."
+   If it says the versions differ, the one with the older version updates
+   (launcher: About > Check for updates), and the host sends a new code.
+3. Press Join game. Your game starts and shows the title screen with only
+   "Waiting for <host> to start the game" and Quit Game. That is normal.
+4. When the host picks Continue (or loads a save), their save comes over the
+   connection ("Receiving <host>'s save"), your game loads it, and you appear
+   next to the host as Fragile.
+
+Steam's own "Join Game" on the host in your friends list works too: it puts
+the code into your launcher's Join page, then press Join game there.
+
+Keep the launcher open while you play: its In game page shows the connection.
+If it says "Still connecting" for more than a minute: check that the host's
+game is running, that you used the newest code, that you both have the same
+version and that Steam is online on both PCs.
+
+
+4. WHAT TO TRY TOGETHER
+-----------------------
+A first session of about an hour is plenty. Try, in this order:
+- Walk together; check that you see each other move, with the name above.
+- Get into a vehicle together: one drives, the other rides along.
+- Deliver something together and watch a story cutscene (the host leads the
+  story; your game follows the host's saves by itself).
+- Go into a MULE camp or meet BTs together.
+- Have the host quit to the title and Continue again: your game waits, then
+  follows.
+- Pull your network cable or switch Wi-Fi off for 20 seconds, then back on:
+  the connection should come back by itself.
+Write down roughly WHEN something went wrong (the time on your clock) and what
+you were doing. That makes the logs easy to read.
+
+
+5. SEND YOUR LOGS AFTER THE SESSION (or after a crash)
+------------------------------------------------------
+1. Quit the game.
+2. In the launcher: Tools > Collect logs. A file named
+       stranded-together-logs-guest-<date>-<time>.zip
+   appears on your Desktop (in Documents if you have no Desktop folder), and
+   a window opens on it.
+3. Send that zip to the host (Discord, e-mail, any file sharing).
+
+If the launcher does not start at all: open the game folder, then the
+stranded_together folder, and double-click Collect-Logs.bat. It makes the same
+zip on your Desktop.
+
+The zip holds the mod's logs, the launcher's log, the session files and a short
+system summary (Windows version, graphics card). Join codes, Steam IDs, IP
+addresses, e-mail addresses and your Windows user name are removed from every
+file before it goes into the zip. Crash dumps are NOT included unless you tick
+"Include crash dumps" (they may hold IDs; only send them if the host asks).
+After a game crash the launcher offers Collect logs by itself the next time
+it starts.
+
+
+6. KNOWN LIMITS
+---------------
+- What you do in the host's world is only kept when the host's game saves it.
+  Orders you deliver, items you get and your porter grade are a copy that goes
+  away at the host's next load. Your own saves are never opened or changed.
+- Your game does not save in co-op and cannot start a world by itself: it
+  always waits for the host.
+- Both games must have the same game version and the same Stranded Together
+  version.
+- Some things are still separate in each world: for example wildlife,
+  pickups like crystals and memory chips, some mission scripts and online
+  features (other players' structures and signs).
+- Steam achievements and stats may react to events in the host's world.
+- The in-game debug menu (F9) is for testing. Its Dev tools only work on test
+  saves, never on the host's real save.
+
+
+7. UNDO A SESSION (for the host)
+--------------------------------
+The host plays on their real save. Before each game they host, the launcher
+copies their saves to stranded_together\backups (the newest 5 are kept). To
+put the saves back as they were before a session:
+1. Quit the game.
+2. In the launcher: Tools > Save backups. Pick the backup from before the
+   session (each one shows when it was made), press Restore..., then
+   Yes, restore.
+3. Your current saves are backed up first ("Before a restore (undo)"), so you
+   can undo the restore by restoring that one.
+4. Start the game. If Steam asks about a cloud save conflict, keep the files
+   on this PC (Local).
+The player who joins never needs this: their own saves are never changed.
+
+
+8. UPDATE
+---------
+The launcher looks for a new version each time it opens. When Play says
+"Update available", press Update now (with the game closed): it downloads,
+checks and installs the new version and restarts the launcher. Both players
+need to update.
+
+
+9. UNINSTALL
+------------
+1. Quit the game and close the launcher.
+2. Open the game folder, then the stranded_together folder, and double-click
+   Uninstall.bat. Type Y and press Enter.
+It removes StrandedTogether.exe, winhttp.dll and the stranded_together folder.
+Your saves are not touched. If you ever hosted, your save backups
+(stranded_together\backups) are kept and the script says where.
+By hand instead: delete StrandedTogether.exe, winhttp.dll and the
+stranded_together folder from the game folder.
+To play unmodded but keep the mod: just start the game from Steam (co-op is
+only on when the launcher starts the game).
+
+Licences: stranded_together\THIRD_PARTY_NOTICES.txt. More details for the
+curious: stranded_together\README.txt.

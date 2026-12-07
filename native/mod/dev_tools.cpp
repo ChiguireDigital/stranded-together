@@ -12,7 +12,10 @@
 #include <vector>
 
 #include "automation.hpp"
+#include "cargo_strip.hpp"
+#include "debug_actions.hpp"
 #include "config.hpp"
+#include "dev_cargo_rules.hpp"
 #include "enemy_combat.hpp"
 #include "game_actions.hpp"
 #include "game_api.hpp"
@@ -23,6 +26,7 @@
 #include "quickstart.hpp"
 #include "ride_together.hpp"
 #include "rescue_rules.hpp"
+#include "story_jump.hpp"
 #include "story_state.hpp"
 #include "vehicle_share.hpp"
 
@@ -41,6 +45,23 @@ constexpr std::uintptr_t kRecoverShoes = 0x142744B40;     // RecoverOrSupplyShoe
 constexpr std::uintptr_t kAddChiral = 0x1426E6530;        // DSPlayerSystem_sExportedAddChiralCrystalCount(int)
 constexpr std::uintptr_t kPlayerSystemGlobal = 0x147BE7980;
 constexpr std::uintptr_t kSamStatus = 0x54E0, kSamEquip = 0x54C8, kSamParam = 0x54C0;
+// Round 38 (G31): the game's health setter (status object, value, mode, flag): RecoverFull calls it at 0x14273898E as
+// (Sam[+0x54E0], max, 0, 0). flag 1 skips its mission-system damage stat; at 0 it asks for PlayerDied (game state bit 42).
+// ride_together may hook it (MinHook's 5-byte jump at its entry): the entry's first 5 bytes are not checked, its RecoverFull
+// call is (the address), and a call goes through that hook (its death guard covers a section fall only).
+constexpr std::uintptr_t kSetHealth = 0x1427400F0, kSetHealthCall = 0x14273898E;
+// round 38 (G32): dev_gameover: the script command GameOver and the flow manager it posts to
+constexpr std::uintptr_t kGameOverCmd = 0x1433C9A60, kGameOverReq = 0x14341F840, kFlowMgrGlobal = 0x147C0D6C0;
+// round 38 (G35): dev_faint: the flow manager's Faint request (flow manager, WorldTransform* where he fainted, WorldTransform*
+// the wake point; it posts flow record 5, the Faint flow 0x1433EBB80: gs bit 14, the fade, the teleport to the wake point, the
+// fade in) and the player system's wake point (DSPlayerSystem, WorldTransform* out, u8 1: the first valid candidate). Sam's own
+// faint state (0x142856410, case 3) calls both: 0x1428566C8 the wake point, 0x14285673B the request with his own transform.
+constexpr std::uintptr_t kFaintReq = 0x14341F3D0, kFaintSpot = 0x14269B150;
+// round 41 (M7 G57): dev_fasttravel: DSMissionLogicCommand FastTravel(construction point id) 0x1433C9A10 -> the flow manager's
+// FastTravel request 0x14341F760(flow manager, id): flow record 8, the FastTravel flow (its +0x10 state asks gs bit 12 at
+// 0x1433EA4D0; the fade; Sam put at the point in this area, else an area change; the fade in). The flow looks the point up by
+// id with 0x142C57350(DSConstructionPointManager, id) and does not check the result: dev_fasttravel looks it up first.
+constexpr std::uintptr_t kFastTravelCmd = 0x1433C9A10, kFastTravelReq = 0x14341F760, kCpById = 0x142C57350, kFastFlowGs = 0x1433EA4D0;
 // DebugSettings (retail leftover): +0x24 EGodMode (0 off, 1 on, 2 invulnerable), +0x28 infinite ammo (byte)
 constexpr std::uintptr_t kDebugSettingsGlobal = 0x147BE6A50;
 constexpr std::uintptr_t kDebugSettingsRtti = 0x144F10E90;
@@ -94,13 +115,26 @@ constexpr std::uintptr_t kGiveThunk = 0x142CD1440, kGiveBody = 0x142CD6A60, kGiv
 constexpr std::uintptr_t kBagLookup = 0x1433C8CE0, kBagLookupBody = 0x143439DF0;
 constexpr std::uintptr_t kBagMgrGlobal = 0x147BF4968, kBagListGlobal = 0x147C0DD98;
 constexpr std::uintptr_t kBagArray = 0x20, kBagStride = 0x240, kBagUse = 0x21, kBagItem = 0x28, kBagPos = 0x38, kBagHolder = 0x90;
-constexpr unsigned kBagMax = 8000;  // the array ends before the temporary list (+0x46DDA8; shot_sync.cpp)
+constexpr unsigned kBagMax = 7832;  // the array ends at +0x44D620 (the list count the range query 0x142CA8850 reads)
+// Cargo (round 37, dev_cargo; roadmap G27). The give is dev_give's CreateAndAddBaggageToPlayer. The drop: the script exports
+// AddBaggageToTemporaryList(actor id) 0x142CD1380 (index = low 13 bits; pushes the piece onto [mgr] +0x46DDA8 and sets
+// +0x46E0D9 bit 0x20) and PlaceTemporaryListBaggagesAroundPlayer(u8) (thunk 0x142CD16F0 -> 0x142CD8F90 -> the step 0x142CD9070
+// at Sam's position): a HELD piece (+0x80 == 1) is put down only when the u8 is non-zero (0x142CD9107: with 0 it is skipped;
+// that is why shots 6's drop with 0 left the piece on Sam, run 20261124-092442), and not for some holder kinds
+// (devcargo::PlaceTakesHolder); it is taken off its holder (0x142CA0490) and placed (0x142CDD460). The pick-up: the script
+// export AddBaggageToPlayerByGameActorId(id, u8 slot, GGUUID*, u8 flags) (thunk 0x142CD1360 -> 0x142CD6400): a type 1 request
+// (+4 -1, +8 the id, +0xC 0 = the player holder, +0x10 the slot (11 -> 12 -> 1), +0x80 the flags); the consumer finds the piece
+// by the id's low 13 bits (0x142C95B2B) and adds it to Sam when its +0x21 is 1, 2 or 8.
+constexpr std::uintptr_t kBagAddTemp = 0x142CD1380, kBagPlaceThunk = 0x142CD16F0, kBagPlaceBody = 0x142CD8F90, kBagPlaceHeld = 0x142CD9107;
+constexpr std::uintptr_t kBagAddByIdThunk = 0x142CD1360, kBagAddByIdBody = 0x142CD6400, kBagConsumeById = 0x142C95B2B;
+constexpr std::uintptr_t kBagTempList = 0x46DDA8, kBagHeld = 0x80, kBagEntityIdx = 0xD8;
+constexpr std::uintptr_t kListAttr = 0x3A, kListCase = 0x3B, kListVolume = 0x3E, kListWeight = 0x50, kListCode = 0x34;
 
 enum Feature : unsigned {
     kFRefill = 1u, kFGod = 2u, kFWeather = 4u, kFMules = 8u, kFBts = 16u, kFPlaces = 32u, kFBoots = 64u, kFChiral = 128u, kFBootsLife = 256u, kFStand = 512u,
-    kFGive = 1024u,
+    kFGive = 1024u, kFCargo = 2048u, kFKill = 4096u, kFGameOver = 8192u, kFFaint = 16384u, kFFastTravel = 32768u,
 };
-constexpr unsigned kFLast = kFGive;
+constexpr unsigned kFLast = kFFastTravel;
 const char* FeatureName(unsigned f) {
     switch (f) {
         case kFRefill: return "refill";
@@ -114,6 +148,11 @@ const char* FeatureName(unsigned f) {
         case kFBootsLife: return "boots' life";
         case kFStand: return "place stand point";
         case kFGive: return "give";
+        case kFCargo: return "cargo drop / pick-up";
+        case kFKill: return "kill (test)";
+        case kFGameOver: return "game over (test)";
+        case kFFaint: return "faint (test)";
+        case kFFastTravel: return "fast travel (test)";
         default: return "?";
     }
 }
@@ -199,6 +238,47 @@ constexpr Site kSites[] = {
     {kGiveConsume, "4D 8B BE F8 D9 46 00 48 8B F8 49 63 96 F0 D9 46 00", "baggage manager update reads the requests (+0x46D9F8 / +0x46D9F0)", kFGive},
     {kBagLookup, "8B D1 48 8B 0D ?? ?? ?? ?? E9 02 11 07 00", "GetBaggageListItemByName", kFGive},
     {kBagLookupBody, "40 53 4C 8B 81 58 01 00 00 48 8B D9 48 89 74 24 10 8B F2", "baggage list lookup (map +0x158)", kFGive},
+    // Cargo (dev_cargo's drop and pick-up; its give is the give feature above): AddBaggageToTemporaryList (the index, the
+    // in-use test, the temporary list +0x46DDA8), PlaceTemporaryListBaggagesAroundPlayer's thunk / body (the +0x46E0D9 bit 0x20
+    // test) and its step's held-piece rule (+0x80 == 1: skipped unless the u8; the holder kind +1), AddBaggageToPlayerByGameActorId's
+    // thunk / body (type 1, +8 the id, +0xC 0, the slot 11 -> 12) and the consumer's lookup by the id's low 13 bits
+    {kBagAddTemp, "40 53 48 83 EC 20 48 8B 1D DB 35 F2 04 81 E1 FF FF 1F 00 8B C1 81 F9 FF FF 1F 00 74 30 25 FF 1F 00 00 48 8D 04 C0 48 C1 E0 06 "
+                  "80 7C 18 41 00 74 1C 48 8D 53 20 48 03 D0 74 13 48 8D 8B A8 DD 46 00", "AddBaggageToTemporaryList", kFCargo},
+    {kBagPlaceThunk, "E9 9B 78 00 00", "PlaceTemporaryListBaggagesAroundPlayer export thunk", kFCargo},
+    {kBagPlaceBody, "4C 8B DC 56 48 81 EC 90 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 80 00 00 00 48 8B 05 B4 B9 F1 04 0F B6 F1 F6 80 D9 E0 46 00 20",
+     "PlaceTemporaryListBaggagesAroundPlayer body", kFCargo},
+    {kBagPlaceHeld, "80 BB 80 00 00 00 01 75 2D 40 84 ED 74 76 48 8B 83 90 00 00 00 0F B6 48 01 8D 41 F6 3C 3F 77 09 0F B6 C0 48 0F A3 C2 72 5B 80 F9 4D 74 56 80 E9 25 80 F9 1F 76 4E",
+     "place step: a held piece only with the u8, the holder kinds", kFCargo},
+    {kBagAddByIdThunk, "E9 9B 50 00 00", "AddBaggageToPlayerByGameActorId export thunk", kFCargo},
+    {kBagAddByIdBody, "4C 8B DC 48 81 EC E8 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4", "AddBaggageToPlayerByGameActorId body", kFCargo},
+    {0x142CD6462, "89 4C 24 48 B9 0C 00 00 00 0F B6 C2 48 8D 54 24 40 0F 45 C8 C6 44 24 40 01 88 4C 24 50 48 8B 0D ?? ?? ?? ?? 41 0F B6 C1 48 81 C1 F0 D9 46 00 C7 44 24 4C 00 00 00 00",
+     "AddBaggageToPlayerByGameActorId: the type 1 request (+8 the id, +0xC 0, the slot)", kFCargo},
+    {kBagConsumeById, "41 8B 47 08 3D FF FF 1F 00 0F 84 ?? ?? ?? ?? 25 FF 1F 00 00 48 8D 0C C0 48 C1 E1 06 49 03 CE 80 79 41 00",
+     "baggage request consumer: the piece by the id's low 13 bits", kFCargo},
+    // round 38 (G31): dev_kill's health setter (ride_together's kHealthSites; the entry's 5 bytes may be ride's hook jump)
+    {kSetHealth, "?? ?? ?? ?? ?? 30 48 8B 81 98 00 00 00 48 8B D9 8B 88 C8 05 00 00 0F BA E1 19", "the health setter (obj +0x98 owner, +0xC0 health)", kFKill},
+    {0x14274019B, "C5 FA 11 83 C0 00 00 00", "the health setter's write (+0xC0)", kFKill},
+    {0x1427401EF, "48 BA 00 00 00 00 00 04 00 00 E8", "the health setter's PlayerDied request (game state bit 42)", kFKill},
+    // round 38 (G32): dev_gameover: DSMissionLogicCommand GameOver (u8 type, u8 reason, mission, u8, u8) -> the flow manager's
+    // GameOver request 0x14341F840(flow manager [0x147C0D6C0], type, reason, mission, a, b, 0.0, 0x1FFFFF)
+    {kGameOverCmd, "48 83 EC 48 0F B6 44 24 70 C7 44 24 38 FF FF 1F 00 C5 F8 57 C0 C5 FA 11 44 24 30 88 44 24 28 44 88 4C 24 20 4D 8B C8 44 0F B6 C2 "
+                   "0F B6 D1 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 83 C4 48 C3", "DSMissionLogicCommand GameOver", kFGameOver},
+    // round 38 (G35): dev_faint: the Faint request, its flow record id 5, the Faint flow's gs Faint request, the wake point
+    {kFaintReq, "48 89 5C 24 18 55 56 57 48 8D 6C 24 B9 48 81 EC E0 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 45 17 48 8B D9 49 8B F8 48 8B 0D ?? ?? ?? ?? "
+                "48 8B F2 E8", "the flow manager's Faint request", kFFaint},
+    {0x14341F6EF, "66 C7 45 C7 05 40 C6 40 40 05", "the Faint request's flow record (id 5)", kFFaint},
+    {0x1433E5C1F, "48 C1 E8 0E A8 01 75 0A BA 00 40 00 00 E8", "the Faint flow's game state request (bit 14, Faint)", kFFaint},
+    {kFaintSpot, "4C 8B DC 53 57 48 81 EC 88 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 60 49 89 6B 18 48 8D 99 C8 06 02 00",
+     "the player system's faint wake point", kFFaint},
+    // round 41 (G57): dev_fasttravel: the FastTravel command, its request (the flow record 8), the flow's gs request (bit 12) and
+    // the construction point lookup by id (the hash map +0x572E28, the live list +0x56A258 / +0x56A260)
+    {kFastTravelCmd, "40 53 48 83 EC 20 8B D9 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 8B D3 48 83 C4 20 5B E9",
+     "DSMissionLogicCommand FastTravel", kFFastTravel},
+    {kFastTravelReq, "40 53 48 83 EC 30 48 8B 41 10 48 8B D9 48 8B 48 40 F6 41 14 01 0F 85", "the flow manager's FastTravel request", kFFastTravel},
+    {0x14341F7F0, "C6 43 48 01 66 C7 44 24 20 08 40 C6 40 40 08", "the FastTravel request's flow record (id 8)", kFFastTravel},
+    {kFastFlowGs, "40 53 48 83 EC 20 48 8B D9 BA 00 10 00 00 48 8B 0D ?? ?? ?? ?? E8", "the FastTravel flow's game state request (bit 12)", kFFastTravel},
+    {kCpById, "48 89 5C 24 18 48 89 74 24 20 57 48 83 EC 30 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 28 8B DA 89 54 24 20 48 8B F9 48 8D 54 24 20 "
+              "48 81 C1 28 2E 57 00", "the construction point by id", kFFastTravel},
 };
 // clang-format on
 
@@ -241,7 +321,9 @@ bool RttiNamed(std::uintptr_t rtti, const char* name) {
 void Check() {
     if (g_checked) return;
     g_checked = true;
-    unsigned features = kFRefill | kFGod | kFWeather | kFMules | kFBts | kFPlaces | kFBoots | kFChiral | kFBootsLife | kFStand | kFGive;
+    unsigned features =
+        kFRefill | kFGod | kFWeather | kFMules | kFBts | kFPlaces | kFBoots | kFChiral | kFBootsLife | kFStand | kFGive | kFCargo | kFKill | kFGameOver | kFFaint |
+        kFFastTravel;
     int ok = 0, total = 0;
     auto fail = [&](unsigned f, const char* why) {
         if (!g_off[0]) {
@@ -281,6 +363,43 @@ void Check() {
     rip(0x142CD8A28, kCpMgrGlobal, kFStand, "the construction point manager global (live list)");
     rip(0x142CD6AD3, kBagMgrGlobal, kFGive, "the baggage manager global (CreateAndAddBaggageToPlayer)");
     rip(0x1433C8CE2, kBagListGlobal, kFGive, "the baggage list map global (GetBaggageListItemByName)");
+    rip(kBagAddTemp + 6, kBagMgrGlobal, kFCargo, "the baggage manager global (AddBaggageToTemporaryList)");
+    rip(kBagPlaceBody + 0x1D, kBagMgrGlobal, kFCargo, "the baggage manager global (PlaceTemporaryListBaggagesAroundPlayer)");
+    rip(0x142CD647F, kBagMgrGlobal, kFCargo, "the baggage manager global (AddBaggageToPlayerByGameActorId)");
+    ++total;
+    if (mem::RipTarget(A(kBagPlaceThunk), 1, 5) == A(kBagPlaceBody) && mem::RipTarget(A(kBagAddByIdThunk), 1, 5) == A(kBagAddByIdBody)) ++ok;
+    else {
+        Log("[dev] byte check FAILED: the cargo exports' jumps");
+        fail(kFCargo, "the cargo exports' jumps");
+    }
+    ++total;  // round 38: RecoverFull's own call of the health setter names its address
+    if (mem::RipTarget(A(kSetHealthCall), 1, 5) == A(kSetHealth)) ++ok;
+    else {
+        Log("[dev] byte check FAILED: RecoverFull's call of the health setter (0x14273898E -> 0x1427400F0)");
+        fail(kFKill, "RecoverFull's call of the health setter");
+    }
+    ++total;  // round 38 (G32): the GameOver command names the flow manager global and its request
+    if (mem::RipTarget(A(kGameOverCmd + 0x2E), 3, 7) == A(kFlowMgrGlobal) && mem::RipTarget(A(kGameOverCmd + 0x35), 1, 5) == A(kGameOverReq)) ++ok;
+    else {
+        Log("[dev] byte check FAILED: the GameOver command's flow manager 0x147C0D6C0 / request 0x14341F840");
+        fail(kFGameOver, "the GameOver command's flow manager / request");
+    }
+    ++total;  // round 38 (G35): Sam's own faint state names the wake point, the player system, the flow manager and the request
+    if (mem::RipTarget(A(0x1428566B9), 3, 7) == A(kPlayerSystemGlobal) && mem::RipTarget(A(0x1428566C8), 1, 5) == A(kFaintSpot) &&
+        mem::RipTarget(A(0x14285672D), 3, 7) == A(kFlowMgrGlobal) && mem::RipTarget(A(0x14285673B), 1, 5) == A(kFaintReq))
+        ++ok;
+    else {
+        Log("[dev] byte check FAILED: Sam's faint state's calls (0x1428566C8 -> 0x14269B150, 0x14285673B -> 0x14341F3D0) / globals");
+        fail(kFFaint, "Sam's faint state's calls of the wake point / Faint request");
+    }
+    ++total;  // round 41 (G57): the FastTravel command names the flow manager global and jumps to its request
+    if (mem::RipTarget(A(kFastTravelCmd + 0x14), 3, 7) == A(kFlowMgrGlobal) && mem::RipTarget(A(kFastTravelCmd + 0x22), 1, 5) == A(kFastTravelReq) &&
+        mem::RipTarget(A(0x1433E6053), 3, 7) == A(kCpMgrGlobal) && mem::RipTarget(A(0x1433E605A), 1, 5) == A(kCpById))
+        ++ok;
+    else {
+        Log("[dev] byte check FAILED: the FastTravel command's flow manager 0x147C0D6C0 / request 0x14341F760, or the flow's point lookup 0x142C57350");
+        fail(kFFastTravel, "the FastTravel command's flow manager / request / point lookup");
+    }
     ++total;
     if (RttiNamed(A(kDebugSettingsRtti), "DebugSettings")) ++ok;
     else fail(kFGod, "DebugSettings RTTI");
@@ -306,7 +425,7 @@ void Check() {
         }
     }  // without it the list shows the type numbers
     g_features = features;
-    char on[200] = {};
+    char on[320] = {};
     std::size_t k = 0;
     for (unsigned b = 1; b <= kFLast; b <<= 1)
         if (features & b) k += static_cast<std::size_t>(std::snprintf(on + k, sizeof(on) - k, "%s%s", k ? ", " : "", FeatureName(b)));
@@ -377,6 +496,58 @@ const char* Playing(Sam* s) {
 bool CallRecoverFull(std::uintptr_t sam) noexcept {
     __try {
         reinterpret_cast<void (*)(std::uintptr_t, int)>(A(kRecoverFull))(sam, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallSetHealth(std::uintptr_t status, float value) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, float, int, int)>(A(kSetHealth))(status, value, 0, 1);  // flag 1: no damage stat
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallGameOver(int reason) noexcept {
+    __try {
+        // (type 1, reason, no mission, 1, 0): as a voidout's Game Over request
+        reinterpret_cast<void (*)(std::uint8_t, std::uint8_t, std::uint64_t, std::uint8_t, std::uint8_t)>(A(kGameOverCmd))(1, static_cast<std::uint8_t>(reason), 0,
+                                                                                                                       1, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// Round 38 (G35): the player system's wake point (the first valid candidate) and the Faint request.
+bool CallFaintSpot(std::uintptr_t player_system, game::WorldTransform* out, bool* found) noexcept {
+    __try {
+        *found = (reinterpret_cast<std::uint64_t (*)(std::uintptr_t, game::WorldTransform*, std::uint8_t)>(A(kFaintSpot))(player_system, out, 1) & 0xFF) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallFaintReq(std::uintptr_t flow_mgr, game::WorldTransform* at, game::WorldTransform* wake) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, game::WorldTransform*, game::WorldTransform*)>(A(kFaintReq))(flow_mgr, at, wake);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// Round 41 (G57): the construction point by id (null: none) and the FastTravel command.
+bool CallCpById(std::uintptr_t mgr, std::int32_t id, std::uintptr_t* out) noexcept {
+    __try {
+        *out = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t, std::int32_t)>(A(kCpById))(mgr, id);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallFastTravel(std::int32_t id) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::int32_t)>(A(kFastTravelCmd))(id);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -591,6 +762,8 @@ int g_give_slot = giverules::kDefaultSlot;  // session.ini dev_give_slot: the re
 char g_give_line[160] = {};
 struct GiveRun {
     bool active = false;
+    bool cargo = false;        // a dev_cargo press (devcargo): its log lines say "cargo", its new pieces are kept for the drop
+    const char* tag = "give";
     int phase = 0;  // 1 sending, 2 waiting for the check
     giverules::Plan plan;
     std::uintptr_t li[giverules::kMaxPlan] = {};
@@ -616,6 +789,25 @@ bool CallGive(std::uint32_t code, std::uint8_t slot) noexcept {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+// Round 40 (M6 G51-G53): the newest dev_cargo 8 piece (a story cargo list item picked from the game's own list).
+std::uint32_t g_story_code = 0;
+char g_story_name[96] = {};
+float g_story_kg = 0;
+
+// A given code's name and weight: dev_give's list or dev_cargo's (or the newest dev_cargo 8 pick).
+const char* ItemName(std::uint32_t code) {
+    if (const giverules::Entry* e = giverules::Find(code)) return e->name;
+    if (const devcargo::Entry* e = devcargo::Find(code)) return e->name;
+    if (code && code == g_story_code) return g_story_name;
+    return "?";
+}
+float ItemKg(std::uint32_t code) {
+    if (const giverules::Entry* e = giverules::Find(code)) return e->kg;
+    if (const devcargo::Entry* e = devcargo::Find(code)) return e->kg;
+    if (code && code == g_story_code) return g_story_kg;
+    return 0;
 }
 
 void AddWhy(char* why, std::size_t cap, const char* fmt, ...) {
@@ -651,6 +843,9 @@ void ScanBags(std::uintptr_t mgr, const std::uintptr_t* lis, int n, std::vector<
     }
 }
 
+bool StartGive(const giverules::Plan& plan, bool cargo, const devrules::Verdict& v, char* msg, std::size_t cap,
+               cargorules::Story story = cargorules::Story::none);
+
 bool Give(int group, double code, double count, char* msg, std::size_t cap) {
     devrules::Verdict v;
     if (!Gate(Tool::world, msg, cap, &v)) return false;
@@ -667,18 +862,29 @@ bool Give(int group, double code, double count, char* msg, std::size_t cap) {
         Log("[dev] give refused: %s", why);
         return Put(msg, cap, "give refused: %s", why), false;
     }
+    return StartGive(plan, false, v, msg, cap);
+}
+
+// The planned press (dev_give's or dev_cargo's): each code through the game's own catalogue lookup (dev_cargo: its list item
+// must be cargo, devcargo::RefuseListItem; dev_cargo 8: of its story kind, devcargo::StoryMatch), the baggages of those list
+// items noted, then GiveTick sends the requests.
+bool StartGive(const giverules::Plan& plan, bool cargo, const devrules::Verdict& v, char* msg, std::size_t cap, cargorules::Story story) {
+    const char* tag = cargo ? "cargo" : "give";
     const std::uintptr_t mgr = mem::Q(A(kBagMgrGlobal)), map = mem::Q(A(kBagListGlobal));
-    if (!mgr || !map) return Put(msg, cap, "give refused: no baggage manager or baggage list (no world?)"), false;
+    if (!mgr || !map) return Put(msg, cap, "%s refused: no baggage manager or baggage list (no world?)", tag), false;
     GiveRun r;
+    r.cargo = cargo;
+    r.tag = tag;
     r.plan = giverules::Plan{};
     r.plan.name = plan.name;
     r.skipped = plan.skipped;
     if (plan.skipped) AddWhy(r.why, sizeof(r.why), "over the %.0f kg budget: %s", g_give_max_kg, plan.skipped_names);
     char missing[200] = {};
     int lookup_skipped = 0;
+    char not_cargo[200] = {};
     for (int i = 0; i < plan.n; ++i) {
         const std::uint32_t c = plan.codes[i];
-        const giverules::Entry* e = giverules::Find(c);
+        const char* nm = ItemName(c);
         std::uintptr_t li = 0;
         bool seen = false;
         for (int k = 0; k < r.plan.n; ++k)
@@ -686,12 +892,12 @@ bool Give(int group, double code, double count, char* msg, std::size_t cap) {
         if (!seen) {
             if (!CallBagLookup(c, &li)) {
                 g_features &= ~kFGive;
-                Log("[dev] give: GetBaggageListItemByName(%u) faulted; give off for this run", c);
+                Log("[dev] %s: GetBaggageListItemByName(%u) faulted; give off for this run", tag, c);
                 return Put(msg, cap, "the game's baggage lookup faulted; give off for this run"), false;
             }
             const char* type = li ? mem::RttiName(mem::RttiOf(li)) : nullptr;
             if (!type || std::strcmp(type, "DSGameBaggageListItem") != 0) {
-                Log("[dev] give: %s (code %u) is not in the game's baggage list (%p %s): skipped", e ? e->name : "?", c, reinterpret_cast<void*>(li),
+                Log("[dev] %s: %s (code %u) is not in the game's baggage list (%p %s): skipped", tag, nm, c, reinterpret_cast<void*>(li),
                     type ? type : "-");
                 li = 0;
             } else {
@@ -699,40 +905,93 @@ bool Give(int group, double code, double count, char* msg, std::size_t cap) {
                 std::uint32_t f30 = 0, f34 = 0;
                 mem::Rd(li + 0x30, f30);
                 mem::Rd(li + 0x34, f34);
-                Log("[dev] give: %s (code %u): list item %p, +0x30 %u, +0x34 %u", e ? e->name : "?", c, reinterpret_cast<void*>(li), f30, f34);
+                std::uint8_t lf[5] = {};
+                float kg = 0;
+                mem::Read(li + kListAttr, lf, sizeof(lf));
+                mem::Rd(li + kListWeight, kg);
+                Log("[dev] %s: %s (code %u): list item %p, +0x30 %u, +0x34 %u, attribute %u case %u volume %u, %.1f kg", tag, nm, c, reinterpret_cast<void*>(li),
+                    f30, f34, lf[0], lf[1], lf[4], static_cast<double>(kg));
+                if (cargo) {
+                    const char* why = story != cargorules::Story::none
+                                          ? (devcargo::StoryMatch(story, lf[0], lf[1], lf[2]) ? nullptr : "the game's list item is not that story cargo")
+                                          : devcargo::RefuseListItem(lf[0], lf[1]);
+                    if (why) {
+                        Log("[dev] cargo: %s (code %u): %s: skipped", nm, c, why);
+                        const std::size_t len = std::strlen(not_cargo);
+                        if (len + 2 < sizeof(not_cargo)) std::snprintf(not_cargo + len, sizeof(not_cargo) - len, "%s%s", len ? ", " : "", nm);
+                        ++r.skipped;
+                        continue;
+                    }
+                }
             }
         }
         if (!li) {
             ++lookup_skipped;
             const std::size_t len = std::strlen(missing);
-            if (len + 2 < sizeof(missing)) std::snprintf(missing + len, sizeof(missing) - len, "%s%s", len ? ", " : "", e ? e->name : "?");
+            if (len + 2 < sizeof(missing)) std::snprintf(missing + len, sizeof(missing) - len, "%s%s", len ? ", " : "", nm);
             continue;
         }
         r.plan.codes[r.plan.n] = c;
         r.li[r.plan.n] = li;
         ++r.plan.n;
-        r.plan.kg += e ? e->kg : 0;
+        r.plan.kg += ItemKg(c);
     }
+    if (not_cargo[0]) AddWhy(r.why, sizeof(r.why), "not cargo in the game's list: %s", not_cargo);
     if (lookup_skipped) {
         r.skipped += lookup_skipped;
         AddWhy(r.why, sizeof(r.why), "not in the game's baggage list: %s", missing);
     }
     if (r.plan.n == 0) {
-        Log("[dev] give %s: 0 added, %d skipped (%s)", plan.name, r.skipped, r.why[0] ? r.why : "nothing to give");
+        Log("[dev] %s %s: 0 added, %d skipped (%s)", tag, plan.name, r.skipped, r.why[0] ? r.why : "nothing to give");
         Put(g_give_line, sizeof(g_give_line), "%s: nothing given (%s)", plan.name, r.why[0] ? r.why : "nothing to give");
-        return Put(msg, cap, "give %s: nothing given (%s)", plan.name, r.why[0] ? r.why : "nothing to give"), false;
+        return Put(msg, cap, "%s %s: nothing given (%s)", tag, plan.name, r.why[0] ? r.why : "nothing to give"), false;
     }
     ScanBags(mgr, r.li, r.plan.n, &r.before);
     r.active = true;
     r.phase = 1;
     g_give = r;
     Put(g_give_line, sizeof(g_give_line), "%s: giving %d (%.1f kg)...", plan.name, r.plan.n, r.plan.kg);
-    Log("[dev] give %s: %d requests (%.1f kg, budget %.0f kg, %d a tick), %d skipped; %zu of those baggages before%s", plan.name, r.plan.n, r.plan.kg,
+    Log("[dev] %s %s: %d requests (%.1f kg, budget %.0f kg, %d a tick), %d skipped; %zu of those baggages before%s", tag, plan.name, r.plan.n, r.plan.kg,
         g_give_max_kg, g_give_per_frame, r.skipped, r.before.size(), v.route == devrules::Route::local_only ? "; this world only" : "");
     return Put(msg, cap, "giving %s: %d (%.1f kg)%s%s%s", plan.name, r.plan.n, r.plan.kg, r.skipped ? ", skipped: " : "", r.skipped ? r.why : "",
                v.route == devrules::Route::local_only ? "; your world only" : ""),
            true;
 }
+
+// ---------------------------------------------------------------- dev_cargo (round 37; roadmap G27; docs/debug-actions.md "Dev cargo")
+// dev_cargo 1 / 6 is a dev_give press of delivery cargo (devcargo::BuildPlan; the list item must be cargo); its new pieces are
+// remembered here in arrival order (up to 16) so that dev_cargo 2 puts the newest one Sam carries down and dev_cargo 3 picks
+// the nearest one on the ground up again. Each drop / pick-up is checked 1.5 s later from the piece's own fields.
+struct CargoPiece {
+    std::uint32_t index = 0;
+    std::uintptr_t li = 0;
+    std::uint32_t code = 0;
+};
+std::vector<CargoPiece> g_cargo;
+constexpr std::size_t kCargoKeep = 16;
+
+struct CargoFields {
+    std::uint8_t use = 0, held = 0, kind = 0;
+    std::uint64_t holder = 0, item = 0;
+    std::uint32_t entity = 0;
+    double dist = 1e9;
+};
+bool ReadCargo(std::uintptr_t mgr, std::uint32_t idx, const Sam& s, CargoFields* f) {
+    const std::uintptr_t b = mgr + kBagArray + kBagStride * idx;
+    double p[3] = {};
+    if (!mem::Rd(b + kBagUse, f->use) || !mem::Rd(b + kBagHeld, f->held) || !mem::Rd(b + kBagHolder, f->holder) || !mem::Rd(b + kBagItem, f->item) ||
+        !mem::Read(b + kBagPos, p, sizeof(p)))
+        return false;
+    mem::Rd(b + kBagEntityIdx, f->entity);
+    f->kind = 0;
+    if (f->held == 1 && f->holder) mem::Rd(static_cast<std::uintptr_t>(f->holder) + 1, f->kind);
+    const double dx = p[0] - s.xf.pos.x, dy = p[1] - s.xf.pos.y, dz = p[2] - s.xf.pos.z;
+    f->dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    return true;
+}
+
+// GiveTick's arrival check of a dev_cargo press: the new baggages of its list items.
+void CargoRemember(const std::vector<std::uint32_t>& after, const GiveRun& r);
 
 void GiveTick(double now_ms) {
     GiveRun& r = g_give;
@@ -747,7 +1006,7 @@ void GiveTick(double now_ms) {
             }
             if (!CallGive(r.plan.codes[r.next], static_cast<std::uint8_t>(g_give_slot))) {
                 g_features &= ~kFGive;
-                Log("[dev] give: CreateAndAddBaggageToPlayer(%u) faulted; give off for this run", r.plan.codes[r.next]);
+                Log("[dev] %s: CreateAndAddBaggageToPlayer(%u) faulted; give off for this run", r.tag, r.plan.codes[r.next]);
                 stop = "the game call faulted (give off for this run)";
                 break;
             }
@@ -759,7 +1018,7 @@ void GiveTick(double now_ms) {
             r.plan.n = r.next;  // only what was sent is checked
         }
         if (r.next < r.plan.n) return;
-        Log("[dev] give %s: %d added, %d skipped%s%s%s", r.plan.name, r.added, r.skipped, r.why[0] ? " (" : "", r.why, r.why[0] ? ")" : "");
+        Log("[dev] %s %s: %d added, %d skipped%s%s%s", r.tag, r.plan.name, r.added, r.skipped, r.why[0] ? " (" : "", r.why, r.why[0] ? ")" : "");
         if (r.added == 0) {
             Put(g_give_line, sizeof(g_give_line), "%s: nothing given (%s)", r.plan.name, r.why);
             r.active = false;
@@ -778,7 +1037,7 @@ void GiveTick(double now_ms) {
             r.check_at = now_ms + 1000;
             return;
         }
-        Log("[dev] give %s: %d added; not checked (the world was not played for 20 s)", r.plan.name, r.added);
+        Log("[dev] %s %s: %d added; not checked (the world was not played for 20 s)", r.tag, r.plan.name, r.added);
         Put(g_give_line, sizeof(g_give_line), "%s: %d added (not checked)", r.plan.name, r.added);
         r.active = false;
         return;
@@ -801,7 +1060,6 @@ void GiveTick(double now_ms) {
             if (first == 0xFFFFFFFFu) first = idx;
             ++got;
         }
-        const giverules::Entry* e = giverules::Find(r.plan.codes[i]);
         char where[120] = "-";
         if (first != 0xFFFFFFFFu) {
             const std::uintptr_t b = mgr + kBagArray + kBagStride * first;
@@ -815,12 +1073,563 @@ void GiveTick(double now_ms) {
             Put(where, sizeof(where), "baggage #%u: +0x21 %u, %.1f m from Sam, holder %p", first, use, std::sqrt(dx * dx + dy * dy + dz * dz),
                 reinterpret_cast<void*>(holder));
         }
-        Log("[dev] give %s:   %s: %d/%d new (%s)", r.plan.name, e ? e->name : "?", (std::min)(got, want), want, where);
+        Log("[dev] %s %s:   %s: %d/%d new (%s)", r.tag, r.plan.name, ItemName(r.plan.codes[i]), (std::min)(got, want), want, where);
         arrived += (std::min)(got, want);
     }
-    Log("[dev] give %s: %d/%d arrived (new baggages of those list items after 3 s)", r.plan.name, arrived, r.added);
+    Log("[dev] %s %s: %d/%d arrived (new baggages of those list items after 3 s)", r.tag, r.plan.name, arrived, r.added);
+    if (r.cargo) CargoRemember(after, r);
     Put(g_give_line, sizeof(g_give_line), "%s: %d added, %d/%d arrived%s", r.plan.name, r.added, arrived, r.added, r.skipped ? " (some skipped: see the log)" : "");
     r.active = false;
+}
+
+void CargoRemember(const std::vector<std::uint32_t>& after, const GiveRun& r) {
+    const std::uintptr_t mgr = mem::Q(A(kBagMgrGlobal));
+    if (!mgr) return;
+    int kept = 0;
+    for (std::uint32_t idx : after) {
+        if (std::find(r.before.begin(), r.before.end(), idx) != r.before.end()) continue;
+        std::uint64_t li = 0;
+        if (!mem::Rd(mgr + kBagArray + kBagStride * idx + kBagItem, li)) continue;
+        // round 40 (M6): a slot the game reused (dev_cargo 9 deleted the piece there) is the new piece now
+        const auto old = std::find_if(g_cargo.begin(), g_cargo.end(), [&](const CargoPiece& c) { return c.index == idx; });
+        if (old != g_cargo.end()) {
+            if (old->li == static_cast<std::uintptr_t>(li)) continue;
+            g_cargo.erase(old);
+        }
+        CargoPiece c;
+        c.index = idx;
+        c.li = static_cast<std::uintptr_t>(li);
+        for (int k = 0; k < r.plan.n; ++k)
+            if (r.li[k] == c.li) c.code = r.plan.codes[k];
+        if (g_cargo.size() >= kCargoKeep) g_cargo.erase(g_cargo.begin());
+        g_cargo.push_back(c);
+        ++kept;
+    }
+    Log("[dev] cargo: %d new piece(s) remembered, %zu in all (dev_cargo 2 drops the newest on Sam, 3 picks the nearest up)", kept, g_cargo.size());
+}
+
+struct CargoCheck {
+    int op = 0;  // 2 drop, 3 pick-up: being checked
+    std::uint32_t index = 0;
+    CargoFields was;
+    double at = 0, give_up = 0;
+};
+CargoCheck g_cargo_check;
+
+bool CallCargoDrop(std::uint32_t idx) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uint32_t)>(A(kBagAddTemp))(idx);
+        reinterpret_cast<void (*)(std::uint8_t)>(A(kBagPlaceThunk))(1);  // 1: a held piece too (0x142CD9107)
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallCargoPickup(std::uint32_t idx, std::uint8_t slot) noexcept {
+    __try {
+        const std::uint64_t zero[2] = {};
+        reinterpret_cast<void (*)(std::uint32_t, std::uint8_t, const std::uint64_t*, std::uint8_t)>(A(kBagAddByIdThunk))(idx, slot, zero, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The remembered pieces as devcargo::Piece (same index order as g_cargo).
+int CargoPieces(std::uintptr_t mgr, const Sam& s, devcargo::Piece* out, CargoFields* raw, int cap) {
+    int n = 0;
+    for (const CargoPiece& c : g_cargo) {
+        if (n >= cap) break;
+        CargoFields f;
+        devcargo::Piece p;
+        p.index = c.index;
+        if (ReadCargo(mgr, c.index, s, &f)) {
+            p.use = f.use;
+            p.held = f.held == 1;
+            p.holder_kind = f.kind;
+            p.same_item = static_cast<std::uintptr_t>(f.item) == c.li;
+            p.dist = f.dist;
+        } else {
+            p.use = 0;
+        }
+        raw[n] = f;
+        out[n++] = p;
+    }
+    return n;
+}
+
+void CargoStatus(std::uintptr_t mgr, const Sam& s) {
+    Log("[dev] cargo status: %zu piece(s) given by dev_cargo", g_cargo.size());
+    for (const CargoPiece& c : g_cargo) {
+        CargoFields f;
+        if (!ReadCargo(mgr, c.index, s, &f)) {
+            Log("[dev] cargo status:   #%u: unreadable", c.index);
+            continue;
+        }
+        const bool same = static_cast<std::uintptr_t>(f.item) == c.li;
+        Log("[dev] cargo status:   #%u %s: +0x21 %u, held %u, holder %p (kind %u), %.1f m from Sam, entity index %u%s", c.index, ItemName(c.code), f.use,
+            f.held, reinterpret_cast<void*>(f.holder), f.kind, f.dist, f.entity,
+            !f.use ? ": gone" : !same ? ": the slot holds another baggage now" : f.held == 1 && f.dist <= devcargo::kOnSamM ? ": on Sam" : !f.held ? ": on the ground" : ": on another holder");
+    }
+}
+
+// Round 40 (M6 G51-G53): the baggage manager's per-NameCode model overrides (read only): the chooser's wrapper 0x142C5ACC0 looks
+// the piece's NameCode up in [mgr] +0x46DFB8 (i32 count +0x46DFB0) entries (+0x28 i32 n, +0x30 the NameCodes, +0x38 the model
+// resource) before 0x142C5AD70 and draws that model when one is set; cargorules::GameModel does not mirror it. Byte-checked
+// (the wrapper's loads); each entry's model is named as one of the config's 31, its body bag, or another resource.
+void CargoOverrides() {
+    const std::uintptr_t b = mem::Base();
+    static int ok = -1;
+    if (ok < 0) {
+        ok = mem::CodeMatches(b + 0x2C5ACC0, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 4C 8B 89 B8 DF 46 00 41 0F B6 F0 48 63 81 B0 DF 46 00") &&
+                     mem::CodeMatches(b + 0x2C5AD00, "4D 8B 01 49 8B 40 30 49 63 48 28") && mem::CodeMatches(b + 0x2C5AD32, "49 8B 40 38")
+                 ? 1
+                 : 0;
+        if (!ok) Log("[dev] cargo catalogue: the chooser's override lookup (0x142C5ACC0) does not match this game build: overrides not read");
+    }
+    const std::uintptr_t mgr = ok ? mem::Q(A(kBagMgrGlobal)) : 0;
+    if (!mgr) return;
+    std::int32_t n = 0;
+    const std::uintptr_t data = mem::Q(mgr + 0x46DFB8);
+    if (!mem::Rd(mgr + 0x46DFB0, n) || n < 0 || n > 512 || (n && !data)) {
+        Log("[dev] cargo catalogue: model overrides unreadable (%d)", n);
+        return;
+    }
+    const std::uintptr_t cfg = mem::Q(mgr + 8);
+    std::uintptr_t models[31] = {};
+    const std::uintptr_t md = cfg ? mem::Q(cfg + 0x1A0) : 0;
+    if (md) mem::Read(md, models, sizeof(models));
+    const std::uintptr_t bd = cfg ? mem::Q(cfg + 0x258) : 0;
+    const std::uintptr_t body = bd ? mem::Q(bd) : 0;
+    char line[900] = {};
+    for (std::int32_t i = 0; i < n && i < 24; ++i) {
+        const std::uintptr_t en = mem::Q(data + 8ull * static_cast<unsigned>(i));
+        std::int32_t k = 0;
+        std::uint32_t first = 0;
+        const std::uintptr_t codes = en ? mem::Q(en + 0x30) : 0, res = en ? mem::Q(en + 0x38) : 0;
+        if (!en || !mem::Rd(en + 0x28, k)) continue;
+        if (codes && k > 0) mem::Rd(codes, first);
+        int idx = -1;
+        for (int m = 0; m < 31 && res; ++m)
+            if (models[m] == res) idx = m;
+        if (res && res == body) idx = static_cast<int>(cargorules::kBodyBag);
+        const char* rn = res ? mem::RttiName(mem::RttiOf(res)) : nullptr;
+        const std::size_t used = std::strlen(line);
+        std::snprintf(line + used, sizeof(line) - used, "%s#%d: %d code(s) (first %u) -> %s%s%s", used ? "; " : "", i, k, first,
+                      !res ? "none" : idx >= 0 ? cargorules::ModelName(static_cast<unsigned>(idx)) : "another model (", res && idx < 0 ? (rn ? rn : "?") : "",
+                      res && idx < 0 ? ")" : "");
+    }
+    Log("[dev] cargo catalogue:   model overrides by NameCode (the chooser's wrapper): %d entr%s%s%s", n, n == 1 ? "y" : "ies", line[0] ? ": " : "", line);
+}
+
+// The game's baggage list map ([0x147C0DD98] +0x158 entries of 0x18: hash, key, list item): its cargo by case and volume.
+void CargoCatalogue(char* msg, std::size_t cap) {
+    const std::uintptr_t map = mem::Q(A(kBagListGlobal));
+    const std::uintptr_t ents = map ? mem::Q(map + 0x158) : 0;
+    std::uint32_t n = 0;
+    if (!ents || !mem::Rd(map + 0x164, n) || n == 0 || n > (1u << 20)) {
+        Log("[dev] cargo catalogue: the baggage list map is unreadable (%p, %u)", reinterpret_cast<void*>(map), n);
+        return Put(msg, cap, "cargo catalogue: the baggage list map is unreadable");
+    }
+    int items = 0, personal = 0, by_case[256] = {}, by_case_m[256] = {}, personal_case[256] = {};
+    std::uint32_t example[256] = {};
+    float example_kg[256] = {};
+    bool example_m[256] = {};
+    // round 40 (M6 G54): by case and volume (0..3, 4: any other), an example each and the model the game draws it with
+    int by_cv[256][5] = {};
+    std::uint32_t ex_cv[256][5] = {};
+    float ex_cv_kg[256][5] = {};
+    std::uint8_t ex_cv_contents[256][5] = {};
+    // round 40 (M6 G51-G53): the story cargo kinds (cargorules::StoryOf: 1 body bag, 2 bomb, 3 living cargo), up to 8 each
+    struct StoryEx {
+        std::uint32_t code;
+        std::uint8_t kase, vol, contents;
+        float kg;
+    };
+    StoryEx story_ex[4][8] = {};
+    int story_n[4] = {};
+    std::uint8_t e[0x18];
+    for (std::uint32_t i = 0; i < n; ++i) {
+        if (!mem::Read(ents + 0x18ull * i, e, sizeof(e))) continue;
+        std::uint32_t hash = 0;
+        std::uint64_t li = 0;
+        std::memcpy(&hash, e, 4);
+        std::memcpy(&li, e + 0x10, 8);
+        if (!hash || !li) continue;
+        std::uint8_t f[5] = {};
+        std::uint32_t code = 0;
+        float kg = 0;
+        if (!mem::Read(static_cast<std::uintptr_t>(li) + kListAttr, f, sizeof(f)) || !mem::Rd(static_cast<std::uintptr_t>(li) + kListCode, code)) continue;
+        mem::Rd(static_cast<std::uintptr_t>(li) + kListWeight, kg);
+        ++items;
+        if (f[0] != 0) {
+            ++personal;
+            ++personal_case[f[1]];
+            continue;
+        }
+        ++by_case[f[1]];
+        if (const int sk = static_cast<int>(cargorules::StoryOf(f[1], f[2])); sk > 0 && sk < 4) {
+            if (story_n[sk] < 8) story_ex[sk][story_n[sk]] = StoryEx{code, f[1], f[4], f[2], kg};
+            ++story_n[sk];
+        }
+        const int vb = f[4] < 4 ? f[4] : 4;
+        if (!by_cv[f[1]][vb]++) ex_cv[f[1]][vb] = code, ex_cv_kg[f[1]][vb] = kg, ex_cv_contents[f[1]][vb] = f[2];
+        if (f[4] == 1) ++by_case_m[f[1]];
+        if (!example[f[1]] || (f[4] == 1 && !example_m[f[1]])) example[f[1]] = code, example_kg[f[1]] = kg, example_m[f[1]] = f[4] == 1;
+    }
+    Log("[dev] cargo catalogue: %d list items (%u slots), %d Personal", items, n, personal);
+    int cases = 0;
+    for (int c = 0; c < 256; ++c) {
+        if (!by_case[c]) continue;
+        ++cases;
+        Log("[dev] cargo catalogue:   case %d%s: %d items (%d volume M), e.g. code %u (%.1f kg)%s", c, devcargo::RefuseListItem(0, static_cast<std::uint8_t>(c)) ? " (not a delivery case)" : "",
+            by_case[c], by_case_m[c], example[c], static_cast<double>(example_kg[c]), devcargo::Find(example[c]) ? " [on dev_cargo's list]" : "");
+        for (int vb = 0; vb < 5; ++vb) {
+            if (!by_cv[c][vb]) continue;
+            const std::uint8_t m = cargorules::GameModel(static_cast<std::uint8_t>(c), static_cast<std::uint8_t>(vb), ex_cv_contents[c][vb], false, ex_cv[c][vb]);
+            Log("[dev] cargo catalogue:     case %d volume %s: %d items, e.g. code %u (%.1f kg, contents %u) -> model %d '%s'%s", c, vb < 4 ? (vb == 0 ? "0" : vb == 1 ? "1" : vb == 2 ? "2" : "3") : "4+",
+                by_cv[c][vb], ex_cv[c][vb], static_cast<double>(ex_cv_kg[c][vb]), ex_cv_contents[c][vb], m == cargorules::kNone ? -1 : m,
+                m == cargorules::kNone ? "none of the 31" : cargorules::ModelName(m), devcargo::Find(ex_cv[c][vb]) ? " [on dev_cargo's list]" : "");
+        }
+    }
+    {
+        // the Personal items by case (never dev_cargo's: RefuseListItem)
+        char pc[400] = {};
+        for (int c = 0; c < 256; ++c) {
+            const std::size_t used = std::strlen(pc);
+            if (personal_case[c] && used + 24 < sizeof(pc)) std::snprintf(pc + used, sizeof(pc) - used, "%scase %d: %d", used ? ", " : "", c, personal_case[c]);
+        }
+        Log("[dev] cargo catalogue:   Personal by case (not cargo, never given): %s", pc[0] ? pc : "-");
+    }
+    // round 40 (M6 G51-G53): the story cargo (dev_cargo 8 <kind> [n] gives the n-th by ascending NameCode) and the model the game
+    // draws each with (cargorules::GameModel; the body bag is model 31, the config's DeadBodyBagModelResources[0])
+    for (int sk = 1; sk < 4; ++sk) {
+        char line[900] = {};
+        for (int i = 0; i < story_n[sk] && i < 8; ++i) {
+            const StoryEx& x = story_ex[sk][i];
+            const std::uint8_t m = cargorules::GameModel(x.kase, x.vol, x.contents, false, x.code);
+            const std::size_t used = std::strlen(line);
+            std::snprintf(line + used, sizeof(line) - used, "%s%u (case %u vol %u contents %u, %.1f kg) -> %d '%s'", used ? "; " : "", x.code, x.kase, x.vol,
+                          x.contents, static_cast<double>(x.kg), m == cargorules::kNone ? -1 : m, m == cargorules::kNone ? "none" : cargorules::ModelName(m));
+        }
+        Log("[dev] cargo catalogue:   story cargo %s: %d item(s)%s%s", cargorules::StoryName(static_cast<cargorules::Story>(sk)), story_n[sk], line[0] ? ", e.g. " : "",
+            line);
+    }
+    CargoOverrides();
+    Put(msg, cap, "cargo catalogue: %d list items, %d non-Personal cases (see the log)", items, cases);
+}
+
+// Round 40 (M6 G55): dev_cargo 7 <percent>: the newest given piece on Sam worn to percent of its durabilities (contents life +0x34,
+// coating +0x30), so the partner's condition watch sees its life fall. Two float writes into that DSBaggage2 on the game thread,
+// sandboxed saves only (CargoCmd's gate), after the game's own two rate getters checked out (the same reads, partner_gear.cpp).
+bool CargoWear(std::uintptr_t mgr, const devcargo::Piece* pieces, const CargoFields* raw, int cnt, double pct_v, const devrules::Verdict& v, char* msg,
+               std::size_t cap) {
+    const int pct = devcargo::WearPercent(pct_v);
+    if (pct < 0) return Put(msg, cap, "cargo wear: dev_cargo 7 <percent 1..100>"), false;
+    static int getters = -1;
+    if (getters < 0) {
+        const std::uintptr_t b = mem::Base();
+        getters = mem::CodeMatches(b + 0x2CD1F90, "48 8B 41 28 C5 E8 57 D2 C5 F8 57 C0 8B 50 58 C4 E1 EA 2A D2 C5 F8 2E D0 7A 02 74 1B C5 FA 10 49 30") &&
+                          mem::CodeMatches(b + 0x2CD1FE0, "48 8B 41 28 C5 E8 57 D2 C5 F8 57 C0 8B 50 54 C4 E1 EA 2A D2 C5 F8 2E D0 7A 02 74 1B C5 FA 10 49 34")
+                      ? 1
+                      : 0;
+        Log("[dev] cargo wear: the game's condition getters (0x142CD1F90 coating, 0x142CD1FE0 contents life) %s", getters ? "verified" : "do NOT match: wear off");
+    }
+    if (!getters) return Put(msg, cap, "cargo wear refused: the game's condition getters do not match this build"), false;
+    const char* why = nullptr;
+    const int pick = devcargo::PickWear(pieces, cnt, &why);
+    if (pick < 0) {
+        Log("[dev] cargo wear refused: %s", why ? why : "-");
+        return Put(msg, cap, "cargo wear refused: %s", why ? why : "-"), false;
+    }
+    const std::uint32_t idx = pieces[pick].index;
+    const std::uintptr_t b = mgr + kBagArray + kBagStride * idx;
+    const std::uintptr_t li = static_cast<std::uintptr_t>(raw[pick].item);
+    std::uint32_t life_max = 0, coat_max = 0;
+    float life = 0, coat = 0;
+    if (!li || !mem::Rd(li + 0x54, life_max) || !mem::Rd(li + 0x58, coat_max) || !mem::Rd(b + 0x34, life) || !mem::Rd(b + 0x30, coat))
+        return Put(msg, cap, "cargo wear refused: piece #%u unreadable", idx), false;
+    const double nl = devcargo::WearValue(pct, life_max), nc = devcargo::WearValue(pct, coat_max);
+    if (nl < 0 && nc < 0) return Put(msg, cap, "cargo wear refused: piece #%u has no durability to wear (both 0)", idx), false;
+    const float wl = static_cast<float>(nl), wc = static_cast<float>(nc);
+    const bool ok = (nl < 0 || WriteBytes(b + 0x34, &wl, sizeof(wl))) && (nc < 0 || WriteBytes(b + 0x30, &wc, sizeof(wc)));
+    float life2 = 0, coat2 = 0;
+    mem::Rd(b + 0x34, life2), mem::Rd(b + 0x30, coat2);
+    Log("[dev] cargo wear: piece #%u (%s) to %d%%: contents life %.1f -> %.1f of %u, coating %.1f -> %.1f of %u%s%s", idx, ItemName(g_cargo[pick].code), pct,
+        static_cast<double>(life), static_cast<double>(life2), life_max, static_cast<double>(coat), static_cast<double>(coat2), coat_max, ok ? "" : " (a write FAILED)",
+        v.route == devrules::Route::local_only ? "; this world only" : "");
+    Put(g_give_line, sizeof(g_give_line), "cargo wear: piece #%u at %d%%", idx, pct);
+    return Put(msg, cap, "cargo wear: piece #%u (%s) at %d%%", idx, ItemName(g_cargo[pick].code), pct), ok;
+}
+
+// Round 40 (M6 G51-G53): dev_cargo 8 <kind> [n]: the n-th story cargo list item of that kind (ascending NameCode) from the game's
+// own baggage list, given like dev_cargo 6 (one piece, outside the weight budget).
+bool CargoStory(double kind_v, double nth_v, const devrules::Verdict& v, char* msg, std::size_t cap) {
+    const cargorules::Story kind = devcargo::StoryKindOf(kind_v);
+    const int nth = devcargo::StoryNth(nth_v);
+    if (kind == cargorules::Story::none || nth < 0) return Put(msg, cap, "dev_cargo 8 <1 body bag | 2 bomb | 3 living cargo> [n 1..64]"), false;
+    const std::uintptr_t map = mem::Q(A(kBagListGlobal));
+    const std::uintptr_t ents = map ? mem::Q(map + 0x158) : 0;
+    std::uint32_t n = 0;
+    if (!ents || !mem::Rd(map + 0x164, n) || n == 0 || n > (1u << 20)) return Put(msg, cap, "cargo story refused: the baggage list map is unreadable"), false;
+    static std::uint32_t codes[512];
+    static float kgs[512];
+    int found = 0;
+    std::uint8_t e[0x18];
+    for (std::uint32_t i = 0; i < n && found < 512; ++i) {
+        if (!mem::Read(ents + 0x18ull * i, e, sizeof(e))) continue;
+        std::uint32_t hash = 0, code = 0;
+        std::uint64_t li = 0;
+        std::memcpy(&hash, e, 4);
+        std::memcpy(&li, e + 0x10, 8);
+        std::uint8_t f[5] = {};
+        if (!hash || !li || !mem::Read(static_cast<std::uintptr_t>(li) + kListAttr, f, sizeof(f)) || !mem::Rd(static_cast<std::uintptr_t>(li) + kListCode, code)) continue;
+        if (!devcargo::StoryMatch(kind, f[0], f[1], f[2]) || !code) continue;
+        codes[found++] = code;
+    }
+    const int pick = devcargo::PickStory(codes, found, nth);
+    if (pick < 0) {
+        Log("[dev] cargo story refused: the game's list has %d %s item(s), no number %d", found, cargorules::StoryName(kind), nth);
+        return Put(msg, cap, "cargo story refused: %d %s item(s) in the game's list", found, cargorules::StoryName(kind)), false;
+    }
+    std::uintptr_t li = 0;
+    float kg = 0;
+    if (CallBagLookup(codes[pick], &li) && li) mem::Rd(li + kListWeight, kg);
+    (void)kgs;
+    g_story_code = codes[pick];
+    g_story_kg = kg;
+    std::snprintf(g_story_name, sizeof(g_story_name), "%s %d of %d (code %u, %.1f kg)", cargorules::StoryName(kind), nth, found, codes[pick], static_cast<double>(kg));
+    giverules::Plan plan;
+    plan.name = g_story_name;
+    plan.codes[0] = codes[pick];
+    plan.n = 1;
+    plan.kg = kg;
+    Log("[dev] cargo story: %s picked from the game's list (%d of that kind)", g_story_name, found);
+    return StartGive(plan, true, v, msg, cap, kind);
+}
+
+// Round 45 (M10 G80 phase B): dev_cargo 11 <material 1..5> [n]: the n-th raw material list item of that kind (ascending
+// NameCode; its list item's material descriptor +0x40 is a DSGameRawMaterialtListItem whose +0x48 index is the kind, as the
+// terminal's request builder reads it, res_ledger.cpp) from the game's own baggage list, given like dev_give (one piece, the
+// game's CreateAndAddBaggageToPlayer). For the guest's dev devote at an auto-paver and the host's payment (sandboxed saves).
+bool CargoMaterial(double kind_v, double nth_v, const devrules::Verdict& v, char* msg, std::size_t cap) {
+    const int res = devcargo::MaterialOf(kind_v);
+    const int nth = devcargo::StoryNth(nth_v);
+    static const char* const kNames[6] = {"chiral crystals", "resins", "metals", "ceramics", "chemicals", "special alloys"};
+    if (!res || nth < 0) return Put(msg, cap, "dev_cargo 11 <material 1 resins | 2 metals | 3 ceramics | 4 chemicals | 5 special alloys> [n 1..64]"), false;
+    const std::uintptr_t map = mem::Q(A(kBagListGlobal));
+    const std::uintptr_t ents = map ? mem::Q(map + 0x158) : 0;
+    std::uint32_t n = 0;
+    if (!ents || !mem::Rd(map + 0x164, n) || n == 0 || n > (1u << 20)) return Put(msg, cap, "cargo material refused: the baggage list map is unreadable"), false;
+    static std::uint32_t codes[256];
+    int found = 0;
+    std::uint8_t e[0x18];
+    for (std::uint32_t i = 0; i < n && found < 256; ++i) {
+        if (!mem::Read(ents + 0x18ull * i, e, sizeof(e))) continue;
+        std::uint32_t hash = 0, code = 0;
+        std::uint64_t li = 0;
+        std::memcpy(&hash, e, 4);
+        std::memcpy(&li, e + 0x10, 8);
+        if (!hash || !li || !mem::Rd(static_cast<std::uintptr_t>(li) + kListCode, code) || !code) continue;
+        const std::uintptr_t mat = mem::Q(static_cast<std::uintptr_t>(li) + 0x40);
+        std::uint16_t idx = 0;
+        if (!mat || !mem::DerivesFrom(mem::RttiOf(mat), "DSGameRawMaterialtListItem") || !mem::Rd(mat + 0x48, idx) || idx != res) continue;
+        codes[found++] = code;
+    }
+    const int pick = devcargo::PickStory(codes, found, nth);
+    if (pick < 0) {
+        Log("[dev] cargo material refused: the game's list has %d %s item(s), no number %d", found, kNames[res], nth);
+        return Put(msg, cap, "cargo material refused: %d %s item(s) in the game's list", found, kNames[res]), false;
+    }
+    std::uintptr_t li = 0;
+    float kg = 0;
+    if (CallBagLookup(codes[pick], &li) && li) mem::Rd(li + kListWeight, kg);
+    g_story_code = codes[pick];
+    g_story_kg = kg;
+    std::snprintf(g_story_name, sizeof(g_story_name), "%s %d of %d (code %u, %.1f kg)", kNames[res], nth, found, codes[pick], static_cast<double>(kg));
+    char all[300] = {};
+    for (int i = 0; i < found && i < 12; ++i) {
+        const std::size_t used = std::strlen(all);
+        std::snprintf(all + used, sizeof(all) - used, "%s%u", used ? ", " : "", codes[i]);
+    }
+    Log("[dev] cargo material: %s picked from the game's list (%d of that kind: %s)", g_story_name, found, all);
+    giverules::Plan plan;
+    plan.name = g_story_name;
+    plan.codes[0] = codes[pick];
+    plan.n = 1;
+    plan.kg = kg;
+    return StartGive(plan, false, v, msg, cap);
+}
+
+bool CargoCmd(double op_v, double n, double count, char* msg, std::size_t cap) {
+    devrules::Verdict v;
+    if (!Gate(Tool::world, msg, cap, &v)) return false;
+    if (!g_give_cfg) {
+        Log("[dev] cargo refused: session.ini dev_give=0");
+        return Put(msg, cap, "cargo is off (session.ini dev_give=0)"), false;
+    }
+    const devcargo::Op op = devcargo::ParseOp(op_v);
+    if (op == devcargo::Op::none) return Put(msg, cap, "%s", devcargo::kUsage), false;
+    if (!Has(kFCargo, msg, cap)) return false;
+    if (op == devcargo::Op::catalogue) return CargoCatalogue(msg, cap), true;
+    Sam s;
+    if (const char* why = Playing(&s)) return Put(msg, cap, "cargo refused: %s", why), false;
+    if (g_give.active) return Put(msg, cap, "cargo refused: the last press (%s) is still running", g_give.plan.name), false;
+    if (g_cargo_check.op) return Put(msg, cap, "cargo refused: the last drop / pick-up is still being checked"), false;
+    const std::uintptr_t mgr = mem::Q(A(kBagMgrGlobal));
+    if (!mgr) return Put(msg, cap, "cargo refused: no baggage manager (no world?)"), false;
+    if (op == devcargo::Op::story) {
+        if (!Has(kFGive, msg, cap)) return false;
+        return CargoStory(n, count, v, msg, cap);
+    }
+    if (op == devcargo::Op::material) {  // round 45 (M10 G80 phase B)
+        if (!Has(kFGive, msg, cap)) return false;
+        return CargoMaterial(n, count, v, msg, cap);
+    }
+    if (op == devcargo::Op::give || op == devcargo::Op::give_code) {
+        if (!Has(kFGive, msg, cap)) return false;
+        giverules::Plan plan;
+        if (const char* why = devcargo::BuildPlan(op, n, count, g_give_max_kg, &plan)) {
+            Log("[dev] cargo refused: %s", why);
+            return Put(msg, cap, "cargo refused: %s", why), false;
+        }
+        return StartGive(plan, true, v, msg, cap);
+    }
+    if (op == devcargo::Op::status) {
+        CargoStatus(mgr, s);
+        return Put(msg, cap, "cargo: %zu piece(s) given (see the log)", g_cargo.size()), true;
+    }
+    if (op == devcargo::Op::adopt) {
+        // round 43 (M9 G69): a piece dev_cargo did not give (a story seed's order cargo) remembered, so 2 drops it and 3 picks it up
+        if (!(n >= 1 && n <= 4294967295.0) || n != static_cast<double>(static_cast<std::uint32_t>(n))) return Put(msg, cap, "dev_cargo 10 <baggage code>"), false;
+        const std::uint32_t want = static_cast<std::uint32_t>(n);
+        int found = -1;
+        std::uintptr_t found_li = 0;
+        for (unsigned i = 0; i < kBagMax; ++i) {
+            const std::uintptr_t b = mgr + kBagArray + kBagStride * i;
+            std::uint8_t use = 0, held = 0;
+            std::uint64_t li = 0;
+            std::uint32_t code = 0;
+            if (!mem::Rd(b + 0x21, use) || !use || !mem::Rd(b + 0x80, held) || held != 1 || !mem::Rd(b + kBagItem, li) || !li ||
+                !mem::Rd(static_cast<std::uintptr_t>(li) + 0x34, code) || code != want)
+                continue;
+            found = static_cast<int>(i), found_li = static_cast<std::uintptr_t>(li);
+        }
+        if (found < 0) {
+            Log("[dev] cargo adopt refused: Sam holds no piece of NameCode %u", want);
+            return Put(msg, cap, "cargo adopt refused: Sam holds no piece of that NameCode"), false;
+        }
+        g_cargo.erase(std::remove_if(g_cargo.begin(), g_cargo.end(), [&](const CargoPiece& c) { return c.index == static_cast<std::uint32_t>(found); }),
+                      g_cargo.end());
+        if (g_cargo.size() >= kCargoKeep) g_cargo.erase(g_cargo.begin());
+        CargoPiece c;
+        c.index = static_cast<std::uint32_t>(found), c.li = found_li, c.code = want;
+        g_cargo.push_back(c);
+        Log("[dev] cargo adopt: piece #%d (NameCode %u = 0x%08X, held by Sam) remembered: dev_cargo 2 drops it, 3 picks it up (%zu remembered)", found, want, want,
+            g_cargo.size());
+        return Put(msg, cap, "cargo adopt: piece #%d remembered", found), true;
+    }
+    devcargo::Piece pieces[kCargoKeep];
+    CargoFields raw[kCargoKeep];
+    const int cnt = CargoPieces(mgr, s, pieces, raw, static_cast<int>(kCargoKeep));
+    const char* why = nullptr;
+    if (op == devcargo::Op::wear) return CargoWear(mgr, pieces, raw, cnt, n, v, msg, cap);
+    if (op == devcargo::Op::dispose && n == 1) {
+        // review (round 40): `dev_cargo 9 1`: the story-cargo piece Sam holds (a seed's body bag or bomb, not given by dev_cargo)
+        std::uint32_t si = 0, sc = 0;
+        int sk = 0;
+        if (!cargostrip::HeldStory(&si, &sc, &sk)) {
+            Log("[dev] cargo dispose refused: Sam holds no story cargo (body bag, bomb or living cargo)");
+            return Put(msg, cap, "cargo dispose refused: Sam holds no story cargo"), false;
+        }
+        const char* swhy = nullptr;
+        if (!cargostrip::DevDelete(si, &swhy)) {
+            Log("[dev] cargo dispose refused: %s", swhy ? swhy : "-");
+            return Put(msg, cap, "cargo dispose refused: %s", swhy ? swhy : "-"), false;
+        }
+        static const char* const kKind[] = {"?", "body bag", "bomb", "living cargo"};
+        Log("[dev] cargo dispose: piece #%u (%s, code %u, held by Sam) deleted with the game's DeleteBaggage%s", si, kKind[sk >= 0 && sk <= 3 ? sk : 0], sc,
+            v.route == devrules::Route::local_only ? "; this world only" : "");
+        Put(g_give_line, sizeof(g_give_line), "cargo dispose: piece #%u deleted", si);
+        return Put(msg, cap, "cargo dispose: piece #%u (%s) deleted", si, kKind[sk >= 0 && sk <= 3 ? sk : 0]), true;
+    }
+    if (op == devcargo::Op::dispose) {
+        // round 40 (M6 G52): the newest given piece on Sam deleted with the game's own DeleteBaggage (cargo_strip.cpp's verified path)
+        const int dp = devcargo::PickWear(pieces, cnt, &why);
+        if (dp < 0) {
+            Log("[dev] cargo dispose refused: %s", why ? why : "-");
+            return Put(msg, cap, "cargo dispose refused: %s", why ? why : "-"), false;
+        }
+        const std::uint32_t di = pieces[dp].index;
+        const char* dwhy = nullptr;
+        if (!cargostrip::DevDelete(di, &dwhy)) {
+            Log("[dev] cargo dispose refused: %s", dwhy ? dwhy : "-");
+            return Put(msg, cap, "cargo dispose refused: %s", dwhy ? dwhy : "-"), false;
+        }
+        Log("[dev] cargo dispose: piece #%u (%s, %.1f m from Sam) deleted with the game's DeleteBaggage%s", di, ItemName(g_cargo[dp].code), raw[dp].dist,
+            v.route == devrules::Route::local_only ? "; this world only" : "");
+        Put(g_give_line, sizeof(g_give_line), "cargo dispose: piece #%u deleted", di);
+        return Put(msg, cap, "cargo dispose: piece #%u (%s) deleted", di, ItemName(g_cargo[dp].code)), true;
+    }
+    const int pick = op == devcargo::Op::drop ? devcargo::PickDrop(pieces, cnt, &why) : devcargo::PickPickup(pieces, cnt, &why, n == 1);
+    const char* what = op == devcargo::Op::drop ? "drop" : "pick-up";
+    if (pick < 0) {
+        Log("[dev] cargo %s refused: %s", what, why ? why : "-");
+        return Put(msg, cap, "cargo %s refused: %s", what, why ? why : "-"), false;
+    }
+    const std::uint32_t idx = pieces[pick].index;
+    if (op == devcargo::Op::drop) {
+        // the temporary list must be the game's own business: empty and not waiting to be placed
+        std::int32_t listed = -1;
+        std::uint8_t flag = 0;
+        if (!mem::Rd(mgr + kBagTempList, listed) || !mem::Rd(mgr + 0x46E0D9, flag)) return Put(msg, cap, "cargo drop refused: the temporary list is unreadable"), false;
+        if (listed != 0 || (flag & 0x20)) {
+            Log("[dev] cargo drop refused: the game's temporary baggage list holds %d (flag %02X): not touched", listed, flag);
+            return Put(msg, cap, "cargo drop refused: the game's temporary baggage list is in use"), false;
+        }
+        if (!CallCargoDrop(idx)) {
+            g_features &= ~kFCargo;
+            Log("[dev] cargo drop: the game call faulted; cargo off for this run");
+            return Put(msg, cap, "cargo drop: the game call faulted (off for this run)"), false;
+        }
+    } else if (!CallCargoPickup(idx, static_cast<std::uint8_t>(g_give_slot))) {
+        g_features &= ~kFCargo;
+        Log("[dev] cargo pick-up: the game call faulted; cargo off for this run");
+        return Put(msg, cap, "cargo pick-up: the game call faulted (off for this run)"), false;
+    }
+    g_cargo_check.op = op == devcargo::Op::drop ? 2 : 3;
+    g_cargo_check.index = idx;
+    g_cargo_check.was = raw[pick];
+    g_cargo_check.at = g_now_ms + 1500;
+    g_cargo_check.give_up = g_now_ms + 20000;
+    Log("[dev] cargo %s: piece #%u (%s, +0x21 %u, held %u, holder kind %u, %.1f m from Sam) sent%s", what, idx, ItemName(g_cargo[pick].code), raw[pick].use,
+        raw[pick].held, raw[pick].kind, raw[pick].dist, v.route == devrules::Route::local_only ? "; this world only" : "");
+    Put(g_give_line, sizeof(g_give_line), "cargo %s: piece #%u sent...", what, idx);
+    return Put(msg, cap, "cargo %s: piece #%u (%s)", what, idx, ItemName(g_cargo[pick].code)), true;
+}
+
+void CargoTick(double now_ms) {
+    CargoCheck& c = g_cargo_check;
+    if (!c.op || now_ms < c.at) return;
+    Sam s;
+    const std::uintptr_t mgr = mem::Q(A(kBagMgrGlobal));
+    CargoFields f;
+    const char* what = c.op == 2 ? "drop" : "pick-up";
+    if (Playing(&s) || !mgr || !ReadCargo(mgr, c.index, s, &f)) {
+        if (now_ms < c.give_up) {
+            c.at = now_ms + 1000;
+            return;
+        }
+        Log("[dev] cargo %s: piece #%u: not checked (the world was not played for 20 s)", what, c.index);
+        c.op = 0;
+        return;
+    }
+    const bool ok = c.op == 2 ? (f.use != 0 && f.held != 1) : (f.use != 0 && f.held == 1 && f.dist <= devcargo::kOnSamM);
+    Log("[dev] cargo %s: piece #%u: +0x21 %u -> %u, held %u -> %u, holder %p -> %p (kind %u), %.1f m from Sam, entity index %u: %s", what, c.index, c.was.use,
+        f.use, c.was.held, f.held, reinterpret_cast<void*>(c.was.holder), reinterpret_cast<void*>(f.holder), f.kind, f.dist, f.entity,
+        c.op == 2 ? (ok ? "on the ground" : "NOT dropped") : (ok ? "on Sam" : "NOT picked up"));
+    Put(g_give_line, sizeof(g_give_line), "cargo %s: piece #%u %s", what, c.index, ok ? (c.op == 2 ? "on the ground" : "on Sam") : "failed (see the log)");
+    c.op = 0;
 }
 
 // ---------------------------------------------------------------- dev_goto: a place anywhere in this area, then the ground
@@ -1177,6 +1986,158 @@ bool Drop(double up, char* msg, std::size_t cap) {
     return Put(msg, cap, "drop #%d: %.0f m up; he falls", g_drops, up), true;
 }
 
+// Round 38 (G31, docs/dev-tools.md "Dev kill"): Sam's health to 0 through the game's own setter (it asks for PlayerDied): the
+// guest's open-world down test. A sandboxed save only (a hidden run's, or the dev tools' sandbox), never a real save.
+// Round 38 (G36): `to` > 0: his health to `to` instead (a damage below the current value, he lives).
+int g_kills = 0, g_damages = 0;
+bool Kill(double to, char* msg, std::size_t cap) {
+    if (!Gate(Tool::world, msg, cap) || !Has(kFKill, msg, cap)) return false;
+    if (const char* why = RealSaveRefusal()) return Put(msg, cap, "kill refused: %s", why), false;
+    if (g_goto.on) return Put(msg, cap, "kill refused: a goto is running"), false;
+    Sam s;
+    if (const char* why = Playing(&s)) return Put(msg, cap, "kill refused: %s", why), false;
+    if (ride::Carried()) return Put(msg, cap, "kill refused: Sam is carried"), false;
+    const std::uintptr_t st = mem::Q(s.e + kSamStatus);
+    if (!st) return Put(msg, cap, "kill refused: Sam's status is not there"), false;
+    const float h0 = StatusField(st, 0xC0), hm = StatusField(st, 0xC4);
+    if (to > 0) {
+        if (!(to < h0)) return Put(msg, cap, "damage refused: %.0f is not below his health %.0f", to, h0), false;
+        ++g_damages;
+        if (!CallSetHealth(st, static_cast<float>(to))) {
+            g_features &= ~kFKill;
+            Log("[dev] damage #%d: the health setter faulted: kill off for this run", g_damages);
+            return Put(msg, cap, "the health setter faulted; kill off for this run"), false;
+        }
+        const float h1 = StatusField(st, 0xC0);
+        Log("[dev] damage #%d: Sam's health %.1f -> %.1f / %.1f (the game's health setter 0x1427400F0): he lives", g_damages, h0, h1, hm);
+        return Put(msg, cap, "damage #%d: health %.0f -> %.0f", g_damages, h0, h1), true;
+    }
+    ++g_kills;
+    if (!CallSetHealth(st, 0.0f)) {
+        g_features &= ~kFKill;
+        Log("[dev] kill #%d: the health setter faulted: kill off for this run", g_kills);
+        return Put(msg, cap, "the health setter faulted; kill off for this run"), false;
+    }
+    const float h1 = StatusField(st, 0xC0);
+    if (h1 > 0.0f) {
+        Log("[dev] kill #%d: Sam's health %.1f -> %.1f / %.1f (the game's health setter 0x1427400F0): NOT dead (god mode, or a guard kept him)", g_kills, h0,
+            h1, hm);
+        return Put(msg, cap, "kill #%d: health %.0f -> %.0f: not dead (god mode?)", g_kills, h0, h1), false;
+    }
+    Log("[dev] kill #%d: Sam's health %.1f -> %.1f / %.1f (the game's health setter 0x1427400F0): he dies", g_kills, h0, h1, hm);
+    return Put(msg, cap, "kill #%d: health %.0f -> 0: he dies", g_kills, h0), true;
+}
+
+// Round 38 (G32): the game's own GameOver request (the guest's Game Over test): the Game Over screen follows. Sandboxed
+// saves only; once per 20 s.
+int g_gameovers = 0;
+double g_gameover_ms = -1e18;
+bool GameOver(const double (&v)[3], char* msg, std::size_t cap) {
+    if (!Gate(Tool::world, msg, cap) || !Has(kFGameOver, msg, cap)) return false;
+    if (const char* why = RealSaveRefusal()) return Put(msg, cap, "game over refused: %s", why), false;
+    if (g_goto.on) return Put(msg, cap, "game over refused: a goto is running"), false;
+    Sam s;
+    if (const char* why = Playing(&s)) return Put(msg, cap, "game over refused: %s", why), false;
+    if (ride::Carried()) return Put(msg, cap, "game over refused: Sam is carried"), false;
+    if (g_now_ms - g_gameover_ms < 20000) return Put(msg, cap, "game over refused: one is on its way (once per 20 s)"), false;
+    if (!mem::Q(A(kFlowMgrGlobal))) return Put(msg, cap, "game over refused: the game's flow manager is not there"), false;
+    const int reason = v[0] >= 1 && v[0] <= 255 ? static_cast<int>(v[0]) : 13;
+    ++g_gameovers;
+    g_gameover_ms = g_now_ms;
+    if (!CallGameOver(reason)) {
+        g_features &= ~kFGameOver;
+        Log("[dev] game over #%d: the GameOver command faulted: game over off for this run", g_gameovers);
+        return Put(msg, cap, "the GameOver command faulted; game over off for this run"), false;
+    }
+    Log("[dev] game over #%d: the game's GameOver request (0x1433C9A60: type 1, reason %d, no mission) posted: the Game Over screen follows", g_gameovers,
+        reason);
+    return Put(msg, cap, "game over #%d (reason %d) posted", g_gameovers, reason), true;
+}
+
+// Round 38 (G35, docs/dev-tools.md "Dev faint"): the game's own Faint request: the Faint flow runs (gs bit 14, the fade, Sam
+// moved to the wake point, the fade in), as when MULEs knock him out, without his knock-down animation or a cargo theft. The
+// wake point: v0 v1 [v2] (x y z; z 0 = the ground the flow finds there), else the player system's own (its first valid
+// candidate, as Sam's faint state takes it). Sandboxed saves only; once per 30 s.
+int g_faints = 0;
+double g_faint_ms = -1e18;
+double g_faint_ls_since = 0;  // the loading screen's Accept wait (gs bit 41) seen since; 0 = not now
+bool g_faint_ls_done = true;  // this faint's Accept pressed (or given up)
+bool Faint(const double (&v)[3], char* msg, std::size_t cap) {
+    if (!Gate(Tool::world, msg, cap) || !Has(kFFaint, msg, cap)) return false;
+    if (const char* why = RealSaveRefusal()) return Put(msg, cap, "faint refused: %s", why), false;
+    if (g_goto.on) return Put(msg, cap, "faint refused: a goto is running"), false;
+    Sam s;
+    if (const char* why = Playing(&s)) return Put(msg, cap, "faint refused: %s", why), false;
+    if (ride::Carried()) return Put(msg, cap, "faint refused: Sam is carried"), false;
+    if (g_now_ms - g_faint_ms < 30000) return Put(msg, cap, "faint refused: one is on its way (once per 30 s)"), false;
+    const std::uintptr_t flow = mem::Q(A(kFlowMgrGlobal));
+    if (!flow) return Put(msg, cap, "faint refused: the game's flow manager is not there"), false;
+    // the game's own wake point (logged also when an explicit one is given)
+    const std::uintptr_t ps = mem::Q(A(kPlayerSystemGlobal));
+    game::WorldTransform own = s.xf;
+    bool found = false;
+    if (ps && !CallFaintSpot(ps, &own, &found)) {
+        g_features &= ~kFFaint;
+        Log("[dev] faint: the wake point lookup faulted: faint off for this run");
+        return Put(msg, cap, "the wake point lookup faulted; faint off for this run"), false;
+    }
+    char owntext[96];
+    if (found)
+        Put(owntext, sizeof(owntext), "(%.1f, %.1f, %.1f), %.0f m away", own.pos.x, own.pos.y, own.pos.z,
+            std::sqrt((own.pos.x - s.xf.pos.x) * (own.pos.x - s.xf.pos.x) + (own.pos.y - s.xf.pos.y) * (own.pos.y - s.xf.pos.y)));
+    else Put(owntext, sizeof(owntext), "none here");
+    game::WorldTransform wake = s.xf;  // the facing as he stands; the position below
+    const char* src = "the explicit point";
+    if (v[0] != 0 || v[1] != 0) {
+        wake.pos.x = v[0], wake.pos.y = v[1], wake.pos.z = v[2] != 0 ? v[2] : s.xf.pos.z;
+    } else if (!found) {
+        Log("[dev] faint refused: the player system has no valid wake point here (give x y [z])");
+        return Put(msg, cap, "faint refused: no wake point from the game here (give x y [z])"), false;
+    } else {
+        wake = own;
+        src = "the game's wake point";
+    }
+    if (!std::isfinite(wake.pos.x) || !std::isfinite(wake.pos.y) || !std::isfinite(wake.pos.z))
+        return Put(msg, cap, "faint refused: the wake point is not finite"), false;
+    game::WorldTransform at = s.xf;
+    const double dx = wake.pos.x - at.pos.x, dy = wake.pos.y - at.pos.y;
+    const double away = std::sqrt(dx * dx + dy * dy);
+    ++g_faints;
+    g_faint_ms = g_now_ms;
+    g_faint_ls_since = 0;
+    g_faint_ls_done = false;
+    if (!CallFaintReq(flow, &at, &wake)) {
+        g_features &= ~kFFaint;
+        Log("[dev] faint #%d: the Faint request faulted: faint off for this run", g_faints);
+        return Put(msg, cap, "the Faint request faulted; faint off for this run"), false;
+    }
+    Log("[dev] faint #%d: the game's Faint request (0x14341F3D0) posted at (%.1f, %.1f, %.1f): wake at %s (%.1f, %.1f, %.1f), %.0f m away (the game's "
+        "own wake point: %s)", g_faints, at.pos.x, at.pos.y, at.pos.z, src, wake.pos.x, wake.pos.y, wake.pos.z, away, owntext);
+    return Put(msg, cap, "faint #%d posted: wake %.0f m away (%s)", g_faints, away, src), true;
+}
+// A long faint move ends on the loading screen's "Resume Game" (run g35a: gs Faint | Renovation | Setup | SystemPause |
+// WaitCloseLoadingScreen bit 41 for 4 minutes): the game waits for the player's press. The test switch presses it for the
+// hidden player, 2.5 s after the screen waits (story_area's pace), through story_jump's checked OnPressAccept. Only within
+// 120 s of a dev faint; a real faint is the player's own press.
+void FaintTick(double now_ms) {
+    if (g_faint_ls_done || now_ms - g_faint_ms > 120000) return;
+    std::uint64_t cur = 0, req = 0;
+    game::ReadGameState(&cur, &req);
+    if (!((cur | req) & (1ull << 41))) {
+        g_faint_ls_since = 0;
+        return;
+    }
+    if (g_faint_ls_since <= 0) g_faint_ls_since = now_ms;
+    if (now_ms - g_faint_ls_since < 2500) return;
+    const int r = storyjump::PressLoadingAccept();
+    if (r == 0) return;
+    g_faint_ls_done = true;
+    game::ReadGameState(&cur, &req);
+    Log("[dev] faint #%d: the loading screen waited for Accept %.1f s: %s (gs cur 0x%llX req 0x%llX)", g_faints, (now_ms - g_faint_ls_since) / 1000.0,
+        r > 0 ? "OnPressAccept called for the hidden player" : "the Accept is off (story_jump's byte checks / a fault): press it by hand",
+        static_cast<unsigned long long>(cur), static_cast<unsigned long long>(req));
+}
+
 // ---------------------------------------------------------------- places
 struct PlaceFull {
     Place p;
@@ -1261,6 +2222,144 @@ void ReadPlaces(const Sam* sam) {
         }
     }
     std::sort(g_places, g_places + g_place_count, [](const PlaceFull& x, const PlaceFull& y) { return x.p.dist_m < y.p.dist_m; });
+}
+
+// ---------------------------------------------------------------- Round 41 (M7 G57, docs/dev-tools.md "Dev fasttravel")
+// The game's own fast travel, as a mission script's DSMissionLogicCommand FastTravel (0x1433C9A10(construction point id)): the
+// flow manager's FastTravel flow (record 8: gs bit 12, the fade, Sam put at the point in this area, the fade in). v0 = the point's
+// id (a delivery point's DeliveryPointLocatorId); 0: the nearest place of this area's place list more than 1 km away whose point
+// checks. The point must be a live one of this area: its lookup (0x142C57350, the flow's own, which does not check the result)
+// is made here first. Sandboxed saves only; not while carried or in a goto; once per 30 s.
+// The flow goes through the destination's private room (gs PrivateRoom|DirectIntoPrivateRoom at once): its first state hands the
+// point to 0x1426B99C0, which keeps the point's +0xC0 (0x1FFFFF: none) as the room to load. A point without one (run
+// 20261204-155036: 'Terrorist Camp Northwest of Mountain Knot City') left the game in PrivateRoom|FastTravel|Setup, black, for
+// 90 s: only a point with a room is taken, and the automatic pick takes delivery bases, prepper shelters and safe houses. To a
+// prepper shelter with a room (run 20261204-160842: 'Evo-devo Biologist', point 216) it stayed in the same black setup for 140 s:
+// the flow is not usable from the open world (the game's own fast travel starts in a private room); see the v1 gate below.
+constexpr double kFastPickMinM = 1000.0;
+constexpr std::uint32_t kCpNoRoom = 0x1FFFFF;
+int g_fasts = 0;
+double g_fast_ms = -1e18;
+double g_fast_ls_since = 0;
+bool g_fast_ls_done = true;
+// A point the flow can take: found, its id at +0x30, its area (+0x38) this one; its position (+0x40). false + why otherwise;
+// *fault: the lookup faulted.
+bool FastPoint(std::uintptr_t mgr, std::int32_t id, int area, double (&pos)[3], const char** why, bool* fault) {
+    std::uintptr_t cp = 0;
+    *fault = false;
+    if (!CallCpById(mgr, id, &cp)) {
+        *fault = true;
+        *why = "the point lookup faulted";
+        return false;
+    }
+    std::int32_t got = -1;
+    std::uint16_t a = 0xFFFF;
+    if (!cp || !mem::Rd(cp + 0x30, got) || got != id) return *why = "no construction point with this id", false;
+    if (!mem::Rd(cp + 0x38, a) || static_cast<int>(a) != area) return *why = "the point is in another area", false;
+    if (!mem::Read(cp + 0x40, pos, sizeof(pos)) || !std::isfinite(pos[0]) || !std::isfinite(pos[1]) || !std::isfinite(pos[2]) || (pos[0] == 0 && pos[1] == 0))
+        return *why = "the point's position is not readable", false;
+    std::uint32_t room = kCpNoRoom;
+    if (!mem::Rd(cp + 0xC0, room) || room == kCpNoRoom || room == 0) return *why = "the point has no private room (+0xC0)", false;
+    return true;
+}
+bool FastTravel(const double (&v)[3], char* msg, std::size_t cap) {
+    if (!Gate(Tool::world, msg, cap) || !Has(kFFastTravel, msg, cap)) return false;
+    if (const char* why = RealSaveRefusal()) return Put(msg, cap, "fast travel refused: %s", why), false;
+    if (g_goto.on) return Put(msg, cap, "fast travel refused: a goto is running"), false;
+    Sam s;
+    if (const char* why = Playing(&s)) return Put(msg, cap, "fast travel refused: %s", why), false;
+    if (ride::Carried()) return Put(msg, cap, "fast travel refused: Sam is carried"), false;
+    if (g_now_ms - g_fast_ms < 30000) return Put(msg, cap, "fast travel refused: one is on its way (once per 30 s)"), false;
+    // From the open world the flow never left PrivateRoom|FastTravel|Setup (black) in two hidden runs, to a point without a room
+    // (20261204-155036, 90 s) and to a prepper shelter with one (20261204-160842, 140 s): v1 = 1 asks for it anyway.
+    if (v[1] != 1.0) {
+        Log("[dev] fast travel refused: from the open world the game's flow stays black in PrivateRoom|FastTravel|Setup (runs 20261204-155036, "
+            "-160842); dev_fasttravel <id> 1 forces it (the game must then be closed)");
+        return Put(msg, cap, "fast travel refused: from the open world it stays black in the private room setup (dev_fasttravel <id> 1 forces it)"), false;
+    }
+    if (!mem::Q(A(kFlowMgrGlobal))) return Put(msg, cap, "fast travel refused: the game's flow manager is not there"), false;
+    const std::uintptr_t mgr = mem::Q(A(kCpMgrGlobal));
+    if (!mgr) return Put(msg, cap, "fast travel refused: the construction point manager is not there"), false;
+    const int area = CallArea();
+    if (area < 0) return Put(msg, cap, "fast travel refused: this game's area is unknown"), false;
+    double pos[3] = {};
+    const char* why = "";
+    bool fault = false;
+    std::int32_t id = v[0] >= 1 && v[0] < 2147483647.0 ? static_cast<std::int32_t>(v[0]) : 0;
+    char name[48] = "";
+    if (id) {
+        if (!FastPoint(mgr, id, area, pos, &why, &fault)) {
+            if (fault) g_features &= ~kFFastTravel;
+            Log("[dev] fast travel refused: point %d: %s%s", id, why, fault ? ": fast travel off for this run" : "");
+            return Put(msg, cap, "fast travel refused: point %d: %s", id, why), false;
+        }
+        for (int i = 0; i < g_place_count; ++i)
+            if (g_places[i].locator == id) Put(name, sizeof(name), "%s", g_places[i].p.label);
+    } else {
+        // the nearest listed place of this area more than 1 km away whose point checks (the list: dev_places' own, read each 1 s)
+        if (g_places_area != area || g_place_count == 0) ReadPlaces(&s);
+        double best = -1;
+        int tried = 0;
+        for (int i = 0; i < g_place_count && tried < 64; ++i) {
+            const PlaceFull& f = g_places[i];
+            if (f.locator <= 0 || f.area != area || !devrules::LandsOnOwnPoint(f.type)) continue;
+            const double dx = f.p.pos[0] - s.xf.pos.x, dy = f.p.pos[1] - s.xf.pos.y;
+            const double d = std::sqrt(dx * dx + dy * dy);
+            if (d <= kFastPickMinM || (best >= 0 && d >= best)) continue;
+            ++tried;
+            double pp[3] = {};
+            if (!FastPoint(mgr, f.locator, area, pp, &why, &fault)) {
+                if (fault) {
+                    g_features &= ~kFFastTravel;
+                    Log("[dev] fast travel refused: point %d: %s: fast travel off for this run", f.locator, why);
+                    return Put(msg, cap, "fast travel refused: the point lookup faulted"), false;
+                }
+                continue;
+            }
+            best = d, id = f.locator;
+            std::memcpy(pos, pp, sizeof(pos));
+            Put(name, sizeof(name), "%s", f.p.label);
+        }
+        if (!id) {
+            Log("[dev] fast travel refused: no listed place of area %d more than %.0f m away is a base / shelter whose point has a private room (%d places; give the id)", area,
+                kFastPickMinM, g_place_count);
+            return Put(msg, cap, "fast travel refused: no base / shelter over 1 km away with a room (give the id)"), false;
+        }
+    }
+    const double dx = pos[0] - s.xf.pos.x, dy = pos[1] - s.xf.pos.y;
+    const double away = std::sqrt(dx * dx + dy * dy);
+    ++g_fasts;
+    g_fast_ms = g_now_ms;
+    g_fast_ls_since = 0;
+    g_fast_ls_done = false;
+    if (!CallFastTravel(id)) {
+        g_features &= ~kFFastTravel;
+        Log("[dev] fast travel #%d: the FastTravel command faulted: fast travel off for this run", g_fasts);
+        return Put(msg, cap, "the FastTravel command faulted; fast travel off for this run"), false;
+    }
+    Log("[dev] fast travel #%d: the game's FastTravel request (0x1433C9A10) posted: point %d '%s' (%.1f, %.1f, %.1f), %.0f m away (from (%.1f, %.1f, %.1f), "
+        "area %d)", g_fasts, id, name[0] ? name : "?", pos[0], pos[1], pos[2], away, s.xf.pos.x, s.xf.pos.y, s.xf.pos.z, area);
+    return Put(msg, cap, "fast travel #%d posted: point %d '%s', %.0f m away", g_fasts, id, name[0] ? name : "?", away), true;
+}
+// As dev_faint's: a fast travel that ends on the loading screen's "Resume Game" (gs bit 41) is pressed for the hidden player
+// 2.5 s after the screen waits; within 120 s of a dev fast travel only.
+void FastTravelTick(double now_ms) {
+    if (g_fast_ls_done || now_ms - g_fast_ms > 120000) return;
+    std::uint64_t cur = 0, req = 0;
+    game::ReadGameState(&cur, &req);
+    if (!((cur | req) & (1ull << 41))) {
+        g_fast_ls_since = 0;
+        return;
+    }
+    if (g_fast_ls_since <= 0) g_fast_ls_since = now_ms;
+    if (now_ms - g_fast_ls_since < 2500) return;
+    const int r = storyjump::PressLoadingAccept();
+    if (r == 0) return;
+    g_fast_ls_done = true;
+    game::ReadGameState(&cur, &req);
+    Log("[dev] fast travel #%d: the loading screen waited for Accept %.1f s: %s (gs cur 0x%llX req 0x%llX)", g_fasts, (now_ms - g_fast_ls_since) / 1000.0,
+        r > 0 ? "OnPressAccept called for the hidden player" : "the Accept is off (story_jump's byte checks / a fault): press it by hand",
+        static_cast<unsigned long long>(cur), static_cast<unsigned long long>(req));
 }
 
 bool Places(char* msg, std::size_t cap) {
@@ -1544,7 +2643,11 @@ constexpr std::uintptr_t kMkEntry = 0x50;
 constexpr std::uintptr_t kMkAdd = 0x142F22C90;       // (mgr, const float pos[4], letter, number, u8 snap, u8 reached)
 constexpr std::uintptr_t kMkNewRoute = 0x142F29320;  // (mgr) -> the letter for a new route (evicts the oldest one-marker route)
 constexpr std::uintptr_t kMkNextNum = 0x142F29430;   // (mgr, letter) -> the next number in that route (-1 full / bad letter)
-enum MkFeature : unsigned { kMkRead = 1u, kMkWrite = 2u };
+// Round 41 (M7 G59, partner_map.cpp): the game's own user-marker removal (mgr, entry): clears +0x2C bit 0, the entry's vtable +8,
+// mgr +0x5F08 |= 4; then, unless an unreached marker is left in that route, the route's other (reached) markers too. The map
+// screen's add calls it on a marker within 10 m of the click (0x143098FA0). Only the letter's own markers are touched.
+constexpr std::uintptr_t kMkRemove = 0x142F378B0;
+enum MkFeature : unsigned { kMkRead = 1u, kMkWrite = 2u, kMkRemoveF = 4u };
 constexpr Site kMkSites[] = {
     {0x142F40090, "48 81 EC E8 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 D0 00 00 00 48 8B 05 ?? ?? ?? ?? 48 85 C0 75 1B", "marker manager accessor",
      kMkRead | kMkWrite},
@@ -1558,6 +2661,10 @@ constexpr Site kMkSites[] = {
      "user marker add (area, then the body)", kMkWrite},
     {kMkNewRoute, "40 55 57 41 56 48 83 EC 20 45 33 F6 4C 89 7C 24 50 4C 8B B9 F8 5E 00 00", "user marker new route", kMkWrite},
     {kMkNextNum, "44 8B CA 83 FA 04 77 7C 4C 8B 99 F8 5E 00 00 45 33 C0 49 8D 4B 4C F6 41 E0 01", "user marker next number", kMkWrite},
+    {kMkRemove, "48 85 D2 0F 84 5A 02 00 00 48 89 5C 24 20 41 56 48 83 EC 20 48 89 7C 24 40 48 8B DA 0F B6 7A 2C 4C 8B F1 40 F6 C7 01 0F 84 26 02 00 00 "
+                "48 8B 0D ?? ?? ?? ?? 48 89 6C 24 30 0F B6 6A 4C 8B D5 48 89 74 24 38 E8 ?? ?? ?? ?? 83 F8 01 75 0B 80 7B 4D 00 75 05 0F B6 F0 EB 03 "
+                "40 32 F6 48 8B 03 40 80 E7 FE 48 8B CB 40 88 7B 2C FF 50 08 41 83 8E 08 5F 00 00 04",
+     "user marker remove (+0x2C bit 0, vtable +8, +0x5F08 |= 4)", kMkRemoveF},
 };
 unsigned g_mk_features = 0;
 bool g_mk_checked = false;
@@ -1581,7 +2688,7 @@ constexpr double kMkViewMs = 500, kMkTagMs = 5000;
 void MkCheck() {
     if (g_mk_checked) return;
     g_mk_checked = true;
-    unsigned f = kMkRead | kMkWrite;
+    unsigned f = kMkRead | kMkWrite | kMkRemoveF;
     int ok = 0, total = 0;
     auto fail = [&](unsigned bits, const char* what) {
         Log("[dev] map markers: byte check FAILED: %s", what);
@@ -1599,8 +2706,13 @@ void MkCheck() {
     ++total;
     if (mem::RipTarget(A(0x142F22CB7), 1, 5) == A(kCurArea)) ++ok;
     else fail(kMkWrite, "the add's current-area call");
+    ++total;
+    if (mem::RipTarget(A(kMkRemove + 0x2D), 3, 7) == A(kMkGlobal)) ++ok;  // round 41 G59: the remove's own marker-manager load
+    else fail(kMkRemoveF, "the remove's marker manager load");
+    if (!(f & kMkRead)) f &= ~(kMkWrite | kMkRemoveF);  // no add / remove without the pool layout the read checks
     g_mk_features = f;
-    Log("[dev] map markers: %d/%d byte checks ok; teleport %s, test add %s", ok, total, (f & kMkRead) ? "on" : "OFF", (f & kMkWrite) ? "on" : "OFF");
+    Log("[dev] map markers: %d/%d byte checks ok; teleport %s, test add %s, remove %s", ok, total, (f & kMkRead) ? "on" : "OFF",
+        (f & kMkWrite) ? "on" : "OFF", (f & kMkRemoveF) ? "on" : "OFF");
 }
 
 bool CallMkAdd(std::uintptr_t mgr, const float* pos, int letter, int number, std::uint8_t snap, std::uint8_t reached) noexcept {
@@ -1623,6 +2735,15 @@ int CallMkNextNum(std::uintptr_t mgr, int letter) noexcept {
         return reinterpret_cast<int (*)(std::uintptr_t, int)>(A(kMkNextNum))(mgr, letter);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -2;
+    }
+}
+
+bool CallMkRemove(std::uintptr_t mgr, std::uintptr_t entry) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t)>(A(kMkRemove))(mgr, entry);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
     }
 }
 
@@ -1981,7 +3102,10 @@ void Tick(double now_ms) noexcept {
     WatchTick(now_ms);   // round 35 S0: the fall watch after a goto settled
     MarkerTick(now_ms);  // the map markers (any session): the view at 2 Hz while the menu shows it, else the area tags every 5 s
     if (g_enabled) BootsTick(now_ms);
+    if (g_enabled) CargoTick(now_ms);  // dev_cargo: the drop / pick-up check
     if (g_enabled) GiveTick(now_ms);  // dev_give: the requests a few a tick, then the arrival check
+    if (g_enabled) FaintTick(now_ms);  // dev_faint: the loading screen's Accept after a long faint move
+    if (g_enabled) FastTravelTick(now_ms);  // round 41: dev_fasttravel's loading screen Accept, as dev_faint's
     if (!g_enabled || now_ms < g_next_view) return;
     g_next_view = now_ms + 1000;
     Check();
@@ -1995,10 +3119,11 @@ void Tick(double now_ms) noexcept {
 bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
     switch (op) {
         case Op::status: {
-            if (static_cast<int>(v[0]) == 2) {  // hidden runs: the open menu shows the Dev tools page (screenshots)
+            if (static_cast<int>(v[0]) == 2) {  // hidden runs: the open menu shows the Dev tools page, or tab v1 1..5 (screenshots)
                 if (!automation::Enabled()) return Put(msg, cap, "hidden runs only"), false;
-                overlay::menu::SelectTab(5);
-                return Put(msg, cap, "the menu shows the Dev tools page"), true;
+                const int tab = v[1] >= 1 && v[1] <= 5 ? static_cast<int>(v[1]) : 5;  // round 42 G66: 2 the Player tab
+                overlay::menu::SelectTab(tab);
+                return Put(msg, cap, "the menu shows tab %d%s", tab, tab == 5 ? " (the Dev tools page)" : tab == 2 ? " (the Player tab)" : ""), true;
             }
             if (static_cast<int>(v[0]) == 3) {  // hidden runs: Sam v1 metres up (a fall test for god mode)
                 if (!automation::Enabled()) return Put(msg, cap, "hidden runs only"), false;
@@ -2025,9 +3150,12 @@ bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
                 Log("[dev] status: %s tools: %s%s", names[i], d.ok() ? "allowed" : d.why,
                     d.route == devrules::Route::local_only ? " (this world only)" : d.route == devrules::Route::ask_host ? " (the host decides)" : "");
             }
-            // the Player tab's time of day and day/night cycle (debug_actions.cpp): the real-save rule without the dev tools
-            const char* time_why = RealSaveRefusal();
+            // the Player tab's rows without the dev tools (debug_actions.cpp, player_tab_rules.hpp; round 42 G66): time of day and
+            // Freeze time (the real-save rule; on the guest also weather sync), Heal (the host's real save in a host_save session)
+            const char* time_why = debug::PlayerRowOff(debug::Action::set_time_of_day);
+            const char* heal_why = debug::PlayerRowOff(debug::Action::heal);
             Log("[dev] status: time of day: %s", time_why ? time_why : "allowed");
+            Log("[dev] status: heal: %s; teleport to partner: allowed", heal_why ? heal_why : "allowed");
             return Put(msg, cap, "dev tools %s, %s, role %d, host_save %d; byte checks: %s", g_enabled ? "on" : "off",
                        s.saves_redirected ? "sandboxed save" : "real save", g_role, g_host_save ? 1 : 0, g_off[0] ? g_off : "all ok"),
                    true;
@@ -2058,6 +3186,11 @@ bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
         case Op::marker_go: return MarkerGo(devrules::MarkerWant(v[0]), g_now_ms, msg, cap);
         case Op::marker_test: return MarkerTest(static_cast<int>(v[0]), v[1], v[2], msg, cap);
         case Op::give: return Give(static_cast<int>(v[0]), v[1], v[2], msg, cap);
+        case Op::cargo: return CargoCmd(v[0], v[1], v[2], msg, cap);
+        case Op::kill: return Kill(v[0], msg, cap);
+        case Op::gameover: return GameOver(v, msg, cap);
+        case Op::faint: return Faint(v, msg, cap);
+        case Op::fasttravel: return FastTravel(v, msg, cap);
     }
     return Put(msg, cap, "unknown dev op"), false;
 }
@@ -2075,6 +3208,53 @@ MarkerView GetMarkerView() noexcept {
     MarkerView v = g_mk_view;
     ReleaseSRWLockShared(&g_mk_lock);
     return v;
+}
+
+// Round 41 (M7 G59): the user-marker pool for partner_map.cpp (game thread). A fault in the game's add or remove turns both off
+// for the run (one line), as the other test calls do.
+MapPool MapMarkerPool() noexcept {
+    MkCheck();
+    MapPool p;
+    p.read = (g_mk_features & kMkRead) != 0;
+    p.add = (g_mk_features & kMkWrite) != 0;
+    p.remove = (g_mk_features & kMkRemoveF) != 0;
+    p.off = g_mk_off;
+    return p;
+}
+
+int MapMarkersRead(devrules::Marker (&out)[kMapMarkerSlots]) noexcept {
+    static_assert(kMapMarkerSlots == kMkSlots, "the pool's slot count");
+    MkCheck();
+    if (!(g_mk_features & kMkRead)) return -1;
+    return MkRead(out, -1);
+}
+
+bool MapMarkerAdd(double x, double y, double z, int letter, int number) noexcept {
+    MkCheck();
+    if (!(g_mk_features & kMkWrite) || !devrules::MarkerSlotOk(letter, number)) return false;
+    const std::uintptr_t mgr = mem::Q(A(kMkGlobal));
+    if (!mgr) return false;
+    const float pos[4] = {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), 0.f};
+    if (CallMkAdd(mgr, pos, letter, number, 1, 0)) return true;
+    g_mk_features &= ~(kMkWrite | kMkRemoveF);
+    Log("[dev] map markers: the game's user marker add faulted: add and remove off for this run");
+    return false;
+}
+
+bool MapMarkerRemove(int slot) noexcept {
+    MkCheck();
+    if (!(g_mk_features & kMkRemoveF) || slot < 0 || slot >= kMkSlots) return false;
+    const std::uintptr_t mgr = mem::Q(A(kMkGlobal));
+    const std::uintptr_t pool = mgr ? mem::Q(mgr + kMkPool) : 0;
+    if (!pool) return false;
+    const std::uintptr_t entry = pool + kMkEntry * static_cast<unsigned>(slot);
+    std::uint8_t active = 0;
+    if (!mem::Rd(entry + 0x2C, active)) return false;
+    if (!(active & 1)) return true;  // already gone
+    if (CallMkRemove(mgr, entry)) return true;
+    g_mk_features &= ~(kMkWrite | kMkRemoveF);
+    Log("[dev] map markers: the game's user marker remove faulted: add and remove off for this run");
+    return false;
 }
 
 GotoState GetGotoState() noexcept {

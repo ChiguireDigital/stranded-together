@@ -1,0 +1,654 @@
+// World cargo, the pure part (native/mod/world_cargo_rules.hpp; round 43 M9 G68). No game.
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+#include "world_cargo_rules.hpp"
+
+using namespace st::wcargorules;
+
+namespace {
+int g_checks = 0, g_fail = 0;
+#define CHECK(c)                                                     \
+    do {                                                             \
+        ++g_checks;                                                  \
+        if (!(c)) {                                                  \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); \
+            ++g_fail;                                                \
+        }                                                            \
+    } while (0)
+
+Piece P(std::uint16_t idx, std::uint32_t code, float x, float y, float z, std::uint8_t flags = 0) {
+    Piece p;
+    p.idx = idx, p.code = code, p.pos[0] = x, p.pos[1] = y, p.pos[2] = z, p.flags = flags, p.model = 3;
+    return p;
+}
+const float kSam[3] = {0, 0, 0};
+
+void TestGate() {
+    CHECK(GateOf(0, true, 1) == Gate::off_solo);
+    CHECK(GateOf(3, true, 1) == Gate::off_solo);
+    CHECK(GateOf(1, true, 0) == Gate::off_switch);
+    CHECK(GateOf(2, false, 1) == Gate::off_host_save);
+    CHECK(GateOf(1, true, 1) == Gate::on && GateOf(2, true, 1) == Gate::on);
+    CHECK(std::strcmp(GateText(Gate::on), "on") == 0);
+}
+
+void TestQuat() {
+    // identity
+    float r[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, q[4], b[3][3];
+    CHECK(QuatFromRows(r, q) && std::fabs(q[3] - 1) < 1e-6);
+    // a yaw of 70 degrees about z, then a tilt: round trip through the i16 wire
+    const double a = 70 * 3.14159265358979 / 180, t = 0.3;
+    const double ca = std::cos(a), sa = std::sin(a), ct = std::cos(t), st = std::sin(t);
+    // Rz(a) * Rx(t)
+    const double m[3][3] = {{ca, -sa * ct, sa * st}, {sa, ca * ct, -ca * st}, {0, st, ct}};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) r[i][j] = static_cast<float>(m[i][j]);
+    CHECK(QuatFromRows(r, q));
+    Census c;
+    c.n = 1;
+    c.p[0] = P(5, 77, 1, 2, 3);
+    std::memcpy(c.p[0].q, q, sizeof(q));
+    std::uint8_t buf[kMaxSize];
+    const std::size_t n = EncodeCensus(c, buf, sizeof(buf));
+    Census d;
+    CHECK(n == kHeaderSize + kPieceSize && DecodeCensus(buf, n, d));
+    RowsFromQuat(d.p[0].q, b);
+    double worst = 0;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) worst = std::fmax(worst, std::fabs(b[i][j] - r[i][j]));
+    CHECK(worst < 2e-4);
+    // the other branches (trace <= 0): a half turn about x, y, z
+    const float hx[3][3] = {{1, 0, 0}, {0, -1, 0}, {0, 0, -1}}, hy[3][3] = {{-1, 0, 0}, {0, 1, 0}, {0, 0, -1}}, hz[3][3] = {{-1, 0, 0}, {0, -1, 0}, {0, 0, 1}};
+    using M3 = const float[3][3];
+    M3* const halves[3] = {&hx, &hy, &hz};
+    for (M3* h : halves) {
+        CHECK(QuatFromRows(*h, q));
+        RowsFromQuat(q, b);
+        double w = 0;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) w = std::fmax(w, std::fabs(b[i][j] - (*h)[i][j]));
+        CHECK(w < 1e-5);
+    }
+    // not a rotation: identity, false
+    const float bad[3][3] = {{0, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    CHECK(!QuatFromRows(bad, q) && q[3] == 1 && q[0] == 0);
+}
+
+void TestWire() {
+    Census c;
+    c.flags = kFromHost | kComplete;
+    c.seq = 0x01020304u, c.sender_ms = 0xA0B0C0D0u, c.world = 7;
+    c.sam[0] = -1153.4f, c.sam[1] = 338.0f, c.sam[2] = 12.5f;
+    c.radius = 120;
+    c.n = kMaxPieces;
+    for (unsigned i = 0; i < c.n; ++i) {
+        c.p[i] = P(static_cast<std::uint16_t>(100 + i), 0x10000u + i, static_cast<float>(i), 2, 3, kOrder);
+        c.p[i].sid = static_cast<std::uint16_t>(i + 1), c.p[i].life = 200, c.p[i].kase = 1, c.p[i].use = 2, c.p[i].vol = 1, c.p[i].order = 0x1234;
+    }
+    std::uint8_t buf[kMaxSize + 8];
+    const std::size_t n = EncodeCensus(c, buf, sizeof(buf));
+    CHECK(n == kMaxSize && n == 900 && n <= 1024);
+    CHECK(std::memcmp(buf, "BAG1", 4) == 0 && buf[4] == kVersion && TypeOf(buf, n) == 1);
+    Census d;
+    CHECK(DecodeCensus(buf, n, d));
+    CHECK(d.flags == c.flags && d.seq == c.seq && d.sender_ms == c.sender_ms && d.world == 7 && d.n == kMaxPieces && d.radius == 120);
+    CHECK(d.sam[0] == c.sam[0] && d.sam[2] == c.sam[2]);
+    CHECK(d.p[23].idx == 123 && d.p[23].code == 0x10017u && d.p[23].sid == 24 && d.p[23].pos[0] == 23 && d.p[23].model == 3);
+    CHECK(d.p[5].life == 200 && d.p[5].kase == 1 && d.p[5].use == 2 && d.p[5].vol == 1 && d.p[5].order == 0x1234 && d.p[5].flags == kOrder);
+    // little-endian seq at 8
+    CHECK(buf[8] == 4 && buf[9] == 3 && buf[10] == 2 && buf[11] == 1);
+    // short / long / wrong tag / bad version / bad counts
+    CHECK(!DecodeCensus(buf, n - 1, d));
+    CHECK(!DecodeCensus(buf, 7, d));
+    std::uint8_t bad[kMaxSize];
+    std::memcpy(bad, buf, n);
+    bad[3] = '2';
+    CHECK(TypeOf(bad, n) == 0 && !DecodeCensus(bad, n, d));
+    std::memcpy(bad, buf, n);
+    bad[4] = 2;
+    CHECK(!DecodeCensus(bad, n, d));
+    std::memcpy(bad, buf, n);
+    bad[7] = 25;
+    CHECK(!DecodeCensus(bad, n, d));
+    std::memcpy(bad, buf, n);
+    bad[6] = 0x80;  // unknown census flag
+    CHECK(!DecodeCensus(bad, n, d));
+    std::memcpy(bad, buf, n);
+    bad[kHeaderSize + 8] = 40;  // a model beyond the drawable ones
+    CHECK(!DecodeCensus(bad, n, d));
+    // NaN position refused both ways
+    Census e = c;
+    e.n = 1;
+    e.p[0].pos[1] = std::nanf("");
+    CHECK(EncodeCensus(e, buf, sizeof(buf)) == 0);
+    e = c;
+    e.n = 25;
+    CHECK(EncodeCensus(e, buf, sizeof(buf)) == 0);
+    CHECK(EncodeCensus(c, buf, 100) == 0);
+    // an empty census is valid (the sender's world has nothing near: the receiver drops its props)
+    Census z;
+    z.flags = kComplete;
+    z.radius = 120;
+    CHECK(EncodeCensus(z, buf, sizeof(buf)) == kHeaderSize && DecodeCensus(buf, kHeaderSize, d) && d.n == 0);
+
+    Request r;
+    r.kind = ReqKind::pickup, r.id = 0xDEADBEEFu, r.sid = 9, r.host_idx = 4321, r.code = 0x0A0B0C0Du, r.pos[0] = 1, r.pos[1] = -2, r.pos[2] = 3;
+    std::uint8_t rb[kRequestSize];
+    CHECK(EncodeRequest(r, rb, sizeof(rb)) == kRequestSize && TypeOf(rb, kRequestSize) == 2);
+    Request r2;
+    CHECK(DecodeRequest(rb, kRequestSize, r2) && r2.id == r.id && r2.sid == 9 && r2.host_idx == 4321 && r2.code == r.code && r2.pos[1] == -2 && r2.kind == ReqKind::pickup);
+    CHECK(!DecodeRequest(rb, kRequestSize - 1, r2));
+    rb[6] = 3;
+    CHECK(!DecodeRequest(rb, kRequestSize, r2));
+    Request r0 = r;
+    r0.id = 0;
+    CHECK(EncodeRequest(r0, rb, sizeof(rb)) == 0);
+
+    Answer a;
+    a.verdict = Verdict::not_possible, a.owner = Owner::none, a.req = 77, a.sid = 3, a.code = 0x55;
+    std::uint8_t ab[kAnswerSize];
+    CHECK(EncodeAnswer(a, ab, sizeof(ab)) == kAnswerSize && TypeOf(ab, kAnswerSize) == 3);
+    Answer a2;
+    CHECK(DecodeAnswer(ab, kAnswerSize, a2) && a2.verdict == Verdict::not_possible && a2.req == 77 && a2.sid == 3 && a2.code == 0x55);
+    ab[6] = 9;
+    CHECK(!DecodeAnswer(ab, kAnswerSize, a2));
+    ab[6] = 1, ab[7] = 3;
+    CHECK(!DecodeAnswer(ab, kAnswerSize, a2));
+    CHECK(TypeOf(ab, kAnswerSize) == 3 && !DecodeCensus(ab, kAnswerSize, d) && !DecodeRequest(ab, kAnswerSize, r2));
+}
+
+void TestPick() {
+    Memo memo;
+    Seen s[30];
+    for (unsigned i = 0; i < 30; ++i) {
+        s[i].idx = static_cast<std::uint16_t>(i), s[i].code = 100 + i, s[i].ground = true, s[i].dist = 200.0 - i * 5;  // 200 .. 55
+    }
+    unsigned pick[kMaxPieces];
+    std::uint8_t fl[kMaxPieces];
+    double rad = 0;
+    bool complete = false;
+    // within 120 m: dist <= 120 -> i >= 16: 14 pieces
+    unsigned k = PickCensus(s, 30, memo, pick, fl, &rad, &complete);
+    CHECK(k == 14 && complete && rad == kCensusRadiusM);
+    CHECK(pick[0] == 29 && fl[0] == 0);  // nearest first
+    // 30 near pieces: only 24, the census covers the farthest's distance
+    for (unsigned i = 0; i < 30; ++i) s[i].dist = 10.0 + i;
+    memo.Clear();
+    k = PickCensus(s, 30, memo, pick, fl, &rad, &complete);
+    CHECK(k == kMaxPieces && !complete && rad == 33.0);
+    // a ground piece then on Sam: kHeld (and replaces the farthest ground piece)
+    s[2].ground = false, s[2].on_sam = true;
+    k = PickCensus(s, 30, memo, pick, fl, &rad, &complete);
+    CHECK(k == kMaxPieces && pick[k - 1] == 2 && fl[k - 1] == kHeld && !complete);
+    // put down again: kFromSam
+    s[2].ground = true, s[2].on_sam = false;
+    k = PickCensus(s, 30, memo, pick, fl, &rad, &complete);
+    bool from_sam = false;
+    for (unsigned j = 0; j < k; ++j)
+        if (pick[j] == 2) from_sam = fl[j] == kFromSam;
+    CHECK(from_sam);
+    // a piece on Sam that never lay on the ground: not in the census
+    Memo m2;
+    Seen t[1];
+    t[0].idx = 7, t[0].code = 9, t[0].on_sam = true, t[0].dist = 0.3;
+    CHECK(PickCensus(t, 1, m2, pick, fl, &rad, &complete) == 0 && complete);
+    // slot reused by another NameCode: another piece (no kFromSam)
+    t[0].on_sam = false, t[0].ground = true, t[0].code = 10;
+    CHECK(PickCensus(t, 1, m2, pick, fl, &rad, &complete) == 1 && fl[0] == 0);
+}
+
+void TestSendDue() {
+    Census a, b;
+    a.n = b.n = 1;
+    a.p[0] = b.p[0] = P(1, 2, 0, 0, 0);
+    CHECK(!CensusMoved(a, b));
+    b.p[0].pos[0] = 0.1f;
+    CHECK(!CensusMoved(a, b));
+    b.p[0].pos[0] = 0.3f;
+    CHECK(CensusMoved(a, b));
+    b = a;
+    b.p[0].flags = kHeld;
+    CHECK(CensusMoved(a, b));
+    b = a;
+    b.n = 0;
+    CHECK(CensusMoved(a, b));
+    CHECK(!SendDue(true, 1000, 1500) && SendDue(true, 1000, 2000) && !SendDue(false, 1000, 5000) && SendDue(false, 1000, 6000));
+}
+
+void TestProps() {
+    Piece p = P(1, 50, 10, 0, 0);
+    Piece local[2] = {P(9, 50, 11, 0, 0), P(3, 51, 10, 0, 0)};
+    CHECK(LocalTwin(p, local, 2));
+    local[0].pos[0] = 12;
+    CHECK(!LocalTwin(p, local, 2));
+    local[0].pos[0] = 10.5f, local[0].flags = kHeld;  // a held one is not lying there
+    CHECK(!LocalTwin(p, local, 2));
+    CHECK(PropFor(p, 10, false) == PropWhy::draw);
+    CHECK(PropFor(p, 10, true) == PropWhy::twin);
+    CHECK(PropFor(p, 151, false) == PropWhy::too_far);
+    Piece h = p;
+    h.flags = kHeld;
+    CHECK(PropFor(h, 1, false) == PropWhy::held);
+    Piece nm = p;
+    nm.model = kModelNone;
+    CHECK(PropFor(nm, 1, false) == PropWhy::no_model);
+    char buf[128];
+    RefusalNotice("Taylor", Verdict::not_possible, buf, sizeof(buf));
+    CHECK(std::strcmp(buf, "Taylor's cargo cannot be handed over yet") == 0);
+    RefusalNotice(nullptr, Verdict::taken_host, buf, sizeof(buf));
+    CHECK(std::strcmp(buf, "The host is carrying that cargo") == 0);
+    RefusalNotice("X", Verdict::granted, buf, sizeof(buf));
+    CHECK(buf[0] == 0);
+}
+
+void TestMerge() {
+    static Table t;
+    t = Table{};
+    Events ev;
+    // the host drops a piece; the guest's world has nothing
+    Piece h1 = P(500, 0xAAAA, 5, 0, 0);
+    t.Merge(kHostW, &h1, 1, 1, kSam, 120, &ev);
+    CHECK(t.Count() == 1 && ev.n == 1 && ev.e[0].kind == Event::added && ev.e[0].sid == 1);
+    Entry* x = t.Find(1);
+    CHECK(x && x->idx[kHostW] == 500 && x->idx[kGuestW] == -1 && x->home == kHostW && x->owner == Owner::none);
+    // the guest drops one of hers
+    ev.n = 0;
+    Piece g1 = P(77, 0xBBBB, 20, 0, 0);
+    t.Merge(kGuestW, &g1, 1, 9, kSam, 120, &ev);
+    CHECK(t.Count() == 2 && t.Find(2) && t.Find(2)->home == kGuestW && t.Find(2)->idx[kGuestW] == 77);
+    // the same host piece seen again: no new entry
+    t.Merge(kHostW, &h1, 1, 1, kSam, 120, &ev);
+    CHECK(t.Count() == 2);
+    // a twin: the same NameCode lies within 1.5 m in her world (a piece both saves have): one entry, both slots
+    ev.n = 0;
+    Piece g2[2] = {g1, P(1234, 0xAAAA, 5.8f, 0.5f, 0)};
+    t.Merge(kGuestW, g2, 2, 9, kSam, 120, &ev);
+    CHECK(t.Count() == 2 && x->idx[kGuestW] == 1234 && ev.n == 1 && ev.e[0].kind == Event::twin);
+    CHECK(x->pos[0] == 5);  // the host's place wins
+    // too far for a twin: another entry
+    Piece g3[3] = {g1, g2[1], P(1300, 0xAAAA, 9, 0, 0)};
+    t.Merge(kGuestW, g3, 3, 9, kSam, 120, &ev);
+    CHECK(t.Count() == 3);
+    // gone from her world (inside the radius): the third goes, the twin keeps its host slot
+    t.Merge(kGuestW, g2, 2, 9, kSam, 120, &ev);
+    CHECK(t.Count() == 2);
+    t.Merge(kGuestW, &g1, 1, 9, kSam, 120, &ev);
+    CHECK(t.Count() == 2 && x->idx[kGuestW] == -1 && x->idx[kHostW] == 500);
+    // beyond the covered radius: kept
+    Piece far = P(600, 0xCCCC, 118, 0, 0);
+    Piece two[2] = {h1, far};
+    t.Merge(kHostW, two, 2, 1, kSam, 120, &ev);
+    CHECK(t.Count() == 3);
+    t.Merge(kHostW, &h1, 1, 1, kSam, 120, &ev);  // 118 m > 115: not known to be gone
+    CHECK(t.Count() == 3);
+    t.Merge(kHostW, &h1, 1, 1, kSam, 50, &ev);  // an incomplete census to 50 m: still kept
+    CHECK(t.Count() == 3);
+    const float near_far[3] = {100, 0, 0};
+    t.Merge(kHostW, &h1, 1, 1, near_far, 120, &ev);  // his Sam moved next to it: gone
+    CHECK(t.Count() == 2);
+    // a world serial change resets that world's slots
+    ev.n = 0;
+    t.Merge(kGuestW, nullptr, 0, 10, kSam, 120, &ev);
+    CHECK(t.Count() == 1 && !t.Find(2) && ev.n >= 1 && ev.e[0].kind == Event::world_reset);
+}
+
+void TestRace() {
+    static Table t;
+    // host first: his pick-up, then her request: taken_host
+    t = Table{};
+    Events ev;
+    Piece h = P(500, 0xAAAA, 5, 0, 0);
+    t.Merge(kHostW, &h, 1, 1, kSam, 120, &ev);
+    Piece hh = h;
+    hh.flags = kHeld;
+    hh.pos[0] = 0.2f;
+    t.Merge(kHostW, &hh, 1, 1, kSam, 120, &ev);
+    Entry* x = t.Find(1);
+    CHECK(x && x->owner == Owner::host && x->held[kHostW] && x->pos[0] == 5);
+    Request r;
+    r.id = 1, r.sid = 1, r.code = 0xAAAA, r.pos[0] = 5;
+    Answer a = t.Claim(r, -1, true, &ev);
+    CHECK(a.verdict == Verdict::taken_host && a.owner == Owner::host);
+    // he puts it down: nobody owns it
+    t.Merge(kHostW, &h, 1, 1, kSam, 120, &ev);
+    CHECK(x->owner == Owner::none && !x->held[kHostW]);
+
+    // default (no grant possible): refused, nothing changes; a resend gets the same answer
+    r.id = 2;
+    a = t.Claim(r, 0, false, &ev);
+    CHECK(a.verdict == Verdict::not_possible && x->owner == Owner::none);
+    a = t.Claim(r, 0, true, &ev);
+    CHECK(a.verdict == Verdict::not_possible && x->owner == Owner::none);
+
+    // her request first (the test grant), then his pick-up in the same instant: the live read says he holds it -> his
+    r.id = 3;
+    a = t.Claim(r, 1, true, &ev);
+    CHECK(a.verdict == Verdict::taken_host && x->owner == Owner::host);
+    t.Merge(kHostW, &h, 1, 1, kSam, 120, &ev);  // down again
+    CHECK(x->owner == Owner::none);
+
+    // her request granted; a second request (another id) is refused; a resend of the first gets the same grant
+    r.id = 4;
+    a = t.Claim(r, 0, true, &ev);
+    CHECK(a.verdict == Verdict::granted && a.owner == Owner::guest && x->owner == Owner::guest && x->owner_req == 4);
+    r.id = 5;
+    a = t.Claim(r, 0, true, &ev);
+    CHECK(a.verdict == Verdict::taken_guest);
+    r.id = 4;
+    a = t.Claim(r, 0, true, &ev);
+    CHECK(a.verdict == Verdict::granted);
+    unsigned ho = 9, go = 9, gr = 9;
+    t.Owners(&ho, &go, &gr);
+    CHECK(ho == 0 && go == 1 && gr == 0);
+    // then his pick-up (a conflict): exactly one owner, his; her grant revoked
+    ev.n = 0;
+    t.Merge(kHostW, &hh, 1, 1, kSam, 120, &ev);
+    CHECK(x->owner == Owner::host);
+    bool revoked = false;
+    for (unsigned i = 0; i < ev.n; ++i) revoked = revoked || ev.e[i].kind == Event::revoke;
+    CHECK(revoked);
+    t.Owners(&ho, &go, &gr);
+    CHECK(ho == 1 && go == 0);
+
+    // by NameCode and place when the sid is stale
+    t.Merge(kHostW, &h, 1, 1, kSam, 120, &ev);
+    Request q;
+    q.id = 6, q.sid = 999, q.code = 0xAAAA, q.pos[0] = 5.5f;
+    a = t.Claim(q, 0, false, &ev);
+    CHECK(a.verdict == Verdict::not_possible && a.sid == 1);
+    q.id = 7, q.code = 0xFFFF;
+    a = t.Claim(q, 0, true, &ev);
+    CHECK(a.verdict == Verdict::unknown && a.owner == Owner::none);
+
+    // her own piece (only in her world): not_host; a host piece gone from his world: gone
+    Piece g = P(77, 0xBBBB, 20, 0, 0);
+    t.Merge(kGuestW, &g, 1, 9, kSam, 120, &ev);
+    Entry* y = t.BySlot(kGuestW, 77, 0xBBBB);
+    CHECK(y);
+    q.id = 8, q.sid = y->sid, q.code = 0xBBBB;
+    CHECK(t.Claim(q, -1, true, &ev).verdict == Verdict::not_host);
+
+    // link loss: her grants revoked, her slots gone
+    t = Table{};
+    t.Merge(kHostW, &h, 1, 1, kSam, 120, &ev);
+    t.Merge(kGuestW, &g, 1, 9, kSam, 120, &ev);
+    r.id = 10, r.sid = 1;
+    CHECK(t.Claim(r, 0, true, &ev).verdict == Verdict::granted);
+    ev.n = 0;
+    t.LinkLost(&ev);
+    CHECK(t.Count() == 1 && t.Find(1)->owner == Owner::none && t.Find(1)->idx[kGuestW] == -1);
+    revoked = false;
+    for (unsigned i = 0; i < ev.n; ++i) revoked = revoked || ev.e[i].kind == Event::revoke;
+    CHECK(revoked);
+
+    // answers memory wraps: request ids beyond the kept ones get a fresh answer (never a second grant: one owner field)
+    for (std::uint32_t id = 100; id < 100 + kAnswersKept + 2; ++id) {
+        Request z;
+        z.id = id, z.sid = 1, z.code = 0xAAAA;
+        t.Claim(z, 0, true, &ev);
+    }
+    t.Owners(&ho, &go, &gr);
+    CHECK(go == 1 && ho == 0);
+
+    // a full table counts what it could not add
+    t = Table{};
+    Piece many[kMaxPieces];
+    for (unsigned round = 0; round < 5; ++round) {
+        for (unsigned i = 0; i < kMaxPieces; ++i) many[i] = P(static_cast<std::uint16_t>(round * 100 + i), 1000 + round * 100 + i, static_cast<float>(i), static_cast<float>(round * 3), 0);
+        t.Merge(kHostW, many, kMaxPieces, 1, kSam, 0, &ev);  // radius 0: nothing earlier is known gone
+    }
+    CHECK(t.Count() == kTableMax && t.full == 5 * kMaxPieces - kTableMax);
+}
+
+void TestHeldNotTracked() {
+    static Table t;
+    t = Table{};
+    Events ev;
+    Piece hh = P(5, 1, 0, 0, 0, kHeld);
+    t.Merge(kHostW, &hh, 1, 1, kSam, 120, &ev);
+    CHECK(t.Count() == 0);
+    // her copy picked up in her world (a twin of a host piece): an event, nobody owns it in the table
+    Piece h = P(500, 0xAAAA, 5, 0, 0);
+    t.Merge(kHostW, &h, 1, 1, kSam, 120, &ev);
+    Piece g = P(9, 0xAAAA, 5.2f, 0, 0);
+    t.Merge(kGuestW, &g, 1, 4, kSam, 120, &ev);
+    ev.n = 0;
+    g.flags = kHeld;
+    t.Merge(kGuestW, &g, 1, 4, kSam, 120, &ev);
+    CHECK(ev.n == 1 && ev.e[0].kind == Event::her_copy_taken && t.Find(1)->owner == Owner::none && t.Find(1)->held[kGuestW]);
+}
+
+// Round 43 (G69): her proxy of a piece granted to her names its session id; the table binds it, no claim of hers; his piece's
+// prop is not drawn for her while she carries its proxy.
+void TestProxyBinding() {
+    static Table t;
+    t = Table{};
+    Events ev;
+    Piece h = P(500, 0xAAAA, 5, 0, 0);
+    t.Merge(kHostW, &h, 1, 1, kSam, 120, &ev);
+    Request r;
+    r.id = 3, r.sid = 1, r.code = 0xAAAA, r.pos[0] = 5;
+    CHECK(t.Claim(r, 0, true, &ev).verdict == Verdict::granted && t.Find(1)->owner == Owner::guest);
+    // her proxy, dropped far from his piece in her world: bound to his entry by sid (no new entry, no twin by place)
+    ev.n = 0;
+    Piece g = P(4000, 0xAAAA, 60, 0, 0);
+    g.sid = 1;
+    t.Merge(kGuestW, &g, 1, 4, kSam, 120, &ev);
+    CHECK(t.Count() == 1 && t.Find(1)->idx[kGuestW] == 4000 && ev.n == 0);
+    CHECK(t.Find(1)->pos[0] == 5);  // his place stays
+    // she picks it up again: no her-copy claim (it is hers by the grant)
+    g.flags = kHeld;
+    t.Merge(kGuestW, &g, 1, 4, kSam, 120, &ev);
+    CHECK(ev.n == 0 && t.Find(1)->held[kGuestW] && t.Find(1)->owner == Owner::guest);
+    // a sid that is not granted to her: not bound (a new entry from her world)
+    t.Find(1)->owner = Owner::none;  // the grant ended (wcargo::ReleaseGrant)
+    Piece g2 = P(4100, 0xAAAA, 80, 0, 0);
+    g2.sid = 1;
+    ev.n = 0;
+    t.Merge(kGuestW, &g2, 1, 4, kSam, 120, &ev);
+    CHECK(t.Count() == 2 && ev.n >= 1 && ev.e[0].kind == Event::added);
+    // a sid with another NameCode: not bound
+    static Table u;
+    u = Table{};
+    u.Merge(kHostW, &h, 1, 1, kSam, 120, &ev);
+    u.Claim(r, 0, true, &ev);
+    Piece g3 = P(4200, 0xBBBB, 60, 0, 0);
+    g3.sid = 1;
+    u.Merge(kGuestW, &g3, 1, 4, kSam, 120, &ev);
+    CHECK(u.Count() == 2 && u.Find(1)->idx[kGuestW] == -1);
+    // the props: granted to her and she carries its proxy: not drawn for her; granted but no proxy here (the table-only test): drawn
+    Piece p = P(1, 0xAAAA, 10, 0, 0, kOwnGuest);
+    CHECK(PropFor(p, 10, false, true) == PropWhy::carried);
+    CHECK(PropFor(p, 10, false, false) == PropWhy::draw);
+    p.flags = 0;
+    CHECK(PropFor(p, 10, false, true) == PropWhy::draw);
+    CHECK(std::strstr(PropWhyText(PropWhy::carried), "proxy") != nullptr);
+    CHECK(std::strstr(VerdictText(Verdict::not_possible), "refused: a grant is not possible") == VerdictText(Verdict::not_possible));
+}
+}  // namespace
+
+// Round 43 (G71): a piece in a shared vehicle's carrier in the host's world.
+void TestVehicle() {
+    static Table t;
+    t = Table{};
+    Events ev;
+    const float at[3] = {3, 0, 0};
+    Entry* x = t.PlaceVehicle(700, 0xDDDD, at, 4, 1, 0x55, &ev);
+    CHECK(x && x->sid == 1 && x->vehicle == 0x55 && x->idx[kHostW] == 700 && ev.n == 1 && ev.e[0].kind == Event::added);
+    CHECK(!t.PlaceVehicle(-1, 0xDDDD, at, 4, 1, 0x55, &ev) && !t.PlaceVehicle(701, 0xDDDD, at, 4, 1, 0, &ev));
+    // placed again: the same entry
+    CHECK(t.PlaceVehicle(700, 0xDDDD, at, 4, 1, 0x55, &ev) == x && t.Count() == 1);
+    // a ground census without it, his Sam right there: not gone (the vehicle's census keeps it)
+    t.Merge(kHostW, nullptr, 0, 1, kSam, 120, &ev);
+    CHECK(t.Count() == 1 && x->idx[kHostW] == 700);
+    // her request: granted (nobody owns it); the table holds exactly one owner
+    Request r;
+    r.id = 5, r.sid = 1, r.code = 0xDDDD;
+    Answer a = t.Claim(r, 0, true, &ev);
+    CHECK(a.verdict == Verdict::granted && x->owner == Owner::guest);
+    // he unloads it onto his Sam: his ground census has it held: his claim, her grant revoked, out of the vehicle
+    ev.n = 0;
+    Piece held = P(700, 0xDDDD, 0, 0, 0, kHeld);
+    t.Merge(kHostW, &held, 1, 1, kSam, 120, &ev);
+    CHECK(x->owner == Owner::host && x->vehicle == 0);
+    bool revoked = false;
+    for (unsigned i = 0; i < ev.n; ++i) revoked = revoked || ev.e[i].kind == Event::revoke;
+    CHECK(revoked);
+    // into the vehicle again: nobody's
+    t.PlaceVehicle(700, 0xDDDD, at, 4, 1, 0x55, &ev);
+    CHECK(x->owner == Owner::none && x->vehicle == 0x55);
+    // gone from the carrier (delivered, another carrier): the entry goes
+    ev.n = 0;
+    CHECK(t.LeftVehicle(700, 0xDDDD, &ev) && t.Count() == 0 && !t.Find(1));
+    CHECK(!t.LeftVehicle(700, 0xDDDD, &ev));
+    // a ground piece is never "left" a vehicle
+    Piece g = P(800, 0xEEEE, 5, 0, 0);
+    t.Merge(kHostW, &g, 1, 1, kSam, 120, &ev);
+    CHECK(!t.LeftVehicle(800, 0xEEEE, &ev) && t.Count() == 1);
+    // his world reloaded: the vehicle's piece leaves with his slots
+    t.PlaceVehicle(900, 0xFFFF, at, 4, 1, 0x56, &ev);
+    CHECK(t.Count() == 2);
+    t.Merge(kHostW, nullptr, 0, 2, kSam, 120, &ev);
+    CHECK(t.Count() == 0);
+}
+
+// Round 43 review fix (1): a rejoined guest's request ids never get the previous session's answers.
+void TestAnswersPerSession() {
+    Table t;
+    Events ev;
+    Piece a = P(500, 0xAAAA, 5, 0, 0), b = P(501, 0xBBBB, 8, 0, 0);
+    Piece both[2] = {a, b};
+    t.Merge(kHostW, both, 2, 1, kSam, 120, &ev);
+    CHECK(t.Find(1) && t.Find(2));
+    Request r;
+    r.id = 1, r.sid = 2, r.code = 0xBBBB, r.pos[0] = 8;
+    Answer x = t.Claim(r, 0, false, &ev, 7);  // session 7: piece B refused (no grant possible)
+    CHECK(x.verdict == Verdict::not_possible && x.sid == 2);
+    // a resend in the same session: the same answer
+    CHECK(t.Claim(r, 0, true, &ev, 7).verdict == Verdict::not_possible);
+    // her request #1 again in a NEW link session (a rejoin, ids start over) for piece A: answered for A, not B's old answer
+    Request r2;
+    r2.id = 1, r2.sid = 1, r2.code = 0xAAAA, r2.pos[0] = 5;
+    x = t.Claim(r2, 0, true, &ev, 8);
+    CHECK(x.verdict == Verdict::granted && x.sid == 1 && x.code == 0xAAAA && t.Find(1)->owner == Owner::guest);
+    // the link goes: her grant revoked, the answers cleared (even an older host keyed on the id alone would not match)
+    t.LinkLost(&ev);
+    CHECK(t.Find(1)->owner == Owner::none && !t.Answered(1, 8) && !t.Answered(1, 7) && t.ans_next == 0);
+    // her world reloaded (another serial): the answers go too
+    Request r3;
+    r3.id = 9, r3.sid = 2, r3.code = 0xBBBB, r3.pos[0] = 8;
+    t.Claim(r3, 0, false, &ev, 8);
+    CHECK(t.Answered(9, 8));
+    Piece g = P(77, 0xCCCC, 30, 0, 0);
+    t.Merge(kGuestW, &g, 1, 100, kSam, 120, &ev);
+    CHECK(t.Answered(9, 8));  // her first census: nothing to reset
+    t.Merge(kGuestW, &g, 1, 101, kSam, 120, &ev);
+    CHECK(!t.Answered(9, 8));
+    // the host's own world reloading keeps her answers
+    t.Claim(r3, 0, false, &ev, 8);
+    t.Merge(kHostW, both, 2, 2, kSam, 120, &ev);
+    CHECK(t.Answered(9, 8));
+    // ClearAnswers
+    t.ClearAnswers();
+    CHECK(!t.Answered(9, 8));
+}
+
+void TestRequestIds() {
+    const std::uint32_t n1 = RequestNonce(12345), n2 = RequestNonce(12346), n3 = RequestNonce(0);
+    CHECK(n1 && (n1 & 0xFFFFu) == 0 && n1 < 0x80000000u && n1 >= 0x10000u);
+    CHECK(n2 && n2 < 0x80000000u && n1 != n2);
+    CHECK(n3 >= 0x10000u && n3 < 0x80000000u);
+    std::uint32_t c = 0;
+    const std::uint32_t i1 = NextRequestId(n1, c), i2 = NextRequestId(n1, c);
+    CHECK(i1 == (n1 | 1u) && i2 == (n1 | 2u) && i1 != 0);
+    // a second process (another nonce) never repeats the first one's ids
+    std::uint32_t c2 = 0;
+    CHECK(NextRequestId(n2, c2) != i1);
+    // the counter wraps to 1, never 0, never above 0x7FFFFFFF
+    c = 0xFFFF;
+    const std::uint32_t w = NextRequestId(0x7FFF0000u, c);
+    CHECK(w == 0x7FFF0001u && c == 1);
+    // many seeds: always in range
+    bool ok = true;
+    for (std::uint64_t s = 0; s < 2000; ++s) {
+        const std::uint32_t n = RequestNonce(s * 7919);
+        ok = ok && n >= 0x10000u && n <= 0x7FFF0000u && (n & 0xFFFFu) == 0;
+    }
+    CHECK(ok);
+}
+
+void TestDuplicateAnswers() {
+    AnsweredIds a;
+    CHECK(!a.Duplicate(5));  // first answer to #5: shown
+    CHECK(a.Duplicate(5));   // the same answer again (a resend crossed it): ignored
+    CHECK(!a.Duplicate(0) && !a.Duplicate(0));  // revokes always count
+    CHECK(!a.Duplicate(6) && a.Has(5) && a.Has(6));
+    a.Clear();
+    CHECK(!a.Has(5) && !a.Duplicate(5));
+    for (std::uint32_t i = 100; i < 100 + AnsweredIds::kKept; ++i) a.Duplicate(i);
+    CHECK(!a.Has(5));  // the oldest went
+}
+
+// Round 43 review fix (3): where his piece is, from the live read (Sam's carrier wins over the census).
+void TestWhere() {
+    WhereIn in;
+    CHECK(WhereOf(in) == Where::unknown);
+    in.read = true, in.valid_state = true, in.has_entity = true;
+    CHECK(WhereOf(in) == Where::ground && HeldNowOf(Where::ground) == 0);
+    // in his shared vehicle's carrier
+    WhereIn v = in;
+    v.has_entity = false, v.held = 1, v.has_holder = true, v.holder_read = true, v.carrier_type = 3, v.carrier_shared = true;
+    CHECK(WhereOf(v) == Where::shared_vehicle && HeldNowOf(WhereOf(v)) == 0);
+    // he unloaded it onto his Sam a moment ago: its holder is on Sam's carrier: his, whatever said "shared"
+    WhereIn s = v;
+    s.carrier_type = kCarrierSam;
+    CHECK(WhereOf(s) == Where::on_sam && HeldNowOf(WhereOf(s)) == 1);
+    s.carrier_shared = false;
+    CHECK(WhereOf(s) == Where::on_sam);
+    // another carrier (a post, an unshared vehicle): elsewhere, never granted
+    WhereIn o = v;
+    o.carrier_shared = false;
+    CHECK(WhereOf(o) == Where::other && HeldNowOf(Where::other) == 0);
+    // holder not readable: held -> his; not held -> unknown
+    WhereIn u = v;
+    u.holder_read = false;
+    CHECK(WhereOf(u) == Where::on_sam);
+    u.held = 0;
+    CHECK(WhereOf(u) == Where::unknown && HeldNowOf(Where::unknown) == -1);
+    // held without a holder: his
+    WhereIn h = in;
+    h.held = 1;
+    CHECK(WhereOf(h) == Where::on_sam);
+    // not read / a state that is not the game's
+    WhereIn n = in;
+    n.valid_state = false;
+    CHECK(WhereOf(n) == Where::unknown);
+    n = in, n.read = false;
+    CHECK(WhereOf(n) == Where::unknown);
+    // no entity, no holder: elsewhere
+    n = in, n.has_entity = false;
+    CHECK(WhereOf(n) == Where::other);
+    CHECK(std::strcmp(WhereText(Where::shared_vehicle), "in his shared vehicle") == 0);
+}
+
+int main() {
+    TestGate();
+    TestQuat();
+    TestWire();
+    TestPick();
+    TestSendDue();
+    TestProps();
+    TestMerge();
+    TestRace();
+    TestHeldNotTracked();
+    TestProxyBinding();
+    TestVehicle();
+    TestAnswersPerSession();
+    TestRequestIds();
+    TestDuplicateAnswers();
+    TestWhere();
+    std::printf("world_cargo_rules: %d checks, %d failed\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}

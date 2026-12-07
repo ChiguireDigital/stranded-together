@@ -7,6 +7,7 @@
 //   GotoWatchStep   dev_goto: the fall watch after "settled" (falling kGotoFallMs and kGotoFallDropM -> put back at his start)
 //   RescueDecide    the guest in a section, falling: to the host's position (or the game's own safe position)
 //   DownStep        the guest down (KnotSpace / PlayerDied) in a section: after kDownForceMs the forced follow or the host's save
+//                   round 38 (G31): also in the open world: after kDownOpenMs the host's save here, else a request for his newest
 //   DeathGuardBlocks  the guest's health setter in a section: a lethal write is dropped (never a heal, never a small hit)
 //
 // Hidden run 20261129-110523-two-games-boss-share-vietnam: the guest's enemy_look -13 25 goto placed her at Cliff's z with no
@@ -149,37 +150,57 @@ inline Rescue RescueDecide(const RescueIn& in) noexcept {
     return host && in.host_refusals < kHostRefusalsMax ? Rescue::to_host : Rescue::to_safe;
 }
 
-// ---------------------------------------------------------------- the guest down in a section
+// ---------------------------------------------------------------- the guest down in a section (and in the open world)
 // Down: KnotSpace (gs bit 9) or PlayerDied (gs bit 42). Fragile has no save: the Seam's way back (a load of her own save) never
 // comes, so after kDownForceMs her game is moved on by the mod: the host's story-follow save loads at once when one is here (or
 // arriving), else the section follow is forced past its Sam gate (game::PlacementGate refuses KnotSpace|bit42) when the host is
 // in another area; with the host in her own section nothing is forced (logged once: she waits for his next save or her input).
+//
+// Round 38 (G31, docs/coop-session.md "The guest down in the open world"): in an open region (her last known area is one of the
+// five open regions) the user's decision holds: a death, a voidout or a Game Over ends with her loading the host's newest save
+// (or the host's save already waiting for her) and being teleported to him. After kDownOpenMs a save here loads at once; with
+// none, from kDownRequestMs she asks the host for his newest save (a DOWN message with a request number; a host story save
+// that arrives first wins), again every kDownRequestRetryMs while she stays down and nothing arrives.
 inline constexpr double kDownForceMs = 20000, kDownRetryMs = 10000;
+inline constexpr double kDownOpenMs = 3000, kDownRequestMs = 6000, kDownRequestRetryMs = 30000;
 struct DownTrack {
     double since = -1;       // down since (-1 up)
     double last_force = -1;  // the newest forced follow
     int forces = 0;
     bool told_wait = false;
+    double last_request = -1;  // round 38: the newest request for the host's newest save (open world)
+    int requests = 0;
 };
 struct DownIn {
     bool on = false;          // a guest of a host_save=1 session with section follow, section_rescue=1
     bool in_section = false;  // her area (or her last known area while down) is a linear section
+    bool open = false;        // round 38: her area (or her last known area while down) is an open region (down_rejoin=1)
     bool down = false;
     bool follow_busy = false;  // an area change of hers runs
     bool follow_due = false;   // the host is (fresh) in another area she can follow into
     bool save_here = false;    // a story-follow save of the host's waits at its gate or is arriving
     double now = 0;
 };
-enum class DownAct : std::uint8_t { none, load_save, follow, wait_host };
+enum class DownAct : std::uint8_t { none, load_save, follow, wait_host, request };
+// The down time after which the mod moves her game on (the coop gate's down force): 3 s in the open world, 20 s in a section.
+inline double DownForceAfter(bool open) noexcept { return open ? kDownOpenMs : kDownForceMs; }
 inline DownAct DownStep(DownTrack& t, const DownIn& in) noexcept {
-    if (!in.on || !in.in_section || !in.down) {
+    const bool open = in.open && !in.in_section;
+    if (!in.on || !(in.in_section || open) || !in.down) {
         t.since = -1, t.told_wait = false;
         t.last_force = -1, t.forces = 0;  // review fix: each down episode counts its own tries and retry gap
+        t.last_request = -1, t.requests = 0;
         return DownAct::none;
     }
     if (t.since < 0) t.since = in.now;
-    if (in.now - t.since < kDownForceMs) return DownAct::none;
+    if (in.now - t.since < DownForceAfter(open)) return DownAct::none;
     if (in.save_here) return DownAct::load_save;  // the coop gate loads it (no retry gap: it is one load)
+    if (open) {
+        if (in.follow_busy || in.now - t.since < kDownRequestMs) return DownAct::none;
+        if (t.last_request >= 0 && in.now - t.last_request < kDownRequestRetryMs) return DownAct::none;
+        t.last_request = in.now, ++t.requests;
+        return DownAct::request;
+    }
     if (in.follow_busy) return DownAct::none;
     if (in.follow_due) {
         if (t.last_force >= 0 && in.now - t.last_force < kDownRetryMs) return DownAct::none;
@@ -193,7 +214,9 @@ inline double DownFor(const DownTrack& t, double now) noexcept { return t.since 
 // The coop gate (coop_session.cpp StoryGateOpen): the story-follow save loads while she is down when the only thing that holds it
 // is the Seam (its cap reason "KnotSpace"); a cutscene, a load, an area change or a game over still hold it. Review fix: the cap
 // reason is only the first of its bits (KnotSpace comes before AreaChanging, Loading and Setup), so `cap_rest` is the cap reason
-// with the KnotSpace bit masked out (coop_rules StoryCapBlock(gs & ~bit 9, ...)): it must be null (nothing else holds the load).
+// with the KnotSpace bit masked out (coop_rules StoryCapHardBlock(gs & ~bit 9, ...)): it must be null (nothing else holds the load).
+// Round 39 (G43): both are the HARD cap set (StoryCapHardBlock): the cap's newer never-cut states (a boss fight, a menu, a ride)
+// never hold the load while she is down.
 inline bool StoryLoadWhileDown(bool down_force, const char* cap_reason, const char* cap_rest) noexcept {
     if (!down_force || !cap_reason || cap_rest) return false;
     const char* k = "KnotSpace";

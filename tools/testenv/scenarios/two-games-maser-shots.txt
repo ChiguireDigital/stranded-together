@@ -1,0 +1,155 @@
+# Round 46 (M12 G102, docs/coop-session.md "Held items the receiver does not own"): the maser gun's classification, and the
+# held-clone stream with every item of a late-game wheel. Late game (-SeedSaves complete-100: weapons usable, the wheel full),
+# on the road by Mountain Knot City. The guest (her sandbox) gets infinite ammo (dev_ammo 1) and a maser gun and a sticky gun
+# (dev_give), then takes each slot of her wheel's first page in turn and fires it (LT + RT). Her shots module logs, per item
+# held, the rounds captured through the bullet system's Enqueue and sent to the host ("[shots] our hand weapon '<name>' ...
+# put away after ...: n round(s) captured, m sent while held"); the assault rifle's slot is the control (its rounds are
+# captured since round 15). The host ignores his own resources (gear 26 4 1, hidden runs only): every held clone he draws of
+# her items is made from the item's resource streamed by GUID.
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-maser-shots -SeedSaves complete-100 -GuestSeed profile-only -Id g102-maser
+# Launcher Local test files as the launcher writes them.
+# The checks: no held items / stream FAULT, no byte check failed, no game-server write (the supervisor: 0 writes, the host's
+# saves unchanged).
+# covers: held-items weapons shots
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] held_stream=1
+@guest waitlog 5 \[config\] shots_sync=1
+@both goto mknot-road
+wait 6000
+@both action dev_god 2
+@guest action dev_ammo 1
+action gear 26 4 1
+waitnew 3 \[gear\] held items: TEST: our own resources ignored \(every held clone streamed by GUID\)
+@guest action dev_give 0 1643247843 1
+@guest waitnew 20 \[dev\] give Maser Gun: 1/1 arrived
+@guest action dev_give 0 446870126 1
+@guest waitnew 20 \[dev\] give Sticky Gun: 1/1 arrived
+wait 2000
+action shots 3 4 160
+wait 3000
+screenshot 01-host-sees-guest
+@guest screenshot 01-guest
+log G102: HER WHEEL, SLOT BY SLOT (each: taken, the host's view, aimed and fired); the first slot with the host on the class fallback only
+action gear 26 5 2
+waitnew 3 \[gear\] held items: the class fallback prop only \(no stream\)
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=0 ly=32767 rx=0 ry=32767 keep
+@guest screenshot 10-guest-wheel-top
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 10-host-sees-guest-top
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest screenshot 10-guest-fire-top
+@guest pad none 0
+wait 1500
+action gear 26 5 1
+waitnew 3 \[gear\] held items: streamed by GUID, else the class fallback prop
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=23170 ly=23170 rx=23170 ry=23170 keep
+@guest screenshot 11-guest-wheel-upperright
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 11-host-sees-guest-upperright
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest screenshot 11-guest-fire-upperright
+@guest pad none 0
+wait 1500
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=23170 ly=-23170 rx=23170 ry=-23170 keep
+@guest screenshot 13-guest-wheel-lowerright
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 13-host-sees-guest-lowerright
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest screenshot 13-guest-fire-lowerright
+@guest pad none 0
+wait 1500
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=0 ly=-32767 rx=0 ry=-32767 keep
+@guest screenshot 14-guest-wheel-down
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 14-host-sees-guest-down
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest screenshot 14-guest-fire-down
+@guest pad none 0
+wait 1500
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=-23170 ly=-23170 rx=-23170 ry=-23170 keep
+@guest screenshot 15-guest-wheel-lowerleft
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 15-host-sees-guest-lowerleft
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest screenshot 15-guest-fire-lowerleft
+@guest pad none 0
+wait 1500
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=-32767 ly=0 rx=-32767 ry=0 keep
+@guest screenshot 16-guest-wheel-left
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 16-host-sees-guest-left
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest screenshot 16-guest-fire-left
+@guest pad none 0
+wait 1500
+# the assault rifle (the wheel's upper left on this save): the control, its rounds are captured
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=-23170 ly=23170 rx=-23170 ry=23170 keep
+@guest screenshot 17-guest-wheel-upperleft
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 17-host-sees-guest-upperleft
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest screenshot 17-guest-fire-upperleft
+@guest pad none 0
+wait 1500
+# empty hands (the right slot): the last item's summary
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=32767 ly=0 rx=32767 ry=0 keep
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+log G102: THE COUNTERS
+action gear 26 9
+@guest action shots 0
+@guest waitnew 5 \[shots\] hand weapon:
+# (each line below is logged only when its item is put away / drawn after the gear 26 4 1 switch: no earlier cause)
+@guest waitlog 3 \[shots\] our hand weapon 'assault_rifle' \(weapon id 45, long gun\) put away after [0-9.]+ s: [1-9][0-9]* round\(s\) captured, [1-9][0-9]* sent while held: its rounds go through the bullet Enqueue
+@guest waitlog 3 \[shots\] our hand weapon 'maser_gun' \(weapon id 90, maser gun\) (put away|switched) after [0-9.]+ s: .*\[the maser gun's classification\]
+?waitlog 3 \[gear\] prop [0-9]+ 'ds/entities/weapons/maser_gun' \(maser gun\): no held clone here .*: drawn as its class fallback prop 'w_hand_gun'
+?waitlog 3 \[gear\] weapon prop [0-9]+ 'w_hand_gun' shown
+waitlog 3 \[gear\] held clone [0-9A-F]+ \(Entity, representation EntityRep\) of resource [0-9A-F]+ \(streamed by GUID: an item we do not own\)
+nolog \[gear\] held items: the stream FAULTED
+nolog \[gear\] held items: byte check FAILED
+nolog \[gear\] .*held clones off for this session
+@guest nolog \[gear\] .*held clones off for this session
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+action gear 26 4 0
+@guest quit
+wait 3000
+quit

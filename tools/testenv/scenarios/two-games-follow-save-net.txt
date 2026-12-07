@@ -1,0 +1,77 @@
+# Round 49 (M15 G131 / M2 G08): two-games-follow-save over a simulated internet (the -net profile, docs/hidden-testing.md: each
+# game's sends +100 ms, uniform jitter 0..60 ms, 3 % loss in bursts of 2; a round trip of 200..320 ms), hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-follow-save-net -SeedSaves story-pack -GuestSeed profile-only
+# The host starts the WW1 order; his game's own autosave is offered; the guest follows and verifies Order 39 in progress. The
+# follow time is the supervisor's time from "HOST: ORDER 39 STARTED" to "GUEST: FOLLOWED"; the save transfer time is the
+# host's "xfer .. sent completely .. in <s>" and the partner's RESULT "<s> since the offer" of the follow offer.
+# Pass: every step of the clean run, both "[link] TEST impairment" lines, the impaired round trip in a '[link] stats' line.
+# covers: story-follow orders host-save link
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini test_net_latency_ms=100
+ini test_net_jitter_ms=60
+ini test_net_loss_permille=30
+ini test_net_burst=2
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 10 \[config\] story_follow=1 story_follow_wait_s=[0-9]+ story_guest_lock=[0-9] story_warn=[01] story_follow_quicksave=1
+waitlog 10 \[orders\] host's orders relay on: .*\(role host
+waitlog 30 \[link\] TEST impairment on this game's sends: \+100 ms, jitter 0\.\.60 ms, loss 30 per mille \(bursts\)
+@guest waitlog 30 \[link\] TEST impairment on this game's sends: \+100 ms, jitter 0\.\.60 ms, loss 30 per mille \(bursts\)
+@guest waitlog 10 \[orders\] host's orders relay on: .*\(role guest
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitlog 5 \[orders\] host: Order 5 \(main, id 60\), Order 6 \(sub, id 65\)$
+waitlog 30 \[coop\] host: story follow on: .*story_follow_quicksave=1: after an order starts, completes or fails
+waitlog 10 \[orders\] host: the guest takes ORD1
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+wait 3000
+screenshot 01-host-point13
+@guest screenshot 01-guest-point13
+# ---- the host starts the WW1 order (sandbox: a start only); his game saves on its own; the guest follows
+action story_order 0 39
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 39: id 320 .* ep [0-9]+
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+log HOST: ORDER 39 START
+action story_order 1 39
+waitlog 10 \[story\] order 39 start requested
+waitlog 40 \[story\] order 39 started: attempt [0-9]+ after
+log HOST: ORDER 39 STARTED (the guest's 30 s start now)
+waitlog 10 \[coop\] host: Order 39 \(main, id 320\) started \(.*\): story follow armed( already)?; follow save: the game is asked for its own autosave
+@guest waitlog 15 \[orders\] host: waiting for his save: the story follow comes then \(banner shown\)
+@guest screenshot 02-guest-waiting-banner
+@guest waitlog 30 \[coop\] guest: story follow verified \(episode .*orders in progress here: .*Order 39 \(main, id 320\)
+log GUEST: FOLLOWED (ORDER 39 IN PROGRESS)
+waitlog 5 \[coop\] host: follow save: asking the game for its own autosave \(request 1, [0-9.]+ s after the order change\): pending \(holder type [0-9]+, id 0x01D0D8B5\)
+waitlog 5 \[coop\] host: story follow: your save autosave[0-9]+ has the new story
+waitlog 5 \[coop\] host: follow save: done after [0-9.]+ s: your save autosave[0-9]+ has the new story \(1 request\(s\) of ours
+waitlog 5 \[coop\] host: story follow offer \(autosave[0-9]+\): load #[0-9]+, world #1
+waitlog 60 \[coop\] host: the partner's RESULT for load #[0-9]+: ok .*[0-9.]+ s since the offer
+waitlog 10 \[orders\] host: the story follow no longer waits for your save
+@guest waitlog 10 \[orders\] host: no longer waiting for his save
+@guest waitlog 30 \[coop\] guest: story follow: teleport to the host
+wait 3000
+@both action story_follow 0
+waitlog 5 \[coop\] story follow: host: follow save idle \(1 request\(s\), 0 refused
+screenshot 03-host-after
+@guest screenshot 03-guest-after
+nolog \[coop\] host: follow save: asking the game for its own autosave \(request 2
+nolog \[coop\] host: follow save OFF
+nolog \[coop\] host: follow save: given up
+nolog \[coop\] host: story follow: a new world
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[coop\] guest: story follow not verified
+@guest nolog \[orders\] guest: a bad ORD1
+nolog \[save\] byte check FAILED
+nolog \[story\] byte check FAILED
+@guest nolog \[story\] byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+waitlog 30 \[link\] stats 10s: connected over udp, rtt ([2-9][0-9]{2}|1[5-9][0-9]) ms
+@guest waitlog 30 \[link\] stats 10s: connected over udp, rtt ([2-9][0-9]{2}|1[5-9][0-9]) ms
+@guest quit
+wait 3000
+quit

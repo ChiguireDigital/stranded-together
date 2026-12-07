@@ -20,11 +20,14 @@
 #include "dev_tools.hpp"
 #include "enemy_sync.hpp"
 #include "game_actions.hpp"
+#include "garage_rules.hpp"
 #include "link.hpp"
 #include "log.hpp"
+#include "native_ui.hpp"
 #include "partner_source.hpp"
 #include "pose_wire.hpp"
 #include "real_body.hpp"
+#include "scene_sync.hpp"
 #include "vehicle_drive.hpp"
 #include "vehicle_sync.hpp"
 
@@ -176,6 +179,18 @@ std::atomic<bool> g_load_window{true};    // guest: the save's own spawns replay
 std::atomic<bool> g_can_forward{false};   // guest: forward dropped requests
 std::atomic<unsigned> g_n_pass{0}, g_n_mod{0}, g_n_load{0}, g_n_online{0}, g_n_forward{0}, g_n_drop{0}, g_n_victim{0}, g_n_victim_refused{0};
 std::atomic<std::uint32_t> g_last_refused_id{0};
+// round 44 (M10 G85): other players' online vehicles (request flag 0x800)
+bool g_online_ini = true;                     // session.ini vehicle_online_share
+std::atomic<bool> g_admit_online{false};     // host: the enqueue admits them now (garagerules::AdmitOnline)
+std::atomic<unsigned> g_n_online_admitted{0};
+int g_admit_logged = -1;                      // host: the admission last logged (garagerules::AdmissionState: 0 dropped, 1 / 2 admitted)
+thread_local bool t_dev_online = false;       // round 45 (G85 proof): DevSpawn(online): the enqueue shapes it like an online request
+unsigned g_online_adds = 0, g_online_mirrors = 0;
+// round 44 (M10 G82): the bound units for the garage guard (any thread): local id -> host id, refreshed with each poll
+SRWLOCK g_boundmap_lock = SRWLOCK_INIT;
+constexpr unsigned kBoundCap = 256;
+std::uint32_t g_bound_local[kBoundCap], g_bound_host[kBoundCap];
+unsigned g_bound_n = 0;
 
 // forwarded requests (detour thread -> game thread)
 SRWLOCK g_fwd_lock = SRWLOCK_INIT;
@@ -557,6 +572,11 @@ bool LocalSam(WorldTransform* out) noexcept {
 }
 
 void Notice(const char* text, bool warn, double until) { coop::SetVehicleNotice(text, warn, until); }
+// Round 40 (native UI): a notice the player needs: one line in the game's info log too (the banner box is the developer view).
+void Say(const char* text, bool warn, double until) {
+    Notice(text, warn, until);
+    if (text && text[0]) nativeui::Post(text);
+}
 
 // ---------------------------------------------------------------- host
 struct HostSeen {
@@ -644,9 +664,11 @@ void SendAdd(const PUnit& p, vwire::AddSource src, std::uint32_t token) {
     const std::size_t n = vwire::EncodeAdd(a, buf, sizeof(buf));
     if (n && Queue(buf, n)) {
         ++g_adds;
-        Log("[vshare] host: ADD %s 0x%06X (%s%s) at (%.2f, %.2f, %.2f)%s", vwire::KindName(static_cast<std::uint8_t>(p.pool_kind)), p.id,
+        const bool online = a.has_entry && garagerules::EntryOnline(a.entry, sizeof(a.entry));  // round 44 (G85)
+        if (online) ++g_online_adds;
+        Log("[vshare] host: ADD %s 0x%06X (%s%s%s) at (%.2f, %.2f, %.2f)%s", vwire::KindName(static_cast<std::uint8_t>(p.pool_kind)), p.id,
             src == vwire::AddSource::host_own ? "our spawn" : src == vwire::AddSource::guest_request ? "the guest's request" : "announced again",
-            a.has_entry ? ", entry" : ", no entry", p.xf.pos.x, p.xf.pos.y, p.xf.pos.z, token ? " (request)" : "");
+            a.has_entry ? ", entry" : ", no entry", online ? ", ONLINE (another player's)" : "", p.xf.pos.x, p.xf.pos.y, p.xf.pos.z, token ? " (request)" : "");
     }
 }
 
@@ -1002,6 +1024,11 @@ bool g_bound_once = false;
 double g_first_bind_ms = 0;
 double g_next_reconcile = 0;
 bool g_reconcile_now = false;
+// Round 41 (M7 G61, Regroup): the partner back in range: ask for the host's table at once, the next binding after it logged
+const char* g_regroup_why = nullptr;   // a regroup waiting for the next settled tick (nullptr none)
+double g_regroup_asked_ms = -1e18;     // its table request went at this tick (the binding after the answer is logged)
+bool g_regroup_log = false;
+std::uint32_t g_regroups = 0;
 std::map<std::uint32_t, double> g_cool;          // per host id (actions) / per local id | 0x80000000 (removals)
 std::map<std::uint32_t, double> g_removing;      // guest ids we removed ourselves (not reported as the guest's removals)
 std::map<std::uint32_t, double> g_need_sent;     // host ids we asked an ADD for
@@ -1569,7 +1596,7 @@ void GuestForward(double now) {
         g_summons.push_back(s);
         char text[120];
         std::snprintf(text, sizeof(text), "Summoning the %s...", vwire::KindName(q.kind));
-        Notice(text, false, now + kSummonNoticeMs);
+        Say(text, false, now + kSummonNoticeMs);
         Log("[vshare] guest: our game asked for a %s%s at (%.2f, %.2f, %.2f): dropped here, sent to the host (request #%u)", vwire::KindName(q.kind),
             q.garage_slot >= 0 ? " (garage slot)" : "", q.pos[0], q.pos[1], q.pos[2], q.token);
     }
@@ -1590,12 +1617,37 @@ void GuestTick(double now) {
     if (Settled(now) && g_connected &&
         ((need && now - g_asked_ms > kSnapRetryMs) || (!need && now - g_asked_ms > kSnapPeriodMs && now - g_table_ms > kSnapPeriodMs)))
         SendSnapReq(need ? 0 : 1, now);
+    // round 41 (M7 G61): the host back in range: his table now (not at the next 30 s period), the re-place cooldowns of his
+    // vehicles cleared (a vehicle he moved while she was far is put on his spot at once), the binding after the answer logged.
+    // The request's reason stays 1 (periodic) on the wire: a host's decoder takes 0..2 only.
+    if (g_regroup_why && Settled(now) && g_connected) {
+        unsigned cleared = 0;
+        for (auto it = g_cool.begin(); it != g_cool.end();) {
+            if (!(it->first & 0xC0000000u)) {
+                it = g_cool.erase(it);
+                ++cleared;
+            } else {
+                ++it;
+            }
+        }
+        Log("[vshare] guest: regroup (%s): asking the host for its vehicles now; %u re-place cooldown(s) cleared", g_regroup_why, cleared);
+        SendSnapReq(1, now);
+        g_regroup_asked_ms = now;
+        g_regroup_log = true;
+        g_regroup_why = nullptr;
+        ++g_regroups;
+    }
     if (!g_poll.ok) return;
     MirrorTick(now);
     VerifyTick(now);
     if (g_bound_once) GuestOwnRemovals(now);
     if (g_reconcile_now || now >= g_next_reconcile) {
-        Reconcile(now, false);
+        const bool regroup_log = g_regroup_log && g_table_ms >= g_regroup_asked_ms;
+        if (regroup_log) {
+            g_regroup_log = false;
+            Log("[vshare] guest: regroup: the host's table came %.1f s after the ask", (g_table_ms - g_regroup_asked_ms) / 1000.0);
+        }
+        Reconcile(now, regroup_log);
         g_reconcile_now = false;
         g_next_reconcile = now + kReconcileMs;
     }
@@ -1692,13 +1744,15 @@ void OnMessage(const std::uint8_t* b, std::size_t n, std::uint32_t gen, double n
                     char text[200];
                     std::snprintf(text, sizeof(text), "The host's game keeps the %s: a shared vehicle is stored or removed in the host's game only.",
                                   vwire::KindName(a.unit.key.kind));
-                    Notice(text, true, now + 8000);
+                    Say(text, true, now + 8000);
                     Log("[vshare] guest: the host kept the %s 0x%06X we removed: it comes back here", vwire::KindName(a.unit.key.kind), a.unit.key.id);
                 }
             }
-            Log("[vshare] guest: ADD from the host: %s 0x%06X (%s%s)", vwire::KindName(a.unit.key.kind), a.unit.key.id,
+            const bool online = a.has_entry && garagerules::EntryOnline(a.entry, sizeof(a.entry));  // round 44 (G85): mirrored as LOCAL here
+            if (online) ++g_online_mirrors;
+            Log("[vshare] guest: ADD from the host: %s 0x%06X (%s%s%s)", vwire::KindName(a.unit.key.kind), a.unit.key.id,
                 a.source == vwire::AddSource::host_own ? "its spawn" : a.source == vwire::AddSource::guest_request ? "our request" : "announced again",
-                a.has_entry ? ", with its entry" : "");
+                a.has_entry ? ", with its entry" : "", online ? ", ONLINE (another player's; mirrored as LOCAL in our sandbox)" : "");
             return;
         }
         case vwire::MsgType::rem: {
@@ -1742,7 +1796,7 @@ void OnMessage(const std::uint8_t* b, std::size_t n, std::uint32_t gen, double n
                     char text[160];
                     if (r.result == vwire::ReqResult::duplicate) std::snprintf(text, sizeof(text), "The %s is there already.", vwire::KindName(it->kind));
                     else std::snprintf(text, sizeof(text), "The host's game could not summon the %s (%s).", vwire::KindName(it->kind), vwire::ReqResultName(static_cast<std::uint8_t>(r.result)));
-                    Notice(text, r.result != vwire::ReqResult::duplicate, now + 6000);
+                    Say(text, r.result != vwire::ReqResult::duplicate, now + 6000);
                     g_summons.erase(it);
                     break;
                 }
@@ -2205,6 +2259,46 @@ bool CensusBytesOk() {
     return g_census_bytes == 1;
 }
 
+// round 44 (M10 G82): the garage guard's view of the bound units, refreshed after each poll (game thread); read on any thread
+// through BoundHostIdOfLocal. Host: its own live ids; guest: the bound ones (her unit id -> the host's).
+void RefreshBoundMap() {
+    std::uint32_t loc[kBoundCap], host[kBoundCap];
+    unsigned n = 0;
+    if (g_on.load() && g_poll.ok) {
+        if (g_role == 1) {
+            for (const PUnit& p : g_poll.units)
+                if (p.in_use && !p.removed() && n < kBoundCap) loc[n] = p.id, host[n] = p.id, ++n;
+        } else if (g_role == 2) {
+            for (const auto& b : g_bind)
+                if (n < kBoundCap) loc[n] = b.second, host[n] = b.first, ++n;
+        }
+    }
+    AcquireSRWLockExclusive(&g_boundmap_lock);
+    std::memcpy(g_bound_local, loc, n * sizeof(loc[0]));
+    std::memcpy(g_bound_host, host, n * sizeof(host[0]));
+    g_bound_n = n;
+    ReleaseSRWLockExclusive(&g_boundmap_lock);
+}
+
+// round 44 (M10 G85, host, game thread): the enqueue admits other players' online vehicles while garagerules::AdmitOnline holds
+// (vehicle_online_share=1, and no partner known yet or the partner mirrors them: kCap2OnlineVehicles). Logged on each change.
+void OnlineAdmissionTick() {
+    const bool known = scene::PeerHelloKnown();
+    const bool takes = scene::PeerTakesOnlineVehicles();
+    const bool admit = garagerules::AdmitOnline(g_role == 1, g_online_ini, known, takes);
+    g_admit_online.store(admit, std::memory_order_relaxed);
+    // round 45: logged again when the partner becomes known (1 -> 2: 'the guest mirrors them' follows the partner's CAPS)
+    const int state = garagerules::AdmissionState(admit, known);
+    if (state != g_admit_logged) {
+        g_admit_logged = state;
+        if (admit)
+            Log("[vshare] host: other players' online vehicles admitted (%s); the diff announces each to the guest", known ? "the guest mirrors them" : "no partner known yet");
+        else
+            Log("[vshare] host: other players' online vehicles dropped (%s)",
+                !g_online_ini ? "vehicle_online_share=0" : "the partner's build does not mirror them (no kCap2OnlineVehicles)");
+    }
+}
+
 void TickBody(const TickIn& in, double now) {
     if (g_first_tick == 0) g_first_tick = now;
     g_now_ms = now;
@@ -2262,6 +2356,7 @@ void TickBody(const TickIn& in, double now) {
         g_host_real_gate.store(g_host_answered && !silent);
         g_can_forward.store(settled && g_connected && g_bound_once);
     }
+    if (g_role == 1) OnlineAdmissionTick();  // round 44 (G85)
     // the polled pools
     if (now - g_poll.t >= kPollMs) {
         g_poll.t = now;
@@ -2270,6 +2365,7 @@ void TickBody(const TickIn& in, double now) {
         for (const PUnit& p : g_poll.units)
             if (p.in_use) ++g_poll.in_use;
         if (!g_poll.ok) g_poll.units.clear();
+        RefreshBoundMap();  // round 44 (G82): the garage guard's view (any thread)
         TrucksTick(now);  // round 23 D: before the binding and the host's diff (their removals ask the holds; the facts go first)
         if (g_role == 1 && g_poll.ok) HostTick(now);
         if (g_role == 2) GuestTick(now);
@@ -2336,9 +2432,29 @@ bool ReadReq(std::uintptr_t pool, std::uintptr_t req, vwire::Req* q) noexcept {
     return ok;
 }
 
+// round 45 (G85 proof): the request's flags written in place (the spawn's own 0x68 request on its stack); false on a fault
+bool PutReqFlags(std::uintptr_t req, std::uint32_t v) noexcept {
+    __try {
+        *reinterpret_cast<volatile std::uint32_t*>(req + kReqFlags) = v;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void H_enqueue(std::uintptr_t pool, std::uintptr_t req) {
     // co-op stopped (its emergency stop, a failed start): the game's own behaviour
     if (!g_on.load(std::memory_order_acquire) || !coop::Active()) return o_enqueue(pool, req);
+    if (t_dev_online && g_role == 1) {
+        // round 45 (G85 proof, DevSpawn(online): host, dev tools, redirected saves): the game's own spawn request shaped like the
+        // online producers' (0x1434B3C20 / 0x1434B4660), so the gate below decides it as another player's online vehicle
+        t_dev_online = false;
+        std::uint32_t f0 = 0;
+        mem::Rd(req + kReqFlags, f0);
+        const std::uint32_t f1 = garagerules::OnlineShapedFlags(f0);
+        const bool put = PutReqFlags(req, f1);
+        Log("[vshare] host: dev online request: flags 0x%04X -> 0x%04X (the online producers' shape)%s", f0, f1, put ? "" : ": the write FAULTED");
+    }
     vwire::GateIn in;
     in.host = g_role == 1;
     in.mod_call = t_mod_call;
@@ -2348,6 +2464,7 @@ void H_enqueue(std::uintptr_t pool, std::uintptr_t req) {
     std::uint32_t flags = 0;
     mem::Rd(req + kReqFlags, flags);
     in.flags = flags;
+    in.admit_online = g_admit_online.load(std::memory_order_relaxed);  // round 44 (G85)
     switch (vwire::DecideGate(in)) {
         case vwire::Gate::pass:
             if (in.mod_call) ++g_n_mod;
@@ -2357,6 +2474,9 @@ void H_enqueue(std::uintptr_t pool, std::uintptr_t req) {
         case vwire::Gate::drop_online:
             ++g_n_online;
             return;
+        case vwire::Gate::admit_online:  // round 44 (G85): the host's game takes it as without the mod; the diff's ADD announces it
+            ++g_n_online_admitted;
+            return o_enqueue(pool, req);
         case vwire::Gate::forward: {
             vwire::Req q;
             if (!ReadReq(pool, req, &q) || q.kind < 1 || q.kind > 3) {
@@ -2460,6 +2580,7 @@ void Dump(const char* tag) {
 void Install(const Config& config) noexcept {
     g_role = config.role == Role::host ? 1 : config.role == Role::guest ? 2 : 0;
     g_mule_log = config.vehicle_mule_log;
+    g_online_ini = config.vehicle_online_share;  // round 44 (G85)
     g_mule_hold = config.vehicle_mule_hold;
     if (!config.host_save) {
         std::snprintf(g_off, sizeof(g_off), "host_save=0 (no shared save, so no shared vehicle identity)");
@@ -2669,6 +2790,40 @@ std::size_t Trucks(TruckInfo* out, std::size_t cap) noexcept {
 
 bool MuleLog() noexcept { return g_mule_log; }
 
+// round 44 (M10 G82 / G85)
+bool TakesOnlineVehicles() noexcept { return g_on.load() && g_role == 2 && g_online_ini; }
+bool BoundHostIdOfLocal(std::uint32_t local_id, std::uint32_t* host_id) noexcept {
+    bool found = false;
+    AcquireSRWLockShared(&g_boundmap_lock);
+    for (unsigned i = 0; i < g_bound_n; ++i)
+        if (g_bound_local[i] == local_id) {
+            if (host_id) *host_id = g_bound_host[i];
+            found = true;
+            break;
+        }
+    ReleaseSRWLockShared(&g_boundmap_lock);
+    return found;
+}
+bool UnitCounts(std::uint16_t (&alive)[4], std::uint16_t (&garaged)[4]) noexcept {
+    for (int k = 0; k < 4; ++k) alive[k] = garaged[k] = 0;
+    if (!g_on.load() || !g_poll.ok) return false;
+    for (const PUnit& p : g_poll.units) {
+        if (!p.in_use || p.removed() || p.pool_kind < 1 || p.pool_kind > 3) continue;
+        ++alive[p.pool_kind];
+        if (p.fb[0] & garagerules::kInGarageBit) ++garaged[p.pool_kind];
+    }
+    return true;
+}
+OnlineStats OnlineVehicleStats() noexcept {
+    OnlineStats o;
+    o.admitting = g_admit_online.load();
+    o.dropped = g_n_online.load();
+    o.admitted = g_n_online_admitted.load();
+    o.announced = g_online_adds;
+    o.mirrored = g_online_mirrors;
+    return o;
+}
+
 bool TruckHeld(std::uint32_t host_id, const char** why) noexcept {
     const trucks::HoldWhy w = HoldOfHost(host_id);
     if (why) *why = trucks::HoldWhyName(w);
@@ -2823,6 +2978,25 @@ void NotePeerWorld(std::uint32_t w) noexcept {
 
 bool RealInEffect() noexcept { return g_on.load() && !HostSilent(); }
 
+void Regroup(const char* why) noexcept {
+    if (g_role != 2 || !g_on.load()) return;
+    g_regroup_why = why && why[0] ? why : "regroup";
+}
+
+BindView GuestBinding() noexcept {
+    BindView v;
+    v.on = g_on.load() && g_role == 2;
+    if (!v.on) return v;
+    v.real = !HostSilent();
+    v.table = g_table.size();
+    v.bound = g_bind.size();
+    v.replaced = g_replaced;
+    v.table_ms = g_table_ms;
+    v.regroups = g_regroups;
+    v.pending = g_regroup_why != nullptr || g_regroup_log;
+    return v;
+}
+
 bool PartnerPlace(double (&pos)[3]) noexcept {
     if (!g_on.load() || !g_have_partner) return false;
     pos[0] = g_partner.pos.x, pos[1] = g_partner.pos.y, pos[2] = g_partner.pos.z;
@@ -2855,6 +3029,133 @@ void SetPlaceOverride(std::uint32_t id, const WorldTransform& xf) noexcept {
 }
 void ClearPlaceOverride(std::uint32_t id) noexcept { g_place_override.erase(id); }
 
+namespace {
+// Round 45 (M10 G84, the long trip): the host's places marked before his save (vehicle_share 10 <tol> 1).
+std::vector<vwire::PlaceRef> g_trip_mark;
+std::vector<vwire::PlaceRef> g_trip_unsaved;  // the live units at the mark the save writer does not write (not compared)
+std::uint32_t g_trip_mark_world = 0;
+
+// vehicle_share 10 [tol m] [1|2]: one unit per id within tol (0 = 0.5 m). Guest: our live units against the host's table (his
+// newest snapshot with its ADD / REM since; ask one first: vehicle_share 3). Host: 1 marks every live unit's place now (before
+// his save), 2 compares the live units now (after his reload) against that mark. Reads only. Game thread.
+// The mark holds only the units his save writes: the game's entry writer (0x142F7CF20, the save's own per-unit call) asks
+// 0x142F70020 first, which leaves out an unowned world vehicle (flags & 0x1800 == 0x1000 without bit 31) more than 150 m from
+// the player (run 20261205-221303: six such trucks / trikes at Mountain Knot City, 2 km from the host at the save, were not in
+// his world after the reload; his own roadster there, bit 31, was). Such a unit is not compared after the reload either, here
+// or not (run 20261205-222306: an area-100 trike the writer refused came back from its own area's record). Without the writer's
+// byte checks every live unit counts.
+bool TripCompare(double tol_in, int mode, char* msg, std::size_t cap) noexcept {
+    if (!g_on.load()) return std::snprintf(msg, cap, "off: %s", g_off), false;
+    if (g_role != 1 && g_role != 2) return std::snprintf(msg, cap, "no role"), false;
+    const double tol = tol_in > 0 ? tol_in : 0.5;
+    std::vector<PUnit> units;
+    if (!Poll(units)) return std::snprintf(msg, cap, "no pools (no world?)"), false;
+    std::vector<vwire::PlaceRef> ours;
+    for (const PUnit& p : units) {
+        if (!p.alive()) continue;
+        vwire::PlaceRef r;
+        r.id = p.id, r.kind = static_cast<std::uint8_t>(p.pool_kind), r.has_pos = p.has_xf;
+        if (p.has_xf) r.pos[0] = p.xf.pos.x, r.pos[1] = p.xf.pos.y, r.pos[2] = p.xf.pos.z;
+        ours.push_back(r);
+    }
+    const char* role = g_role == 1 ? "host" : "guest";
+    std::vector<vwire::PlaceRef> ref;
+    std::vector<vwire::BindPair> bind;
+    const char* what = "the host's table";
+    if (g_role == 2) {
+        if (!g_have_table) return std::snprintf(msg, cap, "no table from the host yet"), false;
+        for (const auto& kv : g_table) {
+            const vwire::SnapEntry& e = kv.second.e;
+            if (e.Has(vwire::kEntRemoved)) continue;
+            vwire::PlaceRef r;
+            r.id = e.key.id, r.kind = e.key.kind, r.has_pos = e.Has(vwire::kEntXf);
+            r.pos[0] = e.pos[0], r.pos[1] = e.pos[1], r.pos[2] = e.pos[2];
+            ref.push_back(r);
+        }
+        for (const auto& b : g_bind) bind.push_back({b.first, b.second});
+    } else if (mode == 1) {
+        g_trip_mark.clear();
+        g_trip_unsaved.clear();
+        unsigned unsaved = 0;
+        for (const PUnit& p : units) {
+            if (!p.alive()) continue;
+            vwire::PlaceRef r;
+            r.id = p.id, r.kind = static_cast<std::uint8_t>(p.pool_kind), r.has_pos = p.has_xf;
+            if (p.has_xf) r.pos[0] = p.xf.pos.x, r.pos[1] = p.xf.pos.y, r.pos[2] = p.xf.pos.z;
+            if (g_exact_ok) {
+                alignas(8) std::uint8_t entry[vwire::kEntrySize + 16] = {};
+                if (CallWriteEntry(p.unit, entry) == 0) {
+                    ++unsaved;
+                    g_trip_unsaved.push_back(r);
+                    Log("[vshare] host: places marked: %s 0x%06X at (%.2f, %.2f, %.2f) (flags 0x%08X) left out: the game's save writer does not write it (an "
+                        "unowned vehicle more than 150 m from the player)",
+                        vwire::KindName(r.kind), r.id, r.pos[0], r.pos[1], r.pos[2], p.flags);
+                    continue;
+                }
+            }
+            g_trip_mark.push_back(r);
+        }
+        g_trip_mark_world = g_counter;
+        Log("[vshare] host: places marked: %zu live units (world #%u; %u more the save does not write%s); vehicle_share 10 <tol> 2 compares the units against them",
+            g_trip_mark.size(), g_counter, unsaved, g_exact_ok ? "" : ", not asked: the entry writer's byte checks are off");
+        return std::snprintf(msg, cap, "%zu places marked", g_trip_mark.size()), true;
+    } else if (mode == 2) {
+        if (g_trip_mark.empty()) return std::snprintf(msg, cap, "nothing marked (vehicle_share 10 <tol> 1 first)"), false;
+        ref = g_trip_mark;
+        what = "the mark";
+        // the units the save did not write: not compared (logged: back here or not)
+        unsigned back = 0;
+        for (const vwire::PlaceRef& s : g_trip_unsaved) {
+            bool here = false;
+            for (std::size_t k = 0; k < ours.size(); ++k)
+                if (ours[k].kind == s.kind && ours[k].id == s.id) {
+                    here = true;
+                    ours.erase(ours.begin() + static_cast<std::ptrdiff_t>(k));
+                    break;
+                }
+            back += here ? 1u : 0u;
+        }
+        if (!g_trip_unsaved.empty())
+            Log("[vshare] host: per-id compare: %zu unit(s) the save did not write left out (%u here again from another record, %zu not)", g_trip_unsaved.size(),
+                back, g_trip_unsaved.size() - back);
+    } else {
+        return std::snprintf(msg, cap, "host: 10 <tol> 1 marks the places, 10 <tol> 2 compares against them"), false;
+    }
+    const vwire::IdCompare c = vwire::CompareById(ref, ours, bind, tol);
+    // the entries not within (at most 12 lines): which id, where on each side
+    unsigned lines = 0;
+    for (const vwire::PlaceRef& h : ref) {
+        std::uint32_t want = h.id;
+        for (const vwire::BindPair& b : bind)
+            if (b.ref_id == h.id) want = b.our_id;
+        const vwire::PlaceRef* u = nullptr;
+        unsigned hits = 0;
+        for (const vwire::PlaceRef& o : ours)
+            if (o.kind == h.kind && (o.id == want || o.id == h.id)) u = u ? u : &o, ++hits;
+        double d = -1;
+        if (u && u->has_pos && h.has_pos)
+            d = std::sqrt((h.pos[0] - u->pos[0]) * (h.pos[0] - u->pos[0]) + (h.pos[1] - u->pos[1]) * (h.pos[1] - u->pos[1]) +
+                          (h.pos[2] - u->pos[2]) * (h.pos[2] - u->pos[2]));
+        if (hits == 1 && d >= 0 && d <= tol) continue;
+        if (++lines > 12) break;
+        Log("[vshare] %s: per-id compare: %s 0x%06X at (%.2f, %.2f, %.2f) in %s: %s", role, vwire::KindName(h.kind), h.id, h.pos[0], h.pos[1], h.pos[2], what,
+            hits == 0 ? "no unit of ours" : hits > 1 ? "two or more units of ours (a duplicate)" : d < 0 ? "no place on one side" : "ours is farther");
+        if (u) Log("[vshare] %s: per-id compare:   ours 0x%06X at (%.2f, %.2f, %.2f), %.2f m", role, u->id, u->pos[0], u->pos[1], u->pos[2], d);
+    }
+    // the whole line in the log (the action's result text is shorter: run 20261205-223509 cut it before "extra")
+    char full[512];
+    std::snprintf(full, sizeof(full),
+                  "per-id compare vs %s: %s: %u reference, %u ours; one unit per id %u, within %.2f m %u, farther %u (worst %.2f m, 0x%06X), "
+                  "missing %u, duplicates %u ours %u reference, extra %u",
+                  what, c.Ok() ? "EQUAL" : "DIFFER", c.ref, c.ours, c.matched, tol, c.within, c.farther, c.worst, c.worst_id, c.missing, c.dup_ours, c.dup_ref,
+                  c.extra);
+    std::snprintf(msg, cap, "%s", full);
+    if (g_role == 1) Log("[vshare] %s: %s (world #%u; marked in world #%u)", role, full, g_counter, g_trip_mark_world);
+    else Log("[vshare] %s: %s (world #%u)", role, full, g_counter);
+    return true;
+}
+}  // namespace
+
 bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
     const double now = link::NowMsPrecise();
     switch (op) {
@@ -2863,13 +3164,13 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
         case 0: {
             std::snprintf(msg, cap,
                           "%s %s%s; world %s #%u; poll %s (%u in use); %s; sent %llu (fail %llu) rx %llu (bad %llu); gate pass %u mod %u load %u online %u "
-                          "forward %u drop %u; victim %u refused %u",
+                          "forward %u drop %u; victim %u refused %u; online admitted %u (%s) announced %u mirrored %u",
                           g_role == 1 ? "host" : g_role == 2 ? "guest" : "none", g_on.load() ? "ON" : "OFF: ", g_on.load() ? "" : g_off,
                           g_ready ? "ready" : "not ready", g_counter, g_poll.ok ? "ok" : "no", g_poll.in_use,
                           g_role == 2 ? (g_have_table ? "table ok" : "no table") : "host", static_cast<unsigned long long>(g_sent),
                           static_cast<unsigned long long>(g_send_fail), static_cast<unsigned long long>(g_rx), static_cast<unsigned long long>(g_rx_bad),
                           g_n_pass.load(), g_n_mod.load(), g_n_load.load(), g_n_online.load(), g_n_forward.load(), g_n_drop.load(), g_n_victim.load(),
-                          g_n_victim_refused.load());
+                          g_n_victim_refused.load(), g_n_online_admitted.load(), g_admit_online.load() ? "admitting" : "dropping", g_online_adds, g_online_mirrors);
             Log("[vshare] status: %s", msg);
             if (g_role == 2)
                 Log("[vshare] guest: table %zu, bound %zu, mirrors in flight %zu; mirror ok exact %llu fallback %llu re-place %llu, failed %llu/%llu/%llu; "
@@ -2974,13 +3275,15 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             }
             return std::snprintf(msg, cap, "%u persisted entries logged", n), true;
         }
+        case 10:
+            return TripCompare(v[1], static_cast<int>(v[2]), msg, cap);
         case 7:
-            return std::snprintf(msg, cap, "gate: pass %u, mod %u, load window %u, online dropped %u, forwarded %u, dropped %u; victim calls %u, refused %u (last 0x%06X)",
-                                 g_n_pass.load(), g_n_mod.load(), g_n_load.load(), g_n_online.load(), g_n_forward.load(), g_n_drop.load(), g_n_victim.load(),
+            return std::snprintf(msg, cap, "gate: pass %u, mod %u, load window %u, online dropped %u admitted %u, forwarded %u, dropped %u; victim calls %u, refused %u (last 0x%06X)",
+                                 g_n_pass.load(), g_n_mod.load(), g_n_load.load(), g_n_online.load(), g_n_online_admitted.load(), g_n_forward.load(), g_n_drop.load(), g_n_victim.load(),
                                  g_n_victim_refused.load(), g_last_refused_id.load()),
                    true;
     }
-    return std::snprintf(msg, cap, "vehicle_share: 0 status, 1 dump, 2 summon kind [m], 3 snapshot now, 4 binding report, 5 mirror path, 6 test removal, 7 counters, 8 [kind] [m] persisted entries (host), 9 [tag] [m] truck census"),
+    return std::snprintf(msg, cap, "vehicle_share: 0 status, 1 dump, 2 summon kind [m], 3 snapshot now, 4 binding report, 5 mirror path, 6 test removal, 7 counters, 8 [kind] [m] persisted entries (host), 9 [tag] [m] truck census, 10 [tol] [1|2] per-id compare"),
            false;
 }
 
@@ -3193,7 +3496,9 @@ const PUnit* Nearest(const std::vector<PUnit>& units, const WorldTransform& sam,
 
 DevChecks DevCheckResult() noexcept { return Checks(); }
 
-bool DevSpawn(int kind, int variant, double dist, char* msg, std::size_t cap) noexcept {
+bool DevSpawn(int kind, int variant, double dist, char* msg, std::size_t cap, bool online) noexcept {
+    if (online && !(g_on.load() && g_role == 1 && coop::Active()))
+        return std::snprintf(msg, cap, "an online-shaped request is the host's, in a co-op session with the shared vehicles on"), false;
     if (!devrules::ValidVehicle(kind, variant))
         return std::snprintf(msg, cap, "no such vehicle: kind %d variant %d (roadster 0/1, truck 0/1/2/4/5/6, trike 0/1/2/3/7/8)", kind, variant), false;
     if (!DevReady(kCore | kSpawnG, msg, cap)) return false;
@@ -3230,10 +3535,18 @@ bool DevSpawn(int kind, int variant, double dist, char* msg, std::size_t cap) no
     rec.Set(rec0, 0, 0);
     const bool was = t_dev_call;
     t_dev_call = true;
+    t_dev_online = online;  // the enqueue takes it (and clears it); cleared here too if the spawn never reached the enqueue
+    const unsigned admitted0 = g_n_online_admitted.load(), dropped0 = g_n_online.load();
     const bool ok = CallSpawn(reinterpret_cast<std::uintptr_t>(rec.b), &xf, 1, false);
+    const bool reached = online && !t_dev_online;
+    t_dev_online = false;
     t_dev_call = was;
     Log("[dev] vehicle: %s variant %d (record 0x%04X, pool %u/%u in use) at (%.2f, %.2f, %.2f), %.0f m ahead: %s", kn, variant, rec0, used, total, xf.pos.x,
         xf.pos.y, xf.pos.z, dist, !ok ? "FAULTED" : forward ? "asked the host (dev request)" : g_on.load() && g_role == 1 ? "spawn asked (shared with the guest)" : "spawn asked");
+    if (online)
+        Log("[vshare] host: dev online request: %s at the enqueue (online admitted %u, dropped %u)",
+            !reached ? "did NOT reach the enqueue" : g_n_online_admitted.load() > admitted0 ? "ADMITTED" : g_n_online.load() > dropped0 ? "DROPPED" : "passed some other way",
+            g_n_online_admitted.load(), g_n_online.load());
     if (!ok) return std::snprintf(msg, cap, "the spawn call faulted"), false;
     pend.active = true;
     pend.kind = kind, pend.variant = variant;

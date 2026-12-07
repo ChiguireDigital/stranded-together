@@ -74,6 +74,7 @@ area enemy-down           : round 23 C: a player down (death, limbo): the partne
 area enemy-target          : round 27 M2-M4: MULEs target both players (partner stimulus, pick, redirects, destroy guard; gates two-games-enemy-target-defaults, two-games-enemy-target)
 area enemy-melee           : round 28 E2: MULE melee hurts her (the PHIT relay, redirect bit 64; gate two-games-enemy-attacks)
 area enemy-section         : round 34 E / H: enemies in the linear sections (section awareness, lethal hits in a section, far entries, the dead mirror hidden, the fire loop) and the boss watchdog (boss_watch: B1-B5, F1-F3, enemy_stall_test; gates two-games-section-enemy-ww1, two-games-boss-watch-forced)
+area enemy-pause           : round 45 (M11 G94 + G95): the co-op pause policy (the stop state kPoseStopped, her camps kept while her game is stopped, the native pause notice) and her camp alert relay (SCB1 ALERT, kCap2EnemyAlert; gate two-games-enemy-pause)
 area odradek-gear          : round 28 O1: the partner's Odradek as cinematic props (odradek_gear, kGearOdraCap; gate two-games-odradek)
 area odradek-scan          : round 28 O3: the partner's Odradek scan on both screens (odradek_scan_sync, SOD1; gate two-games-odradek-scan)
 area odradek-pose          : round 29 O2: the partner's Odradek animates (odradek_pose, kGearOdraPoseCap, STK1 kGearPoseOdra, the body on the arm tip; gate two-games-odradek-pose)
@@ -85,15 +86,47 @@ area bt-mirror           : round 31 stage 5 GM: the gazer mirror (bt_mirror, GZS
 area bt-void             : round 31 stage 6 VB / CR: the partner's voidout blast and the crater record (bt_void, VOID2; gates two-games-bt-void*)
 area bt-catcher          : round 31 stage 7 CS: the partner's catcher state and edges (bt_catcher, CATCH; gate two-games-bt-trouble-catcher)
 area bt-extra            : round 31 stage 8: the kill look, RESPAWN, SKY (bt_extra; gates two-games-bt-kill-look, two-games-bt-kill-respawn*, bt-sky-sun)
+area bt-sense            : round 46 M12 G103 / G104: this game's gazers sense the partner's body (bt_sense, fed into bt_mirror), HGZ (BTS1 type 17, scene CAPS kCap2BtSense), the guest's host-only gazers as one native user marker; round 47 M13 D3: the host's real hunt start from her body (FUN_1429B8D60, HGZ kHfHunt, scene CAPS kCap2BtHunt, bt_sense_hunt); round 48: the hunt hold (crowd target comp+0x140, bt_sense_hunt_hold) (gates two-games-bt-sense, two-games-bt-sense-hunt)
+area bt-clock            : round 48 M14 G115: the host's clock of day followed by a sandboxed guest (bt_clock: WXCLK, BTS1 type 18, scene CAPS kCap2Time, time_sync; the guest's step forward through SetTimeOfDay, back by the hours write; the F9 time rows off on the guest; gates two-games-time-sync)
+area bt-catlink          : round 46 M12 G105: an open-world catcher fight shared by life (bt_catlink: PairCatchers by class and place, her paired catcher's life follows his, her hits measured in a detour on the apply 0x142A68DA0 and relayed as BHT1 catcher / quad with kBhtMeasured, the host's direct apply (boss_hits_lethal=0: never below the floor; =1, round 47 D2: down to 0.01, then the game's own hematic hit through OnHit finishes it), the single-target retreat; scene CAPS kCap2CatcherLink; catcher_link=1 default (2026-12-06); gates boss-probe-catcher, two-games-catcher-link, two-games-catcher-finish, boss-catcher-finish)
 area shots                 : the players' shots on the other screen (docs/enemy-sync.md P3a): capture, SFX1, the CreateBullet replay, its damage dropped
 area story                 : story tools, story loads
+area orders                : round 39 G40: the host's orders relayed to the guest (order_relay: ORD1, the host's story read and Sam's order pieces, the guest's [orders] lines and the order names in her log; no panel since the user's native-UI-only revert; round 40: the hidden bits, the done list, her order list following his show / hide and her order lines in the game's info log; round 39 G46: the order timers in ORD1, the guest's timer hold and timer sync (order_timers, timer_hold / timer_sync); gates two-games-host-orders, order-timers-probe)
+area order-cargo           : round 40 M6 G50: her copy of the host's order cargo stripped after each load (cargo_strip: the after-load pass, the game's DeleteBaggage, the census and order checks, strip_order_cargo; gates two-games-order-cargo, two-games-order-cargo-off)
+area guest-kit             : round 42 M8 G62: her own kit across loads of the host's save (guest_kit: the snapshot before each in-world load and every 2 s, the after-load pass after G50's strip, the game's CreateAndAddBaggageToPlayer for missing pieces, DeleteBaggage for surplus consumables, the census; guest_kit; gates two-games-guest-kit)
+area host-pays             : round 42 M8 G63: the host pays for what the guest spends (res_ledger: her terminal payments read in the AddOwn / AddRepair detours, LDG1 with kCapLedger, his debit once per spend id through AddChiralCrystalCount / DeleteBaggage, never below zero; resource_ledger; gates two-games-host-pays)
+area bb-state               : round 42 M8 G64: the partner's BB on the partner body's pod (bb_state: this game's BB read only and byte-checked, BBS1 with kCapBb, the pod prop's light through gear_look; the bb_state debug action's watch / dev stress set / kAgitOnHost gate verdict; bb_state; gates two-games-bt-gazer-bb)
+area ping                  : round 41 M7 G60: pings, native only (ping_relay: a new user marker in this game's map pool sent as PNG1 on channel 6 with kCapPing; the host_save=1 guest shows it 15 s as one of her game's own user markers through dev_tools' byte-checked add / remove; the host an info-log line only; ping_relay; gates two-games-ping)
+area hey                   : round 42, the M7 G60 follow-up: the 'Hey' call relayed (hey_relay: two return-address-filtered detours on the game's voice enqueues see this game's shout, HEY1 on channel 6 with the scene CAPS kCap2Hey, the partner's game plays the same shout situation on partner_voice's talking entity at the partner body's head; the dev op hey 1; gates two-games-hey)
+area likes                 : round 48 M14 G123: the guest's likes shown on the host, presentation only (like_relay: her likes manager's items the online gate drops read in its sendLike detour, LIKE = SCN1 type 12 with the scene CAPS kCap2Like, the host's like counter pop through the game's HUD queue 0x143092810, Sam's ReceivedLike, one info-log line; the test op like_relay 1 / 2; gates two-games-like-relay)
+area look                  : round 48 M14 G120 / G128 / G86: the partner's look (partner_look: our Sam's skeleton light, battery gauge, timefall wear and paint amounts read and byte-checked, LOOK = SCN1 type 13 with kCap2Look, put on the partner body / exo carrier through gear_look's shader-variable set; the look probe; the scan marks of the partner's scan)
+area settings              : round 48 M14 G126: the game difficulty compared between the two games (settings_match: the profile's GameDifficulty byte and the game's forced value read and byte-checked, SETS = SCN1 type 14 with kCap2Settings, one native info-log line per mismatch on each game, the opt-in difficulty_follow of a sandboxed guest; the test op settings_match 1 / 2; gates two-games-settings)
+area logs                  : round 49 M15 G132: the mod log rotation (.prev logs kept), the session header, the minidump on a crash the game reports (seh_guard H_Veh, the writer thread, the newest 3 kept), the test op crash_test 1 / 2; gates two-games-crash-test
+area presence              : round 48 M14 G121 / G122 / G129: the partner's presence (presence_rules + npc_double + player_sync: the activity code on the poses and its keepalive, the tag's weapon-selector / HUD-hide / photo-mode gates, the lift hold after the private room, the NPC double guard's porter body)
+area throws                : round 46 M12 G101: throwables on the other screen (throw_sync: one byte-checked detour on DSThrowable's MsgEntityInit sees this game's throws, THR1 samples on channel 6 with the scene CAPS kCap2Throw, the partner draws them as collision-off w_* cutscene props along the arc; her grenade's blast on a mirror named hers by the throw rule in the HIT capture; the test op throw_sync 1; gates two-games-grenades)
+area war-gimmicks          : round 47 M13 G111: the war sections' gimmicks (war_gimmicks: the census of shell launchers, airplanes and fixed guns in WW1 / WW2 / Vietnam, one byte-checked detour on the launcher's fire 0x142DF9460 that makes no shell on a host_save=1 guest in the host's section, the test burst war_gimmicks 1; throw_sync's second detour on DSShell's MsgEntityInit sends the host's war shells as THR1 Kind::war_shell with the scene CAPS kCap2WarShells, drawn on her screen as collision-off props; war_gimmicks; gates two-games-war-gimmicks-ww1)
+area section-content       : round 47 M13 G112 + G113: the story content beyond the follow and the DC rematches (section_content: the catalogue of m510 / m590 / m660 / m800-820 and the rematches 20xxx / 25xxx in the host's orders in progress, "[content]" lines with a rematch's co-op path, the guest's one native info-log line on his start; the host's post-game return after the staff roll: his story follow armed whatever the story and the follow save; section_content 0|1|2; gates two-games-postgame-follow, two-games-rematch-content)
+area world-cargo           : round 43 M9 G68: cargo on the ground in both worlds (world_cargo: the 1 Hz census of the baggage manager's pieces on no holder with an entity near each Sam, BAG1 on channel 6 with the scene CAPS kCap2WorldCargo, the partner's pieces as collision-off bag_model props, the host's cargo table with session ids, owners and the guest's pick-up requests; gates two-games-world-cargo)
+area handover             : round 43 M9 G69: one of the host's pieces carried by the guest (handover: the host's grant handler on world_cargo's table, his piece left where it lies, BAG1 types 4 / 5 with the scene CAPS kCap2Handover, her proxy by the game's CreateAndAddBaggageToPlayer with his condition, its end on a link loss / her reload / his pick-up through the game's DeleteBaggage, the exactly-once return and its count; handover; gates two-games-handover)
+area delivery             : round 43 M9 G67 + G74: her delivery of the host's order cargo completed in his world (delivery: the guest's detour on the terminal delivery evaluation 0x1433B28E0 takes a proxy of his piece out of her delivery, BAG1 types 6 / 7 with the scene CAPS kCap2Delivery, the host's check against his hold, his piece delivered through the game's own request builder / evaluation / post, his ledger exactly once per delivery id, one info-log line on both games; delivery; gates two-games-delivery)
+area store-guard           : round 43 M9 G70 + G72 phase 1: the host_save=1 guest's lockers, postboxes, MULE posts and recycling refused in her sandbox (store_guard: the guest's detour on the cargo menu's move 0x142D1A590 returns the game's own refusal 3 for a take from / a store into her private locker, the shared locker, a postbox or a MULE post and a move onto the terminal's recycle shelf, one line in her info log; store_guard; gates two-games-store-guard)
+area vehicle-cargo         : round 43 M9 G71: the host's cargo in shared vehicles (vehicle_cargo: the host's 1 Hz census of each shared vehicle's DSBaggage2 carrier with session ids in world_cargo's table, VCAR on BAG1 type 8 with the scene CAPS kCap2VehicleCargo, the guest's sandbox copy of the carrier cleared of his pieces through the game's DeleteBaggage, his pieces as collision-off bag_model props in her copy, her unload as a hand-over request, her proxy's load refused through the store guard's detour with one info-log line; vehicle_cargo; gates two-games-vehicle-cargo)
+area mule-theft            : round 43 M9 G73: MULE cargo theft (mule_theft: the host's grab detour on MeleeAttackEventInstance Start feeds the theft step, his piece of her carried hand-over proxy moved into his nearest live MULE post with the game's locked baggage move 0x142CD21D0 and verified, the hold ended as stolen, THEFT on BAG1 type 9 with the scene CAPS kCap2MuleTheft, her proxy deleted; the guest's detour on the core baggage mover 0x142CD2390 refuses moves into a MULE or a MULE post while her enemies are host mirrors; mule_theft; gates two-games-mule-theft)
+area bots                  : round 44 M10 G75: buddy and delivery bots (bot_share: the host's bots out of their hangars as BOT1 with the scene CAPS kCap2Bots; the guest holds her sandbox's copies hidden and asleep while linked, refuses her own dispatch with one native info-log line, mirrors his bots by GUID / id / nearest, posed with the actor teleport; place error; bots; gates two-games-bot-follow)
+area carriers              : round 44 M10 G76: floating carriers shared (carrier_share: the carts' census by actor id + home, the hold (Sam pulls / rides / a vehicle tows), the guest's CLAIM and the host's GRANT, the owner's CAR1 frames with the scene CAPS kCap2Carriers, the other world's copy posed with the actor teleport and held asleep; place error; dev deploy / pull; gates two-games-carrier-pull)
+area vehicle-battery       : round 44 M10 G83: a shared vehicle's battery follows its VOWN owner (vehicle_battery: VBT1 once a second and at each handoff with the scene CAPS kCap2VehicleBattery, the entity +0x898 battery written with the game's notify; host pays on her charge; gates two-games-vehicle-battery)
+area garage                : round 44 M10 G82 + G85: garages and online vehicles (garage_share: the parking census PARK with the scene CAPS kCap2Garage, the guest's StoreVehicleToParking guard with one native line; vehicle_share: the host admits other players' online vehicles with kCap2OnlineVehicles, the guest mirrors them; gates two-games-garage)
+area far-apart             : round 41 M7 G61: the players far apart (far_apart: the guest's info-log line when the host is beyond the enemy mirror radius + 100 m or in another open region, one when he is back in range; vshare::Regroup asks for the host's vehicle table on the return; far_notice; gates two-games-far-apart)
+area partner-map           : round 41 M7 G59: the host on the guest's map as one of the game's own user markers (partner_map: the 1 Hz add / move / remove through dev_tools' byte-checked marker pool, the game's remove 0x142F378B0, scene's HostArea, partner_map_marker; never on the host; gates two-games-partner-map)
 area cutscene              : round 32 B / C: the cutscene presence (SCN1, the "<name> is in a cutscene" banner, the guest's hold, linked) and the scene probes; round 32 C: the pause mirror, the host-only skip (gates two-games-cutscene-presence, two-games-cutscene-pause, two-games-cutscene-skip; cutscene-signals-probe / cutscene-pause-probe are select: probe)
-area story-follow          : round 32 D: story follow (reason 6 story_follow, STX1 STORY kind 9, the host's trigger, the guest's gate, the verify and the teleport), the host_save=0 STORYTAG warning, story_guest_lock (gates two-games-story-follow, two-games-story-follow-gate)
-area section-follow        : round 32 E: the linear sections (the host's area tracker, SCN1 AREA, a section start / end arming story follow at once, the guest's section hold and banner, the Game Over / Knot Space / staff roll holds; gates two-games-section-follow); round 33 S2: the guest follows every section and open region by its own area change (FollowDecide, FollowAreaAt at the host's position / the arrival point, held only while the follow waits; gates two-games-section-follow-beach, two-games-region-follow)
+area story-follow          : round 32 D: story follow (reason 6 story_follow, STX1 STORY kind 9, the host's trigger, the guest's gate, the verify and the teleport), the host_save=0 STORYTAG warning, story_guest_lock (gates two-games-story-follow, two-games-story-follow-gate; round 39 G41 the guest lock: two-games-guest-lock; round 39 G42 the order edges and the host's follow save, story_follow_quicksave: two-games-follow-save; round 39 G43 the never-cut cap set and its countdown: two-games-story-cap; round 39 G44 the world progress and its low-priority follow, story_progress_gap_s: two-games-world-progress; round 39 G45 the mission steps, NODE and the guest's hold, mission_watch / mission_hold: two-games-mission-hold)
+area section-follow        : round 32 E: the linear sections (the host's area tracker, SCN1 AREA, a section start / end arming story follow at once, the guest's section hold and banner, the Game Over / Knot Space / staff roll holds (round 38: Game Over / Knot Space a banner only in the open world; gates two-games-host-down-banner); gates two-games-section-follow); round 33 S2: the guest follows every section and open region by its own area change (FollowDecide, FollowAreaAt at the host's position / the arrival point, held only while the follow waits; gates two-games-section-follow-beach, two-games-region-follow); round 41 G58: the arrival points (beside the host's vehicle, the facility nearest his last position, the region's default facility, the arrival snap, Frange not followed with frange_follow=0; gates two-games-region-follow-ft, seed two-games-frange-follow)
 area cut-follow            : round 33 S3: the guest plays the host's cutscenes (the host's network start detours, SCN1 CUTPLAN, storyjump::FollowCutscene's play fact / idle start, the 30 s linked window, the catch-up seek; gates two-games-cutscene-follow)
 area section-intro         : round 34: the guest's section intro link (IntroTrack's arrivals out of the load, IntroLinked, the host's SKIP kept for her copy and applied by the skip mirror, the skip path's seek-all in the 3 s check; gates two-games-section-intro-skip)
 area dev-tools             : dev tools: spawn, goto, weather, refill, god mode
 area quickstart            : the hidden runs' quickstart (start line)
+area native-ui             : round 40: the mod's notices in the game's own info log (native_ui: the byte checks, the info-log post 0x1430929F0, the ring count, the limiter; gates native-infolog-solo)
+area subtitles             : round 39 G48: the host's subtitle lines in the guest's own native subtitles (sub_relay: the observer on partner_voice's subtitle hook, the removal hook, SUB1, the fake text resources, the guest's decision; gates two-games-sub-relay, sub-relay-probe)
 
 # ---- no hidden run
 docs/*                                 none
@@ -110,6 +143,7 @@ tools/launcher/*                       none
 tools/release.ps1                      none
 tools/package.ps1                      none
 tools/deploy.ps1                       none
+tools/Test-Package.ps1                 none
 tools/gen_winhttp_proxy.py             boot
 tools/textool/*                        textures
 
@@ -120,7 +154,9 @@ tools/testenv/Test-*.ps1               none
 tools/testenv/Select-Scenarios.ps1     none
 tools/testenv/test-areas.txt           none
 tools/testenv/README.md                none
+tools/testenv/*readme-shot.cfg         none
 tools/testenv/enemy-compare.py         none
+tools/testenv/actor-census-compare.py   none
 tools/testenv/enemy-hits.py            none
 tools/testenv/enemy-tie.py             none
 tools/testenv/enemy-target.py          none
@@ -158,8 +194,12 @@ native/mod/dllmain.cpp                 boot
 native/mod/seh_guard.*                 boot
 native/mod/winhttp_forwards.inc        boot
 native/mod/log.*                       boot
+native/mod/log_rules.hpp               boot logs
+native/mod/crash_dump.*                boot logs
 native/mod/game_api.*                  boot
 native/mod/steam_owner.*               boot saves
+native/mod/steam_invite*               boot link
+native/mod/redact_rules.hpp            boot
 native/mod/sandbox.*                   saves
 native/mod/automation.*                testenv
 native/mod/quickstart.*                quickstart
@@ -168,20 +208,72 @@ native/mod/config.*                    boot
 native/mod/status.*                    link
 native/mod/link.*                      link
 native/mod/online_gate.*               gate
+native/mod/steam_stats*                gate
+native/mod/net_stats_rules.hpp         link
+native/mod/steam_selftest.*             link
+native/mod/net_census_rules.hpp        world-sync
+native/mod/road_rules.hpp              world-sync story-follow
 native/mod/overlay/overlay_tags.*      name-tags
 native/mod/overlay/*                   overlay
 native/mod/debug_actions.*             overlay
+# round 42 G66: the Player tab's Heal and time rows in a co-op session (unit tests; the overlay's rows)
+native/mod/player_tab_rules.hpp        overlay
 native/mod/game_actions.*              boot
 native/mod/dev_tools.*                 dev-tools
 native/mod/dev_rules.hpp               dev-tools
 native/mod/give_rules.hpp              dev-tools
+native/mod/dev_cargo_rules.hpp         dev-tools
 native/mod/story_lock.*                story-follow
+# round 39 G45: the mission steps (the handler-run hook, NODE, the guest's hold; gate two-games-mission-hold)
+native/mod/mission_watch.*             story-follow
+native/mod/mission_rules.hpp           story-follow
+# round 40: the native info log notices (gate native-infolog-solo)
+native/mod/native_ui.*                 native-ui
+native/mod/native_ui_rules.hpp         native-ui
+# round 39 G48: the subtitle relay (gate two-games-sub-relay)
+native/mod/sub_relay.*                 subtitles voice
+native/mod/sub_rules.hpp               subtitles
+native/mod/notice_rules.hpp            native-ui host-save
 native/mod/cut_follow.*                cut-follow cutscene
+native/mod/cut_diff.*                  cut-follow story-follow
+native/mod/cargo_strip.*               order-cargo
+native/mod/guest_kit.*                 guest-kit
+native/mod/kit_rules.hpp               guest-kit
+native/mod/res_ledger.*                host-pays
+native/mod/ledger_rules.hpp            host-pays
+native/mod/bb_state.*                  bb-state
+native/mod/bb_rules.hpp                bb-state
+native/mod/partner_map*                partner-map
+native/mod/far_*                       far-apart
+native/mod/ping_*                      ping
+native/mod/hey_*                       hey voice
+native/mod/like_*                      likes
+native/mod/partner_look.*              look
+native/mod/look_rules.hpp              look
+native/mod/settings_match.*            settings
+native/mod/settings_rules.hpp          settings
+native/mod/throw_*                     throws enemy-hits
+native/mod/war_*                       war-gimmicks throws
+native/mod/section_content.*            section-content story-follow
+native/mod/content_rules.hpp           section-content
+native/mod/world_cargo*                world-cargo handover
+native/mod/handover*                   handover world-cargo
+native/mod/delivery*                   delivery handover
+native/mod/store_guard*                store-guard
+native/mod/vehicle_cargo*              vehicle-cargo handover world-cargo
+native/mod/mule_theft*                 mule-theft handover world-cargo
+native/mod/bot_*                       bots
+native/mod/carrier_*                   carriers
+native/mod/vehicle_battery*            vehicle-battery vehicle-share
+native/mod/garage_*                    garage vehicle-share
+native/mod/order_*                     orders
 native/mod/story_*                     story
 native/mod/scene_*                     cutscene
 
 # ---- the mod: research tooling (only the probes use it)
 native/mod/anim_census.*               research
+# round 37 (G28): the read-only actor census (bots, carts, cargo; two-games-actor-census is a probe)
+native/mod/actor_census*               research
 native/mod/holo_catalog.*              research
 native/mod/audio_probe.*               research
 # round 28 O3 (odradek_sync.cpp also holds P4's probe, research): a feature behind odradek_scan_sync with its own gate
@@ -210,6 +302,13 @@ native/mod/bt_catcher.*                bt-catcher
 native/mod/bt_catcher_rules.hpp        bt-catcher
 native/mod/bt_extra.*                  bt-extra
 native/mod/bt_extra_rules.hpp          bt-extra
+native/mod/bt_sense.*                  bt-sense bt-mirror
+native/mod/bt_sense_rules.hpp          bt-sense
+native/mod/bt_clock.*                  bt-clock
+native/mod/bt_clock_rules.hpp          bt-clock
+native/mod/bt_catlink.*                bt-catlink bt-catcher
+native/mod/bt_catlink_rules.hpp        bt-catlink
+native/mod/bt_catpuppet.*              bt-catlink bt-catcher
 native/mod/bt_rules.hpp                bt-sync
 native/mod/bt_world.*                  bt-sync
 native/mod/bt_markers.*                bt-sync
@@ -282,6 +381,10 @@ native/mod/gear_keep.hpp               gear private-room
 native/mod/gear_*                      gear
 native/mod/boots_look.hpp              boots
 native/mod/room_outfit_rules.hpp       self-view private-room partner-body
+native/mod/room_rules.hpp              private-room partner-body
+native/mod/presence_rules.hpp          presence private-room name-tags
+native/mod/npc_double.*                presence partner-body
+native/mod/loc_rules.hpp               native-ui subtitles name-tags
 native/mod/held_*                      held-items
 native/mod/bag_model.*                 hip-cargo
 native/mod/cargo_rules.hpp             hip-cargo gear
@@ -328,22 +431,285 @@ native/mod/enemy_target.*   ~Melee|kS64|kGS64|m64_|kRedMeleeFace                
 native/mod/enemy_sync.*     ~ephit::|IsOwnApply                                                enemy-melee
 native/mod/enemy_sync.cpp   ~V3|SeatHide|SeatShow|seat_hid                                     vehicle-mule
 native/mod/enemy_rules.hpp  ~V3|[Ss]eated                                                      vehicle-mule
+native/mod/enemy_sync.*     ~Pause|g_pause|g_ps\.|AlertCamp|AlertSend|AlertGuestTick|AlertHostRx|g_alert_|g_as\.|kScbAlert|TakesAlert  enemy-pause
+native/mod/enemy_rules.hpp  ~Pause|AlertCampIn|AlertBlock|AlertRaise|kAlert|\.paused             enemy-pause
+native/mod/enemy_wire.*     ~Alert                                                             enemy-pause
+native/mod/enemy_combat.*   ~kScbAlert                                                         enemy-pause
+native/mod/player_sync.*    ~kPoseStopped|g_rx_stop|g_local_stop|g_stop_|StopFresh|StopState|PartnerStopped|LocalStopped  enemy-pause partner-body
+native/mod/pose_wire.*      ~kPoseStopped|StopState|StopFresh|kStopStateMask                   enemy-pause
+native/mod/scene_sync.*     ~kCap2EnemyAlert|g_alert_peer|PeerTakesEnemyAlert                  enemy-pause
+native/mod/scene_rules.hpp  ~kCap2EnemyAlert                                                   enemy-pause
+native/mod/config.*         ~enemy_pause_keep_s|enemy_camp_alert                               enemy-pause
+native/mod/config.*         ~shots_replay_noise                                                shots
 native/mod/truck_v3*        ~V3                                                                vehicle-mule
+native/mod/partner_tackle.* ~Ram|g_rams|TakesRams|kHitRam                                   vehicle-mule vehicle-hit
+native/mod/tackle_rules.*   ~Ram|kHitRam|NpcTruckDrives                                    vehicle-mule vehicle-hit
+native/mod/vehicle_drive.*  ~NpcFollowed|frame_npc                                         vehicle-mule vehicle-hit
+native/mod/scene_sync.*     ~kCap2TruckRam|g_ram_peer|PeerTakesTruckRams                   vehicle-mule vehicle-hit
+native/mod/scene_rules.hpp  ~kCap2TruckRam                                                 vehicle-mule vehicle-hit
+native/mod/config.*         ~enemy_truck_rams                                              vehicle-mule vehicle-hit
+native/mod/enemy_sync.cpp   ~v3_exit|v3_lag|SeatExit|SeatLag                               vehicle-mule
+native/mod/enemy_rules.hpp  ~SeatExit|SeatLag|seat_exit|kV3Exit|kV3SeatLag                 vehicle-mule
 native/mod/link.*           ~SOD1|PopOdradek|OdradekCounts|OdradekOversize|kOdradekMax|g_odra  odradek-scan
 native/mod/link.*           ~BTS1|PopBtMessage|BtMessageCounts|g_bt_|RxBt                      bt-sync
 native/mod/debug_actions.*  ~bt_sync|BtSync                                                    bt-sync
 native/mod/link.*           ~SCN1|PopScene|SceneCounts|kSceneMax|g_scn|RxScn                    cutscene
+native/mod/link.*           ~ORD1|PopOrders|OrdersCounts|kOrdersMax|g_ord|RxOrd                 orders
+native/mod/link.*           ~SUB1|PopSub|SubCounts|kSubMax|g_sub_|RxSub                         subtitles
+native/mod/scene_sync.*     ~kCapSub|PeerTakesSub|g_sub_peer|subrelay|\.sub\b                    subtitles
+native/mod/scene_rules.hpp  ~kCapSub                                                            subtitles
+native/mod/config.*         ~sub_relay                                                          subtitles
+native/mod/player_sync.*    ~subrelay::                                                         subtitles
+native/mod/dllmain.cpp      ~subrelay::|sub_relay                                               subtitles
+native/mod/debug_actions.*  ~sub_relay|DoSubRelay|subrelay::|Sub\srelay                         subtitles
+native/mod/partner_voice.*  ~SubtitleObserver|g_sub_obs|EnsureSubtitleHook|CallSubtitle|SubtitleCallable|g_sub_tried|g_sub_sig_ok  subtitles
+native/mod/scene_sync.*     ~kCapOrders|PeerTakesOrders|g_orders_peer|order_relay|\.orders\b  orders
+native/mod/scene_rules.hpp  ~kCapOrders                                                         orders
+native/mod/config.*         ~order_relay|order_track_mirror|timer_hold|timer_sync               orders
+native/mod/player_sync.*    ~orders::|ordertimers::                                             orders
+native/mod/dllmain.cpp      ~orders::|order_relay|ordertimers::                                 orders
+native/mod/story_state.*    ~MissionName|kFName|kDescAttr|kNameAttr|kLocText|order\snames       orders
+native/mod/story_state.*    ~MissionInfoOf|InfoView|kInfoFlags                                  orders
+native/mod/debug_actions.*  ~order_track|DoOrderTrack|orders::|DoTimers|ordertimers|Action::timers  orders
+native/mod/coop_session.*   ~TimerHoldNotice|ordertimers::                                      orders
+native/mod/cargo_rules.hpp  ~Verdict|Classify|GearCase|OrderIdOf|StripMode|DeleteTakesState|Decide|ActName|OrderRunning|StripBroke|LoadWatch|LoadPassDue|StripNotice  order-cargo
+native/mod/config.*         ~strip_order_cargo                                                  order-cargo
+native/mod/player_sync.*    ~cargostrip::                                                       order-cargo
+native/mod/dllmain.cpp      ~cargostrip::|cargo_strip                                           order-cargo
+native/mod/debug_actions.*  ~order_cargo|DoOrderCargo|cargostrip::                              order-cargo
+native/mod/cargo_rules.hpp  ~Story|Hazard|HostOwned|kBodyBag|kDrawModels|kContents             order-cargo hip-cargo
+native/mod/order_*          ~Cargo|kFlagCargo|StoryKind                                         orders order-cargo
+native/mod/scene_sync.*     ~kCapCargo|PeerTakesCargo|g_cargo_peer                              orders order-cargo
+native/mod/scene_rules.hpp  ~kCapCargo                                                          orders order-cargo
+native/mod/cargo_strip.*    ~DevDelete                                                          order-cargo dev-tools
+native/mod/coop_session.*   ~cargostrip::|cargo_strip|cargo_note|s_cargo_shown                  order-cargo
+native/mod/config.*         ~guest_kit                                                          guest-kit
+native/mod/player_sync.*    ~guestkit::                                                         guest-kit
+native/mod/dllmain.cpp      ~guestkit::|guest_kit                                               guest-kit
+native/mod/debug_actions.*  ~guest_kit|DoGuestKit|guestkit::                                    guest-kit
+native/mod/coop_session.*   ~guestkit::|guest_kit|BeforeLoad                                    guest-kit
+native/mod/coop_session.*   ~roadrules::|road_follow|HostRoadEdge|RoadMix                       story-follow world-sync
+native/mod/cargo_strip.*    ~ReadSamPieces|KitDelete|PassSettled|HeldPiece                      guest-kit order-cargo
+native/testenv/testenv_core.cpp ~guest_kit                                                      guest-kit
+native/mod/link.*           ~LDG1|PopLedger|LedgerCounts|kLedgerMax|g_ldg|RxLdg                 host-pays
+native/mod/scene_rules.hpp  ~kCapLedger                                                         host-pays
+native/mod/scene_sync.*     ~kCapLedger|g_ledger_peer|PeerTakesLedger|PeerHelloKnown|g_hello_known|ledger::  host-pays
+native/mod/world_share.*    ~ledger::                                                           host-pays
+native/mod/config.*         ~resource_ledger                                                    host-pays
+native/mod/player_sync.*    ~ledger::                                                           host-pays
+native/mod/dllmain.cpp      ~ledger::|resource_ledger                                           host-pays
+native/mod/debug_actions.*  ~resource_ledger|DoResourceLedger|ledger::                          host-pays
+native/mod/cargo_strip.*    ~amount|kBagAmount                                                  host-pays guest-kit
+native/testenv/testenv_core.cpp ~resource_ledger                                                host-pays
+native/mod/link.*           ~BBS1|PopBb|BbCounts|kBbMax|g_bbs|RxBbs                             bb-state
+native/mod/scene_rules.hpp  ~kCapBb                                                             bb-state
+native/mod/scene_sync.*     ~kCapBb|g_bb_peer|PeerTakesBb|bbstate::                             bb-state
+native/mod/config.*         ~bb_state                                                           bb-state
+native/mod/player_sync.*    ~bbstate::                                                          bb-state
+native/mod/dllmain.cpp      ~bbstate::|bb_state                                                 bb-state
+native/mod/debug_actions.*  ~bb_state|DoBbState|bbstate::                                       bb-state
+native/mod/partner_gear.*   ~PartnerPodProp                                                     bb-state
+native/testenv/testenv_core.cpp ~bb_state                                                      bb-state
+native/testenv/testenv_core.cpp ~strip_order_cargo                                              order-cargo
+native/mod/config.*         ~partner_map_marker                                                 partner-map
+native/mod/player_sync.*    ~pmap::                                                             partner-map
+native/mod/dllmain.cpp      ~pmap::|partner_map                                                 partner-map
+native/mod/debug_actions.*  ~partner_map|DoPartnerMap|pmap::                                    partner-map
+native/mod/dev_tools.*      ~MapMarker|MapPool|kMkRemove|CallMkRemove|kMapMarkerSlots           partner-map
+native/mod/scene_sync.*     ~HostArea                                                           partner-map
+native/mod/link.*           ~PNG1|PopPing|PingCounts|kPingMax|g_png|RxPng                       ping
+native/mod/scene_rules.hpp  ~kCapPing                                                           ping
+native/mod/scene_sync.*     ~kCapPing|g_ping_peer|PeerTakesPing|ping::                          ping
+native/mod/config.*         ~ping_relay                                                         ping
+native/mod/config.*         ~far_notice                                                         far-apart
+native/mod/player_sync.*    ~farapart::                                                         far-apart
+native/mod/dllmain.cpp      ~farapart::|far_apart                                               far-apart
+native/mod/debug_actions.*  ~DoFarApart|farapart::|far_apart|Action::far_apart                   far-apart
+native/mod/vehicle_share.*  ~Regroup|BindView|GuestBinding|g_regroup                            far-apart
+native/mod/player_sync.*    ~ping::                                                             ping
+native/mod/dllmain.cpp      ~ping::|ping_relay                                                  ping
+native/mod/debug_actions.*  ~DoPing|ping::|ping_relay|Action::ping                              ping
+native/mod/partner_map.*    ~OurMarker                                                          ping
+native/mod/link.*           ~HEY1|PopHey|HeyCounts|kHeyMax|g_hey|RxHey                         hey
+native/mod/scene_rules.hpp  ~kCap2|kScnCaps|EncodeCaps|DecodeCaps                               hey
+native/mod/scene_sync.*     ~kCap2|kScnCaps|g_hey_peer|PeerTakesHey|hey::|peer_caps|tx_caps|rx_caps  hey
+native/mod/config.*         ~hey_relay                                                          hey
+native/mod/scene_rules.hpp  ~kScnLike|LikeMsg|EncodeLike|DecodeLike|kCap2Like|kLikeFlag|kLikeMax     likes
+native/mod/scene_sync.*     ~likes::|g_like_peer|PeerTakesLike|SendLike|kScnLike|kCap2Like          likes
+native/mod/online_gate.*    ~likes::|like_relay|NoteGameLike                                        likes gate
+native/mod/config.*         ~like_relay                                                         likes
+native/mod/player_sync.*    ~likes::                                                            likes
+native/mod/dllmain.cpp      ~likes::|like_relay                                                 likes
+native/mod/debug_actions.*  ~DoLikeRelay|likes::|like_relay|Action::like_relay                  likes
+native/mod/scene_rules.hpp  ~kScnLook|LookMsg|LookLight|EncodeLook|DecodeLook|kCap2Look|kLook[A-Z]    look
+native/mod/scene_sync.*     ~plook::|g_look_peer|PeerTakesLook|SendLook|kScnLook|kCap2Look          look
+native/mod/config.*         ~look_sync                                                          look
+native/mod/player_sync.*    ~plook::                                                            look
+native/mod/dllmain.cpp      ~plook::|partner_look                                               look
+native/mod/debug_actions.*  ~DoLookSync|plook::|look_sync|Action::look_sync                     look
+native/mod/scene_rules.hpp  ~kScnSets|SetsMsg|EncodeSets|DecodeSets|SetsValid|kCap2Settings|kSets[A-Z]    settings
+native/mod/scene_sync.*     ~setmatch::|g_sets_peer|PeerTakesSettings|SendSettings|kScnSets|kCap2Settings  settings
+native/mod/config.*         ~settings_match|difficulty_follow                                   settings
+native/mod/player_sync.*    ~setmatch::                                                         settings
+native/mod/dllmain.cpp      ~setmatch::|settings_match                                          settings
+native/mod/debug_actions.*  ~DoSettingsMatch|setmatch::|settings_match|Action::settings_match    settings
+native/mod/loc_rules.hpp    ~diff_                                                              settings
+native/mod/gear_look.*      ~ReadAllVars|PartCount                                              look
+native/mod/partner_gear.*   ~PartnerExoCarrier                                                  look
+native/mod/player_sync.*    ~hey::                                                              hey voice
+native/mod/dllmain.cpp      ~hey::|hey_relay                                                    hey
+native/mod/debug_actions.*  ~DoHey|hey::|hey_relay|Action::hey                                  hey
+native/mod/partner_voice.*  ~PlaySituation|PlaySentenceRes|kRttiSituation|kSituationHash|arm_sub hey
+native/mod/audio_probe.*    ~EnqueueHooked|hey_relay                                            hey
+native/testenv/testenv_core.cpp ~hey_relay                                                     hey
+native/mod/link.*           ~THR1|PopThrow|ThrowCounts|kThrowMax|g_thr|RxThr                    throws
+native/mod/scene_rules.hpp  ~kCap2Throw                                                         throws
+native/mod/scene_sync.*     ~kCap2Throw|g_throw_peer|PeerTakesThrows|throws::                   throws
+native/mod/config.*         ~throw_sync                                                         throws
+native/mod/player_sync.*    ~throws::|thin\.                                                    throws
+native/mod/dllmain.cpp      ~throws::|throw_sync                                                throws
+native/mod/debug_actions.*  ~DoThrowSync|throws::|Action::throw_sync                            throws
+native/mod/partner_gear.*   ~BeginPropByKey|AdoptLooseProp                                      throws
+native/mod/enemy_combat.*   ~throws::|ThrowOurs|throwrules::|g_a_blast|grenade's\sblast          throws enemy-hits
+native/testenv/testenv_core.cpp ~throw_sync                                                    throws
+native/mod/scene_rules.hpp  ~kCap2BtSense                                                       bt-sense
+native/mod/scene_sync.*     ~kCap2BtSense|g_btsense_peer|PeerTakesBtSense|bt::sense::           bt-sense
+native/mod/config.*         ~bt_sense                                                           bt-sense
+native/mod/debug_actions.*  ~DoBtSense|bt::sense::|Action::bt_sense                             bt-sense
+native/mod/ping_relay.*     ~bt::sense::|bs_letter                                              bt-sense ping
+native/testenv/testenv_core.cpp ~bt_sense                                                      bt-sense
+native/mod/scene_rules.hpp  ~kCap2Time                                                          bt-clock
+native/mod/scene_sync.*     ~kCap2Time|g_time_peer|PeerTakesTime|bt::clock::                    bt-clock
+native/mod/config.*         ~time_sync                                                          bt-clock
+native/mod/bt_sync.cpp      ~clock::|kBtsClock|wxclk                                            bt-clock
+native/mod/bt_rules.hpp     ~kBtsClock                                                          bt-clock
+native/mod/game_actions.*   ~ReadTimeOfDay|StepTimeOfDayBack|kTodHeld|kTodTransition|TimeOfDay   bt-clock
+native/mod/player_tab_rules.hpp ~time_level|TimeLevel|kTimeSyncReason                           bt-clock
+native/mod/debug_actions.*  ~g_ptab_time|time_sync                                              bt-clock
+native/mod/dllmain.cpp      ~time_sync                                                          bt-clock
+native/testenv/testenv_core.cpp ~time_sync                                                     bt-clock
+native/mod/scene_rules.hpp  ~kCap2CatcherLink|kCap2TitanLink                                    bt-catlink
+native/mod/scene_sync.*     ~kCap2CatcherLink|kCap2TitanLink|g_catlink_peer|g_titan_peer|PeerTakesCatcherLink|PeerTakesTitanLink|bt::catlink:: bt-catlink
+native/mod/scene_rules.hpp  ~kCap2WarShells                                                     war-gimmicks
+native/mod/scene_sync.*     ~kCap2WarShells|g_warshell_peer|PeerTakesWarShells|war::            war-gimmicks
+native/mod/config.*         ~war_gimmicks                                                       war-gimmicks
+native/mod/player_sync.*    ~war::|win\.                                                        war-gimmicks
+native/mod/dllmain.cpp      ~war::|war_gimmicks                                                 war-gimmicks
+native/mod/debug_actions.*  ~DoWarGimmicks|war::|Action::war_gimmicks                           war-gimmicks
+native/testenv/testenv_core.cpp ~war_gimmicks                                                  war-gimmicks
+native/mod/coop_session.*   ~HostPostGameReturn|postgame|content::                              section-content story-follow
+native/mod/coop_rules.hpp   ~postgame|EndingStaffRoll|MemoriesOfCliff                           section-content story-follow
+native/mod/config.*         ~section_content|postgame_follow                                    section-content
+native/mod/player_sync.*    ~content::                                                          section-content
+native/mod/dllmain.cpp      ~content::|section_content                                          section-content
+native/mod/debug_actions.*  ~DoSectionContent|content::|Action::section_content                 section-content
+native/testenv/testenv_core.cpp ~section_content|postgame_follow                                section-content
+native/mod/config.*         ~catcher_link                                                       bt-catlink
+native/mod/debug_actions.*  ~DoCatcherLink|bt::catlink::|Action::catcher_link                   bt-catlink
+native/mod/boss_share.*     ~bt::catlink::|btrules::catlink::                                   bt-catlink
+native/mod/bt_sync.*        ~catlink::                                                          bt-catlink
+native/mod/bt_catcher.*     ~PartnerCatchers|OwnRecords|PartnerCatcher|OwnRecord                bt-catlink
+native/testenv/testenv_core.cpp ~catcher_link                                                  bt-catlink
+native/mod/enemy_combat.*   ~TestHitEntity|owner_mode                                           bt-catlink enemy-hits
+native/mod/link.*           ~BAG1|PopWorldCargo|WorldCargoCounts|kWorldCargoMax|g_bag_|RxBag    world-cargo
+native/mod/scene_rules.hpp  ~kCap2WorldCargo                                                    world-cargo
+native/mod/scene_sync.*     ~kCap2WorldCargo|g_wcargo_peer|PeerTakesWorldCargo|wcargo::          world-cargo
+native/mod/config.*         ~world_cargo                                                        world-cargo
+native/mod/player_sync.*    ~wcargo::                                                           world-cargo
+native/mod/dllmain.cpp      ~wcargo::|world_cargo                                               world-cargo
+native/mod/debug_actions.*  ~DoWorldCargo|wcargo::|world_cargo|Action::world_cargo              world-cargo
+native/mod/partner_gear.*   ~MakeBagProp                                                        world-cargo
+native/mod/scene_rules.hpp  ~kCap2Handover                                                      handover
+native/mod/scene_sync.*     ~kCap2Handover|g_hand_peer|PeerTakesHandover|handover::             handover
+native/mod/config.*         ~handover                                                           handover
+native/mod/player_sync.*    ~handover::                                                         handover
+native/mod/dllmain.cpp      ~handover::                                                         handover
+native/mod/debug_actions.*  ~DoHandover|handover::|Action::handover                              handover
+native/mod/cargo_strip.*    ~ProxyDelete|handover::|IsProxy                                     handover order-cargo
+native/mod/guest_kit.*      ~GiveToSam|handover::|IsProxy                                       handover guest-kit
+native/mod/dev_tools.*      ~adopt                                                              handover dev-tools
+native/mod/dev_cargo_rules.hpp ~adopt                                                           handover dev-tools
+native/mod/scene_rules.hpp  ~kCap2Delivery                                                      delivery
+native/mod/scene_sync.*     ~kCap2Delivery|g_dlv_peer|PeerTakesDelivery|delivery::              delivery
+native/mod/config.*         ~delivery                                                           delivery
+native/mod/player_sync.*    ~delivery::                                                         delivery
+native/mod/dllmain.cpp      ~delivery::                                                         delivery
+native/mod/config.*         ~store_guard                                                        store-guard
+native/mod/dllmain.cpp      ~storeguard::|store_guard                                           store-guard
+native/mod/debug_actions.*  ~DoStoreGuard|storeguard::|store_guard                              store-guard
+native/mod/scene_rules.hpp  ~kCap2VehicleCargo                                                  vehicle-cargo
+native/mod/scene_sync.*     ~kCap2VehicleCargo|g_vcar_peer|PeerTakesVehicleCargo|vcargo::       vehicle-cargo
+native/mod/config.*         ~vehicle_cargo                                                      vehicle-cargo
+native/mod/player_sync.*    ~vcargo::                                                           vehicle-cargo
+native/mod/dllmain.cpp      ~vcargo::|vehicle_cargo                                             vehicle-cargo
+native/mod/debug_actions.*  ~DoVehicleCargo|vcargo::|vehicle_cargo                              vehicle-cargo
+native/mod/world_cargo.*    ~PlaceVehicle|LeftVehicle|SetVehicleHandler|SetCarrierSkipFn|g_veh_fn|g_skip_fn  vehicle-cargo
+native/mod/handover.*       ~vcargo::|InSharedCarrier                                           vehicle-cargo
+native/mod/cargo_strip.*    ~CarrierDelete                                                      vehicle-cargo
+native/mod/store_guard.*    ~vcargo::|MoveCheck                                                 vehicle-cargo
+native/mod/vehicle_sync.*   ~vcargo::|DrawsOn                                                   vehicle-cargo
+native/mod/scene_rules.hpp  ~kCap2MuleTheft                                                     mule-theft
+native/mod/scene_sync.*     ~kCap2MuleTheft|g_mtheft_peer|PeerTakesMuleTheft|mtheft::            mule-theft
+native/mod/config.*         ~mule_theft|mule_guard                                              mule-theft
+native/mod/player_sync.*    ~mtheft::                                                           mule-theft
+native/mod/dllmain.cpp      ~mtheft::|mule_theft                                                mule-theft
+native/mod/debug_actions.*  ~DoMuleTheft|mtheft::|mule_theft                                    mule-theft
+native/mod/world_cargo.*    ~SetTheftHandler|g_theft_fn                                         mule-theft
+native/mod/handover.*       ~CarriedNow|EndForTheft|ProxyStolen|stolen|dropped                  mule-theft
+native/mod/enemy_phit.*     ~mtheft::|g_theft_grab                                              mule-theft
+native/mod/scene_rules.hpp  ~kCap2Bots                                                          bots
+native/mod/scene_sync.*     ~kCap2Bots|g_bots_peer|PeerTakesBots|botshare::                     bots
+native/mod/config.*         ~bot_sync                                                           bots
+native/mod/player_sync.*    ~botshare::                                                         bots
+native/mod/dllmain.cpp      ~botshare::|bot_share                                               bots
+native/mod/debug_actions.*  ~DoBots|botshare::|bot_share|Action::bots                           bots
+native/mod/scene_rules.hpp  ~kCap2Carriers|kCap2VehicleBattery                                  carriers vehicle-battery
+native/mod/scene_sync.*     ~kCap2Carriers|g_carriers_peer|PeerTakesCarriers|carshare::         carriers
+native/mod/scene_sync.*     ~kCap2VehicleBattery|g_vbat_peer|PeerTakesVehicleBattery|vbattery:: vehicle-battery
+native/mod/config.*         ~carrier_sync                                                       carriers
+native/mod/config.*         ~vehicle_battery                                                    vehicle-battery
+native/mod/player_sync.*    ~carshare::                                                         carriers
+native/mod/player_sync.*    ~vbattery::                                                         vehicle-battery
+native/mod/dllmain.cpp      ~carshare::|carrier_share                                           carriers
+native/mod/dllmain.cpp      ~vbattery::|vehicle_battery                                         vehicle-battery
+native/mod/debug_actions.*  ~DoCarriers|carshare::|carrier_share|Action::carriers               carriers
+native/mod/debug_actions.*  ~DoVehicleBattery|vbattery::|vehicle_battery|Action::vehicle_battery vehicle-battery
+native/mod/scene_rules.hpp  ~kCap2Garage|kCap2OnlineVehicles                                     garage
+native/mod/scene_sync.*     ~kCap2Garage|g_garage_peer|PeerTakesGarage|garage::|kCap2OnlineVehicles|g_online_peer|PeerTakesOnlineVehicles|TakesOnlineVehicles garage
+native/mod/config.*         ~garage_|vehicle_online_share                                       garage
+native/mod/player_sync.*    ~garage::                                                           garage
+native/mod/dllmain.cpp      ~garage::|garage_share                                              garage
+native/mod/debug_actions.*  ~DoGarage|garage::|garage_share|Action::garage                      garage
+native/mod/vehicle_share.*  ~online|garagerules|BoundHostIdOfLocal|UnitCounts|g_bound|RefreshBoundMap|OnlineStats garage
+native/mod/vehicle_wire.*   ~admit_online                                                       garage
+native/mod/vehicle_drive.*  ~OwnerOf                                                            vehicle-battery carriers
+native/mod/link.*           ~BOT1|PopBot|BotCounts|kBotMax|g_bot_|RxBot                         bots
+native/mod/debug_actions.*  ~DoDelivery|delivery::|Action::delivery                              delivery
+native/mod/world_cargo.*    ~SetDeliveryHandler|g_dlv_fn|kBagDelivered|kBagFlags                                     delivery
+native/mod/handover.*       ~Delivery|delivered                                                 delivery
 native/mod/debug_actions.*  ~DoScene|scene_sync|Action::scene                                   cutscene
 native/mod/coop_session.*   ~scene::|[Ss]cene                                                  cutscene
 native/mod/coop_session.*   ~[Ss]tory[A-Z_]|story_follow|g_sh\b|g_sg\b|g_world_counter|storylock  story-follow
 native/mod/coop_rules.hpp   ~[Ss]tory                                                          story-follow
 native/mod/save_xfer*       ~[Ss]tory|story_follow|story_mismatch                              story-follow
-native/mod/save_guard.*     ~EnsureReads|TakeFinished|FinishedCount                            story-follow
+native/mod/save_guard.*     ~EnsureReads|TakeFinished|FinishedCount|FollowSave                 story-follow
+native/mod/order_*          ~FollowWait|StoryFollowWaiting                                     story-follow
+native/mod/order_*          ~kFlagProgress|HostProgress|SameProgress|progress_crc              story-follow
+native/mod/story_state.*    ~ReadProgress|ProgressOk|kFProgress|kFRaise|world\sprogress|level\sraise  story-follow
 native/mod/scene_sync.*     ~StoryTag|g_stag|story_warn                                        story-follow
-native/mod/config.*         ~story_(follow|guest_lock|warn)                                    story-follow
+native/mod/config.*         ~story_(follow|guest_lock|warn|progress)                           story-follow
 native/mod/scene_sync.*     ~[Ss]ection|kCapArea|AreaMsg|g_hs|g_gx|g_pa|g_al|g_pending   section-follow
 native/mod/scene_rules.hpp  ~[Ss]ection|AreaMsg|Moment|kGs|LinearArea|OpenArea                 section-follow
 native/mod/scene_sync.*     ~Follow|g_af\b|PartnerNewestPose                                  section-follow
+native/mod/scene_sync.*     ~Faint|g_ft\b|[Rr]egroup|kDownFaint                               section-follow
+native/mod/scene_rules.hpp  ~Faint|[Rr]egroup|OfferStep|OfferAct                               section-follow
+native/mod/config.*         ~faint_regroup                                                     section-follow
+native/mod/scene_sync.*     ~Fast|g_fast|ft_follow|TravelHold|LocalFastTravel|PartnerTravelling   section-follow
+native/mod/scene_rules.hpp  ~Fast|TravelHold|TravelHeld|kScnFast|kCapFast                       section-follow
+native/mod/config.*         ~ft_follow                                                         section-follow
+native/mod/enemy_sync.*     ~PartnerTravelling|fast\stravel                                     section-follow
+native/mod/vehicle_sync.*   ~LocalFastTravel|fast\stravel                                       section-follow
+native/mod/player_sync.*    ~PartnerTravelling|fast\stravel                                     section-follow
 native/mod/scene_rules.hpp  ~Follow|RegionName|RegionPhrase|AreaLabel                         section-follow
 native/mod/story_jump.*     ~Follow                                                           section-follow
 native/mod/story_jump.*     ~AreaCmd|preset|\bplaced\b|\bgiven\b|ArrivalPoint|ArrivalPose|ArrivalSet|ArrivalClear   section-follow
@@ -354,12 +720,21 @@ native/mod/coop_rules.hpp   ~SectionArm|q_section                               
 native/mod/config.*         ~section_(follow|hold)                                             section-follow
 native/mod/debug_actions.*  ~story_follow|StoryFollow                                          story-follow
 native/mod/dllmain.cpp      ~storylock                                                         story-follow
+native/mod/dllmain.cpp      ~missionwatch                                                      story-follow
+native/mod/player_sync.*    ~missionwatch                                                      story-follow
+native/mod/coop_session.*   ~missionwatch|HoldBanner                                           story-follow
+native/mod/scene_sync.*     ~kCapNode|NodeMsg|SendNode|PeerTakesNodes|missionwatch|\.mission\b   story-follow
+native/mod/scene_rules.hpp  ~kCapNode|kScnNode|NodeMsg|EncodeNode|DecodeNode|kNode             story-follow
+native/mod/config.*         ~mission_(watch|hold)                                              story-follow
+native/mod/order_*          ~HostHasOrder                                                      story-follow
+native/mod/debug_actions.*  ~DoMission|Action::mission|missionwatch                            story-follow
+native/mod/debug_actions.*  ~dev_infolog|DoDevInfolog|nativeui                              native-ui
 native/mod/player_sync.*    ~scene::                                                          cutscene
 native/mod/dllmain.cpp      ~scene::|scene_sync                                               cutscene
 native/mod/scene_sync.*     ~CutPlan|cutfollow|CutSync|SeekAll|cut_follow|g_seek_ok|root_frame|g_link_ms  cut-follow
 native/mod/scene_rules.hpp  ~CutPlan|CutFollow|CatchUp|HostFrameNow|PlanStart|PlanKind|kFollowLinkWindowMs|kSeqFramesPerMs|Linked\(  cut-follow
 native/mod/story_jump.*     ~FollowCutscene|CutStart|FactSet|NoteFactStart|CheckNow|cutfollow|\.follow  cut-follow
-native/mod/config.*         ~cut_follow                                                       cut-follow
+native/mod/config.*         ~cut_follow|cut_diff                                                       cut-follow
 native/mod/scene_sync.*     ~Intro|intro_link|g_intro|LocalLoading|watch_seek|g_skip_seek_n|StartSkipMirror  section-intro
 native/mod/scene_rules.hpp  ~Intro|KeptSkip|NearArrival|local_loading                          section-intro
 native/mod/config.*         ~section_intro_link                                               section-intro
@@ -375,6 +750,29 @@ native/mod/enemy_sync.*     ~[Oo]wn[A-Z_]|own_|g_hown|g_gown|OWN|HostBack|HostTa
 native/mod/enemy_rules.hpp  ~Hit|Outcome|Defeat|Lethal|Attack|RateLimit|HostSerial|ApplyGate     enemy-hits
 native/mod/enemy_rules.hpp  ~Own|HostDecide|TakeBlock|Calm|Camp|Phase|Epoch|GenNewer|BackPlace   enemy-own
 native/mod/enemy_rules.hpp  ~TakeFirst                                                        enemy-target
+native/mod/enemy_sync.*     ~[Ii]dt|Idtab|[Rr]einf|KeyGuids|KeyIds|KeyCount|TakesIdtab        enemy-own
+native/mod/enemy_rules.hpp  ~Idtab|IdBind|no_table                                           enemy-own
+native/mod/enemy_combat.*   ~kScbIdMap                                                        enemy-own
+native/mod/enemy_census.*   ~IdGuid                                                           enemy-own
+native/mod/scene_sync.*     ~kCap2EnemyIdtab|g_idt_peer|PeerTakesEnemyIdtab|PeerCapsKnown     enemy-own
+# round 45 (M11 G90 + G89): the host's corpses (SCB1 CORPSE) and her lethal rounds (refused, staggered opt-in, her owned ones dropped)
+native/mod/enemy_sync.*     ~[Cc]orpse|OwnedIdOf|AnyOwned                                     enemy-hits enemy-own
+native/mod/enemy_rules.hpp  ~[Cc]orpse|LethalPolicy|LethalNotice|Stagger|OwnedLethal          enemy-hits enemy-own
+native/mod/enemy_wire.*     ~[Cc]orpse                                                        enemy-hits
+native/mod/enemy_combat.*   ~kScbCorpse|OwnedLethal|g_owned_guard|LethalNotice                enemy-hits enemy-own
+native/mod/scene_sync.*     ~kCap2EnemyCorpse|g_corpse_peer|PeerTakesEnemyCorpses             enemy-hits
+native/mod/scene_rules.hpp  ~kCap2EnemyCorpse                                                 enemy-hits
+native/mod/config.*         ~enemy_corpses|enemy_hits_lethal_stagger|enemy_owned_lethal_guard enemy-hits
+native/mod/scene_rules.hpp  ~kCap2EnemyIdtab                                                  enemy-own
+native/mod/config.*         ~enemy_idtab|enemy_reinforce_guard                                enemy-own
+# round 45 (M11 G91 + G100): the tie keep (the partner's tie-up kept full), the bola's fallback, the carried down MULEs
+native/mod/enemy_combat.*   ~[Tt]ie[A-Z]|g_ties|g_tie_|kTieSites|kCompRestrainMax|kCompDecay|SehRaiseGauge  enemy-restrain
+native/mod/enemy_rules.hpp  ~TieKeep|TieDo|TieGauge|ClampTieKeep|BolaFallback|kBolaRangeM|DownCarry|HostDownTrack|HerPickUp  enemy-restrain
+native/mod/enemy_sync.*     ~HostDownTick|g_hdown|g_gdown|g_carry_|g_pickup|g_down_fake|g_down_ver|g_hd_|g_gd_|CarryOn|DownRec|CarryStatus|TakesCarry  enemy-restrain
+native/mod/enemy_wire.*     ~kCorpseDown                                                      enemy-restrain
+native/mod/scene_sync.*     ~kCap2EnemyCarry|g_carry_peer|PeerTakesEnemyCarry                 enemy-restrain
+native/mod/scene_rules.hpp  ~kCap2EnemyCarry                                                  enemy-restrain
+native/mod/config.*         ~enemy_tie_keep|enemy_carry                                       enemy-restrain
 native/mod/enemy_rules.hpp  ~SectionFarEntry|SectionDeadRelease|kSection|LethalAllowed          enemy-section
 native/mod/enemy_sync.*     ~[Ss]ection|g_sec_|g_far_entr|g_dead_due|FireTick|g_fire|[Ss]tall|MirrorAges|ReleaseMirrorId|SamPlace|PartnerPlace  enemy-section
 native/mod/enemy_combat.*   ~SectionTag|InSectionNow|LethalAllowed|HitEvent|NoEffect|no\seffect|kWarriorDmgVt|DmgVtOk  enemy-section
@@ -439,6 +837,7 @@ native/mod/config.*         ~("|bool\s+)room_outfit                             
 native/mod/config.*         ~("|bool\s+|int\s+)(fragile_hood|hood_hair|hood_colour|hood_fold_hide) hood
 native/mod/config.*         ~("|bool\s+|int\s+|float\s+)self_(view|character|feet|headgear)   self-view
 native/mod/config.*         ~("|bool\s+|int\s+)(self_cutscene|partner_cutscene_hide)          self-view partner-body private-room
+native/mod/config.*         ~("|bool\s+)partner_room_hide                                   private-room partner-body
 native/mod/config.*         ~("|bool\s+)cutscene_(sync|hold)                                cutscene
 native/mod/config.*         ~("|bool\s+|int\s+)world_                                        world-sync
 native/mod/config.*         ~("|bool\s+|int\s+)(vehicle_|partner_vehicle|tackle)              vehicle-share
@@ -466,11 +865,18 @@ native/mod/config.*         ~("|bool\s+|int\s+)host_save                        
 native/mod/config.*         ~("|bool\s+|int\s+|double\s+)dev_(tools|give)                  dev-tools
 native/mod/player_sync.*    ~textures?_                                                       textures
 native/mod/player_sync.*    ~LookBodyId|RoomOutfit|room_outfit                                private-room
+native/mod/player_sync.*    ~roomrules::|kPoseRoom|partner_room_hide|g_room_|g_local_room|RoomTick private-room partner-body
+native/mod/player_sync.*    ~presence::|npcdouble::|g_lift|g_local_act|g_rx_act|WithActivity|PoseActivity  presence
+native/mod/pose_wire.*      ~Activity                                                         presence
+native/mod/nametags.*       ~[Pp]hoto|TagHideWhy|presence::                                   presence
+native/mod/debug_actions.*  ~npc_double|npcdouble::|DoNpcDouble                               presence
+native/mod/config.*         ~partner_activity_notice|npc_double_guard                         presence
 native/mod/player_sync.*    ~facesync|kJointsFace                                             face
 native/mod/real_body.*      ~facesync                                                         face
 native/mod/pose_wire.*      ~kJointsFace|kFaceSize|kFaceFlags|\bFace\b                        face
 native/mod/pose_wire.*      ~[Hh]ood                                                          hood
 native/mod/pose_wire.*      ~kGearOdraCap                                                     odradek-gear
+native/mod/pose_wire.*      ~kPoseRoom                                                        private-room
 native/mod/pose_wire.*      ~kGearPoseOdra|kGearOdraPoseCap|kGearPoseKnown                    odradek-pose held-items
 native/mod/real_body.*      ~kOdra(Arm|Body)PoseTarget|GearPoseApplies|kMaxPoseTargets        odradek-pose
 native/mod/player_sync.*    ~TakeSendPose                                                     odradek-pose held-items

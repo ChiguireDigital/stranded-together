@@ -1,0 +1,96 @@
+# Round 46 (M12 G103 + G104, docs/coop-session.md "BTs that sense the partner"; module bt_sense): the host's own gazers sense the
+# guest's body, and the host's gazers her world lacks show on her side.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-bt-sense -SeedSaves complete-100 -GuestSeed profile-only -Id round46-bt-sense
+# The launcher's Local test ini (host_save=1: a sandboxed guest) plus @guest bt_gazer_mirror=0: her game sends no GZST2, so whatever
+# the host's gazer does here comes from HIS game's own sensing of her body (bt_sense), never from her world.
+# A. control: the host 48 m from gazer 40AB1A93 (realized there in rain), the guest beyond 100 m: no rise for 40AB1A93.
+# B. bt-field-mknot-s, the guest alone among the host's gazers: she stands 9.3 m from 40AB1A93 (the host stays 48 m away). The
+#    host's gazer senses her body (rise), its realized copy reacts through bt_mirror (on, source: this game's own gazer, the turn
+#    toward her body), his info-log line, HGZ to her: the gazer is live in her world too.
+# C. she leaves: the fall, the mirror off after 2 s quiet, its agitation pair read back.
+# D. G104, a host-only gazer (bt_sense 1: a test entry no world has, 20 m north of her): her host-only episode, ONE of her game's own
+#    user markers on it with her info-log lines, never sent back as a ping; removed 5 s after the last entry, the episode's end.
+# Pass: every step; no FAULT / FAILED lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: bt-sense bt-mirror
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini bt_sync=2
+# round 47 (M13 D3): the real hunt from her body is two-games-bt-sense-hunt's; here the sensing alone (as proven in round 46)
+ini bt_sense_hunt=0
+@guest ini bt_gazer_mirror=0
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] bt_sense=1 bt_sense_marker=1
+waitlog 5 \[bt\] sense: host: on \(bt_sense=1, bt_sync 2\)
+@guest waitlog 5 \[bt\] sense: guest: on \(bt_sense=1, bt_sync 2\).*user markers
+waitlog 60 \[bt\] sync: partner hello: bt_sync 2, role guest
+@guest waitlog 60 \[bt\] sync: partner hello: bt_sync 2, role host
+waitlog 30 \[scene\] caps sent \(caps2 0x[0-9A-F]*[13579BDF][0-9A-F]{5}\)
+nolog \[bt\] mirror: byte check FAILED
+@guest nolog \[bt\] sense: guest: a bad HGZ
+@both action dev_god 2
+@both action dev_weather 1
+wait 3000
+# ---- A. control: the host 48 m from 40AB1A93, the guest far west of the field
+goto -1026 40 0
+@guest goto -1090 40 0
+wait 8000
+nolog \[bt\] sense: host: rise #[0-9]+: this game's gazer loc 40AB1A93
+nolog \[bt\] mirror: on: loc 40AB1A93
+# ---- B. the guest 9.3 m from 40AB1A93, alone there (the host stays at 48 m)
+log GUEST: 9.3 M FROM GAZER 40AB1A93
+@guest goto -978 58 0
+waitnew 30 \[bt\] sense: host: rise #[0-9]+: this game's gazer loc 40AB1A93 \(field [0-9A-F]{8} [^)]*\) senses the partner's body [0-9.]+ m from it .*its realized copy reacts here
+waitlog 15 \[bt\] mirror: on: loc 40AB1A93 kind [0-9]+ .*you (2[5-9]|[3-5][0-9])\.[0-9] m .*\(source: this game's own gazer senses the partner's body\)
+waitlog 10 \[bt\] mirror: turn loc 40AB1A93: yaw -?[0-9.]+ -> -?[0-9.]+ \(toward the partner's body
+waitlog 10 \[bt\] mirror: \+[0-9]+ loc 40AB1A93: .*\(\+0x80 1 \+0x7C 10\.0\)
+waitlog 10 \[bt\] sense: host: notice: "A BT senses
+waitlog 15 \[bt\] sense: host: HGZ sent #[0-9]+: [1-8] of his [0-9]+ live gazers within 60 m of her body \([1-9][0-9]* sense her\)
+@guest waitlog 10 \[bt\] sense: guest: HGZ #[0-9]+ from the host
+@guest waitlog 10 \[bt\] sense: guest: the host's gazer loc 40AB1A93 .*: live in your world too; it senses you in his world
+@guest waitlog 10 \[bt\] sense: guest: (no line for loc 40AB1A93|notice: "A BT in )
+screenshot 01-host-gazer-sensing-her
+@guest screenshot 01-guest-near-gazer
+action bt_sense 0
+waitnew 5 \[bt\] sense: status \(action\): sense: senses her now [1-9]
+waitlog 5 \[bt\] sense: record loc 40AB1A93 .*: senses her
+@guest nolog \[bt\] mirror: on: loc
+# ---- C. she leaves the field: the fall, the mirror released (no entry for 2 s), its pair read back
+log GUEST: BACK WEST OF THE FIELD
+@guest goto -1090 40 0
+waitnew 30 \[bt\] sense: host: fall: gazer loc 40AB1A93
+waitlog 15 \[bt\] mirror: off: loc 40AB1A93 \(no GZST2 for 2 s\)
+waitlog 10 \[bt\] mirror: back loc 40AB1A93 .*back yes
+waitlog 20 \[bt\] sense: host: HGZ end sent
+# ---- D. G104: a host-only gazer 20 m north of her (the test entry): her marker and her lines, then its end
+log HOST: A HOST-ONLY TEST GAZER NEAR HER
+@guest action ping 0
+action bt_sense 1 20
+waitnew 5 \[bt\] sense: host: HGZ sent \(test, 9 left\): a host-only test entry loc 7E570001
+@guest waitlog 10 \[bt\] sense: guest: the host's gazer loc 7E570001 .*\(test\) [0-9.]+ m from you: NOT in your world \(host only\); it senses you in his world
+@guest waitlog 10 \[bt\] sense: guest: (notice: "A BT in .*'s world senses you"|no line for loc 7E570001: one within 30 s)
+@guest waitlog 10 \[bt\] sense: guest: host-only episode #1: 1 of the host's 1 listed gazers near you are not in your world \(nearest loc 7E570001
+@guest waitlog 10 \[bt\] sense: guest: host-only marker [A-E]0 \(id [0-9]+\) placed at the host's gazer loc 7E570001
+@guest waitlog 10 \[bt\] sense: guest: notice: "BTs in .*'s world near you, not in yours: route [A-E]"
+@guest action ping 0
+@guest waitnew 5 \[ping\] pool: [0-9]+ user marker\(s\), 0 of them the ping marker
+@guest screenshot 02-guest-host-only-marker
+@guest action bt_sense 0
+@guest waitnew 5 \[bt\] sense: status \(action\): .*host-only now 1 episodes 1; marker [A-E]0 \(added 1
+@guest waitlog 30 \[bt\] sense: guest: host-only marker [A-E]0 removed: no host-only gazer near her now \((1[2-9]|2[0-9])\.[0-9] s after it was placed\)
+@guest waitlog 10 \[bt\] sense: guest: host-only episode #1 ended
+@guest action ping 0
+@guest waitnew 5 \[ping\] pool: [0-9]+ user marker\(s\), 0 of them the ping marker
+@guest screenshot 03-guest-after-marker
+@guest nolog \[ping\] guest: sent #
+nolog \[ping\] host: rx #
+@guest nolog \[bt\] sense: guest: the host-only marker .*FAILED
+@guest nolog \[bt\] mirror: back loc .*back NO
+nolog \[bt\] mirror: back loc .*back NO
+nolog \[bt\] mirror: off: .*GameOver yes
+@both action bt_sync 0
+@guest quit
+quit

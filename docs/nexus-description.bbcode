@@ -1,0 +1,159 @@
+[center][size=6][b]STRANDED TOGETHER[/b][/size]
+[size=4]Two-player online co-op for Death Stranding Director's Cut[/size]
+[i]Version 1.0.0[/i]
+
+[url=https://github.com/TrollTaylor/stranded-together][b]GitHub Repository[/b][/url] | [url=https://github.com/TrollTaylor/stranded-together/releases]Releases[/url] | [url=https://github.com/TrollTaylor/stranded-together/issues][b]Report a Bug[/b][/url][/center]
+
+[line]
+
+[size=5][b]Overview[/b][/size]
+[b]Stranded Together[/b] puts a second real player in your Death Stranding world. You and a friend play the game together: hike, build, drive, fight, deliver orders and follow the story, and each of you sees the other's body, gear, vehicles and structures live. Not just footprints and signs.
+
+A small launcher, [b]StrandedTogether.exe[/b], handles everything. One player hosts and sends a join code, and the other pastes it. The connection runs over Steam, so [b]no port forwarding, VPN or IP addresses are needed[/b].
+
+The mod is feature-complete for 1.0.0, and the whole game is meant to be playable start to finish in co-op. It's still a big mod on a closed-source engine. Keep a backup of your saves, and report anything odd on GitHub (see "Known limitations").
+
+[size=5][b]How co-op works[/b][/size]
+[list]
+[*][b]The host holds the save.[/b] The host plays on their own save and the co-op progress is saved into it. The launcher backs it up before every session (the newest 5 are kept) and can restore a backup.
+[*][b]The guest never has a save.[/b] The guest's game runs on a private, disposable copy of the host's world. It never opens, changes or deletes the guest's own saves, and it never writes to the game's online servers.
+[*][b]The host is always Sam.[/b] The guest plays as Fragile in her porter suit by default (other characters can be picked on the launcher's Join tab).
+[*][b]The host pays.[/b] Materials, chiral crystals and PCC spending by the guest come out of the host's stock, so nothing is duplicated.
+[*][b]Order cargo belongs to the host.[/b] The guest's deliveries complete the host's orders. The guest's own backpack and gear are kept between loads.
+[*]Everything uses the game's own menus and HUD. The mod adds no custom panels or overlays. The partner shows as a name tag only.
+[/list]
+
+[size=5][b]Features[/b][/size]
+[list]
+[*][b]Partner body:[/b] real position, facing and animation at 30 Hz, smoothly interpolated. Their backpack and load, pouches, weapons, held items, ladders, cases, the BB pod, cap and exoskeleton all show. You can't walk through each other.
+[*][b]Story and orders:[/b] the guest follows the host through every story section: flashbacks (WW1, WW2, Vietnam), the Beach, Frange, nightmares and open regions, and watches the same cutscenes with him (pause for either player, skip for the host). Orders the host accepts, progresses and completes reach the guest, and her deliveries count for his orders. The host's subtitles and voice lines reach her too.
+[*][b]Deaths and Game Over:[/b] if the guest dies, falls into the Seam, or hits Game Over or Retry, she reloads from the host's newest save and is teleported back to him. The host's death, Retry and Knot Space are handled for both players. Faints show on both screens.
+[*][b]Shared cargo and deliveries:[/b] dropped, placed, spilled and thrown cargo, handing order cargo to each other, shared vehicle cargo, lockers and recycling, and anti-duplication guards all work between the two worlds.
+[*][b]Structures:[/b] PCC builds (postboxes, watchtowers, generators, shelters, bridges, catapults, jump ramps, chiral bridges, safe houses), ladders, ropes and ziplines, and auto-paver roads appear in both worlds, and both players can pay into them.
+[*][b]Vehicles:[/b] each vehicle is one real vehicle in both worlds, with its battery, cargo and garage state shared. Ride along in the passenger seat. Vehicles can knock the other player down (you can turn that off).
+[*][b]Buddy bots and floating carriers:[/b] shared with owner and handover between players.
+[*][b]Enemies and camps:[/b] MULE and Demens camps, their trucks and chases, corpses, tie-ups and takedowns are shared, with the host's world as the authority. The guest can kill every enemy, and her kills count in the host's save. Both players' gunfire, melee and throwables show on the other's screen.
+[*][b]BTs, weather and bosses:[/b] BT fields, voidouts, timefall and weather follow the host. A BT can hunt the guest in the host's world. The shared Cliff fight, the puppet Higgs and the Quad catcher fight are shared, and other bosses and rematches have a co-op path.
+[*][b]World and social:[/b] fast travel follows the partner, the partner shows on your map, pings, Sam's "Hey" call, matching game settings, shared Odradek scans, shared likes, a "too far apart" notice, and private-room handling.
+[*][b]Launcher:[/b] Host, Join and Solo test; automatic save backups with restore; automatic updates from GitHub; a Debug page with a live log; Tools > Collect logs for bug reports.
+[/list]
+
+[size=5][b]Supported Versions[/b][/size]
+[list]
+[*][b]Game:[/b] Death Stranding Director's Cut, Steam app 1850570. The original Death Stranding is not supported.
+[*][b]Platform:[/b] Windows 10 / 11, Steam only.
+[*][b]Players:[/b] 2 (one host, one guest).
+[*]The launcher checks your game files and shows an "Untested game version" warning if they differ from the build the mod was made on. The mod may still work, but it is not guaranteed.
+[/list]
+
+[size=5][b]Requirements[/b][/size]
+[list]
+[*]A Steam copy of [b]Death Stranding Director's Cut[/b] for each player (two Steam accounts).
+[*]Steam running and logged in.
+[*]Both players on the [b]exact same Stranded Together version[/b]. A mismatch is refused and the launcher tells you to update.
+[*]No extra mod loader is needed. The mod loads as a [code]winhttp.dll[/code] proxy next to [code]ds.exe[/code].
+[/list]
+
+[size=5][b]Installation[/b][/size]
+[b]Both players do this.[/b]
+[list=1]
+[*]Quit the game. In Steam, right-click Death Stranding Director's Cut and choose [b]Manage > Browse local files[/b]. The folder that opens contains [code]ds.exe[/code].
+[*]Download the latest zip from the [b]Files[/b] tab and extract [b]everything[/b] into that folder. [code]StrandedTogether.exe[/code], [code]winhttp.dll[/code] and the [code]stranded_together[/code] folder must sit next to [code]ds.exe[/code]. Replace files if Windows asks.
+[*]Start [b]StrandedTogether.exe[/b] from the game folder. It checks the install and tells you if anything is wrong.
+[/list]
+Starting the game from Steam on its own still runs it [b]unmodded[/b]. Co-op is on only for a game started from the launcher. If another mod already uses [code]winhttp.dll[/code], the launcher says so and never replaces it.
+
+[size=5][b]How to Play[/b][/size]
+[b]Host[/b]
+[list=1]
+[*]Open [b]StrandedTogether.exe[/b], go to [b]Play > Host[/b] and click [b]Host game[/b].
+[*]The game starts through Steam, and a [b]join code[/b] is copied to your clipboard. It starts with [code]DST1-[/code] and ends with [code]@[/code] and your Steam ID.
+[*]Send the code to your partner.
+[*]Load your save as usual (Continue, Load or New Game). Your partner is sent a copy of your save and joins your world. For a New Game, they join at your first save.
+[/list]
+[b]Guest[/b]
+[list=1]
+[*]Open [b]StrandedTogether.exe[/b], go to [b]Play > Join[/b] and paste the code. It's checked as you type.
+[*]Optionally choose which character you appear as.
+[*]Click [b]Join game[/b]. The game starts at a title screen that says [i]Waiting for [host] to start the game[/i]. Don't try to load your own save. Just wait.
+[*]When the host loads in, your game receives his save, loads it and puts you next to him.
+[/list]
+[b]While playing[/b]
+[list]
+[*]Keep the launcher open. Its [b]In game[/b] page shows the connection status.
+[*]Walk up to a vehicle your partner is driving and press the normal [b]Use Vehicle[/b] button (F / X / Square) to ride along. Press it again to get off.
+[*]If you join late, take the one-time offer to teleport to the host. If you're too far apart, a short line in the game's info log tells you.
+[*]The host should play normally. The guest can fight, build, deliver and explore freely, and anything she does that matters (kills, structures, deliveries, spending) is applied to the host's world and save.
+[*]If the link drops, the session waits 60 seconds for a reconnect, and the host can re-host with the same code.
+[*]Joining directly from a Steam friend's invite ("Join Game") is also supported.
+[*]Talk to each other with Discord or Steam voice chat beside the game. There's also an optional built-in voice relay in the launcher's options.
+[/list]
+[b]Solo test:[/b] [b]Play > Solo test[/b] starts the game with an "echo", a copy of your character that replays your own movement. Use it to check that your install works without a partner.
+
+[size=5][b]Known limitations[/b][/size]
+[list]
+[*][b]Two-PC play is the least tested part.[/b] Everything was developed and verified in automated two-game runs on a single PC. The Steam transport itself can only be exercised between two real PCs and Steam accounts. If you hit a connection problem, please send your logs.
+[*]Some effects are partial: grenades, bolas and launchers are shown but their effects are limited, a few boss fights (the Titans and some catchers) use a simplified co-op path, and the Fragile-suit body and the held-item models are approximations in rare cases.
+[*]Stealth is shared per camp but each player's own world still decides detection, so a camp may notice one player before the other.
+[*]Online features (rankings, races, other players' signs) are disabled for the guest on purpose.
+[*]The guest's own progress is not kept, by design. Her world is a copy of the host's.
+[*]The mod hooks into game code, so a game update can break it. Keep Steam from auto-updating if you can, and check the Files tab for a new version.
+[/list]
+The full list of what is synced and what isn't is in the GitHub docs ([code]docs/coop-roadmap.md[/code]).
+
+[size=5][b]Updating[/b][/size]
+The launcher checks GitHub for a new release when it starts. Close the game and press [b]Update now[/b]. It downloads, verifies and swaps the files, then restarts. You can switch this off on the About page. [b]Both players must always be on the same version.[/b]
+
+[size=5][b]Uninstallation[/b][/size]
+Quit the game and delete these from the game folder:
+[code]StrandedTogether.exe
+winhttp.dll
+stranded_together\   (the whole folder)[/code]
+To keep the files but play unmodded, use [b]Debug > Disable mod[/b] in the launcher. It renames [code]winhttp.dll[/code] to [code]winhttp.dll.disabled[/code], and Enable mod reverses it. Host save backups live in [code]stranded_together\backups[/code]. Copy them out first if you want to keep them.
+
+[size=5][b]FAQ[/b][/size]
+[spoiler]
+[b]Q: Does this work with the original Death Stranding?[/b]
+A: No. Director's Cut only.
+
+[b]Q: Does it work on Epic, Game Pass or other stores?[/b]
+A: No. Steam only, and the connection uses Steam networking.
+
+[b]Q: Do we need to forward ports or use a VPN?[/b]
+A: No. Steam relays the connection.
+
+[b]Q: Can I use my existing save?[/b]
+A: Yes, as the host. You play on your own save and co-op progress is saved into it. The launcher backs it up before every session and can restore it, but you should still keep your own copy. The guest never uses or changes their own saves.
+
+[b]Q: Why can't the guest load or save?[/b]
+A: By design. The guest's game is a disposable copy of the host's world, so it can't damage a real save or the guest's own progress. If you want to swap roles, take turns hosting.
+
+[b]Q: Will this get me banned?[/b]
+A: There's no competitive anti-cheat. The mod never sends what it creates to the game's online servers, and the guest's game is blocked from writing to the game server at all. It's still a mod that changes game memory, so use it at your own risk.
+
+[b]Q: The launcher says "Another winhttp.dll is in the way".[/b]
+A: Another mod already uses [code]winhttp.dll[/code]. The launcher never replaces it. Remove or merge the other one first.
+
+[b]Q: "Untested game version" warning?[/b]
+A: Your game files differ from the build the mod was made on. It may still work. Report any problems.
+
+[b]Q: We have different versions. What now?[/b]
+A: Both players update to the same release (the launcher's Update now). The guest's title screen says "Game versions differ: update both games" when they don't match.
+
+[b]Q: Can we play the whole game this way?[/b]
+A: That's the goal and it has been built for, but the full playthrough on two PCs hasn't been done yet. Back up your saves and report problems.
+
+[b]Q: Where do I report bugs?[/b]
+A: Open an issue on [url=https://github.com/TrollTaylor/stranded-together/issues]GitHub[/url]. In the launcher use [b]Tools > Collect logs[/b]. It puts a zip on your Desktop with join codes, secrets, Steam IDs and user names removed. Attach it and say where in the game it happened.
+[/spoiler]
+
+[size=5][b]Source Code & Credits[/b][/size]
+Stranded Together is open source: [url=https://github.com/TrollTaylor/stranded-together]https://github.com/TrollTaylor/stranded-together[/url]
+
+[b]Credits[/b]
+[list]
+[*]Created by [b]TrollTaylor[/b]
+[*]Built on the launcher and network stack of [url=https://github.com/TrollTaylor/diamond-dogs-together]Diamond Dogs Together[/url]
+[*][b]MinHook[/b] (BSD 2-Clause) and [b]Dear ImGui[/b] (MIT). Full notices are in [code]stranded_together\THIRD_PARTY_NOTICES.txt[/code]
+[/list]
+[i]A fan project. Not affiliated with Kojima Productions, 505 Games or Sony Interactive Entertainment.[/i]

@@ -849,6 +849,75 @@ void TestW4() {
     CHECK(wr::ValidateGuestBuild(in) == wr::GuestBuild::ok);
 }
 
+// G49 (docs/world-sync.md "Build orders"): the guest's mirrors are 'loaded' (+0x644: no 'structure created' message, no
+// build-up, no stats); the host's creations follow world_anim; world_mirror_loaded=0 restores W1 on the guest.
+void TestG49() {
+    // the guest's mirror, default: loaded whatever world_anim and the host's anim flag say
+    for (int mode : {wr::kAnim645, wr::kAnimBits, wr::kAnimLoaded, wr::kAnimOff})
+        for (bool anim : {false, true})
+            for (bool place : {false, true}) {
+                const wr::CreateMode m = wr::CreateModeFor(mode, true, true, anim, place);
+                CHECK(m.loaded && !m.build_up && !m.printer);
+                CHECK(!wr::CreatedMessage(m, true));
+                CHECK(std::strcmp(wr::CreateModeName(m), "loaded") == 0);
+            }
+    // the host (or the guest's own dev build): world_anim as before; 645 with the anim flag fires 'structure created'
+    {
+        const wr::CreateMode m = wr::CreateModeFor(wr::kAnim645, false, true, true, true);
+        CHECK(!m.loaded && m.build_up && m.printer);
+        CHECK(wr::CreatedMessage(m, true));
+        CHECK(!wr::CreatedMessage(m, false));  // Stage / Net structures never get it
+        CHECK(std::strcmp(wr::CreateModeName(m), "645") == 0);
+    }
+    {
+        const wr::CreateMode m = wr::CreateModeFor(wr::kAnim645, false, true, true, false);
+        CHECK(m.build_up && !m.printer);  // no printer place (a ladder, a NEED re-add)
+    }
+    {
+        const wr::CreateMode m = wr::CreateModeFor(wr::kAnim645, false, true, false, true);
+        CHECK(!m.loaded && !m.build_up && !m.printer);  // anim 0 (NEED / LOST): 'off', the message still fires
+        CHECK(wr::CreatedMessage(m, true));
+        CHECK(std::strcmp(wr::CreateModeName(m), "off") == 0);
+    }
+    {
+        const wr::CreateMode m = wr::CreateModeFor(wr::kAnimLoaded, false, true, true, true);
+        CHECK(m.loaded && !m.build_up && !m.printer && !wr::CreatedMessage(m, true));
+    }
+    {
+        const wr::CreateMode m = wr::CreateModeFor(wr::kAnimOff, false, true, true, true);
+        CHECK(!m.loaded && !m.build_up && !m.printer && wr::CreatedMessage(m, true));
+    }
+    // world_mirror_loaded=0: the guest's mirrors follow world_anim (W1)
+    {
+        const wr::CreateMode m = wr::CreateModeFor(wr::kAnim645, true, false, true, true);
+        CHECK(!m.loaded && m.build_up && m.printer && wr::CreatedMessage(m, true));
+        const wr::CreateMode l = wr::CreateModeFor(wr::kAnimLoaded, true, false, true, true);
+        CHECK(l.loaded && !l.build_up);
+    }
+    // the message names and the watch slots
+    CHECK(std::strcmp(wr::BuildMsgName(wr::kMsgCreated), "structure created") == 0);
+    CHECK(std::strcmp(wr::BuildMsgName(wr::kMsgLevel), "level reached") == 0);
+    CHECK(std::strcmp(wr::BuildMsgName(wr::kMsgState), "state") == 0);
+    CHECK(std::strcmp(wr::BuildMsgName(wr::kMsgLevelStart), "level-up started") == 0);
+    // the guest drops her mirrors' build messages (created, level-up started, level reached); removals pass; the host never drops
+    for (std::uint32_t id : {wr::kMsgCreated, wr::kMsgLevelStart, wr::kMsgLevel}) {
+        CHECK(wr::GuestDropsBuildMsg(2, true, id));
+        CHECK(!wr::GuestDropsBuildMsg(2, false, id));
+        CHECK(!wr::GuestDropsBuildMsg(1, true, id));
+        CHECK(!wr::GuestDropsBuildMsg(0, true, id));
+    }
+    CHECK(!wr::GuestDropsBuildMsg(2, true, wr::kMsgState));
+    CHECK(!wr::GuestDropsBuildMsg(2, true, 0x12345678u));
+    CHECK(std::strcmp(wr::BuildMsgName(0x12345678u), "other") == 0);
+    CHECK(wr::WatchSlot(10000) == -1);
+    CHECK(wr::WatchSlot(10001) == 0);
+    CHECK(wr::WatchSlot(10170) == 169);
+    CHECK(wr::WatchSlot(10000 + wr::kWatchIds) == static_cast<int>(wr::kWatchIds) - 1);
+    CHECK(wr::WatchSlot(10001 + wr::kWatchIds) == -1);
+    CHECK(wr::WatchSlot(0) == -1);
+    CHECK(wr::WatchSlot(100005) == -1);  // a Net id (100000+): outside the watch
+}
+
 }  // namespace
 
 int main() {
@@ -860,6 +929,7 @@ int main() {
     TestW2();
     TestW3();
     TestW4();
+    TestG49();
     if (g_fail) {
         std::printf("st_world_wire_tests: %d of %d checks FAILED\n", g_fail, g_checks);
         return 1;

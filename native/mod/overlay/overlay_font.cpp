@@ -12,6 +12,7 @@
 
 #include "game_font.hpp"
 #include "game_font_raster.hpp"
+#include "loc_rules.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "log.hpp"
@@ -35,6 +36,25 @@ char g_why[200] = {};
 bool g_added = false;
 ImFont* g_imfont = nullptr;
 float g_size_scale = 1.0f;
+
+// Round 48 (M14 G124): the game's own per-language fonts (loc_rules.hpp FontPath), read on demand when a tag's text needs one
+// (WantGlyphsFor, game thread), merged into the tag font after Segoe UI (render thread, between frames). Each read once;
+// a failed one is logged and not tried again.
+std::atomic<unsigned> g_extra_want{0};      // asked for (game thread)
+std::atomic<unsigned> g_extra_started{0};   // handed to a reader
+std::atomic<unsigned> g_extra_ready{0};     // read and parsed (g_extra[k] set before the bit)
+std::atomic<bool> g_extra_busy{false};
+unsigned g_extra_added = 0;                 // render thread: merged into the atlas
+const Font* g_extra[5] = {};
+DWORD g_extra_ms[5] = {};
+char g_extra_why[5][160] = {};
+std::atomic<unsigned> g_extra_failed{0};
+unsigned g_extra_failed_logged = 0;
+int BitIndex(unsigned bit) {
+    for (int i = 0; i < 5; ++i)
+        if (bit == (1u << i)) return i;
+    return -1;
+}
 
 DWORD WINAPI ReadThread(void*) {
     const ULONGLONG t0 = GetTickCount64();
@@ -65,8 +85,9 @@ DWORD WINAPI ReadThread(void*) {
 const Font* SrcFont(const ImFontConfig* src) { return static_cast<const Font*>(src->FontLoaderData); }
 
 bool SrcInit(ImFontAtlas*, ImFontConfig* src) {
-    src->FontLoaderData = const_cast<Font*>(g_font);
-    return g_font != nullptr;
+    // round 48: a merged per-language font rides in FontData (not owned by the atlas); the menu font has none
+    src->FontLoaderData = src->FontData ? src->FontData : const_cast<Font*>(g_font);
+    return src->FontLoaderData != nullptr;
 }
 void SrcDestroy(ImFontAtlas*, ImFontConfig* src) { src->FontLoaderData = nullptr; }
 
@@ -178,11 +199,99 @@ void AddToAtlas() {
         static_cast<double>(cap_h), static_cast<double>(g_size_scale), merged ? "; missing glyphs from Segoe UI" : "");
 }
 
+std::wstring GameDir() {
+    wchar_t exe[MAX_PATH * 2] = {};
+    const DWORD n = GetModuleFileNameW(nullptr, exe, static_cast<DWORD>(sizeof(exe) / sizeof(exe[0])));
+    std::wstring dir(exe, n);
+    const std::size_t slash = dir.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? std::wstring() : dir.substr(0, slash);
+}
+
+DWORD WINAPI ExtraThread(void*) {
+    const std::wstring dir = GameDir();
+    for (;;) {
+        const unsigned todo = g_extra_want.load() & ~g_extra_started.load() & loc::kFontAll;
+        if (!todo) break;
+        const unsigned bit = todo & (0u - todo);
+        g_extra_started.fetch_or(bit);
+        const int k = BitIndex(bit);
+        const ULONGLONG t0 = GetTickCount64();
+        Font* f = nullptr;
+        try {
+            f = new Font();
+        } catch (...) {
+        }
+        char why[160] = {};
+        const bool ok = f && !dir.empty() && gamefont::LoadFont(dir, loc::FontPath(bit), true, f, why, sizeof(why));
+        g_extra_ms[k] = static_cast<DWORD>(GetTickCount64() - t0);
+        if (!ok) {
+            std::snprintf(g_extra_why[k], sizeof(g_extra_why[k]), "%s", f ? why : "out of memory");
+            delete f;
+            g_extra_failed.fetch_or(bit);
+            continue;
+        }
+        g_extra[k] = f;
+        g_extra_ready.fetch_or(bit, std::memory_order_release);
+    }
+    g_extra_busy.store(false);
+    return 0;
+}
+
+void AddExtras() {
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    if (!atlas || atlas->Locked) return;
+    const unsigned failed = g_extra_failed.load();
+    for (unsigned bit = 1; bit <= loc::kFontAr; bit <<= 1) {
+        const int k = BitIndex(bit);
+        if ((failed & bit) && !(g_extra_failed_logged & bit)) {
+            g_extra_failed_logged |= bit;
+            Log("[tags] the game's %s font (%s) could not be read (%s): those glyphs stay boxes", loc::FontLabel(bit), loc::FontPath(bit),
+                g_extra_why[k]);
+        }
+        if (!(g_extra_ready.load(std::memory_order_acquire) & bit) || (g_extra_added & bit)) continue;
+        g_extra_added |= bit;
+        ImFont* dst = g_imfont ? g_imfont : (atlas->Fonts.Size > 0 ? atlas->Fonts[0] : nullptr);
+        if (!dst || !g_extra[k]) continue;
+        ImFontConfig cfg;
+        cfg.FontLoader = Loader();
+        cfg.FontData = const_cast<Font*>(g_extra[k]);
+        cfg.FontDataSize = 1;
+        cfg.FontDataOwnedByAtlas = false;
+        cfg.MergeMode = true;
+        cfg.DstFont = dst;
+        cfg.SizePixels = kBaseSize;
+        std::snprintf(cfg.Name, sizeof(cfg.Name), "game %s font", loc::FontLabel(bit));
+        const bool ok = atlas->AddFont(&cfg) != nullptr;
+        Log("[tags] the game's %s font '%s' (%zu glyphs, read from the installed game in %lu ms, memory only) %s the tag font",
+            loc::FontLabel(bit), g_extra[k]->typeface.c_str(), g_extra[k]->glyphs.size(), static_cast<unsigned long>(g_extra_ms[k]),
+            ok ? (g_imfont ? "merged into" : "merged into the default font, as") : "could NOT be merged into");
+    }
+}
+
 }  // namespace
 
 void Configure(bool use_game_font) noexcept { g_use.store(use_game_font); }
 
+void WantGlyphsFor(const char* utf8) noexcept {
+    const unsigned m = loc::FontsFor(utf8);
+    if (m && (g_extra_want.load() & m) != m) g_extra_want.fetch_or(m);
+}
+
 void BetweenFrames() noexcept {
+    // round 48 (M14 G124): the per-language fonts a tag asked for (after the menu font, or alone with name_tag_font=default)
+    const int st = g_state.load(std::memory_order_acquire);
+    if ((st == 2 && g_added) || st == -1 || !g_use.load()) {
+        if ((g_extra_want.load() & ~g_extra_started.load() & loc::kFontAll) && !g_extra_busy.exchange(true)) {
+            const HANDLE t = CreateThread(nullptr, 0, ExtraThread, nullptr, 0, nullptr);
+            if (t) {
+                SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL);
+                CloseHandle(t);
+            } else {
+                g_extra_busy.store(false);
+            }
+        }
+        AddExtras();
+    }
     if (!g_use.load()) return;
     int s = g_state.load(std::memory_order_acquire);
     if (s == 0) {

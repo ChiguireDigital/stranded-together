@@ -183,6 +183,18 @@ inline bool SetBossPuppetLifeLineKey(bool& on, const std::string& key, bool v) {
     on = v;
     return true;
 }
+// Round 47 (M13 G109, boss_puppet.cpp): session.ini boss_puppet_tar (the tar mirror in the host's tar phase), boss_puppet_tar_m
+// (its radius: 5..100 m, malformed / 0 / negative the default 30) and boss_puppet_fight_hits (her hits armed in his fistfight).
+// True when `key` is one of them.
+inline bool SetBossPuppetStoryKey(bool& tar, float& tar_m, bool& fight_hits, const std::string& key, const std::string& v, bool vbool) {
+    if (key == "boss_puppet_tar") return tar = vbool, true;
+    if (key == "boss_puppet_fight_hits") return fight_hits = vbool, true;
+    if (key != "boss_puppet_tar_m") return false;
+    char* end = nullptr;
+    const double d = std::strtod(v.c_str(), &end);
+    tar_m = end == v.c_str() || !(d > 0) ? 30.0f : d < 5.0 ? 5.0f : d > 100.0 ? 100.0f : static_cast<float>(d);
+    return true;
+}
 // Round 28 E2: session.ini enemy_partner_melee (0 / 1 / 2, anything else 0) and enemy_melee_face. True when `key` is one of them.
 inline bool SetPartnerMeleeKey(int& mode, bool& face, const std::string& key, const std::string& v, bool vbool) {
     if (key == "enemy_partner_melee") {

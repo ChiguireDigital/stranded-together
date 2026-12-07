@@ -415,7 +415,7 @@ ini <key>=<value>            an extra session.ini line, for every game of the ru
                              and the BT keys bt_probe, bt_sync, bt_trouble, bt_markers, bt_kill,
                              bt_weather, bt_rain, bt_tar, bt_gazer_mirror, bt_void, bt_void_flash_m,
                              bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_test_real_save,
-                             the cutscene keys cutscene_sync, cutscene_hold, cutscene_pause_sync,
+                             the cutscene keys cutscene_sync, cutscene_hold, cutscene_hold_max_s (round 38), cutscene_pause_sync,
                              cutscene_guest_skip, the story follow keys story_follow, story_follow_wait_s,
                              story_guest_lock, story_warn (round 32 D), the section keys section_follow,
                              section_hold (round 32 E), section_follow_area (round 33 S2), cut_follow (round 33 S3),
@@ -426,7 +426,10 @@ ini <key>=<value>            an extra session.ini line, for every game of the ru
                              boss_shared_classes, boss_status_banner, boss_buff, boss_health_mult,
                              boss_buff_classes, boss_buff_when, boss_buff_test_partner (round 34 F / G;
                              boss_buff_test_partner=1 with boss_buff_when=2 counts a partner as present for
-                             the buff, dev_tools=1 or a hidden run only)
+                             the buff, dev_tools=1 or a hidden run only), the notice keys native_notices,
+                             overlay_banners, startup_hint (round 40: the info-log notices, the dev banner
+                             box, the start-up hint), the orders keys order_relay (round 39 G40) and
+                             order_track_mirror (round 40: her order list's show / hide follows his)
                              (bt_test_real_save=1, usually as @guest ini: a hidden-run guest counts as on
                              her own real save for the BT sync, the host_save=0 legs' stand-in)
                              (testenv_core ScenarioIniKeyAllowed; a scenario
@@ -447,9 +450,16 @@ graphics low [fps]           30 fps cap, appdir settings.cfg + profile overrides
                              launcher merges (sandbox.hpp LowGraphicsSettingsCfgAt); supervisor.log says which
                              ("graphics low: the game's frame limit 60 fps (the launcher's Local test rate)")
 @guest <step>                the step goes to the guest game (role host); @both <mod command> to both
-timeout <s>                  steps limit, 30..360 (default 360). The game's whole lifetime is capped
-                             at 360 s: steps get at most 315 s, the last 45 s are kept for the
-                             final screenshot, quit, exit and kill
+timeout <s>                  steps limit, 30..1200 (default 360). The game's whole lifetime is capped
+                             at 360 s, or at the scenario's own limit above 360 s (round 45, G84:
+                             the user's decision of 2026-12-05, a long trip gets a longer run, not a
+                             split one; testenv_core.hpp RunLifetimeSeconds): steps get at most the
+                             cap minus 45 s (315 s of 360), the last 45 s are kept for the final
+                             screenshot, quit, exit and kill. The run's limit is the smaller of the
+                             scenario's and --timeout-s / -TimeoutSec; Run-Batch.ps1 and
+                             Start-TestRun.ps1 pass -TimeoutSec only when it is given, so a
+                             scenario's own line decides (every run without such a line: 360 s as
+                             before)
 waitready <s>                until automation\out\ready.txt exists
 waitlog <s> <regex>          until a stranded_together.log line matches (ECMAScript)
 nolog <regex>                fails at once if any log line so far matches (a negative check; @guest too)
@@ -888,6 +898,22 @@ supervisor then takes `screenshot zz-final` and sends `quit`.
   the load of manualsave<N>` line and a screenshot each), the full mission list once, the real-save refusal (`dev_status 1
   1`, then `story 3`). `Story-Library.ps1 -Probe <run>` writes each entry's episode from that run. Final run
   `20261120-045106-story-points` (pass).
+* `story-order-pick.txt` (round 37, G29; role solo, `dev_tools=1`, `-SeedSaves story-pack`): story points 11, 10, 13 and 12
+  loaded in turn; at each `story 0` and `story_order 0 N` must name the same in-progress record (Order 2 id 20, Order 1 id 10,
+  Order 5 id 60, Order 6 id 65), with `[story] order N record:` listing the DC nightmare records that share the Order No.
+  (25320, 25130, 25610, 25630); `story 1` once (the full list); point 12: Order 4 is id 50, not 25500, then (optional steps)
+  its start, `story 0` and `gear 0` (R3 on the right record). `nolog` fails the run if a nightmare record is ever picked.
+  Final run `20261203-222930-story-order-pick` (pass, 142 s).
+* `probe-body-bag.txt` (round 37, G26; role solo, `dev_tools=1`, `-SeedSaves story-pack`, `# select: probe`): can a hidden
+  run make the body-bag seed? Point 11: `story 0` / `story 1`, `story_order 0 2` and `0 3`, `dev_places`, `gear 0`,
+  `actor_census 1 4 300`, `story_cut 0` and `story_cut 4` on rows 6 / 9 / 10 / 11 (the cs01 scenes' origins); then (lab)
+  `story_order 2 2`, `story_order 1 3` and the same reads. Run `20261203-233152-probe-body-bag` (46 steps, saves unchanged,
+  0 game-server writes; its verdict is FAIL only because the optional `story_order 5 3` / `waitworld` failed: Order 3 has no
+  order point): Order 3 ran (attempt 4) but no body bag appeared (35 world pieces before and after, carrier empty). The
+  seed is captured by hand (docs/playthrough-plan.md "Seeds to capture").
+* `story-seed-bodybag.txt` (round 37, G26; role solo, `dev_tools=1`, `-SeedSaves story-pack`, `# select: probe`): run it
+  once `ep1-order03-pickup` is library entry 05: `story_load 15` must read Episode 1 with Order 3 (main, id 30) in
+  progress, `story_order 0 3` attempt 4, `gear 0` at least one piece, `actor_census 1 4 5` a held order piece. Not run yet.
 * `two-games-story.txt` (role host, `host_save=1`, `dev_tools=1`, `-SeedSaves story-pack -GuestSeed profile-only`): both
   probes read the same state after the host's Continue; the guest's load gate refuses, the host's allows; the host loads
   story point manualsave13 and the guest follows through M1; both probes then log the same Episode 2 state (crc equal).
@@ -997,8 +1023,8 @@ pwsh -File tools\testenv\Stop-TestSession.ps1 -Run $run
 The supervisor's `--hold`: after the scenario it takes step files from `<run>\inbox\NNNN.txt` (parsed as scenario lines of the
 run's role; `start`, `ini`, `graphics`, `timeout`, `launcherini` and `guest` are refused: the run is set up already) and answers
 in `<run>\outbox\NNNN.json` (`ok` and every step's result). A failed required step skips the rest of that file; the session
-goes on. It ends on `end` (Stop-TestSession.ps1), the run's time limit (the 360 s lifetime cap is unchanged: about 5 minutes
-from the start), a game exit, or 60 s without a client heartbeat (`<run>\inbox\alive`, touched by Send-TestStep.ps1 while it
+goes on. It ends on `end` (Stop-TestSession.ps1), the run's time limit (`-TimeoutSec`, default 360 s: about 5 minutes from the
+start; up to 1200 s, the lifetime cap follows), a game exit, or 60 s without a client heartbeat (`<run>\inbox\alive`, touched by Send-TestStep.ps1 while it
 waits). Every end goes through the normal end of a run: final screenshot, quit, the game folder restored, the saves compared and
 restored. Stop-TestSession.ps1 then checks `restored.txt` / `saves-restored.txt` as Start-TestRun.ps1 does and prints the
 summary. Start-TestSession.ps1 starts the supervisor in the background (it has no window) and returns once
@@ -1043,7 +1069,9 @@ Old runs are deleted automatically (`tools/testenv/Prune-TestRuns.ps1`, called b
 every run keeps its screenshots, about 10 GB a day of testing): runs older than 3 days go, then the oldest while all
 runs together are over 20 GB. Never deleted: the newest 25 runs and anything from the last 24 hours, a run whose restore
 did not finish (`restore.txt` without `restored.txt` "ok", or `saves-restore.txt` without `saves-restored.txt` "ok"),
-a run holding a `keep.txt` (pin a run by creating one), links and folders not named like a run. Nothing is deleted
+a run holding a `keep.txt` (pin a run by creating one), a protected run (one holding a `protect.txt`, or named in
+`tools/testenv/protected-runs.txt`: runs that docs cite as evidence; an unreadable list stops the prune), links and
+folders not named like a run. Nothing is deleted
 while a supervisor runs. Each deletion is listed in `runs\prune.log`. `Prune-TestRuns.ps1 -DryRun` lists what would
 go; `-KeepDays`, `-MaxGB`, `-KeepNewest` change the limits; `Start-TestRun.ps1 -NoPrune` skips it for one run and
 `ST_TESTENV_KEEP_ALL=1` turns it off.
@@ -1492,6 +1520,20 @@ ACCEPTED, Sam vs the seat mean 0.003 m; real tree unchanged, 0 uploads, both gam
 Its screenshots are not aimed: the host's S1 / S2 face the roadster, and in R1 the garage pillar pushed the host's
 camera into the truck's body, so the truck is not drawn around him (the guest's R1 shows both in the cab).
 
+**A release package instead of the build (`-PackageDir`, round 49, M15 G130).** `Start-TestRun.ps1 -PackageDir <folder>`
+(through Run-Batch: `-StartTestRunArgs @('-PackageDir', '<folder>')` from PowerShell) takes a folder holding an extracted
+`StrandedTogether-<version>.zip`, checks every file against its `stranded_together\package.json` (missing or different:
+refused), then deploys THAT `winhttp.dll` (the supervisor's `--mod`) and has THAT `StrandedTogether.exe` write the
+`launcherini` files; the supervisor itself still comes from `-BuildDir`. `run-stamp.txt` hashes the package's two
+binaries. Scenario `two-games-package-local-test` (`-SeedSaves complete-100 -GuestSeed profile-only`, `launcherini
+local-test`, `start control 200`): both games' `[session] mod Stranded Together <build>` (compare it with package.json's
+`build_id` in supervisor.log's matched lines), `[session] role host|guest, host_save 1, transport udp`, `[link]
+CONNECTED`, `[session] peer: mod build ... the same`, the host's title Continue, the guest's save #1 written and her
+world, both `[vshare] world ready`, both `[sync] partner body: real '...'`, no `[coop] notice`, no `FAULT`. Run
+`20261206-194359-two-games-package-local-test`: **pass** (28 steps, 57 s; the package DLL d9f50943..., both games'
+build 0.51.0+3f0a51-87 = package.json; saves unchanged, 0 game-server writes, stats guard on). The install, uninstall and
+update checks that need no game: `tools\Test-Package.ps1` (docs/packaging.md "Checking a package").
+
 `two-games-launcher-f9` (`-SeedSaves complete-100`, the launcher's file): the F9 debug menu and the mouse lock (play
 test 2, v0.19.0: F9 never opened the menu in either game; the cursor walked out of the focused window). Root cause of
 F9: ds.exe's message pump (`FUN_141A19350`) peeks with `PM_NOREMOVE` before `GetMessage`, so every key reaches
@@ -1530,7 +1572,9 @@ carried her up onto the truck's front).
 `two-games-features-off` (`-SeedSaves complete-100`, no `host_save` line in the scenario: what v0.18.0's Local test wrote;
 since round 33 the guest's file says `host_save=0`, written by the supervisor, as the launcher writes it):
 both games log `[coop] host_save=0 (...)` and `[coop] notice shown: co-op features OFF: host_save=0 ...`, the amber
-banner is on both title screens (F1) and over the load into the world (F2), `link-status.json` carries
+banner was on both title screens (F1) and over the load into the world (F2) (round 40: no banner any more, nor an
+info-log line: the text is in the log and the F9 menu header only; F1 / F2 now show no box, the log waits still apply),
+`link-status.json` carries
 `"features_off"`. Run `20261120-022427-two-games-features-off`: **pass** (real tree unchanged, 0 uploads). The
 launcher-ini run's `link-status.json` has no `features_off` (everything on).
 
@@ -1891,6 +1935,132 @@ gate passed).
   U: the unloaded camp's stale caution phase blocked the take (rule fixed: the phases count only on a loaded camp);
   **`083424` PASS** (204 steps, 173 s)). Regressions on the final code: `two-games-enemy-hit` `084302` PASS (and
   `enemy-hits.py` PASS), `two-games-enemy-statues` `084534` PASS, `two-games-enemy-hits-off` `084753` PASS.
+- `two-games-enemy-demens` (round 45, M11 G87 + G88; `launcherini local-test`; about 2 min; areas `enemy-own`, `enemy-hits`,
+  `shots`; [enemy-sync.md](enemy-sync.md) 34):
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-demens -SeedSaves complete-100 -GuestSeed profile-only -Id <id>`.
+  Both games at the Terrorist Camp Northwest of Mountain Knot City (`terrorist-camp-nw`, Demens), every enemy resurrected, both
+  Sams invulnerable. The id table: both say `kCap2EnemyIdtab`, the host sends its {id, GUID} pairs, she adopts his print, sync on
+  with `idtab: bound only on the same GUID`. G87 A: `enemy_sync 10 1 -1` makes her GUID for one mirror's id differ: released and
+  refused (`ANOTHER GUID`), cleared: bound 150 again. G88: ownership off (`enemy_sync 8 0`), the host's test HIT 0x47 on a
+  Demens (`HIT applied`, her `HITRES ... applied`), his rifle in the air (`[shots] enemy sent`, her `enemy replayed (muzzle`);
+  ownership on, a forced take of the camp (`enemy_own 0 2`) and a forced give-back (`enemy_own -5 1`). The reinforce guard's
+  check (`enemy_sync 10 2`: refused). G87 B: `dev_enemies 1` on the host only after sync is on, 15 s, her `enemy_sync 10`:
+  `every one the same GUID in both worlds`; nolog `NOT the same GUID in both worlds`. Round 45 runs: `231041` (a regex: `frozen
+  mirror here`), `231227` (`waitnew` raced the `own on` line logged in the action's tick: `waitlog`), **`231448` PASS** (112
+  steps, 106 s), **`231931` PASS** on the final build (123 s). Round 45 review fix, G87 G: `enemy_sync 10 3 1` (her test: the
+  host's world counter read as moved on): `the host's world moved on without hers`, `print dropped`, `sync off: the host's
+  per-GUID id table is not here yet`, her status `HIS WORLD MOVED ON WITHOUT HERS`; `enemy_sync 10 3 0`: adopted again (`bound n
+  of host`), frozen mirrors `every one the same GUID` ([enemy-sync.md](enemy-sync.md) 34.5): **`20261206-024901` PASS** (123
+  steps, 236 s). Review fix (waitlog lines a line from before their cause could satisfy): the `[shots] enemy sent` / `enemy
+  replayed` checks are `waitnew` (the camp fires from the HIT legs on; in `024901` both matched lines 15-17 s before his rifle
+  leg), and after each forced ownership change her line comes first as a `waitnew` right after the action, then his (`back here`
+  as a `waitnew`; the forced camp line, the only one of its kind, as a `waitlog`): **`20261206-031024` PASS** (123 steps).
+- `two-games-enemy-corpse` (round 45, M11 G90 + G89; `launcherini local-test`; about 100 s; areas `enemy-hits`, `enemy-own`;
+  [enemy-sync.md](enemy-sync.md) 35):
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-corpse -SeedSaves complete-100 -GuestSeed profile-only -Id <id>`.
+  Both at the Demens camp, every enemy resurrected, both Sams invulnerable and shielded (`enemy_probe 5 1`: dev_god 2 alone let
+  the camp knock her down). Both say `kCap2EnemyCorpse`. Ownership off; her test HIT 0x47 on the Demens she faces; her lethal
+  test HIT 0x01: refused and the one native line (`lethal notice "Co-op: lethal rounds have no effect`). The host's lethal test
+  hits (`enemy_hit 0x01 12 0`) kill it: his `on the host: ... -> lying`, hers `the host's is lying`, `its lying frame is kept
+  here`, `kept lying`. She goes 398 m away and back: `frozen again lying`. The host's test states (`enemy_sync 11 2|1|5 0`):
+  hers `hidden here (kept frozen) (the host's carried`, `kept lying (the host's lying`, `released hidden (the host's gone`;
+  his `dev_enemies 1`: `the host's is alive again`. Round 45 runs: `235054` (0x0D does nothing on a Demens; she was knocked
+  down), `235321` (8 hits short), `235454` (a regex), `235634` (`waitnew` missed the re-entry logged in the goto's own step),
+  **`235925` PASS** (90 steps, 97 s). Review fix: its re-entry `kept lying` waitlog matched the line of the first kill (before
+  she left); now `nolog` before she leaves (no corpse entry yet), then `frozen again lying: ... (corpse entry #1)` and `kept
+  lying (the host's ...) (corpse entry #1)` (the code tags the first act line after a corpse entry): **`20261206-030400` PASS**
+  (92 steps). Since 2026-12-06 (`enemy_hits_lethal=1` by default, the user's decision) her lethal test HITs (`enemy_hit_send
+  0x01 14 0`) are applied on the host until his OUTCOME dead (`cause guest`), with no lethal notice: **`20261206-085122` PASS**.
+- `two-games-enemy-own-lethal` (round 47, M13 D1; `launcherini local-test`, `ini enemy_owner=1`; about 135 s; areas `enemy-own`,
+  `enemy-hits`; [enemy-sync.md](enemy-sync.md) 35.4):
+  `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-own-lethal -SeedSaves complete-100 -GuestSeed profile-only -Id <id>`.
+  MULE Camp Southwest of Lake Knot City, every MULE resurrected, both Sams invulnerable and shielded, `lethal 1` in both games'
+  `hits on` lines. The host hands her the nearest camp (`enemy_own 0 2`); her `enemy_hit 0x01 40 0` on the nearest she owns
+  (`enemy_look -7`, `enemy_hit_mode -1 3 0`: her Sam the attacker) kills it in her world (`hit test: X is dead here (state 3):
+  ... (an enemy she owns: her kill)`); the host: `dead on her side (her kill #1 ...): carried as dead (k 3)` (a `nolog` before
+  the hits, so no older line can pass). The forced back (`enemy_own -5 1`): hers `given back here (... dead here: left lying, not
+  frozen;`, his `outcome carried: her dead -> dead here (k 3)`, `readback: k 3 -> now dead`, `OUTCOME ... -> dead (state 3`,
+  `corpse id=X on the host: new -> lying`; hers `mirror entry ...: mirrored as his corpse`, `kept lying (the host's lying`. No
+  HIT applied on the host, no second kill or carry, no revive; the camp table `her kills seen 1`. She goes 463 m away and back
+  (`nolog (corpse entry #` before): `frozen again lying: ... (corpse entry #1)`. Runs: `20261206-100320` (FAIL: the range back
+  carried k 3 and read back dead through the kept kill, but her game thread stopped in the 464 m teleport's load while she still
+  owned the camp: no OWNACK, nothing logged after; the back is forced by the op since), `100745` (FAIL: her corpse was mirrored
+  before his OUTCOME dead, the entity's dead bit clear: `erules::HerCorpseRefused`), **`20261206-101234` PASS** (95 steps).
+- `two-games-enemy-own-lethal-off` (round 47, M13 D1; as above plus `ini enemy_hits_lethal=0`; about 90 s): the opt-out. Her ten
+  0x01 test hits on her owned MULE are dropped by `enemy_owned_lethal_guard` (`her lethal round on X (an enemy she owns) dropped
+  here`), the native line posted once, `her owned ones dropped 10 (guard on)`; the forced back carries nothing, no corpse on the
+  host, nothing dead on her side. **`20261206-101527` PASS** (73 steps).
+- `two-games-enemy-restrain-real` (round 45, M11 G91 + G100; `launcherini local-test`, `ini enemy_owner=0`; about 140 s; areas
+  `enemy-restrain`, `enemy-hits`; [enemy-sync.md](enemy-sync.md) 36):
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-restrain-real -SeedSaves complete-100 -GuestSeed profile-only -Id <id>`.
+  MULE Camp Southwest of Lake Knot City, every MULE resurrected, both Sams invulnerable and shielded. Both games: `tie keep: byte
+  checks 3/3 ok`, `carried down MULEs: on`; the host: `the partner takes them (kCap2EnemyCarry)`. B: her `enemy_restrain 0 3` (a
+  synthetic bola HIT) on 02029 1.5 m away: watch, HIT sent `bola (test)`, his setter k 2, readback restrained, `tie keep id=02029
+  on`, the gauge fill line (it names the type's decay flag and rate). C (inside B's 60 s): `enemy_sync 12 2 0` on the host: hers
+  `hidden here while the host's Sam carries it`; `enemy_sync 12 1 0`: `shown again at the drop`; her status `hides 1, shown again
+  1`; then a real carry try (stills only). B again: `t=60 s: still restrained`, her OUTCOME table still restrained, `the keep is
+  over after 6x.x s`, the status `untied in the game 0, lost 0, faults 0`. A: the Bola Gun Lv2 given to her (dev_give, logged).
+  Runs: `20261206-003015` (FAIL only on optional real-input steps: the game offers "Kick" next to a tied MULE, no pick-up; her
+  equipment wheel showed the tools page, the gun never came to her hands; those steps are stills-only / dropped now),
+  **`20261206-003427` PASS** (104 steps, 138 s; tied 60.5 s).
+- `two-games-enemy-melee` (round 45, M11 G92 + G93 + G97; `launcherini local-test`, `ini enemy_owner=0`; about 110 s; areas
+  `enemy-hits`, `enemy-melee`; [enemy-sync.md](enemy-sync.md) 37):
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-melee -SeedSaves complete-100 -GuestSeed profile-only -Id <id>`.
+  MULE Camp Southwest of Lake Knot City, every MULE resurrected, both Sams invulnerable and shielded. Her attack entries (0x117,
+  0x106, 0x157, 0x158); G97: her test HIT 0x47 applied, `hit feedback played`; G92: the capture tests `enemy_hit_send 0x117 -1`,
+  `0x106 -2`, `0x157 -3` (`the same ram`), then her real pad X at 0.8 m from the mirror until a real punch is sent as melee
+  (0x117 with part >= 0; her body's push 0x15E there is contact, dropped: see review fix 2 below), her copy's health and stamina
+  still 1000; G93: unshielded, the host's forced
+  strikes `enemy_tgt 14 9` 0x16D, 0x15E, 0x17B, 0 (a grab) and 0x171, each applied on her Sam; the relay status lines and the
+  hits-by-source line. Runs: `20261206-010032` (FAIL: the 4 OnHit lines were spent on the snap's pushes; it did send 10 real
+  0x117 punches), `20261206-010508` (FAIL: a
+  `waitnew` opened after the grab line came), **`20261206-010709` PASS** (119 steps, 107 s). Review fix: its pad X step was a
+  whole-log `until` that ended at once on the capture test's `HIT sent .. 0x117 .. (melee)` (no X pressed); now `untilnew`:
+  **`20261206-030559` PASS** (119 steps; `after 1 x 'pad X 120'`: a real punch 0x117 sent as melee through OnHit). The OnHit
+  line stays a `waitlog` (only the first 4 of a session are logged; the 0.8 m placement's push can be one of them).
+  Review fix 2 (the push, [enemy-sync.md](enemy-sync.md) 37.1 / 37.4): 0x15E with her Sam the attacker is her body against the
+  mirror, never a HIT (review 2: not even in her punch's frame; the scenario now has `nolog` on any 0x15E HIT sent or applied). Before the press: no
+  `her body contact` / pad X line before the snap, then (2 s after it) no `HIT sent .. 0x15E` (guest), no `HIT applied .. 0x15E`
+  (host), no OnHit melee line. The press: `untilnew 30 1200 .. HIT sent .. attack 0x(11[7-9]|..) kind sphere/job (melee) part
+  [0-9]+ amount => pad X 120` (no capture-test HIT: part -1), then `waitnew` on the detour's `her hit on mirror .. melee):
+  attack 0x117..`, the pad X line, the host's `HIT applied .. 0x117 kind 2 part [0-9]+`, her `body contact` line and the status
+  `her pushes 0x15E: body contact dropped [1-9]..`. **`20261206-032042` PASS** (127 steps, 127 s; 1 press; 3 contact lines at
+  the snap, nothing sent; contact dropped 220, with a punch 15).
+  `two-games-enemy-attacks`: its guest relay-key line now accepts the puppet Higgs's sphere / capsule detours (on by default
+  since round 35): `20261206-010917` FAIL on that stale regex, **`20261206-011034` PASS** (109 steps, 101 s). Review fix (not
+  rerun: the line is logged by the action itself, checked in `011034`'s host log): `tgt melee face 64` is a `waitnew` right after
+  `enemy_tgt 8` (the old `waitlog` matched the periodic line from 11.5 s, before any arm).
+- `two-games-enemy-pause` (round 45, M11 G94 + G95; `launcherini local-test`, the defaults; about 100 s; areas `enemy-pause`,
+  `enemy-own`, `partner-body`; [enemy-sync.md](enemy-sync.md) 38):
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-pause -SeedSaves complete-100 -GuestSeed profile-only -Id <id>`.
+  MULE Camp Southwest of Lake Knot City, every MULE resurrected, both Sams invulnerable and shielded. A forced take of her
+  nearest camp (cp 04004); her START (the cuff map) for 10 s+: her `this game stopped`, the host's `partner stopped`, `pause keep
+  on ... (n>0 members`, the native `pause notice posted`, guest-owned n>0 after 10 s, `keep ON` in `enemy_sync 13`; A, B, B
+  closes her map (it can open with a "new ranked event" notice): `runs again`, `pause keep over ... her game runs again`, still
+  hers; a forced back and her TEST ALERT (`enemy_sync 13 1 3`): `camp alert from the guest (a TEST) ... raised [1-9]`. No
+  silence / range / unrealized back, no "partner silent for 10 s". A load or teleport also stops a game (SystemPause), so the
+  keep lines with n=0 before the take are those. Runs: `20261206-014253`, `-014714`, `-015010` (FAIL: a `waitnew` opened after
+  its line came; now `waitlog`), `20261206-014500` (FAIL: B alone left her map open under the ranked-event notice),
+  **`20261206-015208` PASS** (87 steps, 100 s).
+  `two-games-shots` step E: now also waits for `[shots] replay noise: dropped (... byte checks 2/2 ok)` and, optionally, the
+  status line's `replay noise dropped: dropped [1-9]` (G98; not run this round).
+- `two-games-truck-ram` (round 45, M11 G99; `launcherini local-test`, the defaults; about 120 s; areas `vehicle-hit`,
+  `vehicle-mule`; [enemy-sync.md](enemy-sync.md) 39):
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-truck-ram -SeedSaves complete-100 -GuestSeed profile-only -Id <id>`.
+  MULE Camp Southwest of Lake Knot City, V3 live, the patrol boards its truck. Her `MULE truck rams (G99) ON (guest)`, the host's
+  `OFF: the host`; `vehicle_hit 13 6` / `13 7` put her Sam in front of the followed truck, facing it; real rams `MULE truck 0x..
+  (the host's MULE drives it) hit Sam (#n, ram #n)`, the host's `the partner's game reports (#n, ram #n)`; a forced `vehicle_hit 3`;
+  the `[vhit] rams:` counters. Runs: `20261206-021328` (PASS, but only the forced ram: the MULE braked 9 m short; it also showed
+  the stale MULE exit, now the got-out rule), **`20261206-022239` PASS** (2 real rams at 22.9 and 29.4 km/h, the forced one, 4
+  MULEs got out, 0 releases "in a vehicle"). Review fix: the forced ram's two checks matched ram #1's lines; now the guest's
+  needs the forced call's own `seen by the test (one call)` and the host's report is a `waitnew` from there:
+  **`20261206-030758` PASS** (66 steps; real ram #1, forced #2 reported as `(#2, ram #2)`).
+- `two-games-truck-board` (round 45, M11 G99; `launcherini local-test`; about 90 s; areas `vehicle-mule`, `truck-hold`):
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-truck-board -SeedSaves complete-100 -GuestSeed profile-only -Id <id>`.
+  Her Sam at a parked MULE truck (1578.7, 1052.0); `our Sam drives truck`, the host's follower attaches, `placement error`, she
+  gets off: `detached #1 (the partner stopped driving it)`, `driver none owner guest (... got out; shared)`, `kept shared` on
+  both games; census before and after. Runs: `20261206-021847` (FAIL: a `waitnew` opened after its line came; now `waitlog`),
+  **`20261206-022105` PASS** (CLAIM / GRANT owner guest epoch 1, follow mean 0.022 m max 0.257 m, GRANT back to host epoch 2).
 
 ## The round 23 M1 gates (tie-up, player down, MULE trucks)
 
@@ -2029,6 +2199,8 @@ The order (the build spec's "Order"; each line: the scenario, then the default t
 11. `two-games-bt-trouble-catcher` (-Id round31-bt-catcher, leg C): no flip (bt_catcher=1 already; bt_crystals stays 0).
 12. `two-games-bt-gazer` (-Id round31-bt-mirror): flip bt_gazer_mirror 0 -> 1 after reading the shots (the gazer in frame,
     agitated, turned to the host); set kAgitOnHost = false first if "Lou's stress level is increasing" shows only in 02-*.
+    Round 42 (M8 G64): run the other way round as `two-games-bt-gazer-bb` (the host mirrors, his BB watched in both legs):
+    no effect on his BB, kAgitOnHost stays true ("Round 42 G64" below).
 13. `two-games-bt-gazer-realsave`: no flip.
 14. `two-games-bt-kill-look` (-Id round31-bt-extra, leg K): flip bt_kill_look 0 -> 1 only if 03 / 04 / 05 show the realized
     gazer's death; else the kill look is DROPPED.
@@ -2676,3 +2848,2288 @@ so did the host's story-follow save (`[coop] guest: story follow waits (KnotSpac
   position is good in a section; that the static layer holds every section's ground (a structure there reads `unseen`, which
   still counts as settled). A fall that kills her outside the health setter (the 0x1428FD570 death state takes no god check)
   is not stopped by the death guard; the fall rescue is the fix for it.
+
+## Round 37 G27: dev_cargo, solo (`dev-cargo-solo`; docs/debug-actions.md "Dev cargo")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios dev-cargo-solo -SeedSaves complete-100 -Id round37-cargo`.
+* Steps: the byte checks name `cargo`; `dev_cargo 5` (the catalogue, read only); `dev_cargo 1 1` (one Normal M case) and
+  `[dev] cargo Order 1 cargo ...: 1/1 arrived`; `dev_cargo 2` and `[dev] cargo drop: piece #i: ...: on the ground`; `dev_cargo 3`
+  and `[dev] cargo pick-up: piece #i: ...: on Sam`; `dev_cargo 4` between them; the world tools' gate under the real-save
+  override; no FAULT, no failed byte check, no faulted call.
+* **`20261203-225142-dev-cargo-solo` PASS** (37 steps, 152 s): 72/72 byte checks; piece #837 on Sam -> on the ground (entity index 123,
+  the game's "Carry on Back" prompt in `02-dropped.png`) -> on Sam; saves unchanged; game server: 0 write requests, 0 blocked
+  kinds; Steam stats 0.
+* Not covered: delivery at a terminal (a dev_cargo piece belongs to no order; docs/debug-actions.md "Dev cargo").
+
+## Round 37 G28: the actor census on two games (`two-games-actor-census`; docs/debug-actions.md "Actor census")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-actor-census -SeedSaves complete-100
+  -GuestSeed profile-only -Id <id>` (a probe: `# select: probe`, area `research`).
+* Steps: both Sams at the MULE camp SW of Lake Knot City (the guest 4 m beside the host); `@both action actor_census 1 0 0`,
+  the byte checks `bots and carts ok, cargo ok` and the three summary lines (cargo non-zero) on both; 20 s later tag 2; no
+  failed byte check, no OTGC write.
+* Afterwards: `python -I tools\testenv\actor-census-compare.py build-testenv\runs\<run> [--tol 2] [--list N]`: per tag and kind
+  the counts, the matched keys (exact, then within `--tol` metres for the place keys of one class or code: the 1 m grid's
+  edges), the rate (matched / the larger count), the CRCs, the GUID-matched place difference, and the unmatched cargo by its
+  `+0x80` holder kind. Exit 1 when the logs share no tag. `--self-test` checks the matcher (no game).
+* **`20261203-231138-two-games-actor-census` PASS** (33 steps, 109 s) and **`20261203-231551-two-games-actor-census` PASS**
+  (33 steps, 86 s; the build with the per-holder-kind baggage line). 12/12 byte checks, 3/3 classes on both games; a census
+  takes 15-32 ms. The second run:
+
+  | Tag | Bots (GUID) | Carts (no locator: place keys) | Cargo |
+  |---|---|---|---|
+  | 1 (+0 s) | 1 / 1, 100 %, CRC same | 17 / 17, 100 %, CRC same | host 1571, guest 1576: 1534 matched (3 within 2 m) = 97.3 % |
+  | 2 (+20 s) | 1 / 1, 100 %, CRC same | 17 / 17, 100 %, CRC same | host 1571, guest 1589: 1533 matched (4 within 2 m) = 96.5 % |
+
+  The first run read the same except carts 17 / 18: the guest had one more `DSCartGameActor` at (0, 0, 0) (94.4 %). The
+  unmatched cargo is 37-38 pieces per world on holder kind 8, at places 10-20 m apart in the two worlds and moving between
+  the tags (the same codes in groups: something carries them), plus the guest's own pieces of kinds 6 / 7 that appear after
+  her load (1576 -> 1589 in 20 s). The 22 pieces on Sam match by slot. None of the 17 carts has a locator; the one bot does.
+
+## Round 38 G31: the guest down in the open world (`two-games-guest-down-open`; [coop-session.md](coop-session.md) "The guest down in the open world")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-down-open -SeedSaves complete-100
+  -GuestSeed profile-only -Id <id>` (two games, the launcher-written ini: `launcherini local-test`; `# covers: section-follow
+  story-follow`).
+* Config key `down_rejoin` (session.ini, default 1; allowed in scenario `config` lines). Logs: `[config] down_rejoin=N`;
+  guest `[scene] down rejoin on: down 3 s in the open world she loads the host's save waiting for her, else asks for his newest
+  save, then goes to him (down_rejoin=1)`, host `[scene] down rejoin on: the guest's DOWN shows '<guest> is down' and her ask
+  offers your newest save (down_rejoin=1)`, or `... off: ...`.
+* New op `dev_kill` (sandboxed saves only; docs/debug-actions.md "dev_kill"): `[dev] kill #n: Sam's health 1000.0 -> 0.0 /
+  1000.0 (the game's health setter 0x1427400F0): he dies`.
+* Guest lines: `[rescue] down: she is down (died) in the open world (Central) for 3 s: her game is moved on (the host's save
+  here, else his newest save; then to him)`; `[coop] guest: story follow: she is down in the open world for 3 s: a story-follow
+  save of the host's loads even in the Seam (KnotSpace)`; at 6 s `[rescue] down: she is down (in the Seam) in the open world
+  (Central) for 6 s: asking the host for his newest save (ask #1, try 1)` (`...: NOT sent: the host's game takes no DOWN (...)` for a peer
+  without `kCapDown`); `[coop] guest: story follow: loading the host's save #N after S s: she is down in the open world
+  (KnotSpace) and the Seam never loads a save of hers`; then the usual `in the host's world #W again`, `verified` and
+  `teleport to the host` lines; `[rescue] down: she is up again (or out of the section)`.
+* Host lines: `[scene] the guest is down (died|in the Seam|Game Over, <area>, S s): '<guest> is down' on your screen`; `[scene]
+  the guest asks for your newest save (ask #n, down S s, <area>): coop offers it`; `[coop] host: the partner is down (ask #n):
+  offering your newest save as a story follow (load #L, world #W): she loads it and comes to you` (or `... the save on its way
+  to her answers it` / `... your story save waiting to be offered answers it` / a wait line while she cannot load);
+  `[scene] the guest is up again`, or `[scene] the guest's down state went stale (no DOWN for 6 s): the banner ends`.
+* Steps: both at `road-holo` (Central, the guest 4 m beside the host). A: `@guest action dev_kill`; the guest's 3 s and ask
+  lines; the host's down, ask and offer lines (load #2) and screenshot `01-host-guest-down` (the banner "<guest> is down (in
+  the Seam): she rejoins you at your newest save"); the guest's load, verify and teleport within 30 s; `log_positions`. B: the
+  host's `story_follow 9` then `story_save 1` (a real story-follow offer, load #3); then the guest's second `dev_kill`; the
+  guest must load save #3 from the Seam within 25 s and teleport. `nologs`: a second ask, load #4, a new world, a story
+  MISMATCH, a FAULT.
+* **`20261204-003245-two-games-guest-down-open` PASS** (59 steps; the first build): the same timings as below, but the host's
+  screenshot showed "Your partner is in a cutscene (2 s)" (her death and Seam count as a cutscene for the mirror). The down
+  banner now overrides it.
+* **`20261204-003528-two-games-guest-down-open` PASS** (59 steps, 112 s). A: kill at 35.89 s (guest clock), the 3 s line at
+  38.92, ask #1 at 41.91; host: down at +0 s, ask taken and load #2 offered at once; the save's transfer took about 9 s; the
+  load at 51.39 (0.0 s at the gate), in the host's world at 57.47, verified at 58.49, teleport at 59.49: **23.6 s from her
+  death to beside him**; `log_positions` after: the guest at (-1448.20, 403.10, 334.77), the host's own position (0 m). B: kill
+  at 69.91, the story save (load #3) already on its way; the gate waited on her death cutscene (`waits (Cutscene)`) and the
+  Seam, loaded at 84.91 (**15.0 s after her death**), teleport at 92.67. No second ask, no load #4. Banner verified in
+  `01-host-guest-down.png`. Host saves unchanged, game server: 0 write requests, Steam stats guard on (both), cloud uploads 0.
+* Not covered by a run: her Game Over screen and Retry / Continue (G32), a voidout in her world (G32 / G35), a real lethal
+  Demens round or fall in the open world (the same down path; only `dev_kill` was used), the 30 s re-ask (`try 2`), a
+  `down_rejoin=0` run, and a host that cannot offer (in a menu, not in the world).
+
+## Round 38 G32: the guest's Game Over (`two-games-guest-gameover`; [coop-session.md](coop-session.md) "The guest's Game Over")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-gameover -SeedSaves complete-100
+  -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: host-save story-follow`).
+* Guest install line: `[coop] guest: in-world load redirect ON (0x14362D750; 5 callers byte-checked): ...` (or `... OFF: ...`).
+* New op `dev_gameover` (sandboxed saves only; docs/debug-actions.md "dev_gameover"); `coop_session 7 2` on the guest is her
+  Retry (`TEST: retry`).
+* Guest lines: `[coop] guest: in-world load request #n (<Continue|Retry|Load|mission retry|TEST: retry>: type 0xT, index I,
+  reason R) -> the host's newest save #N (manualsaveS, it was waiting for you | the one you are in) loads instead
+  (0x142636990); then the teleport to the host`; `[coop] guest: in-world load request #n (<kind>): the host's save #N is
+  loaded instead; the teleport to the host follows`; `[coop] guest: Game Over: teleport to the host (debug action #k: Teleport
+  to partner)`. For the Load page also `[coop] guest: the load page's decision in the world: ...`. Failure lines (`nolog`):
+  `... (FAULTED|MISSING|no host save)`, `no position of the host within 15 s`.
+* Steps: both at `road-holo`. A: `@guest action coop_session 7 2` 12 s after her fresh load (no checkpoint): the redirect to
+  the save she is in, the new world, the teleport, `log_positions`. B: `@guest action dev_gameover`; pad A every 4 s
+  (`untilnew 180 4000 ... => pad A 150`) until the redirect line; the new world, the teleport, `log_positions`, screenshots.
+* **`20261204-011014-two-games-guest-gameover` PASS** (41 steps, 190 s). A: the request at 36.58 s (guest clock) -> host save
+  #1 (manualsave5, the one she is in), in the world at 42.42 (5.8 s), teleport at 44.44; `log_positions`: the guest at the
+  host's position (0 m; the save put her 370 m away). B: dev_gameover at 54.72; her G31 down ask (6 s in the Seam) had the
+  host offer save #2, held at the gate (`story follow waits (GameOver)`); the Game Over menu took input after ~95 s; pad A
+  opened its Load page, the next pad A chose manualsave5 -> `in-world load request #2 (Load: type 0x1, index 5, reason 1) ->
+  the host's newest save #2 (manualsave6, it was waiting for you)` at 153.61, in the world at 159.47, verified, teleport at
+  161.47, 0.01 m from him; `03-guest-after-pad` / `04-guest-back-b` in the world (not stuck). Host saves unchanged, 0
+  game-server writes, Steam stats guard on (both), no quick-save file in her folder.
+* `20261204-010541-two-games-guest-gameover` FAIL: the same behaviour (redirect #2 at 154.09, teleport at 161.97); only the
+  scenario's regex expected save #1 (it was the waiting #2).
+* Not covered by a run: the Game Over menu's Continue item (pad A landed on Load), a Retry with a real checkpoint, a mission
+  Game Over (body bag, timers), the quick-save sweep removing a real file.
+
+## Round 38 G35: a faint (`two-games-host-faint`; [coop-session.md](coop-session.md) "A faint")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-host-faint -SeedSaves complete-100
+  -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: section-follow`).
+* Config key `faint_regroup` (session.ini, default 1; allowed in scenario `config` lines). Logs: `[config] faint_regroup=N`;
+  host `[scene] faint regroup on: his faint is a banner and a regroup offer on the guest's screen; hers a banner here
+  (faint_regroup=1)`, guest `[scene] faint regroup on: her faint that moves her over 200 m takes her back to the host; his opens
+  a one-time offer (hold F or the pad's X) (faint_regroup=1)`, or `... on: the faint's banner only (host_save=0: no regroup)` /
+  `... off: cutscene_sync=0` / `... off`.
+* New op `dev_faint [x y [z]]` (sandboxed saves only; docs/debug-actions.md "dev_faint"): `[dev] faint #n: the game's Faint
+  request (0x14341F3D0) posted at (...): wake at the explicit point (...), D m away (the game's own wake point: ...)`, then
+  `[dev] faint #n: the loading screen waited for Accept 2.5 s: OnPressAccept called for the hidden player (gs ...)`. New op
+  `scene 10` (the guest accepts the open offer).
+* Lines of the fainted game: `[enemy] our Sam fainted: told the partner in our beacon (code 5, no hold)`, `[scene] faint #n:
+  this game's Sam (his Sam | her Fragile) fainted (gs bit 14) at (...)`, `[enemy] our Sam faint over: told the partner`,
+  `[scene] faint #n over: this game's Sam woke D m from where he fainted (moved; S s fainted; now (...)): ...`.
+* The partner's lines: guest `[enemy] host Sam fainted (its beacon, code 5): no hold ...`, `[scene] host faint: banner only
+  (...)`, `[scene] faint: the host fainted (his AREA, gs bit 14) at (...)`, `[scene] faint over: the host woke D m ...: the
+  regroup offer opens`, `[scene] regroup offer #n: '...'`, `[scene] regroup offer #n accepted (...)`, `[scene] regroup #n (the
+  regroup offer | her faint): placed at the host's position (...)`, `[scene] regroup #n check: she is D m from the host`; host
+  `[scene] the guest fainted (<area>, S s): '<guest> fainted (knocked out)' on your screen`. Failure lines (`nolog`): `FAULT`,
+  `regroup ... NOT placed`.
+* Steps: both at `road-holo` (Central, the guest 4 m beside the host). A: `action dev_faint -1741.90 2037.95 226.17` (outside
+  Distribution Center North, about 1.7 km); both sides' faint lines, screenshot `01-guest-host-fainted`; his faint over; her
+  offer, screenshot `02-guest-offer`; `@guest pad X 1500`; accepted, placed, the check; `log_positions`. B: `@guest action
+  dev_faint -1448.20 403.10 334.70` (back to the highway); the host's `the guest fainted` line and screenshot
+  `04-host-guest-fainted`; her faint over with `she is taken back to him`, regroup #2 placed, the check.
+* `20261204-014549-two-games-host-faint` FAIL (the first build): the faint posted, both banners and the guest's lines came,
+  but the host's game stood on the loading screen's "Resume Game" (gs Faint | Renovation | Setup | SystemPause | bit 41) until
+  the end: nobody pressed it. The dev op now presses it.
+* **`20261204-015347-two-games-host-faint` PASS** (52 steps, 131 s). A: faint at 43.70 s (host clock), wake 1661 m away (the
+  game's own wake point: his own position, 0 m); Accept pressed at 61.34; his faint over at 67.50 (21.2 s fainted, woke 1662 m
+  away); on the guest: beacon code 5 and the AREA's bit at +0.5 s, the offer at 60.11 (guest clock), the pad's X accepted it
+  after 1.4 s, placed at 61.53 (1663 m), check 0.1 m from him. B: her faint at 70.89, Accept at 88.89, over at 95.69 (22.2 s,
+  1662 m, 1663 m from him), taken back at once (placed at 95.69), check 0.3 m; the host's banner "Your partner fainted
+  (knocked out)" in `04-host-guest-fainted.png`, her offer in `02-guest-offer.png`. Host saves unchanged, game server: 0 write
+  requests, Steam stats guard on (both), cloud uploads 0.
+* Not covered by a run: a real MULE knock-out (the game's own wake point), the F key, the offer's expiry and its nearby /
+  cancel closes, a peer without `kCapFaint`, `faint_regroup=0` and `host_save=0`.
+
+## Round 38 G36: partner status (`two-games-partner-status`; [real-partner-body.md](real-partner-body.md) section 10.7)
+
+* **Reverted at the user's request (2026-12-04): native UI only; the nametag shows the name only.** The vitals block, the
+  tag's bar and line, the partner status banner and `name_tags 4` / `5` are gone; `two-games-partner-status` is retired (its
+  scenario file removed); the runs below stay as history (`20261204-022352` protected).
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-partner-status -SeedSaves complete-100
+  -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: name-tags`).
+* New ops: `name_tags 4` (log both sides' vitals and the banner), `name_tags 5 <code> [s]` (hidden runs only: fake our down
+  code in the vitals block), `dev_kill <h>` (sandboxed saves only: his health to `h`, he lives). docs/debug-actions.md.
+* Steps: both at `road-holo` (the guest 4 m beside the host). A: both games' `[tags] vitals: 13 byte checks: ...` and `the
+  partner takes our vitals block`, each logs the other's vitals. B: `@guest action dev_kill 400`; the host's `[tags] partner
+  vitals: health NN%` under 90%; screenshot `01-host-tag-vitals`. C: `@guest action name_tags 5 2 15`; the host's `partner
+  vitals: ..., in the Seam`, `[scene] partner status '... is in the Seam': on your screen` (screenshot
+  `02-host-guest-in-seam`), then `... up`, `'... is back'` (`03-host-guest-back`) and `partner status banner ended`. D: `action
+  name_tags 5 4 10` on the host; the guest's `'... fainted (knocked out)'` (`04-guest-host-fainted`), back, ended. `nolog`:
+  `FAULT`, `vitals: byte check failed`, `partner vitals: stale`, the guest's `[rescue] down:` (the fake must not start a
+  rejoin).
+* The banner lines are written in the same tick as the vitals line a `waitnew` just matched: they are `waitlog` (each is the
+  first of its kind in its game's log); `20261204-022201` FAILED on that race.
+* `20261204-021840-two-games-partner-status` FAIL: neither game sent STN1 (no `name=` and no Steam persona in a hidden run,
+  so no name to send), so neither took the block. STN1 now goes with an empty name when the block is sent.
+* **`20261204-022352-two-games-partner-status` PASS** (57 steps, 104 s). Guest `damage #1: Sam's health 1000.0 -> 400.0 /
+  1000.0`; 1.6 s later the host's `partner vitals: health 42%, blood 100%, stamina 100%, battery 100%, boots 31%, up`, then
+  49%, 54%, ... (the game's regeneration). Her faked Seam: the host's banner "Your partner is in the Seam" and her tag "DOWN:
+  in the Seam" with a half health bar in `02-host-guest-in-seam.png`; "Your partner is back" 15 s later; ended 6 s after.
+  His faked faint on her screen: "Your partner fainted (knocked out)", back, ended. Host saves unchanged, game server: 0
+  write requests, Steam stats guard on (both).
+* Not covered by a run: a real death / Seam / faint feeding the block (the down code is read from the same game state bits
+  as SCN1 DOWN, proven by the G31 / G35 runs), a peer without the capability bit (unit test only), two PCs over Steam.
+
+## Round 38 G34 / G37: a real death in a camp fight (`two-games-enemy-camp-host-death`; [coop-session.md](coop-session.md) "The host's death and Retry", [enemy-sync.md](enemy-sync.md) 14.9)
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-camp-host-death -SeedSaves complete-100
+  -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: enemy-own host-save story-follow
+  section-follow`).
+* Steps (round 38, passing): S the checkpoint (`coop_session 7 1`) before and after a host `story_save 1` on `road-holo`.
+  A both at the MULE camp SW of Lake Knot City, MULEs resurrected, sync on, a mirror on; the host's `dev_kill`; his `[scene]
+  down #1`; her `[enemy] host Sam down (...): holding [1-9][0-9]* mirrors` (G37 A), `[scene] down: the host is down`, `host
+  Knot Space: banner only`; `untilnew 90 5500 [self] cutscene ... [Cutscene|KnotSpace => pad none 5000 ly=32767` (his death's
+  cutscene needs his input in the Seam); her `host cutscene kind N (...): banner only (the host is down in the open world)`
+  (G33); his `[self] cutscene over`; pad A every 4 s until his `down #1 over`; her `down over: ... no load here; the regroup
+  offer opens (his repatriation)` and the offer's text; `scene 10` every 3 s until accepted; `regroup #n (the regroup
+  offer): placed`, `check: she is <20 m`; `@guest nolog` both `guest held` forms. Both back to the camp (her first), a mirror
+  on again. B the forced take (`enemy_own 0 2`), her 5 s `owned here: n=[1-9]`, her `dev_kill`, the host's `guest Fragile
+  down (...): holding`, her G31 ask, her `sync on (guest)` and a mirror on after her reload, the host's `partner is down (ask
+  #1)` and `guest Fragile back: resuming`, her story-follow teleport. `nolog`: FAULT, byte check FAILED, OTGC WRITE,
+  MISMATCH, `regroup ... NOT placed`. The Retry (R) is now `two-games-host-retry` (below).
+* Window lessons: `waitnew` sees only lines since the previous step STARTED, and a failed optional (`?`) step fails the
+  run; lines that two games write within ~0.1 s of each other (her hold vs his kill, her take vs his forced line, her mirror
+  vs her sync on) use `waitlog` with a first-time pattern or a periodic status line (`owned here: n=`).
+* The game refuses every save at the MULE camp: `[story] save here: refused: ... refusal reasons 0x00000002` for an autosave
+  (`20261204-025209`) and a manual save (`20261204-025604`); the scenario saves on the highway.
+* **`20261204-025829-two-games-enemy-camp-host-death` FAIL** (46 steps, 129 s; kept for its measurement): no checkpoint before
+  or after the manual save. His death: `kill #1: Sam's health 1000.0 -> 0.0` at 57.9 s, `game state bit42`, `[scene] down #1:
+  this game's Sam (his Sam) is down (died (bit 42)) at (1517.9, 992.0, 172.2)`; `KnotSpace|bit42` 4.1 s later with `[enemy]
+  our Sam down (KnotSpace ...): told the partner`; a 13 s cutscene (`Cutscene|KnotSpace|bit42`; the guest `host cutscene
+  kind 1: guest held`, released after it); the Seam (`KnotSpace`; `pad none 5000 ly=32767` moved him 0.00 m); 1.1 s after a
+  `pad A`: `KnotSpace|Loading|SystemPause`, `Setup`, `bit41` (Resume Game), then `[scene] down #1 over after 53.8 s: this
+  game's Sam is back 3024 m from where he went down (moved; now (-1447.9, 403.5, 336.8)); ... this game loaded meanwhile`:
+  his last save's place on the highway, with no `[coop] host:` line (no 0x14362D750 call). The guest: `mirror refused
+  id=02029..0202C: hidden or asleep on the host` 0.02 s before `[enemy] host Sam down (KnotSpace: ...; its beacon): holding 0
+  mirrors`, `host Knot Space: banner only`, `host Sam back: resuming 0 (... down 50.7 s)`, `[scene] down over: the host is
+  back after 49.8 s, 3023 m from where he went down (...; 3028 m from her); seen: Knot Space (bit 9); no load here`; nothing
+  else (she stayed at the camp). Then `enemy_own 0 2` failed: `no candidate` (the host 3 km away). Host saves unchanged,
+  game server: 0 write requests, Steam stats guard on (all three runs).
+* **`20261204-033942` FAIL** (line 67): no death cutscene within 60 s of his Knot Space without input (the first
+  measurement's came during its forward sticks); the hold held 6 mirrors (bit 42).
+* **`20261204-034301` FAIL** (line 81): everything up to the regroup placement; her `regroup #1 check: she is 0.0 m` came
+  before its `waitnew` window opened (now `waitlog`).
+* **`20261204-034632` FAIL** (0 required steps failed; two optional steps, `guest Fragile back` and her mirror after her
+  reload, watched a window that opened after their lines: both lines are in the logs). The same path as the pass.
+* **`20261204-035230-two-games-enemy-camp-host-death` PASS** (97 steps, 198 s; protected): no checkpoint before or after
+  the save. A: kill at 59.8 s, her hold `holding 6 mirrors, hiding 0 (4 far ...)` at the death (4.1 s before his Knot
+  Space; the 4 far ones released `host hidden` on the Knot Space tick, the 6 near held 53.2 s, `host Sam back: resuming 6`);
+  his death's cutscene after 3 sticks (10.4 s), her `host cutscene kind 1 (guid 0000...): banner only (the host is down in
+  the open world)` at 81.1 s and again for his wake-up's at 104.6 s, no `guest held`; 4 pad A to his `down #1 over after
+  52.2 s ... 3024 m ... (moved; now (-1447.9, 403.5, 336.8))`; her `down over: the host is back after 48.1 s, 3024 m ...
+  no load here; the regroup offer opens (his repatriation)`, offer #1 'The host died and was repatriated 3.0 km away: hold
+  F or the pad's X to join them (60 s)'; `scene 10` x4, accepted after 12.5 s (the earlier presses were dropped while his
+  wake-up cutscene ran), placed 3028 m, check 0.0 m; back at the camp, mirrors on again. B: `camp cp 04004 -> guest
+  (forced: n=10 of 10`, her `owned here: n=10`, her kill: the host's `guest Fragile down (...): holding 6 followers, hiding
+  3`, her ask #1 at 6 s, his newest save (load #2, manualsave1) offered, received, loaded from the Seam (in the world after
+  7.3 s), verified, teleported; her `sync on (guest)` 5.0 s after the load, mirrors on; the host's `sync off: fingerprints
+  not ready` at her reload gave every guest-owned MULE back to him (`OWN ... back here (epoch 3; mirroring off`), `guest
+  Fragile back: resuming 0`, `sync on (host)` 12.5 s later. Host saves unchanged, 0 game-server writes, Steam stats guard
+  on (both); screenshots 01..06.
+* Not covered: a Retry with a checkpoint, the host's reload after one, a death in a real fight (dev_kill, idle MULEs), a
+  host death inside a linear section.
+
+## Round 38 G34: the host's Retry (`two-games-host-retry`; [coop-session.md](coop-session.md) "The host's death and Retry")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-host-retry -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: host-save story-follow`; both on `road-holo`: the
+  MULE camp refuses every save).
+* Steps: `coop_session 7 2` (no checkpoint: the game ignores it, the detection and her path run): the host's `repatriation
+  (load #n): your Retry` and `TEST: the Retry without a checkpoint is ignored`; her `repatriation: the host's Retry (save #n,
+  <slot>, approx) is loaded`, `repatriation (the host's Retry): teleport to the host, back in the world,` (or the 60 s
+  `late`), the host's `story follow: repatriation (load #n): back in the world after your Retry`; `@guest nolog` the generic
+  `teleport to the host (debug action`; his `story_save 1`, `story follow offer (manualsaveN, repatriation)`, her `story
+  follow verified`, her story-follow teleport; log_positions after each teleport (gate: within 20 m).
+* Not run yet (round 38: the run budget went to the death run above).
+
+## Round 39 G40: the host's orders on the guest's screen (`two-games-host-orders`; [coop-session.md](coop-session.md) "The host's orders relayed to the guest")
+
+* **Reverted at the user's request (2026-12-04): native UI only; the orders panel is gone, ORD1 stays for logs and follow.**
+  The scenario no longer waits for `panel shown` (it now refuses any `[orders] guest: panel` line) and, since G42, follows
+  the host's save after the order start; see "Round 39 G40 revert" below. The runs in this section are history.
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-host-orders -SeedSaves story-pack
+  -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: orders story`; new area `orders` in
+  tools/testenv/test-areas.txt).
+* Config key `order_relay` (session.ini, default 1, both games; needs `cutscene_sync=1`; allowed in scenario `ini` /
+  `config` lines; round 40 adds `order_track_mirror`, default 1, the same way). Logs: `[config] order_relay=N
+  order_track_mirror=N`; `[orders] host's orders relay on: ... (role host|guest, order_relay=1, order_track_mirror=1)` or
+  `... off: cutscene_sync=0` / `... off`. The story tools' line gains `order names on|OFF` (32 checks: 27 + 5 for the names).
+* Steps: `start story 13 control 200` (the host loads story point 13; the guest gets it). The guest's `[orders] host: Order 5
+  (main, id 60), Order 6 (sub, id 65)` must be in her log within 3 s of `[coop] guest: in the world after`; the host's `the
+  guest takes ORD1`, his byte checks (`the order pieces Sam carries are read`), `sent ORD1 #n`; her `host's pieces:`,
+  `panel shown`, `order names on`; screenshots `01-*-point13`. Then the host alone: `story_order 0 39` until `start gate
+  free`, `story_order 1 39`, `order 39 started`; his `host's own: ...Order 39 (main, id 320)` and her new line `[orders] host:
+  ...Order 39 (main, id 320)` within 10 s; screenshots `02-*-order39`. `nolog`: `a bad ORD1`, `ORD1 not sent`, `[orders]
+  byte check FAILED`, `[story] byte check FAILED` (both games).
+* `20261204-042915-two-games-host-orders` FAIL (the first build): only the scenario's regex for the `relay on` line; the rest
+  of the log showed the list in the mission list's order ("Order 6 (sub), Order 5 (main)"): the list is now sorted (main
+  first, then the Order No.).
+* `20261204-043103-two-games-host-orders` PASS (41 steps): the panel was drawn while her title still had a player entity (before
+  `in the world`); it now waits for the session's world-ready test, and the panel's rows wrapped over each other (fixed).
+* **`20261204-043243-two-games-host-orders` PASS** (41 steps, 58 s), the final build. Host: `sent ORD1 #1 (80 bytes): Order 5
+  (main, id 60), Order 6 (sub, id 65); 6 piece(s)` (six 0x516B8D6D for id 60, the rare metals); guest (her clock): the list at
+  12.52 s (at the title, before the load), `in the world after` at 24.19, the names and `panel shown (3 rows)` at 24.38
+  ("Rare Metal Delivery: Distribution Center West of Capital Knot City", "Construction: Postbox"); `order 39 started` on the
+  host, ORD1 #17 0.25 s later, her line with Order 39 and its name "Escape the Battlefield" (`02-guest-order39.png`: four
+  rows, Order 5 "- carrying 6"). Host saves unchanged, game server: 0 write requests, Steam stats guard on (both).
+* Not covered by a run: Sam's pieces changing (pick-up / drop / delivery), a completed or failed order, more than 6 orders, a
+  peer without `kCapOrders`, `order_relay=0`.
+
+## Round 39 G41: the guest lock (`two-games-guest-lock`; [coop-session.md](coop-session.md) "The guest lock")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-lock -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`: the launcher writes `story_guest_lock=3` into the guest's
+  file; `# covers: story-follow orders`).
+* Steps: `start story 13 control 200`; the guest's `[config] ... story_guest_lock=3` and `[story] guest lock on
+  (story_guest_lock=3: main and sub orders)`; her world and the host's ORD1 list (Order 5 main id 60, Order 6 sub id 65).
+  A: `story_order 0 5` (attempt 4), `until ... order 5 complete: refused by the guest lock (id 60, attempt 4) => action
+  story_order 2 5` (the lab complete, the stand-in for her terminal delivery: the same success call), the lock's refusal
+  line, the relay line, the banner line, `02-guest-main-refused`, the 5 s check (`still in progress here, done crc ..
+  unchanged`), a pad walk (`03-guest-walked`). B: the same for sub Order 6 (`04-guest-sub-refused`), then `story_order 0 5`
+  (still attempt 4) and a pad walk back (`05-guest-walked-back`). `nolog`: `CHANGED`, `guest lock OFF`, `[story] byte check
+  FAILED` (guest), `[story] guest lock on` (host).
+* Supervisor change for it: an `until` whose command fails looks at the log once more (300 ms) before failing, so a refused
+  command that itself writes the awaited line passes (the lab complete FAILS when the lock refuses it).
+* `20261204-045533-two-games-guest-lock` FAIL at the `until` step: the refusal line was written, but the failed action ended the step.
+* **`20261204-045759-two-games-guest-lock` PASS** (42 steps, 74 s). Guest: `guest lock on` at 9.7 s; Order 5: the refusal at 28.45 s, the relay
+  line `the order pieces her Sam carries for it: 6: 0x516B8D6D (id 60) x6; her done crc 0xD841EB8A, 4 completed`, the
+  banner `Deliveries count on the host's game; relay comes later` (shown in `02-guest-main-refused.png` at the top; Order 5
+  still in her HUD), 5 s later `still in progress here, done crc 0xD841EB8A unchanged (4 completed)`; her pad walk moved her.
+  Order 6: the same (pieces 0), banner in `04-guest-sub-refused.png` (Orders 5 and 6 both still in her HUD), crc unchanged.
+  No hang. Host saves unchanged, game server: 0 write requests, Steam stats guard on (both).
+* Not covered by a run: a real terminal walk (the delivery menu, her cargo after a refused delivery), story point 11, a main
+  order accept by pad (the start refusal), `story_guest_lock=1|2`, the terminal note.
+
+## Round 39 G42: the host's follow save after an order change (`two-games-follow-save`; [coop-session.md](coop-session.md) "Order changes and the host's follow save")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-follow-save -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`: the launcher writes `story_follow_quicksave=1` into the
+  host's file; `# covers: story-follow orders host-save`). Config key `story_follow_quicksave` (allowed in scenario `ini` /
+  `config` lines).
+* Steps: `start story 13 control 200`; the host's `[config] ... story_follow_quicksave=1` and `story follow on: ...
+  story_follow_quicksave=1: ...`; her world and ORD1 (Order 5, Order 6). The host alone: `story_order 0 39` until `start
+  gate free`, `story_order 1 39`, `order 39 started`; then his `Order 39 (main, id 320) started (...): story follow armed(
+  already)?; follow save: ...`; her `[orders] host: waiting for his save ... (banner shown)` and
+  `02-guest-waiting-banner`; within 30 s her `story follow verified (...); orders in progress here: ...Order 39 (main, id
+  320)`. Then the host's lines (already written): `follow save: asking the game for its own autosave (request 1, ...):
+  pending (holder type 4, id 0x01D0D8B5)`, `your save autosave<n> has the new story`, `follow save: done after ...: ... (1
+  request(s) of ours`, `story follow offer (autosave<n>)`, the ORD1 flag cleared on both sides, her teleport to the host;
+  `story_follow 0` on both: `follow save idle (1 request(s), 0 refused`. `nolog`: a second request, `follow save OFF`,
+  `given up`, `a new world`, her `MISMATCH` / `not verified` / `a bad ORD1`, `[save]` / `[story]` byte check FAILED,
+  `[story]` FAULT.
+* Saves: the game's own autosave goes to the run's redirected copy; the real saves' check stays `UNCHANGED` (no scenario
+  allowance). The host's `[save] finished ok` lines show the saves his game made in the run.
+* `20261204-052531-two-games-follow-save` FAIL (25 steps): the regex wanted `story follow armed;` but the line said `story
+  follow armed already` (the game's own type-2 save at the order start had armed it a moment before). Everything else ran.
+* `20261204-052752-two-games-follow-save` FAIL (39 steps, step 58 only): the status line reported the finished request as
+  still "in the game's hands" (the rules did not clear it on done: fixed, unit test added); the scenario step was also
+  moved to the status's own line (the action reply is 160 characters).
+* **`20261204-053009-two-games-follow-save` PASS** (56 steps, 74 s). Host: order 39 started at 34.313 s; at 34.31 the game
+  itself wrote quicksave0 (type 2; it armed the trigger at its start, `not the new story's`); `Order 39 (main, id 320)
+  started (3 in progress now, episode 4, 4 completed): story follow armed already; follow save: ...`; `waiting: a save of
+  the game's own runs`; `asking the game for its own autosave (request 1, 3.0 s after the order change): pending (holder
+  type 4, id 0x01D0D8B5)` at 37.391; `[save] finished ok: #2 (... slot type 4 ...) autosave0` at 37.485; `follow save:
+  done after 3.1 s: your save autosave0 has the new story (1 request(s) of ours, 0 refused by the game)`; `story follow
+  offer (autosave0): load #2, world #1`. Guest: the waiting banner (`02-guest-waiting-banner.png`: "Waiting for the host
+  to save: you follow their story then" at the top, the Host's orders panel with Order 39), then `story follow verified
+  (episode 4, main 4, sub 0 done, done crc 0xD841EB8A); orders in progress here: Order 5 (main, id 60), Order 39 (main,
+  id 320), Order 6 (sub, id 65)` about 18 s after the order start (supervisor clock: start seen at 38.28, verify at 56.19),
+  the teleport to the host. The host's saves in the run: those two only (quicksave0 by the game's order start, autosave0
+  by our request). Real saves UNCHANGED, game server: 0 write requests, Steam stats guard on (both).
+* Not covered by a run: an order fail / cancel or completion edge (unit tests only), a refusal by the game's reasons
+  (enemy territory, combat, the MULE camps), a blocked safe point (boss fight, ride, menu), `story_follow_quicksave=0`.
+  `two-games-host-orders` (G40) now also arms the follow save after its order start (its guest reloads): re-run after the UI
+  revert, `20261204-080256-two-games-host-orders` PASS (her follow verified with Order 39, the teleport; see "Round 39 G40
+  revert").
+
+## Round 39 G43: the story-follow cap never cuts into a menu and counts down first (`two-games-story-cap`; [coop-session.md](coop-session.md) "Story follow")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-story-cap -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, two-games-story-follow-gate's session: `ini host_save=1`, `ini dev_tools=1`, the guest
+  `ini story_follow_wait_s=10`; `launcherini local-test` refuses `story_follow_wait_s`, it is not a test switch; `# covers:
+  story-follow host-save`).
+* Steps: her `[config] ... story_follow_wait_s=10` and the gate's start-up line `wait cap 10 s, then a 10 s countdown; ...
+  combat reason on (the game's in-danger flags ...`; `story_follow 0`: `combat reason on (combat 0, BT catcher 0)`. She opens
+  the cuff map (START; `log_status` until HandcuffDevice or PauseMenu); the host `story_follow 9` + `story_save 1`, the offer;
+  her `story follow waits (HandcuffDevice|PauseMenu)`, then `past the 10 s wait cap, but a load never cuts into ...`
+  (`02-guest-menu-past-cap`); 20 s more with no load and no countdown, `story_follow 0` still `WAITING ... (HandcuffDevice`
+  (`03-guest-menu-still`). She closes the map (A for the notice's OK, START): `clear again`, `the 10 s wait cap is over: the
+  host's save #L loads in 10 s (countdown banner`, 3.5 s later `04-guest-countdown-banner`, no load yet, then `loading the
+  host's save #L after T s (the wait cap and its 10 s countdown; still clear)`, written, in the host's world, verified.
+  `nolog`: a `(clear for 3 s)` load, `MISMATCH`, `[coop] byte check FAILED`, the host's `a new world`, `[story]` FAULT.
+* **`20261204-054907-two-games-story-cap` PASS** (72 steps, 138 s). Guest: the offer at 53.5 s while the map was open
+  (`game state: 0x20 [HandcuffDevice]`); `story follow waits (HandcuffDevice)` at 62.6; `past the 10 s wait cap, but a load
+  never cuts into HandcuffDevice` at 72.6 (screenshot 02: the map with the banner "Syncing story with the host: once you
+  are clear (HandcuffDevice)"); still WAITING at 93.1; `clear again` and `the 10 s wait cap is over ... loads in 10 s` at
+  95.2; screenshot 04 the banner "Syncing story with the host in 6 s: their save loads then"; `loading the host's save #2
+  after 42.6 s (the wait cap and its 10 s countdown; still clear)` at 105.2 (10.0 s after the countdown started); in the
+  host's world at 111.1, verified at 112.1, teleported to the host. Host saves UNCHANGED, game server: 0 write requests,
+  Steam stats guard on (both).
+* `20261204-054820-two-games-story-cap` REFUSED by the supervisor before the games started (the scenario used
+  `launcherini local-test` with `story_follow_wait_s`; changed to plain `ini` lines).
+* Not covered by a run: riding, driving, a terminal, the private room, a boss fight or the result screen at the cap (unit
+  tests per bit: st_save_xfer_tests), the combat / BT catcher reason in a real fight, the down load's hard set.
+
+## Round 39 G44: the world progress arms a low-priority story follow (`two-games-world-progress`; [coop-session.md](coop-session.md) "World progress")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-world-progress -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`; `story_progress_gap_s` is the default 120; `# covers: story
+  story-follow orders host-save`).
+* Steps:
+  * The config line ends with `story_progress_gap_s=120`. The story tools line says `world progress on, level raise on`.
+  * The host's first read: `[coop] host: world progress (world #1): ...; a change of it alone arms a low-priority story
+    follow (min gap 120 s)`. The guest's `[orders] host's world progress: crc ...` (ORD1 flag 16).
+  * `story 4` on both games. The host's `story_follow 0`: `world progress ...; no low-priority follow`.
+  * The host's `story 5 0`: `level raise: place N ...: level L -> L+1`, `world progress <before> -> <after>`, then
+    `[coop] host: world progress changed (... -> ...) with done crc unchanged (...): low-priority story follow armed (min
+    gap 120 s; none is forced)`. The guest gets the new crc (`waitnew`). `story_follow 0`: `a low-priority follow ARMED`.
+  * The host's `story_save 4`: `your save autosave<n> has the new story (...): it is offered to the partner (low priority:
+    ...)` and `story follow offer (autosave<n>, world progress, low priority)`.
+  * The guest's `story follow verified` and `story follow: world progress matches the host's (...)`, the teleport, then
+    `story 4` on both games again.
+  * `nolog`:
+    * any follow-save request, and either side's "waits for your save" / "waiting for his save" line (low priority asks
+      for no save and shows no banner)
+    * the host's `story changed` (nothing else may arm) and `a new world`
+    * the guest's `MISMATCH`, `not verified` and `world progress differs`
+    * a bad ORD1, `[save]` / `[story]` byte check FAILED, and a `[story]` FAULT
+* **`20261204-061841-two-games-world-progress` PASS** (65 steps, 81 s).
+  * Host: first read at 22.4 s: `stars 16 at 73 places (5 connected), points 686; Q-pid 44 units, 2 joined (2 UCA); crc
+    0x653400AF`.
+  * `story 5 0` at 35.2 raised place 1 (household id 446232431) from level 2 to 3, points 197 -> 325. The crc went to
+    0xE0870F4C; done crc stayed 0xD841EB8A.
+  * The low-priority arm came at 35.5. `story_save 4` at 41.3 wrote autosave0, which was offered as `world progress, low
+    priority` (load #2) at 41.4.
+  * Guest: the new crc in ORD1 at 28.7 (her clock). She loaded the save at 42.5, verified at 49.1 with `world progress
+    matches the host's (stars 17 ... crc 0xE0870F4C)`, then teleported.
+  * The 73 `[story] place` lines of the last `story 4` are identical on the two games (place 1: level 3, points 325).
+  * Host saves UNCHANGED, game server: 0 write kinds, Steam stats guard on (both), 0 cloud uploads.
+* `20261204-061648-two-games-world-progress` FAIL at line 26: a bug of ours, fixed. The feature bits `kFProgress` /
+  `kFRaise` were not in the initial feature set, so the line said `world progress OFF` with 45/45 checks ok.
+* Not covered by a run:
+  * a real standard-order delivery, a prepper joining or a network area connecting (a level raise was the only change)
+  * the 120 s gap after an earlier story offer, and a story change joining a low arm (both unit tests only:
+    st_save_xfer_tests `TestStoryLowRules`)
+  * `story_progress_gap_s=0`.
+
+## Round 39 G45: mission steps and the guest's hold (`two-games-mission-hold`; [coop-session.md](coop-session.md) "Mission steps and the guest's hold")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-mission-hold -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, story point 13; `# covers: story-follow`).
+* Steps: both watch-on lines and the guest's `[config] mission_watch=1 mission_hold=1` (the scenario sets `@guest ini mission_hold=1`: off by default since the review); the host's `the guest takes NODE`, her
+  `host's world #n announced` and `NODE feed is on`; 30 s later `mission 0` must say `settled 1, feed 1, 2 order(s) he leads`.
+  Then a dev_cargo give / drop / pick-up, her teleport to Order 5's destination (DC West, `dev_goto -441.22 264.47 0`) and a
+  pad walk, and (since run 3) the host's sandbox start of Order 39. The node, REFUSED and banner waits are optional (`?`)
+  until a step is seen; `nolog` for `watch OFF` (both) and a host REFUSED.
+* Runs (all three end FAIL only on the optional steps, 0 required steps failed; host saves unchanged, 0 game-server writes,
+  Steam stats guard on, saves restored):
+  * `20261204-070104-two-games-mission-hold`: hook on both games, feed on, settled. 0 handler runs on either game (her
+    arrival at DC West included).
+  * `20261204-070715-two-games-mission-hold`: adds the service line (DSMissionGraphService, 18 of 32 map slots, both globals
+    the same object) and the dev_cargo give / drop / pick-up: still 0 runs.
+  * `20261204-071319-two-games-mission-hold` (59 steps, 194 s): adds the host's Order 39 start (`order 39 started: attempt 4`);
+    the guest followed into world #2 with Order 39 in progress. Still 0 handler runs on both games.
+* So the message-driven handler run is not where these steps happen; no node line and no refusal have been seen. Not covered:
+  a step that does go through it (a graph message), the refusal, the banner, a cutscene start line.
+
+## Round 39 G46: order timers (`two-games-host-orders`, `order-timers-probe`; [coop-session.md](coop-session.md) "Order timers")
+
+Her game's own copy of the host's order timer follows his (`timer_sync=1`) and her end waits for his (`timer_hold=1`).
+
+* Probe: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios order-timers-probe -SeedSaves story-pack -Id g46-probe`
+  (solo; `timers 0` at points 11, 12 after the sandbox `story_order 1 4`, and 13). **`20261204-103147-order-timers-probe`
+  PASS**: no listed timed order has a RUNNING timer at a reachable point. Point 11 (Order 2, id 20): no mission timer.
+  Point 12 after Order 4's start (id 50): #2 20 s and #3 2 s, both in stand-by. Point 13: Order 5 (id 60) #1 3 s and #2 60 s
+  in stand-by. All with DisplayMethodType 0 (no HUD countdown). So the two-game proof starts Order 5's 60 s timer with the
+  hidden-run op `timers 3 60 2` (the timer's own Start).
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-host-orders -SeedSaves story-pack
+  -GuestSeed profile-only -Id g46-timers` (the launcher's Local test files). The G46 steps follow the round 40 steps: the host
+  starts his timer, ORD1 carries it, the guest starts hers about 3 s later, her sync sets hers to his and logs the match;
+  `timers 0` on both games reads each one's own timer from its own game (with the wall-clock end); the test op puts hers 34 s
+  off and the sync sets it back; then with her sync off (`timers 4 0`) her copy is put 5 s from its end and must be HELD
+  until his time is up.
+* `20261204-103723-two-games-host-orders` FAIL (scenario: a `waitnew` placed two steps after its action; `waitnew` reads only
+  the lines since the previous step started). `20261204-103945-two-games-host-orders` FAIL (the test op `timers 1` took the
+  first started timer, #1 3 s, not the running #2: FindOwn now prefers a running timer).
+* `20261204-104151-two-games-host-orders` PASS (the same steps; before a log-text fix of the "sync off" line).
+* **`20261204-104533-two-games-host-orders` PASS** (124 steps, 158 s; final build). Her copy started 3.4 s after his: `her
+  timer id 60 #2 set to the host's: 59.80 s left -> 56.36 s left of 60 s (diff -3.44 s; its SetCurTime; set #1, ORD1 186 ms
+  old)`, then `match: hers 55.36 s left (running), his 55.36 s left (running), diff +0.00 s (within 1 s)`. Her `timers 0`, read
+  from her game's timer manager: `compare id 60 #2: hers 54.72 s left (running), his 54.72 s left (running), diff +0.00 s
+  (within 1 s): match`. Cross-check from each game's own `timers 0` line: his timer ends 16:47:49.169 UTC, hers 16:47:49.202
+  UTC (33 ms apart). Put to 20 s left by the test op: `set #2 ... diff +34.16 s`, then a match at +0.01 s. Sync off, hers 5 s
+  from its end: `reached its end: HELD #1 (timer_hold=1; Order 5 is the host's, his copy running, 44.0 s left)`, released
+  `his copy ended` at his end (his ORD1: id 60 #2 ended). `06-guest-timer60-held.png`: her info log reads "<host> runs Order
+  5's timer: yours waits for theirs" (no banner, no panel). No HUD countdown in `05-*-timer60` (the timer's display type is
+  none). No `NOT set` and no `order timers OFF` line. Host real saves unchanged, 0 game-server writes, Steam stats guard on
+  (both).
+* Not run: a real timed order (none reachable: the G26 timed seed is still to capture), a HUD countdown, her graph after a
+  held end in a real order, a host fail by his own timer (the follow on a fail is G42's, unit tests), the count timers' values
+  (logged only), two PCs.
+
+## Round 39 G40 revert: native UI only (`two-games-host-orders`; [coop-session.md](coop-session.md) "The host's orders relayed to the guest")
+
+The user's rule (2026-12-04): native game UI wherever possible, no custom UI but the partner's name tag, and the tag shows
+the name only. Reverted: the G36 partner status (the tag's bar and line, the banner, the STN1 vitals block) and the G40
+"Host's orders" panel (with the G46 timer rows in it). ORD1 stays for the `[orders]` logs, the follow-wait flag, the world
+progress and the order list.
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-host-orders -SeedSaves story-pack
+  -GuestSeed profile-only -Id ui-revert`. The scenario no longer waits for `panel shown`; it refuses `[orders] guest: panel`
+  and `[overlay] the host's orders panel`, and since G42 waits after the Order 39 start for the guest's follow of the host's
+  save (`story follow verified ... Order 39 (main, id 320)`, `teleport to the host`) before the `02-*` screenshots.
+* **`20261204-080256-two-games-host-orders` PASS** (45 steps, 170 s). Her `[orders] host: Order 5 (main, id 60), Order 6
+  (sub, id 65)` at 16.3 s (before she was in the world at 24.2 s), the names in her log at 24.4 s; the host's ORD1 #5 (88
+  bytes, 6 pieces); his `order 39 started: attempt 4` and her `[orders] host: ... Order 39 (main, id 320) ...` with its name
+  "Escape the Battlefield"; she followed his save (`story follow verified (episode 4 ...)` 17.3 s after) and was teleported
+  to him. `01-guest-point13.png` and `02-guest-order39.png`: the "Host" tag alone above his head (no bar, no status line) and
+  no panel; in `02-guest-order39.png` the game's own order HUD reads "[Order No. 39] Escape the Battlefield" after the
+  follow. No `panel` / `vitals` / `partner status` line in either log. Host real saves unchanged, 0 game-server writes, Steam
+  stats guard on (both).
+
+## Round 40: the native info log (`native-infolog-solo`; [coop-session.md](coop-session.md) "Native UI")
+
+The mod's notices through the game's own info log (the user's native-UI-only rule). Solo, sandboxed, dev tools on.
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios native-infolog-solo -SeedSaves complete-100 -Id
+  round40-infolog`. Steps: the 9 byte checks; the status; a test line posted at once (optionally `held` by the Continue's
+  episode title, then posted or dropped after 15 s); a test line `#1`, the localized 'Order undertaken: "{0}."' with
+  "Stranded Together test order", screenshots `01-infolog` / `02-infolog-later`; the status's entry flags; the same line
+  `#7` twice (the second dropped), `03-infolog-dedup`; the status `posted 3|4, duplicates 1`; no `notices OFF` / `refused`.
+* `20261204-082856-native-infolog-solo` (steps pass, **the lines not on screen**): every post reached the ring (count 2 ->
+  3 -> 4 -> 5, the text read back), but the screenshots showed none: the posts came while the Continue's episode title held
+  the info log (the HUD's suppression `0x2`, reason 1; the `{0}` item's show mask `0x8001` excludes it). Found the hold;
+  added the suppression and the entry flags to the status and the `held` queue logic.
+* `20261204-083347-native-infolog-solo` PASS (a 15 s wait before the posts, before the hold logic): the game's own entries
+  went from flags `0x1` (held) to `0x3` / `0x7` once the suppression cleared; ring 2 -> 3 -> 4 -> 5; entries `#3` / `#4` flags
+  `0x3` (handed to the HUD); `#7` posted once, its repeat dropped. Screenshots `01`, `03`: "Stranded Together: native info
+  log test #1", 'Order undertaken: "Stranded Together test order."' and "test #7" once, in the game's info log.
+* **`20261204-083614-native-infolog-solo` PASS** (final code, 31 steps, the 2 optional ones ok too): `#2` posted at 18.5 s
+  under the hold logged `held: the HUD's suppression 0x2 (reason 1) hides item 0x3F549218 (show mask 0x8001)`, was posted
+  at 27.6 s once the hold ended (ring 2 -> 3); then `#1` 3 -> 4, the order line 4 -> 5, `#7` 5 -> 6 and its repeat dropped;
+  status: 572-item table, 6/6 items found, posted 4, duplicates 1, stale 0, refused 0, faults 0, our entries flags `0x3`.
+  `03-infolog-dedup.png` (looked at): the three lines `#1`, the order line and `#7` once, with the game's info icon, at the
+  left of the screen. Saves unchanged.
+* Not covered: a post during a cutscene, the private room or Game Over (the optional part of the task: not run), the 15 s
+  stale drop, the burst wait, `native_notices=0`. The two-games runs with co-op events: the next section.
+
+## Round 40: co-op notices as info-log lines ([coop-session.md](coop-session.md) "Notices as info-log lines")
+
+The co-op banners as one-shot events in the game's info log; no banner box (`overlay_banners=0`, the default). Two runs,
+both PASS; every screenshot named below was looked at.
+
+* `two-games-guest-lock` (story-pack, profile-only) gained: `[notice] session started: "Deliveries count on .*'s game; relay
+  comes later" (queued for the info log)` and its `[nativeui] post: text 0x3F549218 "...": ring count`; nologs `[nativeui]
+  notices OFF` and `[config] native_notices=1 overlay_banners=1`.
+  **`20261204-090934-two-games-guest-lock` PASS** (46 steps): the guest's line was queued at 28.9 s, held by the HUD's
+  suppression `0x2` and posted at 34.2 s (ring 1 -> 2). The sub order's refusal 13 s later had the same text: `again within
+  30 s: not posted again` (the event rule). `02-guest-main-refused.png`: the line typing in under the game's "Connected to
+  chiral network." at the left; `03-guest-walked.png`: "Deliveries count on the host's game; relay comes later" in full; no
+  box at the top in either. The host's own lines: "Your partner is joining: sending your save", "Your partner is in your
+  world" (posted).
+* `two-games-host-down-banner` (complete-100, profile-only) gained the `[notice] scene started` / `[nativeui] post` pair for
+  "<host> is in Knot Space" (before `01`) and "<host>'s game is over" (before the new `03a`), and the nolog.
+  **`20261204-091121-two-games-host-down-banner` PASS** (51 steps): Knot Space posted at 45.1 s (ring 3 -> 4), Game Over at
+  85.9 s (4 -> 5), one line each. `01-guest-banner-knot-space.png`: "The host is in Knot Sp_" typing in at the left;
+  `03-guest-banner-game-over.png`: "The host's game is over" in full at the left; no box at the top in either. `03a` was taken
+  110 ms after the post, before the line appeared (a `wait 2500` was added before it afterwards; not rerun).
+* Not covered: the end lines (cutscene over, link back), the late-join hold accept, the ride prompt line, the boss health
+  steps, the BT lines, `overlay_banners=1`, `startup_hint=1` outside the Local test.
+
+## Round 40: orders in her native order list (`two-games-host-orders`; [coop-session.md](coop-session.md) "The host's orders in her native order list")
+
+The host's show / hide of an order reaches her copy through the game's own setter, and her game posts its own localized
+order notices; nothing drawn by the mod. Two runs, both PASS; every screenshot named below was looked at.
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-host-orders -SeedSaves story-pack
+  -GuestSeed profile-only -Id <id>`. Added to the round 39 steps: her `order notices on: the host's orders already running
+  are not posted (Order 5 (main, id 60), Order 6 (sub, id 65))`, `notice Order undertaken: ".+" (the host's Order 39, id
+  320) (queued for the info log)` and its `[nativeui] post: order undertaken 0x2E4BD2BB`, then `02a` / `02b-guest-undertaken`
+  (2.5 s apart: the info log types its lines out one after another); after the follow both games' `order list show / hide:
+  n/n byte checks ok`, `order_track 0` (the status) on both, the host's `order_track 1 65 1` (`track test: id 65: hidden 0 ->
+  1`, his `host's own: ...Order 6 (sub, id 65, hidden)`), her `track: Order 6 host hidden=1 guest hidden=0 -> set (id 65);
+  now hidden=1` and the 2 s recount, `03-*-order6-hidden`; then `order_track 1 65 0` and the same back, `04-*-order6-shown`.
+  `nolog`: `the hidden setter faulted`, `track: ...FAILED`, `track: ...given up` (the guest).
+* **`20261204-093939-two-games-host-orders` PASS** (73 steps, 156 s). Byte checks 5/5 (the show / hide sites) and 4/4 (the
+  marker count). Her baseline Orders 5 and 6; Order 39's notice queued at 30.0 s, `held` by the HUD's suppression `0x2`, posted
+  at 34.2 s (ring 1 -> 2, read back `Order undertaken: "Escape the Battlefield."`). Her mirror: Order 6 (sub, kind 1) set
+  hidden within a second of the host's (flags `0x0000014C` -> `0x0008014C`), shown again the same way. `03-guest-order6-hidden`
+  / `03-host-order6-hidden`: Order 6's diamond destination marker ("1 m", the postbox beside them) is gone on both screens;
+  `04-*-order6-shown`: it is back on both. `02a-guest-undertaken` (0.6 s after the post) showed only the game's own
+  "Connected to chiral netw_" still typing: the notice was not yet on screen (hence the waits).
+* **`20261204-094441-two-games-host-orders` PASS** (76 steps, 86 s), the same build with the waits. Posted at 35.6 s;
+  `02a-guest-undertaken.png` (3.1 s after) and `02b` (5.9 s after): the info log at the left reads "Connected to chiral
+  network.", **"Order undertaken: "Escape the Battlefield.""**, then the co-op lines "Waiting for the host to save: you follow
+  their story then", "The host loaded another save: you follow them" (02b: "Syncing story with the host: ..."). The hide /
+  show again followed within a second each way, and `03-*` / `04-*` again show the diamond marker gone / back on both games.
+  Both runs: host real saves unchanged, 0 game-server writes, 0 cloud uploads, Steam stats guard on (both).
+* The destination marker count the log gives (the user-marker pool, marker manager `+0x5EF8`, type 9) was 0 before and
+  after every set on both games: mission destinations are not in that pool (the mission marker builder 0x1433C4230 writes its
+  own array), so the count proves nothing; the screenshots are the marker proof.
+* Order 39 (main, kind 0) is `not in progress here` on her side until the follow; a main order is never hidden by the mirror
+  (the cuff cannot hide one either).
+* Not covered by a run: 'Order completed' (ORD1's done block; unit tests only), the bit across her save and reload, a
+  reconnect (the dedupe; unit tests only), `order_track_mirror=0`.
+* **Round 40 review** (the mirror and the order notices gated on a host_save=1 guest; the info log's manager lock checked
+  before each post and released after a fault): **`20261204-100654-two-games-host-orders` PASS** (76 steps, 147 s; the
+  launcher's local-test ini, host_save=1): her `[orders] guest (host_save=1): her order list follows his show / hide: on; his
+  order changes in her info log: on`, the baseline, `notice Order undertaken: "Escape the Battlefield"` and its `[nativeui]
+  post` (ring 1 -> 2), `track: Order 6 host hidden=1 guest hidden=0 -> set (id 65); now hidden=1` and back to 0; no
+  `faulted` / `FAILED`, no `[nativeui] busy` line (the lock was free at every post). Screenshots not re-inspected (the log
+  is the proof here). The host_save=0 gate: **`20261204-100840-two-games-features-off` PASS** (29 steps, 67 s; the guest's
+  host_save=0): her `[orders] guest (host_save=0): her order list follows his show / hide: off (host_save=0: she plays her
+  own save); his order changes in her info log: off (...)` and the Check's `the setter on (the mirror is off: host_save=0)`;
+  no `track: ... -> set` and no `notice Order` line (that scenario hides no order, so this proves the gate's wiring; the
+  rule itself is `st_order_rules_tests` `TestGuestOrderGate`). The fault path of the lock release is not run (no fault).
+  The Install line's guest wording was shortened after these runs (log text only, rebuilt, unit tests pass).
+
+## Round 39 G48: the host's subtitles in the guest's own subtitles (`two-games-sub-relay`, `sub-relay-probe`; [coop-session.md](coop-session.md) "The host's subtitles on the guest")
+
+His cutscene's lines reach her over SUB1 and her game's own subtitle request draws them; nothing drawn by the mod. Every
+screenshot named below was looked at.
+
+* Probe: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios sub-relay-probe -SeedSaves story-pack -Id <id>`
+  (solo). **`20261204-110259-sub-relay-probe` PASS**: story point 13, P-Cut's cs02_s00850 started with the sandbox
+  `story_cut` ops; its 4 lines went through the request `0x14361A6C0` (game times 51.8, 53.3, 55.8 and 61.5 s after the play
+  fact at 39.3 s; the cutscene ended at 69.2 s), the speaker a LocalizedTextResource too.
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-sub-relay -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>`. The Local test's switches as plain ini lines (host_save=1, dev_tools=1, voice_sync=1,
+  world_sync=1) because the guest needs `cut_follow=0` (launcherini takes only test switches): her game does not follow his
+  cutscene, as for one it does not know, so she is held. Steps: both games' `[config] sub_relay=1`, `[sub] native subtitle
+  path: 9 byte checks ok`, the host's removal hook, `subtitle relay on (host|guest)`; her test line `sub_relay 1 8` and
+  `00-guest-test-line`; the host's `story_cut 5 16`, `4 16`, `1 16`; her `host cutscene kind N ...: guest held`; his `[sub]
+  tx line N (cutscene`; her `[sub] rx n: line N (host: cutscene ...) -> shown in her game's own subtitles` twice (`waitnew`
+  for the second), `01-*` and `02-*` right after each; her `line N removed (the host's removal)`; `nolog` for `[sub].*FAULTED`
+  (both), `bad SUB1`, a failed test-line removal, `tx line N NOT sent`, `[story].*FAULT`.
+* **`20261204-113438-two-games-sub-relay` PASS** (63 steps, 122 s). `00-guest-test-line`: "Stranded Together: subtitle test
+  #1" in her game's subtitle place (bottom centre), removed 8 s later. The host sent 4 lines and 4 removals; she received,
+  showed and removed all 4 in order (slots 1..4, 1 line up at a time, held 1, her cutscene 0, not shown 0, faults 0):
+  "Something wrong, Sam?", "I dunno... kid doesn't look so hot.", "Nothing to worry about. / Its functions ...", "I can
+  perform the necessary maintenance ...". `01-guest-line-1`: "Something wrong, Sam?" at the bottom of her screen, her Sam in
+  the distribution center (she never saw his cutscene). Her `host cutscene over (30.0 s): guest released`. Host real saves
+  unchanged, 0 game-server writes, Steam stats guard on (both).
+* Not covered by a run: a radio call (SUB1's radio context: unit tests only), telops, a host in another language, a line
+  he never removes (the 15 s expiry: unit tests only), a link drop with a line up, a guest without the path (no kCapSub).
+
+## Round 39 G47: the guest's diff around a followed cutscene (`two-games-cutscene-follow-mission`; [coop-session.md](coop-session.md) "After a followed cutscene")
+
+What her own copy of the mission graph does around a cutscene she follows (cut_follow): her story, Sam's baggage and her
+chiral crystals before the scene, at its end and 30 s after, and the wide guest lock for 30 s after its end.
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-follow-mission -SeedSaves story-pack
+  -GuestSeed profile-only -Id <id>` (launcherini local-test, so the guest's `story_guest_lock=3`). The round 33 steps (the
+  host's `story_cut 1 16 1` sets cs02_s00850's play fact as a mission does; the guest starts the same network; linked; the
+  host's skip ends both), plus: her `[config] cut_diff=1 cut_diff_lock_s=30`, `guest lock on (story_guest_lock=3`, `cut diff
+  on (... crystals read)`; `cut diff: before the followed cutscene (host cut #N, cs02_s00850; #1 here): Episode 2, ... Order 6
+  (sub, id 65) ...; Sam holds ...; chiral crystals ...`; `cut diff: the followed cutscene is over (...): at its end: ...; the
+  wide lock: every order's start and success refused for 30 s`; in the window her lab completion `story_order 2 6` (the G41
+  stand-in for a delivery) refused, its lock line naming the wide lock too; `cut diff: 30 s after the followed cutscene (...):
+  unchanged (progress and done crc unchanged` or `MOVED (not her story: progress and done crc unchanged`; `the wide lock is
+  over (...; its time is up): K order call(s) refused in it`; `nolog` for `cut diff: .*MOVED \(her story\)`, the crystals'
+  byte check, `order 6 complete requested`, `guest lock OFF`.
+* **`20261204-115808-two-games-cutscene-follow-mission` PASS** (94 steps, 226 s): before `Episode 2, done crc 0xD841EB8A (4
+  completed), in progress: Order 6 (sub, id 65), Order 5 (main, id 60), 1 main started, 95 available, state crc 0x41CFDF14;
+  Sam holds 11 (6 order pieces, crc 0x21531030); chiral crystals 0`; at its end (9.8 s) `unchanged`; the refusal 3 s into the
+  window (`... (story_guest_lock=3); the wide lock after a followed cutscene too (27 s more)`, her done crc unchanged 5 s
+  later); 30 s after: `unchanged`; `the wide lock is over (host cut #1; its time is up): 1 order call(s) refused in it, 0 of
+  them by it alone`. 0 OTGC write requests while the scene ran; 0 game-server writes, host saves unchanged, Steam stats guard
+  on (both).
+* Not covered by a run: a refusal by the wide lock alone (`story_guest_lock` below 3 is not a launcherini test switch: unit
+  tests only), a moved diff and the window's extension, a real mission's cutscene (the play fact is set by `story_cut`),
+  crystals above 0.
+
+## Round 39 G49: build orders and the guest's mirrors (`two-games-world-build-orders`; [world-sync.md](world-sync.md) "Build orders (G49)")
+
+The host keeps 645 (his builds and the guest's GBUILDs post 'structure created' in his world); the guest creates every
+mirror 'loaded' (+0x644) and drops her mirrors' 'level-up started' / 'level reached'.
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-world-build-orders -SeedSaves complete-100
+  -GuestSeed profile-only -Id <id>` (launcherini local-test). Steps: world sync ON on both, the message post hook on both,
+  her `mirrors are created 'loaded'` line, the snapshot; both at mknot-road; the host's `dev_build 6 1 10` (his 'structure
+  created' line: `the build orders' event`; her mirror `anim 0 printer 0 mode loaded (the host's build)`); her `dev_build 15
+  1 14` (held, GBUILD; the host's 'structure created' for the generator; her mirror `mode loaded (our build)`); 20 s later
+  her postbox `level reached ... DROPPED`, his `level reached` posted, `world_sync 10 6 60` level 1 on both, `world_sync 3`
+  (host `dropped 0`; guest `structure created 0`, `645 0`, dropped 2 or more); `nolog` for any 'structure created' or
+  undropped level message in her world, FAULT, a byte check failure, OTGC WRITE, a mirror FAIL.
+* **`20261204-122833-two-games-world-build-orders` PASS** (55 steps, 98 s): host `counters G49: created loaded 0, 645 2,
+  off 0; game messages for them (watch on): structure created 2, level-up started 2, level reached 2, state 0, other 0;
+  dropped 0`; guest `mirror hid 10166 -> gid 10166 (exact) type 6 (postbox) anim 0 printer 0 mode loaded (the host's
+  build)`, `mirror hid 10167 ... type 15 (generator) ... mode loaded (our build)`, both `ok: ... state 2 level 0 offline 1
+  server id empty`, her four level messages DROPPED, `counters G49: created loaded 2, 645 0, off 0; ... structure created
+  0, level-up started 2, level reached 2, state 0, other 0; dropped 4`; `check: type 6 within 60 m: 1 ... level 1` on both;
+  each gate `dropped register 2`, 0 game-server writes, host saves unchanged, Steam stats guard on (both). Screenshot
+  `guest/automation/G1-guest-mirrors.png`: the postbox and the generator in her world.
+* Earlier: `20261204-121905` PASS before the drop existed: it showed her loaded mirrors still posting 'level-up started'
+  at creation and 'level reached' at the end of the build timer (the reason for the drop); `20261204-122635` FAIL on a
+  scenario regex only (a LogLater line ends in ` (at ..., thread ...)`).
+* Not covered by a run: a real "build X" order (no build-tutorial seed), `world_mirror_loaded=0`, the W1-W4 scenarios
+  re-run with their regexes updated to `mode loaded`.
+
+## Round 40 G50: her copy of the host's order cargo (`two-games-order-cargo`, `two-games-order-cargo-off`; [coop-session.md](coop-session.md) "Order cargo is the host's")
+
+Story-pack point 11 (Order 2 "Morphine Delivery: Isolation Ward", id 20, in progress; the host's Sam carries its morphine,
+NameCode 709475486 = `0x2A49BC9E`, and his Porter Boots), launcherini local-test (the launcher writes `strip_order_cargo=1`
+into the guest's file):
+
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-order-cargo -SeedSaves story-pack -GuestSeed profile-only -Id g50-strip
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-order-cargo-off -SeedSaves story-pack -GuestSeed profile-only -Id g50-off
+
+* `20261204-131359-two-games-order-cargo` **PASS** (47 steps, 79 s). Her pass 4 s after her world was ready: 2 held pieces,
+  `#7 0x14F8583F attr 1` (the boots: personal, kept) and `#34 0x2A49BC9E attr 0 case 0 order 20 state 2` (order cargo ->
+  stripped). 2.5 s later: "the order cargo gone 1/1, everything else kept 1/1 (ok)"; her census: 1 piece, 0 order cargo. Her
+  Order 2: state 4 -> 4 at +3 s and +15 s, and 'story 0' still lists Order 2 (main, id 20) in progress. Her info log: "The host
+  carries the order cargo" (held behind the HUD's suppression, then posted). The host's census still lists his morphine.
+  Screenshot `02-guest-cargo-menu`: Carried on Back x0, Equipped: Porter Boots. 15/15 byte checks on both games. Host saves
+  unchanged, 0 game-server writes, Steam stats guard ok.
+* `20261204-131920-two-games-order-cargo-off` **PASS** (the control, `@guest ini strip_order_cargo=0`): the morphine logged
+  "LEFT (the duplicate)", and her census 10 s later still lists it (2 pieces, 1 order cargo); no note. Same safety results.
+* An earlier try of each (`20261204-131219-two-games-order-cargo`, `20261204-131535-two-games-order-cargo-off`) failed on the scenario only (two `waitnew` steps in a row for
+  lines of one action); the mod's lines were the same.
+* Not run: `two-games-order-cargo-bodybag` (no post-pickup seed for the body bag, Order 3 id 30, or a bomb).
+
+## Round 40 G54: every carried piece with the game's own model (`two-games-cargo-exact`; [real-partner-body.md](real-partner-body.md) 39.10)
+
+complete-100 (his Sam carries weapon cases S / M on the back and at the hip and the folding ladder), guest profile-only,
+launcherini local-test (both `cargo_exact=1` by default):
+
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-exact -SeedSaves complete-100 -GuestSeed profile-only -Id g54-exact
+
+Steps: both frames carry `kGearCargoExactCap` and the chooser check passes on both; `dev_cargo 5` (the catalogue by case and
+volume, with each model); `dev_cargo 1 1` (Normal M) and `dev_cargo 1 7` (ToxicGas, case 18 volume 3); `gear 0` on the host
+names the models sent; the guest's log names `model 30 ('PoisonGas')` and `model 2 ('NormalMiddle')`; her `gear 36 2` lists his
+pieces `(own model) ... shown`, 0 on the fallback; stills A1-A3 (his back and side, pinned 2.6 m ahead of her); then 12 small
+cases more (`dev_cargo 1 2 4`, `1 3 4`, `1 4 4`), `gear 0`'s slot lines (where the game put them), H1 (his own view) and
+B1-B3 (hers).
+
+* `20261204-135740-two-games-cargo-exact` **PASS** (77 steps, 118 s). Host: `7 piece(s) sent ...: back 5, arms 0, hips 2, hands 0: 15 weapon
+  case S (wsm0), 15 weapon case S (wsm0), 16 weapon case M (wmd0), 2 NormalMiddle, 30 PoisonGas, 15 weapon case S (wsm0), 14
+  folding ladder (flad)`. Guest: `the partner's 7 cargo piece(s), 7 as their own model, 0 on the cutscene fallback`, later 19
+  of 19. Stills: the yellow PoisonGas cylinder across his backpack (A3 from the side, A1 / A2 its end cap from behind), and
+  the stack of small cases above it in B1-B3, as on his own H1. Host saves unchanged, 0 game-server writes, Steam stats guard
+  ok.
+* Earlier tries: `20261204-135152` failed (the SmallDelicate example landed in the world 1262 m from Sam, not on him: taken
+  off the list); `20261204-135441` failed only on two optional `gear 0` slot steps for the arms and hands (a failed optional
+  step fails the run): all 12 more pieces went onto the back (19 on slot type 1), the arm slots hold equipment (case 4).
+* Not proven: cargo on the arms or hands, and Delicate (case 13: no non-Personal list item) - unit-tested only
+  (`st_cargo_rules_tests`).
+
+## Round 40 G55: the cargo condition between two games (`two-games-cargo-cond`; [real-partner-body.md](real-partner-body.md) 39.11)
+
+complete-100, guest profile-only, launcherini local-test (both `cargo_cond=1` by default):
+
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-cond -SeedSaves complete-100 -GuestSeed profile-only -Id g55-cond
+
+Steps: both games check the two rate getters and announce `kGearCargoCondCap`; each logs the other's frames `carry the cargo
+condition flag and carry its cargo's condition`; `dev_cargo 1 1` gives the host a Normal M case; `dev_cargo 7 60` wears it
+to 60 % (its `+0x34` / `+0x30`, as a fall would); the host reads `1 worn`; the guest's log shows that piece's life falling and
+her `gear 36 2` lists `life 60% coat 60%` on it; `dev_cargo 7 25` and the guest sees `60.0% -> 25.0%`.
+
+* `20261204-142624-two-games-cargo-cond` **PASS** (40 steps, 74 s). Host: `cargo wear: piece #837 (Order 1 cargo (Normal M,
+  15.0 kg)) to 60%: contents life 900.0 -> 540.0 of 900, coating 900.0 -> 540.0 of 900`. Guest, 0.6 s later: `partner cargo
+  condition: piece #23 (NormalMiddle): life 100.0% -> 60.0%, coating 100.0% -> 60.0%`, then `life 60.0% -> 25.0%` 1.0 s after
+  the second wear. His weapon cases and ladder: `life 100%`, coating unknown (no CaseDurability). Host saves unchanged, 0
+  game-server writes, Steam stats guard ok.
+* Earlier tries (scenario steps only, the build was the same): `20261204-142255` (a `waitnew` for the guest's 6-piece layout
+  line that came before the step) and `20261204-142450` (a `waitnew` for the host's `1 worn` line, 30 ms after the action);
+  in the second the guest already logged `life 100.0% -> 60.0%`.
+* Not run: `bt_rain_cargo=0` (unit-tested), a real fall or timefall wearing the case (the dev op writes the same fields).
+
+## Round 40 G51-G53: the story cargo (`two-games-cargo-story`; seeds: `two-games-cargo-body-bag`, `two-games-cargo-bomb`; [coop-session.md](coop-session.md) "The host's story cargo")
+
+complete-100, guest profile-only, launcherini local-test:
+
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-story -SeedSaves complete-100 -GuestSeed profile-only -Id g51-story
+
+Steps: both games check the chooser and read the body bag model (`[gear] baggage models: the body bag
+(DeadBodyBagModelResources[0], config +0x258): ok (1 model(s) ...)`); the catalogue's story cargo lines; living cargo
+(`dev_cargo 8 3`) on the host, relayed carried, `gear 36 2` and stills A1 / A2; `dev_cargo 9` deletes it, relayed gone; a
+bomb (`dev_cargo 8 2`), drawn as 22 BombBarrel, disposed (her 'disposed' line, C2); a body bag (`dev_cargo 8 1`), asked onto
+Sam by id (`dev_cargo 3 1`), drawn as 31 DeadBodyBag, disposed (D1-D3). The bomb and body bag lines are optional.
+
+* `20261204-145322-two-games-cargo-story` FAIL (24 steps; an earlier version of the scenario that gave the body bag first): the catalogue: 10
+  body bags -> 31 'DeadBodyBag', 2 bombs (case 1 vol 3 contents 3, 80 kg) -> 22 'BombBarrel', 7 living cargo -> 3
+  'NormalLarge', 0 NameCode overrides. The given body bag (code 272622779, 55 kg) did not reach Sam: `1/1 new (baggage #1117:
+  +0x21 1, 1262.0 m from Sam, holder 0)` (where the SmallDelicate example went in `20261204-135152`), with a 0.3 s
+  `Loading|SystemPause` flash and a partner-body respawn on the host. Saves unchanged, 0 game-server writes, stats guard ok.
+* `20261204-145740-two-games-cargo-story` FAIL (49 steps, 104 s; first failure line 70, the second `dev_cargo 9`). Host: `living cargo 1 of 7
+  (code 11886701, 28.0 kg)` on Sam (`+0x21 2, 1.2 m from Sam`); `[orders] host's own story cargo: living cargo 11886701
+  (#1117, order 0) carried`; `dev_cargo 9` -> `deleted with the game's DeleteBaggage` -> `1 story cargo piece(s) gone from
+  the baggage array` -> `... gone`. Guest: `host's story cargo: living cargo 11886701 (#1117, order 0) carried`, then `...
+  gone`; her `gear 36 2`: 6 of 6 own model. Bomb `911769584` (80 kg) on Sam; guest: `baggage model ... of the config's model
+  22 ('BombBarrel')`, `partner hip prop 23 'BombBarrel': live, shown`, `host's story cargo: bomb 911769584 (#1117, order 0)
+  carried`; still C1 (the barrel on his partner body). The second dispose was refused (`no piece given by dev_cargo is in
+  the game any more`): the bomb took the deleted living cargo's slot #1117 and dev_cargo kept the old entry (fixed: a reused
+  slot is the new piece; not re-run, the 2-run budget). Saves unchanged, 0 game-server writes, stats guard ok.
+* Not run: `two-games-cargo-body-bag` (needs the `ep1-order03-pickup` seed, entry 05) and `two-games-cargo-bomb` (needs the
+  `ep3-bomb` seed; `start story 16` is a placeholder): the after-load strip of a real body bag / bomb copy, the bag on the
+  host by the story's own pickup, the nuke's timer in ORD1, the 'disposed' line from a real disposal.
+
+## Round 41 G58: arrival points (`two-games-region-follow-ft`, `two-games-frange-follow`, `probe-region-places`; [coop-session.md](coop-session.md) "Section follow", "Arrival points")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-region-follow-ft -SeedSaves complete-100
+  -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: section-follow host-save`). Fast travel is
+  not used (G57's `dev_fasttravel` leaves the host black in a private room); `story_area` changes his area, as
+  `two-games-region-follow` does. `scene 11` (hidden runs only) makes her follow wait while the host gets ready (no hold).
+* Steps: A: `scene 11 120 1` on the guest; the host's `story_area 100` (it lands him at the region's default spawn, 0 6.5
+  -17), `goto 1443.41 699.63 136.48` (Capital Knot City's arrival); `scene 11 0`: her follow `at the facility nearest the host:
+  Capital Knot City`, `arrival: landed ... N s after her request` (under 30 s), `arrival: done (at the facility nearest the host)
+  ... she is <20 m from the host`. Back to Central (she follows at his position). B: `scene 11 180`; the host's `story_area
+  100`, the same goto, `dev_vehicle 2 0 10`, `vehicle_sync 8 1.8 2`, X until `[vdrive] host: our Sam drives truck`, RT held;
+  `scene 11 0`: her follow `beside the host's vehicle`; he brakes; `arrival: landed beside the host's vehicle ... s after her
+  request` (30 s), `arrival: done (beside the host's vehicle) ... she is <20 m`. No `section hold on`, no `guest held`.
+* `20261204-164141-two-games-region-follow-ft` FAIL (43 steps, line 68): part A passed (Capital Knot City, 4.0 m from the
+  host); part B's `waitlog` for the host's second `in area 100` matched the first one, so the goto ran mid-load (`no local
+  player`). Fixed with `waitnew` and kind-named arrival lines.
+* `20261204-164442-two-games-region-follow-ft` PASS (76 steps, 163 s): A: `(area 200 -> 100, at the facility nearest the host:
+  Capital Knot City (2 m from the host's last position (1445.6, 699.8), the game's arrival))`, landed 8.6 s after her request,
+  `done ... she is 3.9 m from the host; 0 snaps`, `arrival check ... 3.8 m ... he on foot`. B: `(area 200 -> 100, beside the
+  host's vehicle: 3 m beside the host's vehicle at (1443.0, 700.4, 138.4))`, landed 8.3 s after her request, `done ... she is
+  10.4 m from the host; 0 snaps`, `arrival check ... 10.4 m (10.3 m flat, dz -1.9; he rides)`. Saves unchanged, 0 game-server
+  writes, stats guard ok. Not seen live: the snap's placements (to him, to the ground); the truck only moved ~10 m.
+* `probe-region-places` (solo, complete-100, `# select: probe`): `dev_places` in Central, then `story_area 400` and `story_area
+  100` with `dev_places` in each: the delivery points behind `storyrules::kFacilities`. `20261204-162244-probe-region-places`
+  PASS (25 steps, 87 s).
+* `two-games-frange-follow`: a seed only, not run (the host's `story_area 700`; she must log `not followed (Frange is not
+  followed (frange_follow=0` and post "... is in Frange (the firing range): you stay here", never `section hold on`).
+
+## Round 41 G57: fast travel (`two-games-fasttravel-follow`; [coop-session.md](coop-session.md) "Fast travel (round 41, M7 G57)")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-fasttravel-follow -SeedSaves complete-100
+  -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: section-follow`).
+* Config key `ft_follow` (session.ini, default 1; the launcher does not write it). Logs: `[config] ft_follow=N`; host `[scene]
+  fast travel follow on: his fast travel over 500 m takes the guest to him; hers is never refused, a line in his info log
+  (ft_follow=1)`, guest `[scene] fast travel follow on: the host's fast travel over 500 m takes her to him once his pose is
+  fresh and he is on foot (90 s, then hold F or the pad's X); her own is never refused, the host's info log says so
+  (ft_follow=1)`.
+* New op `dev_fasttravel [id] [1]` (sandboxed saves only; docs/debug-actions.md "dev_fasttravel"). From the open world it is
+  refused without the `1` (see the runs).
+* Steps: both on the highway west of Mountain Knot City (area 200, 4 m apart); A: the host's `dev_fasttravel 0 1`, his `FAST
+  start sent`, her `the host began a fast travel (FAST #1`, his `fast travel #1 over: ... moved ... FAST end sent`, her info-log
+  line "<host> fast-travelled <d>: you are taken to them" (`[notice] scene started: ...`), her `follow #1: placed` within 20 s
+  and `check: she is <10 m`; B: her own `dev_fasttravel 0 1`, never refused, his info-log line "<guest> fast-travelled <d> away".
+
+* `20261204-155036-two-games-fasttravel-follow` FAIL (22 steps; line 36, the host's FAST end, 90 s): `dev_fasttravel 0` took
+  point 592 'Terrorist Camp Northwest of Mountain Knot City', 1052 m away. Host: `[scene] fast travel #1: this game's Sam (his
+  Sam) began a fast travel (gs bit 12) at (-1448.2, 403.1, 334.8): FAST start sent`; 30 ms later gs
+  `PrivateRoom|FastTravel|Loading|SystemPause|DirectIntoPrivateRoom`, from 47 s `PrivateRoom|FastTravel|Setup|DirectIntoPrivateRoom`
+  to the end (screen black, mean 0.0). Guest: `[scene] fast travel: the host began a fast travel (FAST #1, gs bit 12, from
+  (-1448.2, 403.1, 334.8)): ...` 0.5 s after the step. Saves unchanged, 0 game-server writes, stats guard on.
+* `20261204-160842-two-games-fasttravel-follow` FAIL (25 steps; line 41, the host's FAST end, 120 s): after the fix that takes
+  only a point with a private room (`+0xC0`) and a base / shelter: point 216 'Evo-devo Biologist', 1172 m away. The same:
+  FAST start sent and received (the guest's line within 0.1 s), then `PrivateRoom|FastTravel|Setup|DirectIntoPrivateRoom`
+  (phase 2, setup) for 140 s, black (`01b-host-after-15s.png`), `teleport: blocked`. Saves unchanged, 0 game-server writes,
+  stats guard on.
+* Result: the follow (FAST end, her placement, her distance) and part B are not proven; the mission script's FastTravel is not
+  usable from the open world (`dev_fasttravel` now refuses it without the `1`). Next: a fast travel from a private room's
+  terminal (a seed in a room, or the room's own menu) and a scripted room exit (G65).
+
+## Round 41 G59: the host on her map (`two-games-partner-map`; [coop-session.md](coop-session.md) "The host on her map")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-partner-map -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: partner-map host-save`).
+* Steps: both in Central at Mountain Knot City; the host's `dev_marker 0` (his pool) and her `partner_map 0` (0 partner
+  markers). A: the host's `goto heartman` (508 m): `[pmap] guest: partner marker E0 (id n) placed at the host` (waitlog: it
+  comes within the goto's settle), the notice line, her pool 1 partner marker; her cuff map (START) screenshots `02-guest-map`,
+  `03-guest-map-after-a` (A dismisses the ranked-event popup), `03b-guest-map-south` (the cursor 450 ms down: the E marker at
+  Heartman's Lab). B: `goto doctor`, 2 s later her status `[0-3].n m from the host's pose` and her pool still 1 partner marker
+  (each `waitnew` right after its own `partner_map 0`: a second `waitnew` after one action can miss lines written before it
+  started); screenshots `04-guest-map-moved` (the E marker at the Doctor), `05-...-after-a`. C: `partner_map 1 0` (removed:
+  switched off for now, 0 in her pool), `partner_map 1 1` (placed again). D: the host's Teleport to partner: removed (the host
+  is near), 0 in her pool; his `dev_marker 0` again. No `[pmap] guest` line on the host, no FAILED / FAULT lines.
+* `20261204-170616-two-games-partner-map` FAIL (20 steps, line 38): the marker was placed (E0, 508 m, pose 0.0 s old) during
+  the goto's settle, before the step's `waitnew` started. Fixed with `waitlog`.
+* `20261204-170926-two-games-partner-map` FAIL (43 steps, line 61): the B pool line was written with the status line, before
+  the second `waitnew`. Fixed (a `partner_map 0` before each).
+* `20261204-171238-two-games-partner-map` FAIL only on an optional (`?`) negative check that counts as a failure (removed);
+  all other 84 steps passed; screenshots: the E marker at Heartman's Lab (`03b`) and at the Doctor (`04`; absent there in `03`).
+* `20261204-171541-two-games-partner-map` PASS (81 steps, 100 s): placed 0.9 s after the host's teleport (the supervisor's
+  clock), moved to the Doctor 1.0 s after his second teleport, 1.6 m from his pose; her pool 8 (her save's 7 + 1) at every
+  check, 7 after the off and the near removal; the host's pool 7 at the start and the end. Saves unchanged, 0 game-server
+  writes, Steam stats guard on.
+* Not run: a save + reload of hers with the marker (her quick save into the dummy folder; the adoption path), the game's
+  'reached' removal (Sam walking to it), her own removal on the map, a host in another region or a section.
+
+## Round 41 G60: pings (`two-games-ping`; [coop-session.md](coop-session.md) "Pings")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-ping -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: ping host-save`).
+* Steps: both in Central at Mountain Knot City; `ping 0` on both (`partner takes PNG1: yes`). A: the host's `dev_marker 1 0 60`
+  (the game's own add, as the map screen's): `[ping] host: sent #1`, her rx, `[ping] guest: ping marker E0 ... 0.x m from the
+  ping's spot`, her notice line, her pool 1 ping marker; screenshots `01-guest-world`, then her map (START, A dismisses the
+  save's ranked-event popup) `02-guest-map`; with the map open the removal `shown 15 s (15.x s after it was placed)`,
+  `03-guest-map-after-15s`; B, B; her pool 0 ping markers, `03b-guest-world-after`. B: her `dev_marker 1 -60 0`: her `sent`
+  line ("60 m west of Sam"), the host's rx, `[ping] host: no marker on the host's map`, his notice "... 60 m west of you";
+  `04-host-infolog`. No `[ping] guest:` line on the host, no FAILED / NOT sent / bad PNG1 / FAULT lines.
+* `20261204-174154-two-games-ping` FAIL (scenario): a `@guest waitnew` for her status line written before the step started.
+  Unique lines now use `waitlog`.
+* `20261204-174349-two-games-ping` FAIL in part B only: her map stayed open behind the save's ranked-event popup, so her
+  `dev_marker` was refused ("a menu ... is running"). Part A passed (0.00 m, removed 15.2 s after it was placed; the E marker on
+  her map, then none). Fixed: A after START, B twice after the shots.
+* `20261204-174554-two-games-ping` PASS (64 steps, 91 s): sent 0.56 s after the host's add, placed 0.00 m from the spot 0.0 s
+  after it came (E0, her pool 7 -> 8), "The host marked a spot 60 m north of you: route E, 15 s"; removed 15.2 s after it was
+  placed with her map open, pool 7; the host's notice "Your partner marked a spot 60 m west of you", his pool only his own
+  test marker (0 ping markers). Saves unchanged, 0 game-server writes, Steam stats guard on both.
+* Not run: a real map-screen pin, a ping during a load / area change (the 30 s queue), a `host_save=0` guest, her save with the
+  marker shown, the Hey (voice_sync=1).
+
+## Round 41 G61: far apart (`two-games-far-apart`; [coop-session.md](coop-session.md) "Far apart")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-far-apart -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: far-apart vehicle-share enemy-mirror host-save`).
+* Steps: `[far] guest: far notice on`, `[far] host: far notice off on the host`; both to the MULE camp southwest of Lake Knot
+  City (`dev_god 2`, `dev_enemies 1`), her `mirror on id=`, her binding, `far_apart 0` (in range). B: her `goto craftsman`
+  (438 m): `in range -> far`, her notice (far) and its `[nativeui] post:`; the host's `dev_vehicle 2 0 12`; `far_apart 0` (far).
+  C: her Teleport to partner: `far -> in range`, her notice (back in range), `back in range: enemy mirrors n now`, the vshare
+  regroup ask and `the host's table came [0-4].x s after the ask`, the `[nativeui] post:` of the back line, `5 s after back in
+  range: enemy mirrors [1-9]... the host's table came after the return`, `far_apart 0` (far 1, back 1). No `[far] guest` line
+  on the host, no FAULT lines. Screenshots `01-guest-together`, `02-guest-far`, `03-guest-back` (the back line on her info log).
+* `20261204-180505-two-games-far-apart` PASS (62 steps, 160 s, the first run): far decided 439 m away 7.0 s after her goto
+  (5.8 s of it her load); back 1.9 s after her placement next to him; her 10 frozen mirrors on 0.0 - 0.6 s after it (n=0 while
+  she was far); the host's vehicle table 2.1 s after it (23 vehicles, 20 bound; the host's truck made while she was far was
+  mirrored then, so nothing to re-place); 5 s later 10 mirrors, 20 bound. Saves unchanged, 0 game-server writes, Steam stats
+  guard on both.
+* Not run: another open region (section_follow_area=0 and a cross-region move), a regroup that re-places a moved vehicle, the
+  2 min repost window in a game.
+
+## Round 42 G62: her own kit across loads (`two-games-guest-kit`; [coop-session.md](coop-session.md) "Her own kit across loads")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-kit -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, story-pack point 11; `# covers: guest-kit order-cargo
+  story-follow`).
+* Steps: `[kit] host: her kit is not kept across loads`, her `[config] guest_kit=1` (the launcher's file) and `restore
+  (guest_kit=1)`; her first world: `[kit] byte checks: ... 12/12 (ok)` and `no snapshot yet`. Her `dev_give 0 446870126 1`
+  (Sticky Gun) and `dev_give 0 1354087217 2` (Hematic Grenade Lv. 1), the host's `dev_give 0 336212924 2` (Blood Bag); her
+  `guest_kit 0` census. The host's `story_follow 9` + `story_save 1`: her `snapshot before the load (story_follow)`, `in the
+  host's world #1 again`, G50's `after the strip ... the order cargo gone 1/1 ... (ok)`, then her pass `3 to add (... kg), 2
+  surplus consumable(s) to remove, 0 surplus kept`, `+ Sticky Gun x1`, `+ Hematic Grenade (Lv. 1) x2`, `- Blood Bag x2`, `3
+  piece(s) given through CreateAndAddBaggageToPlayer, 2 deleted through DeleteBaggage (0 not)`, `after the restore ... (ok)`;
+  her `guest_kit 0` and `order_cargo 0` censuses (0 order cargo); the host's census (1 order cargo, his). No byte-check
+  failure, FAULTED, NOT restored, NOT added or not removed line; no `[kit] guest:` line on the host. Screenshots
+  `01-guest-before-follow`, `02-guest-after-follow`.
+* `20261204-184827-two-games-guest-kit` PASS (58 steps, 197 s, the first run): her first world's kit Porter Boots x1; after
+  the gives 4 pieces (Porter Boots, Sticky Gun x1, Hematic Grenade (Lv. 1) x2); the follow load #2 put the host's copy on her
+  Sam (boots, morphine, 2 blood bags), G50 stripped the morphine (+2.5 s), her pass at +2.5 s more added the 3 pieces and
+  deleted the blood bags #36 / #35; at +3.0 s her Sam carried 4 pieces, her kit equal to the snapshot (ok); 0 order cargo on
+  her, the host kept his morphine. Saves unchanged, 0 game-server writes, Steam stats guard on both.
+* Not run: the guest_kit=2 control, a late join / rejoin / Game Over reload, a surplus weapon (kept and logged; unit tests
+  only), ammo / PCC charges / wear (not kept: pieces come back new).
+
+## Round 42 G63: the host pays for what she spends (`two-games-host-pays`; [coop-session.md](coop-session.md) "The host pays for what she spends")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-host-pays -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`: the launcher writes `resource_ledger=1` into both files; `#
+  covers: host-pays world-sync story-follow`).
+* Steps: both `[config] resource_ledger=1` and `[kit] resource ledger (host|guest): ...`; both at mknot-road, her dev-built
+  watchtower (held, created by the host, confirmed). Both `resource_ledger 0` (the partner takes it, 0 spends, the crystal
+  counts). Her pad pays 32 crystals through the game's upgrade UI (as `two-games-world-contrib-ui`): her `[world] ... 32/0/0/0/0/0
+  -> MATS` and `[kit] guest: spend #1, a contribution: chiral crystals 32 ...`; the host's `[kit] host paid for ...: spend #1
+  ... he paid chiral crystals 32 (his chiral crystals A -> A-32 ...); short nothing; session total 1 spend(s) ...`; her
+  `answered by the host: applied`. The host's status (1 spend paid, his count). Her `resource_ledger 1`: the host's `seen
+  before (a resend): not debited again`, her `seen before (not debited again) ... (a resend's answer)`, the host's status (1
+  paid, 1 resend answered seen before, 0 refused, 0 faults). The host's `story_follow 9` + `story_save 1`, her follow load,
+  then her `after load #N her chiral crystals X, the host's after spend #1 X: equal (her stock follows his)` and her status
+  (1 sent, 1 answered, 0 open). No ledger byte-check failure, no host fault / not read / not deleted / refused, no guest
+  DIFFER / dropped / lost / not sent, no `[world]` FAULT, no OTGC WRITE.
+* `20261204-192259-two-games-host-pays` PASS (79 steps, 230 s, the first run): byte checks 10/10 and AddChiralCrystalCount ok on both;
+  his chiral crystals 18753 before; her spend #1 (32 crystals, 0 pieces) at +67.0 s, answered at +67.1 s; the host's debit
+  18753 -> 18721 (exactly 32), his status 18721; her resend at +77.6 s answered seen before, his count still 18721 (LDG1
+  received 2); after her story-follow load #2 her crystals 18721 = his 18721 (equal). Real saves unchanged (the host's scratch
+  copy: the scenario's own `story_save 1` manualsave1 and the profile; the debit is the only inventory change the mod made),
+  0 game-server writes, Steam stats guard on both.
+* Not run: material pieces (unit tests only: the read, the match and the DeleteBaggage debit), a repair, a PCC build with
+  guest_kit=0, a shortfall (his stock below her spend), an old peer (no kCapLedger), resource_ledger=0, a link drop between
+  her spend and his answer (the resend), two PCs.
+
+## Round 42 G64: the partner's BB and the kAgitOnHost gate (`two-games-bt-gazer-bb`; [coop-session.md](coop-session.md) "The partner's BB")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-bt-gazer-bb -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test` plus `bt_sync=2`, `bt_gazer_mirror=1`; `# covers: bb-state
+  bt-mirror`).
+* Steps: both games' `[bb] <role>: byte checks: the BB reads ok` and `partner BB: stress ...`; `bb_state 1` (the probe) on
+  both. The guest `dev_god 2` (she stands next to the gazer), rain on both; the host has no god mode. Control leg: the guest
+  113 m from gazer 40AB1A93, the host to (-1010, 40) then (-1026, 40) and `waitworld`; `bb_state 2 20 1` with shots
+  `01-host-control-0s/5s/10s`; no mirror may start. Mirror leg: the guest 9.3 m from the gazer (`mirror: sending loc
+  40AB1A93`), the host to (-1010, 40) until his `[bt] mirror: on: loc 40AB1A93 ... you 25-59 m`, then (-1026, 40) and
+  `waitworld`; `bb_state 2 20 2` with shots `02-host-mirror-*` and his `mirror: +n ... agit 0.5-1.0`. `bb_state 5 1`: the
+  verdict. The pod: the guest beside the host; the host's calm look applied and read back; her `bb_state 3 90` (her
+  sandbox): her `own BB: stress 85-100 % (stressed)`, his `partner BB: ... (stressed)` and `partner pod look: stressed:
+  applied ... read back yes`; `shots 3 3 0` + `shots 4 10 1`, shot `04-host-sees-guest-pod-stressed`; her `bb_state 3 0` and
+  his calm look again, shot `05-...`. No `[bb]` byte-check failure or FAULT, no `[bt] mirror: back ... back NO`.
+* `20261204-200306-two-games-bt-gazer-bb` PASS (87 steps, the host's game 136 s; the third run): reads 7/7 and the stress set ok on both;
+  the probe on both (stress 0 / max 1000, `+0x4C81 0x06` pod black 0, the pod entity with its DSBBPodComponent, no light
+  variables on the real pod). Control leg (the host returned to (-1010, 40) by dev goto's fall guard after a 9 m fall from
+  the (-1026, 40) ledge, health 1000 -> 872): stress 10 -> 12 (rising 5 samples, the fall's tail). Mirror leg: on at 29.4 m
+  (agit 0.1-1.0, `+0x80 1 +0x7C 10.0`, 40 s, 2348 writes, written back at the end), the same fall before the watch (health 1000
+  -> 859, stress 12 -> 24), then 21 samples flat at 24 % (rise 0, danger 0, rising 0). Verdict: `no effect on the host's BB:
+  kAgitOnHost may stay true`. The pod: calm applied + read back at +35.6 s; her 90 % reached his game at +123.4 s, the
+  stressed look applied and read back 0.2 s later; calm again at +129.2 s. Real saves unchanged, 0 game-server writes, 0
+  cloud uploads, Steam stats guard on both.
+* Development runs: `20261204-195619` (all checks passed but the scenario's own `nolog \[bb\] host: dev: stress set` matched
+  the host's refusal line; control: two falls, stress 0 -> 24 and the "Lou's stress leve..." notice in
+  `01-host-control-10s`, Sam sliding with health 829; mirror leg flat at 24, `02-host-mirror-*` no notice; verdict no
+  effect), `20261204-200016` (the same verdict, control rise 2 / mirror 0; failed only on the scenario's optional refused
+  `bb_state 3 50` on the host, which counts as a failure: that step is gone, the refusal is unit-tested).
+* What the shots show: in 01 / 02 no gazer in frame (the realized copy is 30 m off in the fog); the pod shots 04 / 05 frame
+  her body from above and behind, so her pod's light is not visible: the look is proven by the read-back only.
+* Not run: a pod that is blacked out, the game's own danger flag, a real stress source on the guest (her god mode kept her
+  at 0 next to the gazer), bb_state=0, an old peer (no kCapBb), the light from a real pod (`bb_state 4 1`: complete-100's pod
+  carries no light variables), two PCs.
+
+## Round 42 G65: the private room and the partner (`two-games-room-hide`; [coop-session.md](coop-session.md) "The private room and the partner")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-room-hide -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: private-room partner-body`).
+* Steps: the config lines (`partner_room_hide=1` on both); the guest to South Knot's BRIDGES pad (walk off and on), the host
+  `teleport_to_partner` and a step back until his status says her body is visible (shots h00 / g00). She holds B: her
+  `[room] this player is in the private room`, `sending hidden poses with the private room's flag`; his `[room] partner in
+  the private room (visit #1)`, `[sync] partner in the private room: body removed`, `[room] notice: "... is in the private
+  room" (queued for the info log) (visit #1, line #1)`. Once her state is the playable `[PrivateRoom|bit39]`: his status
+  `partner=0 state=none` twice 5 s apart (shots h01 / h02), no line #2 / visit #2. Then a probe that never fails the run:
+  five right-stick nudges to "Fragile Jump", A held 1.5 s, A tapped, A held, her status and shots g10..g14. At the end no
+  `partner body NOT back`, no OTGC write on either game.
+* `20261204-204535-two-games-room-hide` PASS (81 steps, 184 s): the first room pose at her 53.9 s (state
+  `PrivateRoom|bit35`); his visit #1 at 62.297, the body removed at 62.500 (hidden poses for 0.2 s), the line "Your partner
+  is in the private room" queued at 63.297, once; his status `partner=0 state=none` at 107.0, 112.4 and 165.8 s (h01 / h02:
+  the empty pad). The A presses at "Fragile Jump" did nothing: she stayed in `PrivateRoom|bit39`. Real saves unchanged, 0
+  game-server writes, 0 cloud uploads.
+* Development runs: `20261204-202701` (failed at `@guest waitnew` for lines printed during her 2.5 s B hold: now `waitlog`),
+  `20261204-202912` (every hide check passed; failed on optional room-exit waits: B tapped, D-pad left / right, LT, RT, LS,
+  View held 3 s, none left the room), `20261204-203446` (the camera sweep: 8 nudges right, 10 left, 3 up, shots s / t / u:
+  the room's prompts follow the camera, no exit prompt), `20261204-203938` (A tapped four times at "Fragile Jump": nothing;
+  failed on its optional exit waits).
+* Not run: a room exit (none scriptable found), so the body's return (0.3 s respawn, `[room] partner body back`) is built
+  only; the host in the room; the line in a shot; a fast travel from the room's terminal; two PCs.
+
+## Round 42 G66: the Player tab's Heal and time rows (`two-games-player-rows`; [debug-actions.md](debug-actions.md) "The Player tab in a co-op session")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-player-rows -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: overlay dev-tools`).
+* Steps: her `[config] bt_weather=2` and `bt_sync=2`; the host's status until her body is visible. A. The host under the
+  real-save override (`dev_status 1 1`): `[dev] status: time of day: refused ...`, `[dev] status: heal: off on the host's real
+  save (a host_save session) ...`, `log_status`'s `health row (Heal): off ...` and `time rows ...: refused ...`; `heal` and
+  `set_time_of_day 12` refused (read with `untilnew ... => action ...`: a refused action fails a plain step);
+  `teleport_to_partner` ok; the Player tab (shot h01); override off: `heal: allowed`, `heal` ok. B. The guest:
+  `[dev] status: time of day: off on the guest while weather sync applies the host's sky (bt_weather=2)`, `heal: allowed`,
+  `log_status`'s rows, `heal` ok, `set_time_of_day 6` and `freeze_time 0` refused with the weather reason,
+  `teleport_to_partner` ok; her Player tab (shot g01).
+* `20261204-210627-two-games-player-rows` PASS (50 steps, 69 s): every line above; the host's `action #5 Heal: FAILED: heal off on the host's real
+  save (a host_save session) ...`, the guest's `action #4 Set time of day: FAILED: time of day off on the guest while weather
+  sync ...` and `action #5 Freeze time: FAILED: day/night cycle off ...`; Teleport to partner placed each at the other's spot.
+  Real saves unchanged, 0 game-server writes, 0 cloud uploads, the Steam stats guard on in both games.
+* Development runs: `20261204-210302` (every required step passed; failed only on the optional `?action` steps that were
+  refused as expected: now `untilnew`), `20261204-210458` (`log_status` read the published snapshot, up to 0.5 s old, and
+  still said Heal allowed right after the override: `log_status` now reads the rows live).
+* Not run: a real (non-override) host save, a guest with `bt_weather=1` (unit tests only), the off rows' reason text in a
+  shot (the 720p menu clips below the Time of day block; h01 / g01 show the time controls greyed), two PCs.
+
+## Round 42 G60 follow-up: the Hey relay (`two-games-hey`; [coop-session.md](coop-session.md) "The Hey relay")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-hey -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`: `voice_sync=1` on both, the guest Fragile; `# covers: hey voice`).
+* Steps: both `[config] hey_relay=1`, `[hey] <role>: the Hey relay on: ... on foot yes, on a zipline yes; voice_sync=1`, the
+  CAPS both ways (`[scene] partner caps (caps2 0x1)`), the partner bodies, `hey 0` (`partner takes HEY1: yes`). A. The host's
+  `hey 1 0`: his dev shout, `this player's shout #1 ... queued by the game`, `sent #1 (seq 1) ... flags 0xF`; on the guest her
+  HEY1 verdict `not played here: voice_sync=1 on both games` under 0.5 s after the shout, her STS1 `[pvoice] partner line ... =
+  1`, `the host's shout (seq 1, situation 0x62F7EBFD) was heard once, as the partner's talk (STS1)`. B. The guest's `hey 1 1`:
+  sent with flags 0x8, the host's `not played: the partner's character is not Sam`; `hey 2 1`, `hey 1 2` (flags 0xA): the
+  host's `[pvoice] partner shout seq 2 ... = 1` and `the guest's shout (seq 2, ...) played from the partner body` under 0.5 s;
+  `hey 2 0`. Both statuses' counts; no FAULT / FAILED / NOT sent / NOT played / NOT watched / NOT heard / bad HEY1 line, no
+  `partner shout` on the guest (not twice). C. A probe only: RS, LS, Y on the guest's pad.
+* `20261204-220410-two-games-hey` PASS (68 steps, 93 s): host -> guest: sent 13 ms after the game queued it, her STS1 played
+  the shout's sentence from his body 1.59 m from her in the same tick her HEY1 came (41 ms after the shout), heard once; guest
+  -> host (sent as Sam): played from her body 1.53 m from Sam 35 ms after her shout. The probe: none of RS, LS, Y is the call
+  (no shout line). Real saves unchanged, 0 game-server writes, 0 cloud uploads, the Steam stats guard on in both games.
+* Development run: `20261204-215708-two-games-hey` FAIL: the on-foot byte check read the situation tables as u32 arrays (they
+  are pointer tables), and the scenario expected `voice_sync=0` (the launcher's Local test writes 1).
+* Not run: the pad's call button, the zipline / 0x6F / gesture calls, the host -> guest HEY1 play with `voice_sync=0` (unit
+  tests only: launcherini may not change `voice_sync`), two PCs.
+* Round 45 (the user's decision (d): a Fragile-suit guest's Hey plays Fragile's line "Hey Sam."): step B now expects, on the
+  host, `rx #1 from the guest ... Fragile's line "Hey Sam." (the partner body is Fragile's porter suit); loading it`, the
+  StreamingRef registered (load 1), `Fragile's line "Hey Sam." loaded after ... s: SentenceResource`, `[pvoice] partner shout
+  (Fragile's line) seq 1 sentence E2369193-9B86-EB43-9D75-4DE548A3CE94 ... = 1` and `played as Fragile's line ... (Fragile plays
+  1)`; on the guest her muted Sam call (`[voice] counts: self_voice=auto ... local player talks muted [1-9]`). Her second call
+  (`hey 2 1`, flags 0xA) plays the same line from the held reference (`held: plays now`, Fragile plays 2, no `(load 2)`), then
+  `Fragile's line released 15 s after its last play (played 2, loads 1, releases 1)`; the host's status `2 played, 0 not played,
+  ... 0 not Sam ... Fragile's line: on, 2 call(s), 2 played, ...`; no `[pvoice] partner shout seq` (a Sam shout) on the host and
+  no ` OFF` line. The host first waits for `[real] 'fragile_suit' loaded after`.
+* `20261205-212538-two-games-hey` PASS (77 steps, 198 s): her call reached the host 42 ms after it, the line loaded in 0.05 s,
+  PlaySentence = 1 on the talking entity 1.52 m from her body's root, 73 ms after her shout, with his game's own subtitle
+  `Fragile: "Hey Sam."`; the second call 25 ms after the shout from the held reference; released 15 s later; host -> guest as in
+  round 42. Real saves unchanged, 0 game-server writes, the Steam stats guard on in both games.
+
+## Round 43 M9 G70 + G72 phase 1: lockers, posts and recycling refused for the guest (`two-games-store-guard`; [coop-session.md](coop-session.md) "Lockers, posts and recycling")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-store-guard -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: store-guard`).
+* Steps: `[config] store_guard=1` in both; the host `store guard off (the host: ...)`, the guest `store guard on (2/2 byte
+  checks ok ...)`. A. Both censuses (`store_guard 1`). B. Her moves through the game's own menu move `0x142D1A590` (through the
+  detour; `store_guard 2 1..4`): a private locker take, a store into it, a recycle, a postbox take; each `returned 3 (refused);
+  the piece did not move; census fingerprint ... (unchanged)` and its line in her info log `(queued)`. C. Both to the MULE camp SW
+  of Lake Knot City: her census (Sam and private locker unchanged since her first), `store_guard 2 5` (a MULE post take). D. Her
+  status `refused 5 (3 take, 1 store, 1 recycle) ... 5 dev move(s)`, his `refused 0`, his census `since the first census:
+  unchanged`. No `[store]` FAULT / FAILED line, no `(CHANGED)`, no OTGC WRITE.
+* `20261205-015608-two-games-store-guard` PASS (70 steps, 91 s): every move with a real piece and a real slot: #0 NameCode 0x40323CD4 (carrier 7 slot 0x13) ->
+  Sam's backpack (carrier 1 slot 1); #446 (carrier 1 slot 2) -> carrier 7 slot 0x13; #446 -> the recycle slot (carrier 0xE slot
+  0x1E); #116 (carrier 6 slot 0x14) -> Sam; #135 NameCode 0x140A33BC (carrier 9 slot 0x13, a MULE post) -> Sam; each returned 3,
+  nothing moved, her fingerprint 0x8E054E38 throughout; the five lines in her game's info log ring (`[nativeui] post`). The host:
+  Sam 22, private locker 701, shared 251, postbox 183 before and after (MULE posts 262 -> 292: the camp streamed in), his
+  fingerprint unchanged, `refused 0`. Real saves unchanged, 0 game-server writes, the Steam stats guard and the online gate on
+  in both games.
+* `20261205-014847-two-games-store-guard` PASS (the first run: the MULE take used a piece on a MULE itself, carrier 8 slot 3; the host's whole-box fingerprint
+  changed with the camp's MULE posts streaming in, so the fingerprint is now Sam and the private locker) and `20261205-015355-two-games-store-guard` PASS (the
+  host's fingerprint compared: unchanged). Both: saves unchanged, 0 writes, stats guard on.
+* Not run: the pad-driven menu (her terminal's Private Locker and Recycle screens, a postbox or MULE post opened by hand); cargo
+  picked up off the ground in a camp (not the menu, not refused).
+
+## Round 43 M9 G71: cargo in shared vehicles (`two-games-vehicle-cargo`; [coop-session.md](coop-session.md) "Vehicle cargo")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-vehicle-cargo -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, story point 11; `# covers: vehicle-cargo handover world-cargo`).
+* Steps: `[config] vehicle_cargo=1` and `[vcargo] <role>: vehicle cargo on` in both; `partner caps (caps2 0x1F)` and `the partner
+  takes VCAR` both ways. A. The host's truck 6 m ahead (`dev_vehicle 2 0 6`, shared: `[vshare] host: ADD truck`, her mirror);
+  her census binds her copy of it (`her copy of the host's truck 0x...: 0 piece(s) in it`); `vehicle_cargo 1` in both (his
+  `1 shared vehicle(s) read, 0 with cargo`, hers `1 shared vehicle(s) of the host's bound here`). B. His morphine put down
+  (`dev_cargo 10` + `2`), her pick-up request (`world_cargo 2`), his hand-over grants it: her proxy on her Sam. C. Her proxy's load
+  into his truck (`vehicle_cargo 4`, through the store guard's detour): `refused a load of a host-owned piece into his vehicle`,
+  her info-log line `(queued)`, `returned 3; the piece did not move`; her count 1 (on Sam). No `[vcargo]` / `[hand]` NOT / FAULT /
+  FAILED line, no OTGC WRITE.
+* `20261205-024802-two-games-vehicle-cargo` PASS (71 steps, 81 s): truck 0x20000 shared and mirrored (exact id), her carrier
+  bound with 0 pieces, his census `1 shared vehicle(s) read`, VCAR #1..#8 received (0 bad), her proxy #34 -> the truck refused
+  (3), nothing moved, one line queued in her info log; her status `refused 1 load(s) ... 1 info-log line(s)`. Real saves
+  unchanged, 0 game-server writes, the Steam stats guard and the online gate on in both games.
+* Earlier runs of the same day (`g71a`..`g71d`) failed on the host's dev load (`vehicle_cargo 3`): the cargo menu's move on the
+  truck's Default slot (carrier type 3, slot 0) returned 0 and nothing moved (the vehicle branch `0x142CE30A0` is a capacity
+  check only; the real load runs elsewhere), its PassengerSeat (69) returned 3; and once on her byte check of the detoured move
+  (fixed: the guest trusts the store guard's own check). So the run proves the refusal and the carriers' census only.
+* Not run: a piece in his truck (no safe call found), so no prop of real truck cargo, no clearing of her copy (his save with
+  cargo in a vehicle, then her follow load), no unload grant from a vehicle; an old-build peer (the "does not take VCAR" line is
+  CAPS-gated only).
+
+## Round 43 M9 G73: MULE cargo theft (`two-games-mule-theft`; [coop-session.md](coop-session.md) "MULE cargo theft")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-mule-theft -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, story point 11; `# covers: mule-theft handover world-cargo`).
+* The theft is opt-in since the round 43 review fix (`mule_theft=0` by default): the scenario turns it on with `ini mule_theft=1`
+  (both games; an allow-listed key on top of `launcherini`).
+* Steps: `[config] mule_theft=1` / `mule_guard=1` and `MULE theft on (5/5 byte checks ok; mule_theft=1, opt-in` (host) / `MULE theft
+  on (THEFT removes her proxy); suppression on (2/2` (guest); `relay key on: ... grab on`; caps2 `0x3F`. A. / B.
+  as `two-games-handover` (his morphine down, her request, her proxy on her Sam). C. `mule_theft 3` on the guest: `refused by the
+  detour; the piece did not move`. D. `mule_theft 1` and `2` on the host: his piece into his nearest MULE post (`verified`), the
+  hold's end (`a MULE stole it from her`), THEFT, both info-log lines, her proxy deleted (DeleteBaggage). E. Counts (his 1
+  elsewhere, hers 0), the hand-over status `1 stolen`, a second `mule_theft 2` (an `untilnew ... => action`: a refused dev op
+  fails a plain step): `her own pack ... (log only)`, the status lines. F. His forced save (`untilnew`, then `waitnew` for its
+  `finished ok`), `save_guard 3` reload: his count still 1 elsewhere. No `[mtheft]` NOT / FAULT line. Waits: `waitnew` for a line
+  logged during or after the step before it; `waitlog` only for lines logged once per run (D's burst after the request).
+* `20261205-033214-two-games-mule-theft` FAIL (line 99), but A-D happened in both games: her check refused (3); his morphine #34
+  (state 1) in MULE post #540 (303 m) after 15 ms, the post 0 -> 1 piece, his world 1 piece (1 elsewhere), the hold ended once,
+  THEFT sent and received, her proxy deleted, both lines queued; saves unchanged, 0 game-server writes, the Steam stats guard on.
+  The failing step waited (`waitnew`) for a line logged in the same burst as the previous step's line; steps 99-105 are `waitlog`
+  now. Not re-run (lean budget), so E and F are unproven.
+* Review fix re-runs: `20261205-043453-two-games-mule-theft` FAIL (line 125, A-E's counts passed): the second `mule_theft 2`
+  answered `no theft: she carries no piece of his ... (log only)` as expected, but a refused action fails a plain step; now read
+  with `untilnew`. `20261205-043657-two-games-mule-theft` **PASS** (127 steps, 91 s): A-D as before (his morphine #34 into MULE post
+  #540, 303 m, after 15 ms; THEFT; her proxy deleted; both info-log lines); E: his 1 elsewhere, hers 0, `1 stolen`, the second grab
+  her own pack (log only), host status thefts 1 / refused 0 / her own pack 1 / moves failed 0, guest refused moves 1 / THEFT rx 1
+  (1 stolen); F: forced save F1 (autosave0), reload (load #2, the guest followed: save #2, RESULT ok), his morphine still 1
+  elsewhere (her copy: 1 elsewhere too); saves unchanged, 0 game-server writes, the Steam stats guard on in both games.
+* Earlier: `20261205-032127` FAIL (a `waitnew` for the guest's refusal line, which was already there; her check passed);
+  `20261205-032306` FAIL: the first build called 0x142CD21D0, which is the game's can-move check, not a move (returned 1, the piece
+  stayed on the ground; nothing changed, fail-safe). The move is now the AddBaggageToDeliveryPoint request.
+* Not run: a real MULE grab (none can be forced), her sandbox MULEs inside his camp, an old-build peer (CAPS-gated only).
+
+## Round 44 M10 G76: floating carriers (`two-games-carrier-pull`; [coop-session.md](coop-session.md) "Floating carriers")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-carrier-pull -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: carriers`).
+* Steps: A. `carrier sync on (12/12 byte checks ok)` both games; the census (`carriers 1 3000`: 17 carriers in both worlds, all
+  unrealized far away). The guest stands at `mknot-road`, the host 4 m east. B. Her `carriers 2 3000` (the nearest carrier, 0x012011,
+  918 m off, put beside her), `carriers 3 1` (the game's cart attach: her Sam its puller; the dev tow on); her CLAIM; his grant; her
+  `granted: hers`; his `mirror of carrier .. started`. C. She walks (`pad none 16500 ly=32767`); `carriers 3 0` (`moved` 40 m or
+  more); `carriers 5 0` on both (his: `moved n m while mirrored`, 30 m or more); his `carriers 4` (the place error). No FAULTED /
+  FAILED / OTGC WRITE line. D (round 45, the review fix: the host's stale-view cases): after her RELEASE / his BACK she pulls
+  again (granted); his `carriers 6 0` (his ownership records start over, host / epoch 0, as his world reload does): his `BACK again`
+  to her next frame, she takes his lower epoch (his BACK or his frame) and re-claims (`granted (epoch 1)`); his `carriers 6 1` (his
+  take-back as a link drop does): `BACK to the guest after the take-back she did not hear (epoch 2)`, she re-claims (`granted
+  (epoch 3)`); her pull off: `RELEASE ... epoch 3; try 1` answered (`the host's again (epoch 4)`); no `RELEASE ... unanswered`.
+  A real link outage (`coop_session 1`) keeps the link session (no new generation: the partner's world is not forgotten), so
+  neither case shows without the dev op.
+* Results: run 1 FAIL (a `waitnew` for her census line logged before the step); run 2 FAIL (her deploy took only carriers she owned:
+  every one is the host's; it now takes any carrier not mirrored here); run 3 FAIL (at the bot run's guest place her walk met the
+  terminal's wall: 1.88 m). `20261205-061726-two-games-carrier-pull` PASS (97 s): carrier 0x012011 claimed and granted (epoch 1),
+  matched by id + home (0.00 m), she walked 47.8 m, it moved 46.5 m in both worlds (32 dev tow steps; the game's own pull 0.0 m);
+  place error p50 0.00 / p95 2.29 / max 3.22 m (198); she quit before her RELEASE (his mirror ended 3 s after her last frame; run 3 logged her RELEASE and his `the host's again
+  (epoch 2)`); saves unchanged, 0
+  game-server writes, the Steam stats guard on.
+  Round 45: run 1 FAIL (step D's `waitnew` for her line written before the host-side step; now `waitlog` on D-only lines);
+  `20261205-192138-two-games-carrier-pull` PASS (106 s, 80 steps): A-C as before (she walked, it moved 46.6 m in both worlds; place error p50 0.00 / p95
+  2.37 / max 3.50 m (190)); D: her RELEASE (epoch 1) -> his BACK (epoch 2); re-claim granted (epoch 3); `carriers 6 0` -> his
+  `BACK again` to her epoch-3 frame, she took his epoch-0 frame (`the host's frame of carrier 0x012011 (epoch 0; hers was 3): the
+  host's again`; the old rule dropped it) and was granted epoch 1 within 0.2 s; `carriers 6 1` -> his BACK (epoch 2) the next
+  tick, granted epoch 3; her RELEASE (epoch 3, try 1) -> epoch 4; saves unchanged, 0 game-server writes, the Steam stats guard on.
+* Not run: a pull by the game's own controls, riding a carrier, a trike tow, cargo on a carrier, a fresh deploy, an older peer, a
+  real host world reload or a link reconnect with a new link session (the dev op stands in for both).
+
+## Round 44 M10 G82 + G85: garages and online vehicles (`two-games-garage`; [coop-session.md](coop-session.md) "Garages and online vehicles")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-garage -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: garage vehicle-share`).
+* Steps: A. `[config] garage_sync=1 garage_guard=1 vehicle_online_share=1`; `garages in co-op: census on ... (6/6 byte checks ok)`
+  both games (the guest's store guard on); the partner's CAPS; the host's online admission line; her binding; his `PARK sent`; her
+  `census vs the host:`; `garage 1` both, her `garage 2` -> EQUAL (`waitnew`); `vehicle_dump 1` both. B. Her `vehicle_summon 3 8`
+  (REQ, his ADD, her mirror), 6 s, her `garage 2` -> EQUAL; `vehicle_dump 2`. C. Her `garage 3 30` -> `REFUSED (a shared vehicle`
+  and the native line (`waitlog`: written by the same action); his `garage 3 30` -> `passes (the host's own garage)`. D (round 45).
+  His `garage 4 2 12` (a truck request shaped like an online producer's, flags `0x0C0E`) -> `dev online request: ADMITTED at the
+  enqueue (online admitted 1`, his `ADD truck 0x.. (our spawn, entry, ONLINE (another player's))`, her mirror (`waitnew` from the host
+  ADD step's start, since her mirror lands within 50 ms of her ADD line) and her `ADD from the host: ... ONLINE (another player's;
+  mirrored as LOCAL in our sandbox)`. Then `garage 0` both: his `admitted [1-9] announced [1-9]`, her `admitted 0 announced 0
+  mirrored [1-9]`, and `vehicle_dump 3`. No [garage] FAULT / FAILED, no OTGC WRITE, no `dev online request: .*FAULTED`, no truck
+  mirror FAILED. Round 45: A waits for `admitted (the guest mirrors them)`, which is logged once her CAPS arrived. The old wait on
+  `online vehicles admitted` matched the start-up line `(no partner known yet)`. That line was logged once, and the admission was
+  logged again only when it changed.
+* Results: `20261205-073315-two-games-garage` FAIL at C (a `waitnew` for the native line the previous step's action had already written: now `waitlog`);
+  the host announced the save's 9 online trucks (ONLINE) and she mirrored them (DIFFER truck 10 -> EQUAL truck 16).
+  `20261205-073603-two-games-garage` FAIL at C (the host's store test read "the guard is off"; `garage 3` now decides with the
+  guard on wherever the byte checks passed). `20261205-073817-two-games-garage` PASS (92 s): counts EQUAL before (22 units) and after her trike (23, both
+  dumps 23 bound), her refusal with the native line, his pass; saves unchanged, 0 game-server writes, the Steam stats guard on.
+  Round 45 review: that PASS was a false pass for G85. Its admission wait matched the start-up line, and its counters read
+  `admitted 0, dropped 0`: no request reached `Gate::admit_online`. The 9 online trucks of 073315 came from the save load. They were
+  mirrored by the exact-id path, which existed before round 44 (only the `ONLINE` tag in the log lines is new).
+  `20261205-193212-two-games-garage` FAIL at D (the mirror `waitnew` started after her mirror lines; reordered). It is still
+  evidence: admitted 1, `ADD truck 0x020000 (our spawn, entry, ONLINE ...)`, and her exact-id mirror, a complete vehicle 0.00 m from
+  his spot. `20261205-193424-two-games-garage` PASS (64 steps, 78 s). The admission line came at 19.2 s, after her CAPS. In D: flags
+  `0x0004 -> 0x0C0E`, `ADMITTED (online admitted 1, dropped 0)`, his ADD ... ONLINE, her ADD ... mirrored as LOCAL, and her exact-id
+  mirror OK (0.01 m, life 15000). `garage 0`: his admitted 1, announced >= 1; her mirrored >= 1. `vehicle_dump 3`: 24 units, 24
+  bound in both games. Saves unchanged, 0 game-server writes, Steam stats guard on in both games.
+* Not run: the real garage menu (store / take out), a facility's slot compare, a runtime online request made by the game itself
+  (only the dev-shaped one of D), G84's long trip (its own scenario since round 45, below), an older peer. Seen in D: the host's admitted unit has no
+  actor (state 0, life -1000, 6 s later). The dev request carries no online handle (a real producer copies one to unit `+0x1C0`),
+  so his world holds an unbuilt unit while her LOCAL mirror is a complete truck.
+
+## Round 46 M12 G105: open-world catcher fights shared by life (`two-games-catcher-link`, `boss-probe-catcher`; [coop-session.md](coop-session.md) "Catcher fights after a capture")
+
+* `boss-probe-catcher` (the probe first; one game, complete-100, `bt_probe 33 0` brings the open-world catchers; nolog `[gate]
+  OTGC WRITE` added this round). **`20261206-052553-boss-probe-catcher` PASS** (44 steps): three Quads, catcher record type 1
+  (so class1 = type + 1 = 2, Quad), life 100 / 100, each entity with a QuadDamage component and a DSCatcherBaseComponent; the
+  records were 0 again by +21 s (they retreat by distance: Sam about 177 m away); 0 game-server writes.
+* `two-games-catcher-link`: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-catcher-link -SeedSaves
+  complete-100 -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`, `ini bt_sync=2`, `ini catcher_link=1`,
+  `dev_god 2` on both, both at bt-field-mknot-s; `# covers: bt-catlink bt-catcher`). Legs: A both bring their open-world catchers
+  (`catcher_link 3 0`, the game's catcher command 0 without a hook) and dump them (100 / 100). B her pair lines and the measure
+  detour going in. C `@guest catcher_link 2 5 3`: three measured test hits (kind 4) applied once each on the host's paired
+  catcher (100 -> 95 -> 90 -> 85), the results back to her, her paired catcher following to 85, both dumps at 85 / 100, the host's
+  status `applied 3 refused 0 dup 0`, and `nolog unpaired Quad` (the sticky pairing). D `@guest catcher_link 4`: her paired
+  catchers told to retreat, a dump with `dismiss 1`, GONE on both sides; nologs: `FAULTED`, `byte check FAILED`, `refused`, `NOT
+  retreated`, `[gate] OTGC WRITE`.
+* **`20261206-054245-two-games-catcher-link` PASS** (69 steps, 77 s): `byte checks 8/8 ok; measure ok, retreat ok, command ok`
+  on both; `pair Quad host 0E001 <-> hers 0E001 (0.0 m apart)` (and 0E002, 0E003); `measure detour on the catcher apply
+  0x142A68DA0 in` (0 calls: no real hit in the run); the host's `her hit #1 on quad 0E001 (kind 4 test, 5.0 measured): applied
+  (life 100.0 -> 95.0)` through #3 `(90.0 -> 85.0)`; her `follows the host's 0E001: life 100.0 -> 90.0 (his 90%; follow #1)`,
+  then `90.0 -> 85.0 (follow #2)`; `her catcher 0E001 told to retreat (catcher_link 4 (test)): the single-target DsNotify
+  0x3DC0213F` (and 0E002, 0E003); her dump `dismiss 1` on all three, while the host's catchers, retreating by distance, showed
+  `retreat 1 dismiss 0` (so dismiss came only from our call). Real saves unchanged, 0 game-server writes, the Steam stats guard
+  on both.
+* **`20261206-054022-two-games-catcher-link` FAIL** (an earlier build): the host's record `waitnew` came after a `waitnew` that had
+  matched the status line of the same dump tick (fixed: the record first, then a `waitlog` of a line only that dump has); and
+  with three catchers in one place the greedy pairing swapped partners each tick, so her lives jumped between 85 and 100 (fixed:
+  `KeepPairs`, unit-tested, and the `unpaired` nolog).
+* Not run: a real hit of hers through the detour (needs a blood weapon or hematic hit in a hidden run), the automatic retreat
+  when the host's catcher ends by itself (only op 4's path ran), a one-sided case (his catcher only; no puppet is built), a
+  real capture (a BT catch leading to the catcher).
+
+## Round 47 M13 D3: a real hunt from her body in the host's world (`two-games-bt-sense-hunt`; [coop-session.md](coop-session.md) "A real hunt from her body")
+
+* `two-games-bt-sense-hunt`: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-bt-sense-hunt -SeedSaves
+  complete-100 -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`, `ini bt_sync=2`, `@guest ini
+  bt_gazer_mirror=0`, `dev_god 2` and `dev_weather 1` on both; `# covers: bt-sense bt-mirror bt-tar`; the bt-field-mknot-s
+  place of `two-games-bt-sense`). Setup: `[config] ... bt_sense_hunt=1`, the host's `hunt from her body on`, kCap2BtHunt in
+  both games' caps2 (`0x[0-9A-F]*[2367ABEF][0-9A-F]{6}`: that bit's own digit, lesson 9). A control (the host 48 m from gazer
+  40AB1A93, the guest far west): nologs for an episode, a HUNT START, `HUNT sent: UP`, her `partner hunt UP`. B she stands
+  9.3 m from the gazer, the host 47 m away: `waitnew` the rise, `waitlog` `sensing episode #1` (logged in the rise's own tick),
+  `waitnew` `HUNT START #1 ... hm+0x140 0x0 -> 0x<nonzero>`, his `notice: "BTs found`, `bt_sense 0` -> `starts 1`. C she goes
+  back west: `waitlog` the fall (it comes inside the goto step) and `episode #1 ended`. D the host at (-957, 58), she at (-973,
+  58): `sensing episode #2`, `HUNT START #2` (the 60 s gap held it first), `starts 2`, her status `his hunts at her`; nologs:
+  `HUNT START #3`, `FAULTED`, `byte check FAILED`, a bad HGZ, a tar fault.
+* **`20261206-112456-two-games-bt-sense-hunt` PASS** (65 steps): `hunt start byte checks 5/5 ok`; A nothing. B `HUNT START #1
+  from her body (episode #1): gazer loc 40AB1A93 (field 390B7DE4 bt211_01) found her: it sensed her 5 s in a row (5.2 s, her
+  body 9.3 m from it, trigger 20.0 m, you 47.2 m from it); the game's own hunt start FUN_1429B8D60 at her body (-978.0, 58.0,
+  485.4) gold 0 arg 0 returned 0x60C07548880, hm+0x140 0x0 -> 0x60C075488A0`, then `hunt #1 from her body: down after 0.3 s
+  (hm+0x140 none: the game ended it)`. D `not now: within 60 s of the last hunt start`, then `HUNT START #2 ... (39.2 s, her
+  body 13.8 m from it, trigger 20.0 m, you 29.9 m from it) ... hm+0x140 0x0 -> 0x60C0754C0A0` and `down after 0.3 s` again.
+  What it proves: the byte-checked start through the game's own function, the guards (control, one per episode, the 60 s gap),
+  the info-log line, no fault. What it shows: the game ends that hunt itself at once (its crowd targets his Sam, 16-50 m from
+  her body here), so no `HUNT sent: UP` and no tar on her side. Saves unchanged, 0 game-server writes.
+* Earlier runs of the same scenario (scenario fixes, no code change): `20261206-111604` FAIL (a `waitnew` missed `sensing
+  episode #1`, logged in the rise's own tick; her side DID log `the host's world hunts at your body (#1 ...)` and its
+  info-log line, then `down there` 0.2 s later: the kHfHunt relay worked), `20261206-112048` FAIL (leg D put her 21.5 m from
+  the gazer: no sensing), `20261206-112245` FAIL (a `waitnew` missed the fall inside the goto step).
+* `two-games-bt-sense` now sets `ini bt_sense_hunt=0` (its sensing-only proof); not rerun this round.
+* Not run: a hunt that lasts (his Sam within the crowd's reach of her body), her tar from it, a real-save guest (refused:
+  unit-tested in `HuntDecide`), an older peer without `kCap2BtHunt`, a hunt start from a FOUND the mirror dropped.
+
+## Round 48 M14 G123: the guest's likes shown on the host (`two-games-like-relay`; [coop-session.md](coop-session.md) "Likes from the guest")
+
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-like-relay -SeedSaves complete-100 -GuestSeed profile-only
+  -Id like3` (launcherini local-test: a sandboxed guest; `like_relay` at its default 1; no ini lines; both in Central, area 200).
+* Legs: the control (both `like_relay=1`, both sides' byte checks ok, her `partner caps` with the kCap2Like bit, matched as one hex
+  digit of 8..F in its place, never a fixed-width value; both status lines); A `like_relay 1 1` on the guest (her test like through
+  the real outbox and LIKE send): her `sent #1`, his `rx 1 (..., rx #1 from the guest, N ms after she sent it): taken`, `shown #1`
+  with ReceivedLike `check 1, queued 1` and the info-log line queued, `pop #1: the counter C + 1 (HUD queue a -> b)`, the
+  `[nativeui] post` of the line, two screenshots, `3 s after pop #1: ... (unchanged: presentation only)`; B `like_relay 1 2`: `rx
+  2`, `shown #2` with no second ReceivedLike (30 s gap) and no second info-log line, `3 s after pop #2`; both final status lines
+  (2 rx, 3 likes shown, 1 ReceivedLike, 1 info-log line, `counter after the pop: 2 unchanged, 0 changed`; hers 2 sent, 3 likes);
+  nologs for `FAULT|FAILED|NOT|CHANGED| OFF` on both and for any `[like] rx` on the guest. Each pop and its 3 s check carry `#n`, so
+  B's lines cannot be matched by A's.
+* **`20261206-131847-two-games-like-relay` PASS** (50 steps, 73 s): `rx 1 (id 0x48C00001, her test like, rx #1 from the guest, 23 ms
+  after she sent it): taken`; `shown #1: 1 like(s) from your partner (test): the like counter pop queued; Sam's ReceivedLike:
+  situation 0 ReceivedLike hash 0x3440E578: check 1, queued 1; the info-log line queued`; `pop #1: the counter 476762 + 1 (HUD queue
+  0 -> 1, settings value 15)`; `3 s after pop #1: the likes manager's counter 476762 (unchanged: presentation only), the HUD queue 1
+  -> 1`; `rx 2 (..., 10 ms after she sent it)`, `pop #2: the counter 476762 + 2 (HUD queue 1 -> 2)`, `3 s after pop #2: ... 476762
+  (unchanged ...)`. Screenshots: 01 Sam's "Feels good." (his ReceivedLike line), 02 the info-log line and the game's own like
+  counter at the lower right with `+1` over 476762, 03 (right after pop #2) the info-log line. The HUD queue still at 1 / 2 after 3 s
+  is the widget still showing: `0x143093B50` steps a read index (`+0x424`) through the records and `0x143087190` clears the queue
+  once it reaches the count. Saves unchanged, 0 game-server writes, Steam stats guard on for both games.
+* Earlier runs: `20261206-131535` FAIL (the guest's first status line was logged before its `waitnew` opened: now a `waitlog` with
+  her line's own content), `20261206-131716` FAIL (only `rx 1`: her send time was never set, `-1 ms after she sent it`; LIKE now
+  carries it, and an unknown time reads `her send time unknown here`).
+* Not run: a real like of hers through the gate's drop (her game gives no like to the host's mirrored structures, which are her
+  own in her world; a like reaches the drop only for another player's structure, which a two-game local run has none of: the read
+  path is byte-checked, not run), a full HUD queue, an older peer without `kCap2Like`, `like_relay=0` on one side, two PCs.
+* G117 (pickups): no run. Nothing built (docs/coop-session.md "Pickups (G117 ...)": the collected state is not decoded and no seed
+  has a known crystal cluster).
+
+## Round 48 M14 G24 + G25: the sealed save transfer, the guest pin, log redaction (`two-games-link-seal`; [coop-session.md](coop-session.md) "Link security and Steam invites")
+
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-link-seal -SeedSaves complete-100 -GuestSeed profile-only
+  -Id seal1` (launcherini local-test: the launcher's Local test files as they are, UDP on 127.0.0.1, host_save=1; no ini lines;
+  area 200).
+* Legs: both games' redaction sample line read back masked (`a SteamID 7656119XXXXXX7930 and a public address 203.0.x.x`) and the
+  `[config] pin_guest=1 log_redact=1 steam_invite=1` line; both `UDP: the save transfer (channel 4) is sealed with AES-256-GCM`
+  lines; CONNECTED on both (the loopback peer shown in full: redaction keeps loopback and private addresses); both `channel 4 ...
+  sealed with AES-256-GCM (CNG) for session N: keys fresh for this session`; the host's `first sealed message sent` and the
+  guest's `first sealed message opened`; then the transfer as before (her `received ... sha256 equal, checkpoint.dat valid`, his
+  `xfer ... sent completely`), her `in the world after`, his world ready, a screenshot, both status lines; nologs on both games for
+  `did not open`, `could not be sealed`, `the seal did not start` and any full SteamID64 (`7656119` + 10 digits).
+* **`20261206-135440-two-games-link-seal` PASS** (33 steps, 198 s): the seal started on both games for the session; the host's
+  1762768 B save went in 1792 sealed chunks (984 B each at most, 24 B of seal each) in 4.9 s, her sha256 equal; the redaction
+  sample masked on both; no full SteamID in either log. Saves unchanged, 0 game-server writes, Steam stats guard on for both games.
+* Unit tests: `st_link_security_tests` (145 checks: AES-256-GCM vectors TC13-16, the channel seal (nonce per direction,
+  counter order, replay and tag refusals), the key schedule, the pin, redaction, the invite rules) and `st_launcher_core_tests`
+  (join-request.txt and the Join tab).
+* Not run (two PCs, the user's hardware): the Steam pin (a second account refused with REJECT pinned), the rich presence on a
+  friend's list, Steam Join Game with the game closed (the command line to the launcher's Join tab) and with it running (337).
+
+## Round 48 M14 G115: the host's clock of day (`two-games-time-sync`; [coop-session.md](coop-session.md) "The host's clock of day")
+
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-time-sync -SeedSaves complete-100 -GuestSeed profile-only
+  -Id round48-time` (launcherini local-test: a sandboxed guest; `time_sync` and `bt_sync` at their defaults; no ini lines).
+* Legs: A the link (WXCLK sent to a guest who takes it, her first WXCLK, no `NOT sent`, no bad message); B the host sets 04:45
+  (`set_time_of_day 4.75`; the seed starts at 12:00, cycle off): her step (either way: the seed decides), her check 1.5 s later; C
+  04:15 (a step back: the hours written, `day N -> N`); E 05:00 (a step forward through SetTimeOfDay); F `freeze_time 1` on the
+  host (his cycle on): hers follows, his rate is measured, her `in step` line with both clocks running; D her own
+  `set_time_of_day 12` refused (the weather reason, bt_weather=2 being the default), no step FAILED, no check NO, both 60 s
+  status lines. Each leg's times are odd on purpose (04:4x, 04:1x, 05:0x appear in no line before their set), and each step is
+  read with `waitnew` opened by the host's action.
+* **`20261206-124739-two-games-time-sync` PASS** (44 steps): B `step #1 back: here 12:00 (12.000 h) -> the host's 04:45`, `check
+  #1: here 4.750 h, the host 4.750 h, drift +0.000 h, 1.7 s after the host's change #1: within 0.05 h in 5 s: yes`; C `step #2 back
+  ... (back; day 1 -> 1)`, check 1.6 s after, drift +0.000 h; E `step #3 forward: here 04:15 -> the host's 05:00`, check 1.6 s
+  after, drift +0.000 h; the host's set to an earlier hour moved HIS day on (SetTimeOfDay's own rule), and hers followed 3 s later
+  (`day #1: her day counter 0 -> the host's 1`, `day #2: 1 -> 2`); F `his day/night cycle on; WXCLK at once`, hers on 0.4 s later
+  (`her own off kept`), `his clock runs at 0.01301 h/s (46.8 game minutes per real minute)`, `in step #2: here 5.065 h day 2, the
+  host 5.061 h day 2, drift -0.004 h (... the last one 11.3 s ago; her cycle on, his on)`; the 60 s status: `steps 3 (fwd 1 back 2
+  fail 0), days 2, checks 3 ok 3; cycle 1`, no step between 45 s and 74 s with both clocks running (0.3 h). Saves unchanged, 0
+  game-server writes, Steam stats guard on for both games.
+* Earlier runs: `20261206-123903` PASS (the first build: A-E only, no day following; it showed the days apart: the host at day 2,
+  hers 0), `20261206-124459` FAIL (F's first build: her check after the cycle-on catch-up step was read against the host's old
+  change, `11.7 s after ... NO`: a step now answers each host change once, later ones are drift steps; the host also sends a cycle
+  change at once now).
+* Not run: the 10-minute drift soak, a mission's own time set or a rest on the host, a guest on her own real save (compare only),
+  an older peer without `kCap2Time`, two PCs.
+
+## Round 48 (the M13 D3 carry-over): the hunt from her body lasts (`two-games-bt-sense-hunt` extended; [coop-session.md](coop-session.md) "A real hunt from her body", the hold)
+
+* `two-games-bt-sense-hunt` (same command and setup as round 47) now also checks `hunt hold on (bt_sense_hunt_hold=1)`, adds
+  guest nologs in the control (`tar: record in`, `the host's world hunts at your body`) and in B, after `HUNT START #1`:
+  `waitlog` the crowd listed (`kind [012], target actor 0x.. (type 0: the player)`) and `HOLD on at +t s ... -> 0x1FFFFF`
+  (both logged in the start's own tick: the control's nologs say no hunt came before), a nolog `started and ended by the game`,
+  `waitnew` `it has lasted [3-9].[0-9] s (held round her body)` and his `notice: "BTs found`; her `the host's world hunts at
+  your body (#1:` and `notice: "BTs in .*'s world found you"`, `partner hunt UP`, `tar: record in ... (episode 1)`; `waitnew`
+  his watch line `+([5-9]|[1-9][0-9]).[0-9] s up ...; hold on` and her `tar: +([6-9]|[1-9][0-9]).[0-9] s: Sam inside`; nologs:
+  his `down after`, `HUNT sent: CLEAR (episode 1,`, her `partner hunt CLEAR (episode 1,`; `bt_sense 0` -> `lasted 3 s 1,
+  short 0; hold on (checks ok): holds 1, let go 0, dropped 0, fail 0, held now`. C: `HOLD off after t s (she left the crowd's
+  reach|her pose is over 3 s old)` with the player id written back, `down after t s (hm+0x140 none: the game ended it; after
+  the hold let go)`, her CLEAR, the fall, the episode's end. D: `HUNT START #2`, `HOLD on`, `it has lasted`, `+5 s up ...; hold
+  on`, her `(#2:`, `bt_sense 0` -> `lasted 3 s 2, short 0; hold on (checks ok): holds 2`. Nologs: a failed HOLD write, a release
+  `NOT written back`.
+* **`20261206-120809-two-games-bt-sense-hunt` PASS** (88 steps, 246 s): `hunt hold byte checks 9/9 ok`; B `HUNT START #1`
+  (her body 9.1 m from the gazer, he 46.7 m from it), `its crowd listed at +0.00 s: kind 0, target actor 0x0 (type 0: the
+  player), radius 3.0 m`, `HOLD on at +0.00 s`, the watch lines `+1.0 / +2.1 / +3.1 / +4.1 / +9.2 s up ... target 0x1FFFFF,
+  +0x228 0; hold on` (radius 3 -> 12.5 -> 15 m, members 1 then 0, he 55.1 m from its centre), `it has lasted 3.1 s (held round
+  her body)`, `BTs found your partner`; her side `partner hunt UP at (-978.0 58.0 485.4) r 3 m`, `tar: record in (hm+0xD0 1/10)
+  ... (episode 1)`, the record growing to r 14.1 m, `Sam in it (+0x844 0.507 after 5.4 s)`, `+12.3 s: Sam inside yes ... +0x844
+  0.985`, `the host's world hunts at your body (#1: ...)` and `BTs in the host's world found you`. C `HOLD off after 13.2 s (she
+  left the crowd's reach): its crowd's target 0x1FFFFF -> 0x0 (the player id, as the game wrote it)`, `down after 13.3 s
+  (...; after the hold let go)` 0.14 s later, `HUNT sent: CLEAR (episode 1, 13.3 s)`, her `partner hunt CLEAR (episode 1, 13.3
+  s)` and `record out ... 13.3 s in; +0x844 max inside 0.989`. D `HUNT START #2` (he 16.2 m from her body), kind 1, `HOLD on at
+  +0.00 s`, radius 3 -> 30 m, `+14.4 s up ...; hold on` when the run ended; `holds 2, let go 1, dropped 0, fail 0, held now`.
+  Saves unchanged, 0 game-server writes, the Steam stats guard on (host and guest). Every passing step's line was read
+  against its cause's time.
+* `two-games-bt-sense` rerun with this build: **`20261206-121135-two-games-bt-sense` PASS** (75 steps; `bt_sense_hunt=0`: the
+  hunt and the hold never run, `hold on (checks not run)`); saves unchanged, 0 game-server writes, the Steam stats guard on.
+* Not run: the game ending a held hunt by its other rules (the plain crowds' gazer query 0x80001, members), his Sam inside a
+  held crowd (its player-only steps are skipped while held), a gold crowd, the 2 min cap, a link drop / bt_sync 0 while held,
+  a real-save guest, an older peer.
+
+## Round 48 M14 G121 + G122 + G124 + G129: the partner's activity, the tag's gates, the lift, the name in her subtitles, doubles (`presence-echo`, `two-games-presence`; [coop-session.md](coop-session.md) "Partner activity, the tag's gates, lifts and doubles")
+
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios presence-echo -SeedSaves complete-100 -Id presence-echo` (echo,
+  partner `sam`, player name `Tag テスト`, `voice_sync=1`, `voice_subtitles=1`). Legs: A the tag's label with CJK glyphs (the
+  game's Japanese font merged, screenshot 01); C photo mode (DPAD_UP): `[tags] photo mode ON`, `our activity: photo mode (..., code
+  6)` and `[tags] hidden: photo mode` on the same tick (a `waitlog`, not a `waitnew`), screenshot 03, B out (`untilnew`); D START ->
+  `our activity: map (..., code 3)`, screenshot 04, A for the game's "new ranked event" box on a first START, B out (`untilnew`); E
+  `voice_sync 1 700` -> `[pvoice] subtitle with the partner's name: "Tag テスト: ..."`, screenshot 05. The weapon selector is not
+  driven (RB held did not open it in the knot cities; unit-tested only).
+* **`20261206-152013-presence-echo` PASS** (51 steps, 75 s): `[tags] the game's Japanese font 'SSTJpPro Regular' (7170 glyphs,
+  read from the installed game in 109 ms, memory only) merged into the tag font`; `[tags] photo mode read from [0x147BFCFC0]+0x10 (2
+  byte checks ok)`; `photo mode ON` -> `our activity: photo mode (sent to the partner on the poses, code 6)` -> `hidden: photo mode`,
+  `photo mode off` 2.2 s later; `our activity: map (..., code 3)`; `subtitle with the partner's name: "Tag テスト: ...got it
+  tough!?" (#1)`. Screenshots: 01 the tag `Tag テスト` in Japanese glyphs, 03 photo mode with no tag, 04 the map, 05 the line in the
+  game's own subtitles with the name before it.
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-presence -SeedSaves complete-100 -GuestSeed profile-only
+  -Id presence` (launcherini local-test: the launcher's own files, her `voice_sync=1 voice_subtitles=1` from them; partners `sam` /
+  `fragile_suit`). Legs: A his START / map / cargo menu -> her `partner activity: <name> (on its live poses|its keepalive) (#n)` and
+  `playing`; B his voice line -> her `subtitle with the partner's name: "Host: ..."` (Local test has no player names: the tag's
+  "Host"); C on his game `npc_double 2` (scan), `0` (guard off, entries 0), `1 10` (test double 10 m: guard on, her body the porter
+  body, screenshot h03), `1 -1` (guard off 5 s later, `fragile_suit` back, h04; an `untilnew` on the status, not an old line); D he
+  walks onto the South Knot terminal's pad and holds B: his `[room] this player is in the private room ... hidden poses`, her
+  `[room] partner in the private room (visit #1): its body is taken away` and the body removed; her screenshots g09-g16. Nologs on
+  his game only: `[double] status: .*faults [1-9]`, `guard on \(#2\)` (the hologram stack must not count; her log is not
+  checked for them); on both: any game-server write (`[gate] OTGC WRITE`).
+* **`20261206-151738-two-games-presence` PASS** (93 steps, 140 s): hers `partner activity: map (on its live poses) (#3)`, `cargo
+  menu (#4)`, `map (its keepalive) (#5)`, `playing (#6)`; `subtitle with the partner's name: "Host: ...got it tough!?" (#1)`; his
+  `[double] guard on (#1): a story NPC of the partner's character ('fgl') 10.0 m from the partner body: (test double, action
+  npc_double 1) ...; the partner shows as the porter body meanwhile`, `guard off after 9.1 s: no 'fgl' within 40 m for 5 s; the
+  partner's own body comes back`; his room from the B press (88.3 s), hers `partner in the private room: body removed (hidden poses
+  for 0.2 s)`, `teardown ... entity removed`, the info-log line `The host is in the private room`. Screenshots: h03 her body as the
+  porter, h04 her Fragile body back, g01 his START, g02 the subtitle `Host: ...`, g09 him on the pad, g10-g14 the lift going down
+  (no body below the floor, no tag), g15-g16 the pad empty. Saves unchanged, 0 game-server writes, Steam stats guard on (0
+  SetAchievement) for both games.
+* Earlier runs: `20261206-144321`, `144444` (photo mode also sets SystemPause: photo now dominates the code and the tag's own gate
+  runs before the stop mask's), `145255`, `145431`, `145621` (the map's first START box; the photo wait moved after the world was
+  in), `150140`, `150333`, `150559` (the subtitle showed boxes: the game's text is UTF-8, the encoder rewritten), `150852`,
+  `151055` (a false guard on at the Mountain Knot terminal: its stack of hidden character holograms; now only a shown entity
+  counts, never the mod's own hologram or its parts), `151245`, `151446` (a `nolog` on `fault` matched `faults 0`; old lines
+  matched by `until`) all FAIL; `150005` PASS on an earlier build.
+* Not run: the weapon selector (RB held did not open it at the Mountain Knot or the South Knot pad), the lift hold coming up (no
+  scripted room exit), facility gates (not built), a real story NPC double in gameplay (no seed with Fragile in gameplay known; the
+  guard proven with the test double), a Japanese game (its translated notices), Korean / Chinese / Arabic names,
+  `partner_activity_notice=1` (30 s), two PCs.
+
+## Round 48 M14 G120 + G128 + G86: the partner's look, the skeleton's light, the host's scan on her screen (`look-probe-echo`, `two-games-look`; [coop-session.md](coop-session.md) "The partner's look: dirt, wet, the skeleton's light")
+
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios look-probe-echo -SeedSaves complete-100 -Id round48-look-probe`
+  (echo, a real Sam partner body 0.5 s late, 1.5 m aside; `odradek_probe=1`). Legs: A dry, `look_sync 1` (the probe: paint
+  object, every shader variable of Sam and the partner body), shot 01; B heavy timefall (`dev_weather 2`) 45 s, shots 02 / 02b,
+  the probe again; C `look_sync 2 0` (our suit battery 0), the probe, shot 03, back to full; D a test partner scan 25 m ahead
+  (`odra 5 25`), shots 10-*.
+* **`20261206-154536-look-probe-echo` PASS:** `[plook] solo: look_sync=1; byte checks: the look reads ok`; `probe: Sam ..., paint
+  object ... (DSPlayerPaintEffectComponent): blood 0.0000, mud 0.0000, tar 0.0000; battery 1700.0 / 1700.0`; 100 shader variables
+  on Sam (the wear 0x32D5AE44 on all parts, the skeleton's light parts); in the rain both bodies wet alike (shot 02: the wetness is
+  global, nothing to send); battery 0 -> the gauge entry follows, the game's own skeleton light stays lit within 4 s.
+  Earlier: `20261206-154430` (dev_goto refused while the game was still loading: the goto moved after the "player moved" step).
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-look -SeedSaves complete-100 -GuestSeed profile-only
+  -Id round48-look` (launcherini local-test; partners `sam` / `fragile_suit`, both with a speed skeleton). Legs: A both looks
+  arrive and are put on (lit, read back yes), shot 01; B her `look_sync 4 0` (test: her lights sent at intensity 0) -> his
+  carrier DARK, read back yes, shot 02, `look_sync 4 -1` -> lit again, shot 02b; C her `look_sync 2 0` -> her LOOK 0 % and his rx
+  0 %, both status lines, back to full; D his `odra 2` -> her `partner scan shown`, her shots 09-12. Nologs on both: `[look]
+  ... FAULTED`, `[plook] ... NOT set`. The caps step matches one bit (`caps2 0x[0-9A-F]*[13579BDF][0-9A-F]{7}\)`, kCap2Look
+  0x10000000), not a fixed width.
+* **`20261206-161536-two-games-look` PASS** (73 steps, 100 s): his `the partner's look on the exo carrier ... (a new apply #2): 8
+  variable(s) set; read back yes; ... skeleton light lit`, hers `on the body ... (a new apply #1): 8 variable(s) set; read back
+  yes`; her test -> his `rx #12: ... skeleton light DARK: part 33 (0.025 0.700 0.500) x 0.0 ... (test)` and `apply #7: 7
+  variable(s) set; read back yes; ... DARK`; her battery -> his `rx #14: battery 0.0 % (gauge 0.0)`; his status `sent 15 (0 test,
+  0 not sent), rx 17 (1 test); carrier: 10 applies (0 failed), read back ok 10 / bad 0`; hers `body: 3 applies (0 failed), read
+  back ok 3 / bad 0`; her `[odra] partner scan shown origin=-1216.08 292.42 362.36 seq=1 mode=full steps=0x7F dist=5.3 m`.
+  Screenshots: 01 / 02 / 02b her skeleton's teal hip and knee glow lit / off / lit on his screen (small at this distance; a crop
+  shows it); her 10-12 his scan's wave, ground dots and footprint marks drawn by her own game (no cargo or BT in reach, so no
+  such marks). His own light blue (0.010 0.100 1.000), hers teal (0.025 0.700 0.500): the game's own colours go across. Saves
+  unchanged, 0 game-server writes, the Steam stats guard on (both games).
+* Earlier runs: `20261206-160051` (the first two-game run: steps up to C passed, the battery step expected the wrong value),
+  `160350` (the game did not reach the world: a start flake), `161017` and `161215` (two `waitnew` steps opened after the line
+  they waited for: the op logs and the next tick sends 15-50 ms later; the lines that exist only after the op are now
+  `waitlog`).
+* **Not run:** a real drained skeleton (her game kept its light lit at battery 0), a broken skeleton, snow (no trench is built),
+  paint on the partner (logged only), the glide and the hologram device (not built).
+
+## Round 48: M14 review fixes (`two-games-like-relay`, `two-games-link-seal` reruns)
+
+* Fixes: the mod's log redaction masks every individual SteamID64 (`(id >> 32) == 0x01100001`, so `765612...` accounts too; unit
+  cases in `st_link_security_tests`, 151 checks); the whole-mod emergency stop clears the Steam rich presence (`invite::EmergencyStop`);
+  the guest's like read reports only each key's growth (`likerules::NewLikes`, `st_like_rules_tests` 192 checks: 5 then 0 for the
+  same key at given 5 / in flight 0, then given 6 / in flight 1). Docs: the two G120 commands above had a TAB for `\t`; the
+  presence section's `[double]` nologs are his game's only.
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-like-relay -SeedSaves complete-100 -GuestSeed profile-only
+  -Id m14r-fix`: **`20261206-172156-two-games-like-relay` PASS** (50 steps, 75 s; her read path's byte checks ok, `sent #1` 1 like,
+  `sent #2` 2 likes, shown on the host; the test op does not pass `NoteGameLike`, so the new per-key table is proven by the unit
+  test only).
+* `... -Scenarios two-games-link-seal ... -Id m14r-fix`: **`20261206-172308-two-games-link-seal` PASS** (33 steps, 58 s; the
+  redaction sample masked on both games, no full SteamID64 in either mod log; the game's own stdout still prints its breakpad
+  `Caching Steam ID` line, not the mod's).
+* Not run: the emergency stop's presence take-down (the Steam transport and a forced tick fault), a real like of hers through
+  the gate's drop, a `765612...` account's log (unit-tested only).
+
+## Round 48 M14 G126: the difficulty between the two games (`two-games-settings`; [coop-session.md](coop-session.md) "Difficulty between the two games")
+
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-settings -SeedSaves complete-100 -GuestSeed profile-only
+  -Id round48-settings` (launcherini local-test; `settings_match=1`, `difficulty_follow=0`, the defaults). The test op
+  `settings_match 1 <d>` stands in for the options menu (it writes the profile byte the menu writes; both profiles are scratch copies
+  in a hidden run). Legs: 0 both on Easy (the guest first), both status lines `compare the same`; A the guest to Hard -> both
+  `MISMATCH`, one info-log line on each game (`mismatch line #1 queued`, the `[nativeui] post`), shots 01; B the guest back to Easy
+  -> `the same`, `match again (no line posted)`; C the opt-in follow (`settings_match 2 1` on the guest): the host to Very Easy ->
+  her follow #1, her own change to Hard set back (follow #2), follow off -> her own Easy back; D both back to their own values
+  (`-3`). The caps steps match one bit (`caps2 0x[0-9A-F]*[2367ABEF][0-9A-F]{7}\)`, kCap2Settings 0x20000000), not a fixed width.
+* **`20261206-164534-two-games-settings` PASS** (95 steps, 85 s): both profiles start at Very Hard (profile byte 4); caps2 his
+  0x377FFFDF, hers 0x3F7FFBDF (both with 0x20000000); the guest sets Hard, his compare `ours Easy, the partner's Hard: MISMATCH`,
+  his line #1 posted after the 3 s hold, hers at once after hers; the shots show the whole line in the game's own info log: his
+  "Difficulty differs: you play on Easy, your partner on Hard. Shared fights use each game's own setting.", hers "... you play on
+  Hard, the host on Easy. ...". Her `difficulty follow #1: Easy -> Very Easy (the host's); read back yes`, `#2: Hard -> Very Easy`,
+  `follow stopped (settings_match 2 0): her own Easy back`; final status on both `info-log lines 1 queued, 0 not`, hers `follow off
+  (2 write(s), 0 failed)`: the passing mismatches of leg 0 and of the follow's round trip posted nothing. Saves unchanged, 0
+  game-server writes, the Steam stats guard on (both games), the online gate on for both.
+* Earlier: `20261206-164251` (passed before the 3 s hold was added; its leg-0 passing mismatch would have posted a line on a slower
+  run, so the hold went in and the run was repeated; its screenshots caught the line mid-typing, hence the `wait 1500`).
+* Not run: the options menu itself (the test op writes the same byte), two PCs, a forced difficulty (`+0x614` never seen set).
+
+## Round 47 M13 F0: review fixes (the catcher area gate, the boss tar's end, `boss_hits_lethal`'s default)
+
+* The catcher pass compares his CATCH places with hers only in the same area (`AreaMatchOf`, `PickPuppetsIn`, `KeepPairsIn`; boss_sync's
+  link mode too); the boss tar ends with its view (`BossTarHolds`: expired, replaced, a load) and boss_puppet sends its CLEAR when it
+  stops feeding. Unit tests: st_bt_catlink_rules_tests (TestArea), st_bt_tar_tests (TestBossTarHolds).
+* `two-games-catcher-puppet` gained two guest nologs: no puppet removed and no pair ended for an area mismatch (`removed: the
+  host('s area is unknown| is in another area)`, `unpaired .*\(the host('s area is unknown| is in another area)\)`): both games
+  stand at bt-field-mknot-s all through.
+* **`20261206-094818-two-games-catcher-puppet` PASS** (77 steps, 0 failed, 88 s): census, the puppet shown 177 m from her and removed
+  when hers came near, her test hits applied, the pair, the retreat, as before; no area-mismatch line. Saves unchanged, 0 game-server
+  writes, the Steam stats guard on both.
+* **`20261206-094951-two-games-boss-puppet-story` PASS** (134 steps, 0 failed, 152 s): the tar mirror UP (episode 57344) and its
+  CLEAR on the fistfight as before; no "boss tar: down" (no spurious expiry). Saves unchanged, 0 game-server writes, the guard on both.
+* Not run: an area mismatch with a live catcher (the guest in another area while his catchers stand: unit-tested only), the boss
+  tar's expiry or load clear in a live run (the feed always ended with its CLEAR here).
+* `boss_hits_lethal` is 1 by default since 2026-12-06 (the user's decision); the G110 / G114 lines below now say so.
+
+## Round 47 M13 D2: her hit finishes his catcher (`two-games-catcher-finish`, `boss-catcher-finish`; [coop-session.md](coop-session.md) "Her hit may finish his catcher")
+
+* The user decided (2026-12-06): `catcher_link=1` and `boss_hits_lethal=1` by default. With lethal, a hit that would end the
+  host's catcher writes 0.01 and the host hands one real hematic DamageInfo (0x168, no owner) to it through the game's OnHit, so
+  the game's own apply 0x142A68DA0 ends it (its killed flag, death action and DEFEAT).
+* `two-games-catcher-finish` (new): `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-catcher-finish
+  -SeedSaves complete-100 -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`, no catcher_link or lethal ini
+  line). A the defaults from the launcher ini. B the pair and the measure detour. C two REAL game hits in her world
+  (`@guest catcher_link 6 360 1`: a DamageInfo through her game's OnHit, not her weapon), measured with their attack and relayed
+  (kind 3), applied on the host once. D her test hits of 25 to 0.01, the host's game hit, FINISHED, the host's DEFEAT, her
+  partner DEFEAT, her pair's end; op 0's finishes lines in both games.
+* **`20261206-104925-two-games-catcher-finish` PASS** (66 steps, 98 s). Re-read against the times: her real hit #1 measured
+  4.17 (attack 0x168, her life 100.0 kept) at guest 43.89 s, the host's `(kind 3 her hit, attack 0x168, 4.2 measured): applied
+  (life 100.0 -> 95.8)` at host 50.56 s (guest clock ~6.7 s behind); her finishes line: real test hits 2, detour calls 2,
+  measured 2 relayed 2. Her test hit #6: `applied (life 16.7 -> 0.0) (boss_hits_lethal=1: ...)` at 53.171, the game hit
+  (attack 0x168, 100) at 53.171, `FINISHED by the game's own apply (life 0.00 after 1 game hit(s), 34 ms; her hit #6)` at 53.187;
+  the game's own `notify id 0000E001 hash 0x4C8F5A9D (DEFEAT)` and `DEFEAT key 0000E001 Quad (lion) ... hp 0%` at 63.812 (10.6 s
+  later: the death action's anim event; the other two Quads went GONE by themselves at 61.3 / 62.1 s); her `partner catcher: Quad
+  (lion) DEFEAT (key 0000E001 ...)` at guest 57.2 s (~host 63.9 s), her `unpaired Quad host 0E001 <-> hers 0E001 (hers is gone)`
+  at guest 53.39 s (~host 60.1 s, after the finish). Host finishes: started 1, done 1, gone 0, spent 0, game hits 1 (not delivered
+  0). Saves unchanged, 0 game-server writes, the Steam stats guard on in both games.
+* Development run: `20261206-104549-two-games-catcher-finish` FAIL: her real hits reached the detour but did no damage (the owner
+  was her Sam 177 m away: the blast falloff of FUN_14298C7E0). Fixed with no owner in `catcher_link 6` and in the host's finish.
+* `boss-catcher-finish` (new, solo, `ini dev_tools=1`, `ini enemy_hits=1`): `20261206-104248` FAIL only at the optional DEFEAT
+  notify step (that notify hook is a two-game hook, not in solo; the step is dropped since); every finish step passed there (the
+  4th test apply 25 -> 0.0 "it ends it", the game hit, FINISHED in 67 ms, 0E001 at 0/100 in the census then out of it by 34.3 s, finishes started 1 done 1; saves
+  unchanged, 0 writes, the stats guard on). An earlier run failed at once on "hits OFF: enemy_hits=0" (solo needs the key). Not
+  rerun after the step was dropped (lean testing).
+* Unit tests: st_bt_catlink_rules_tests 321 checks (`TestFinish`: `HostPlanOf`, `FinishNext`, `FinishAttackOf`, the gate's
+  `finishing` / `finish_spent`, `TitanGameHitDue`; `TestHost`'s lethal life 0.01 now applied).
+* Not run: a blood grenade or a blood bullet thrown by her own Sam (no op throws one), the Titan game hit (no seed reaches a
+  Titan), any story catcher.
+
+## Round 47 M13 D1: she kills every enemy (`two-games-enemy-own-lethal`, `two-games-enemy-own-lethal-off`; [enemy-sync.md](enemy-sync.md) 35.4)
+
+* The user decided (2026-12-06): `enemy_hits_lethal=1` by default. Her lethal HIT on a host-owned Demens: `two-games-enemy-corpse`
+  **`20261206-085122` PASS**. Her kill of a MULE she owns carried to the host as dead (k 3), his corpse, her corpse mirrored as his
+  only once his is dead: **`20261206-101234-two-games-enemy-own-lethal` PASS**. The opt-out (`enemy_hits_lethal=0`): her lethal
+  hits on her owned MULE dropped, nothing carried: **`20261206-101527-two-games-enemy-own-lethal-off` PASS**. Saves unchanged, 0
+  game-server writes, the Steam stats guard on in all three.
+* Unit tests: st_enemy_rules_tests (`TestLethalRounds`: the defaults and the opt-outs together, `HerDeadSticky`,
+  `HerCorpseRefused` with `CorpseEntry`).
+* Not run: a real weapon kill (no op equips a lethal weapon on her; her seed's pad rifle is the non-lethal one), the stagger
+  opt-in. Seen once and not again: her game thread stopped in a 464 m teleport's load while she owned a camp with her corpse
+  (`20261206-100320`; cause unknown).
+
+## Round 47 M13 G112 + G113: story content, rematches, the post-game return (`two-games-postgame-follow`, `two-games-rematch-content`; [coop-session.md](coop-session.md) "Story content and rematches")
+
+* `two-games-postgame-follow` (new, covers `section-content story-follow host-save`): `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1
+  -Scenarios two-games-postgame-follow -SeedSaves story-pack -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`).
+  Story point 13. The host's stand-in staff roll `section_content 2 1` (`the staff roll started (roll #1) (the test stand-in)`),
+  its status, `section_content 2 0` (`the staff roll ended (roll #1)`), then `post-game return #1 (5.0 s ...)`, coop_session's
+  `story follow: post-game return (...): armed whatever the story`, the follow save (`request 1`, `autosaveN has the new story`,
+  `done`), `story follow offer (autosaveN, post-game return): load #n`, her `story follow verified` and `teleport to the host`, and
+  the status `1 return(s)`. Nologs: a second request, `given up`, notices on the guest.
+* **`20261206-092009-two-games-postgame-follow` PASS** (58 steps, 0 failed, 92 s): the roll started at 40.5 s and ended at 44.3 s;
+  the return came at 49.3 s (5.0 s after); the follow save asked at 52.3 s and `autosave0` was done after 3.1 s; offer `load #2`;
+  she verified at 59.5 s (her clock) and was teleported. Saves unchanged, 0 game-server writes, 0 SetAchievement calls. Evidence
+  (FAIL): `091637` (the status reply was cut at 160 characters; the full line is now logged) and `091831` (the offer regex).
+* `two-games-rematch-content` (new, covers `section-content enemies story section-follow`): `pwsh -NoProfile -File
+  tools\testenv\Run-Batch.ps1 -Scenarios two-games-rematch-content -SeedSaves story-pack -GuestSeed profile-only -Id <id>` (two
+  games, `launcherini local-test`, the guest `section_intro_link=0 section_follow=0`). Story point 14. Both games' catalogue row for
+  20615 (`co-op path here: puppet`) and the guest's `mission id 60 is not catalogued`. The host jumps to area 600 at b01 (she stays)
+  and starts 20615 (`story_order_id 1 20615`). Then the host's `your rematch started: id 20615 ...`, her `the host's rematch started:
+  ...`, her `notice #1: "... started the Higgs rematch (20615): you see the boss there and your hits count" (queued for the info
+  log)`, `[nativeui] post: ...` and her status `in progress: 20615 (1 starts, 0 ends); notices 1 (1 queued)`. Nologs: `notice #2`,
+  `not posted`, a baseline `in progress (at the first read)` on either game, her area jump to 600.
+* **`20261206-092817-two-games-rematch-content` PASS** (51 steps, 0 failed, 88 s): the order started on the host at 76 s; her edge
+  came 0.1 s after her `Order undertaken: "Elimination: Higgs."` line, and her notice was posted 4.0 s later (ring 4 -> 5, the HUD's
+  suppression 0x0). Saves unchanged, 0 SetAchievement calls. Her screenshot `01-guest-notice` shows the order line and the new row
+  still drawing. Evidence (FAIL) `20261206-092310`: she had followed him into the fight, so the game's HUD held her line
+  (suppression reason 6) and dropped it after 15 s. Fixed: the line waits 4 s and is not posted in his synced fight.
+
+## Round 47 M13 G111: war-section gimmicks (`two-games-war-gimmicks-ww1`; [coop-session.md](coop-session.md) "War-section gimmicks")
+
+* `two-games-war-gimmicks-ww1` (new, covers `war-gimmicks`): `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios
+  two-games-war-gimmicks-ww1 -SeedSaves story-pack -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`: the
+  launcher's Local test files, `war_gimmicks` and `throw_sync` at their default 1). The host loads story point 13, starts Order 39
+  (`story_order 1 39`) and jumps into WW1 (`story_area 500`); the guest follows by section follow; both skip their intro. Required:
+  both census lines with launchers, her `her launchers frozen in WW1 (entry #1; the host is in WW1 too)`, natural shelling (the
+  host's `war shell #n: a DSMortarShell from launcher N ...: tracked, sent to the guest`, her `the host's #n began: war shell`,
+  `prop 'w_grenade' ... shown`, `ended`), the host's test burst `action war_gimmicks 1 4 380` (`test burst fire #1..#4 ... fired`,
+  his `(the test burst's)` shells sent), her test burst (`held, no shell made in this world` x4), her status `fires 0, held n`,
+  then `story_area -1`: `stay frozen ... held` while she follows, `her launchers released: not frozen (not in a war section)`,
+  `out of WW1`. Nologs: her `launcher fire #` / `a launcher fired in her world`, `[war] byte check FAILED`, `NOT watched`, bad THR1.
+* **`20261206-084847-two-games-war-gimmicks-ww1` PASS** (94 steps, 0 failed, 219 s): both censuses `launchers 37 (enabled 7,
+  bursting 0, aimed at this Sam 0), airplanes 13, fixed guns 3` 20 s after the jump; her launchers frozen at 47.4 s (entry #1); her
+  status `fires 0, held 5` (natural: her 7 enabled launchers tried 5 times and made nothing), after her test burst on launcher 22000
+  (40 m, mode 1) `held` x4 and `fires 0, held 13`; the host's status `fires 8` then `fires 17`, his test burst on launcher 22009 (40
+  m) `fired` x4, 16 numbered `war shell #n: a DSMortarShell from launcher 220xx ... sent to the guest` (logged at most one per 2 s,
+  the burst's always); she drew them (`the host's #1 began: war shell` at 71.3 s, `prop 'w_grenade' loading ... a stand-in`, shown,
+  ended, 21 began/ended lines). After `story_area -1`: `stay frozen in WW1: ... held` at 123.0 s, `released: not frozen (not in a
+  war section) (area 100)` at 125.3 s. Her world made no DSShell. Real saves unchanged, 0 game-server writes, 0 Steam stat writes,
+  the Steam stats guard and the online gate on in both games.
+* FAILs of this round (scenario versions; all three: saves unchanged, 0 game-server writes): `20261206-083619` (a prop preload
+  step waited for `'w_grenade' ready`, already logged earlier: the preload is gone, natural-shelling checks instead),
+  `20261206-083925` (the host's throw status `waitnew` came after a guest action, so the line of the previous step's tick was
+  missed: steps reordered), `20261206-084211` (the host left WW1 first and her release said `the host is not in this section`
+  while she was still in WW1: `Freeze::held` keeps her launchers frozen until she leaves the section; unit-tested).
+* Not run: WW2 and Vietnam (`story_area 510` / `520`); her airplanes' bombs and the fixed guns (counted, not frozen); the shell's
+  blast on her screen (only the stand-in prop is drawn; the blast and its damage stay in the host's world); the wave soldiers'
+  20-60 m spread (G111's second half, not built).
+
+## Round 47 M13 G110 / G114: Cliff to his defeat (`two-games-boss-defeat-ww2`; [coop-session.md](coop-session.md) "Cliff to his defeat")
+
+* `two-games-boss-defeat-ww2` (new, `# select: probe`): `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios
+  two-games-boss-defeat-ww2 -SeedSaves story-pack -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`,
+  `boss_shared_classes=cliff`, `boss_hits_lethal=1` (set explicitly; the default since 2026-12-06), `boss_probe=1` on both for the gs bits). The
+  `two-games-boss-share-ww2` set-up (point 13, Order 54 id 500, `story_area 510`, the guest's follow, both 18 m from their
+  Cliff, the pair shared, her copy frozen), then one `@guest until 150 8000 <her defeat hold line> => action boss_hit_send 0x47
+  50 400`; required: the host's `defeated (state 2`, the host's `applied (life a -> 0)` and her `applied on the host (life a ->
+  0)`, her `defeat hold ... her copy's own life a -> 1 (never killed`, `gauge a -> 0`; then `story_area -1` (a `story_area`
+  section has no mission: no end of its own): the host's sender stops, her copy `hidden (the defeat hold: no frame ... for 3.0
+  s)`, `released (the area changed|the world unloads`, both back in area 100. Nologs on the guest: `gs bits now .*BeatBoss 1`,
+  `NOT frozen`, `released (not shared|no SBS1|the SBS1 frames are late|the link is down)`, `boss fallback`, faults and bad
+  messages. Every step is required: an optional step that fails fails the run (the supervisor counts it).
+* **`20261206-080545-two-games-boss-defeat-ww2` PASS** (86 steps, 0 failed, 199 s): her hits #1.. from 75.3 s (host clock;
+  `21000 -> 20798`), 10 batches of 50, his escapes at 15750 / 10500 / 5250 (2 hits `refused (phase 3)`), her hit #495 `applied
+  (life 18 -> 0)` and `host's cliff 2E000 defeated (state 2, life 0/21000, phase 0)` at 156.1 s; the guest (her clock, about 8 s
+  behind) `applied on the host (life 18 -> 0)` and `defeat hold ... her copy's own life 18 -> 1`, `gauge 18 -> 0` at 148.0 s; after
+  `story_area -1` the host's sender stopped (`the world unloads`, 890 SBS1 sent, 889 with his pose), her copy `hidden (the defeat
+  hold: no frame of the host's 2E000 for 3.0 s)` at 155.5 s and `released (the world unloads; Occupied{0} pending ...)` at 162.0 s;
+  both back in area 100. Her gs bits never left `BeatBoss 0`. Real saves unchanged, 0 game-server writes, 0 Steam stat writes,
+  the guard on both.
+* FAILs of this round (earlier builds or scenario versions): `20261206-074722` (the defeat hold logged her copy's life before
+  writing it: `own life 38`; fixed), `20261206-075143` (waited 170 s for an end cutscene, BeatBoss or section end that a `story_area`
+  section never has; the end is now `story_area -1`), `20261206-075804` (the boss watch's B2 `two bosses` on the held copy forced
+  the pair local: `MirrorWatch` now reports the hold; fixed), `20261206-080135` (every required step passed; 3 optional steps
+  failed and an optional failure fails the run: the hit blocks are now one required `until`). All four: saves unchanged, 0
+  game-server writes.
+* Not run: Vietnam (`story_order 1 67`, `story_area 520`) and WW1 to the defeat; the opt-out `boss_hits_lethal=0` to the defeat
+  (his own rounds must finish him: `shots 4` aims at the partner body in a two-game run); the end cutscene (no mission in a
+  `story_area` section).
+
+## Round 47 G109: the puppet through the story fight (`two-games-boss-puppet-story`; [coop-session.md](coop-session.md) "The Higgs story fight for her puppet")
+
+* `two-games-boss-puppet-story` (new): `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-puppet-story
+  -SeedSaves story-pack -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`; the `two-games-boss-puppet-hits`
+  set-up: story 14, area 600, the rematch 20615, the puppet shown). Then `boss_puppet 5` on the guest stands in for his frames:
+  `3 9` (the reset frame: shown), `2 9` (the tar phase: the tar mirror on, bt_tar's boss source UP at episode 57344, the byte
+  checks line, `record in ... boss: the host's Higgs tar`, `Sam in it`), `3 9` (the tar stays), `2 1` (the fistfight: on, the tar
+  off, `record out ... (episode 57344, boss)`, her hits disarmed, `visible 1`), `9 9` (his own frames: fistfight over, phase
+  `2 -> 0`, shown). Then the host drives his real Higgs (`boss_hit 0 50 2` twice) to `higgs:28000:0/12000 (m158 0 s154 0)` and
+  her status must read `his phase 0 (the first phase) ... fistfight off ... boss_puppet 5 off`. Nologs on the guest include
+  `[bpup] puppet hidden: .*phase`, `tar mirror (dropped|not taken)`, `[bt] tar: (not added|off: )`, `boss_puppet 5 refused`,
+  the byte checks and faults.
+* **`20261206-072913-two-games-boss-puppet-story` PASS** (134 steps, 0 failed, 151 s; the guest's clock): `his phase 0 -> 3 ... (change #1, boss_puppet 5):
+  the puppet stays shown` (81.8 s); `3 -> 2 (the tar phase)` and `tar mirror on (#1) ... (-693.1, 147.8, 102.9)` (86.3 s); bt_tar
+  `boss tar ... UP ... r 30.0 m (episode 57344), Sam 18.1 m from it`, `the locomotion's tar read needs only the manager (2/2 byte
+  checks ok)`, `record in (hm+0xD0 1/10) ... (episode 57344, boss: the host's Higgs tar)`, `Sam in it (+0x844 0.521 after 1.5 s)`
+  (87.8 s); the reset frame keeps it; `fistfight on (#1)`, `tar mirror off (#1): the fistfight (no tar)`, `record out ... removed
+  yes ... +0x844 max inside 0.996`, `hits disarmed: the host's fistfight (show only: boss_puppet_fight_hits=0)` (97.4 s); `fistfight
+  over (#1)`, `2 -> 0 (the first phase) (change #5): the puppet stays shown` (103.7 s). Health 1000 -> 1000. Real saves unchanged on
+  both, 0 game-server writes, 0 cloud uploads, the Steam stats guard on both.
+* `20261206-072132-two-games-boss-puppet-story` FAIL (9 optional steps; saves unchanged, 0 game-server writes): the forced phases
+  and the fistfight passed, but `boss tar held out (the hunter manager is not ready (+0x138); ... count 0; Sam 18.1 m from it)`
+  (fixed: the boss source needs only a sane manager, enemy-sync.md "Round 47: the story fight"), and the host's real drive took
+  his life to 0 with his phase byte at 0 and no HiggsFight in 90 s (the drive is now only a check that her puppet reads his own
+  frames). `20261206-071836` FAIL: the same, before the held-out line existed.
+* Not run: a real m615 fight (phase 2 in the tar, the reset frame, the fistfight) with his own frames. It needs a seed past m610
+  (G26). The intro (cs07_00800) still fails.
+
+## Round 47 M13 G108: the Titan link (`two-games-titan-link`, `boss-probe-titan-rematch`; [coop-session.md](coop-session.md) "The Titan link")
+
+* `two-games-titan-link` (new): `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-titan-link -SeedSaves
+  complete-100 -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`, `bt_sync=2`, `catcher_link=1`,
+  `catcher_link_types=quad,titan` on both; `# covers: bt-catlink`). No hidden run reaches a Titan, so it proves what can be
+  proven without one: A both games `Titan byte checks 5/5 ok`, `Titan link on`, the puppet's mask `quad,titan`, the scene CAPS
+  `caps sent` / `partner caps` with caps2 `0x[C-F].....` both ways (kCap2TitanLink 0x800000 with kCap2LinkCensus 0x400000) and her
+  `the host takes the Titan link (scene CAPS kCap2TitanLink)`; B the host's bring at bt-field-mknot-s, her Quad puppet, her two
+  test hits through the changed host apply (HostApplyKey branches to the Titan path by the record's type) applied once each,
+  his status 90 to her, his retreat removes her puppet. Nologs: `FAULTED`, `(Titan )?byte check FAILED`, `host: .*refused`,
+  `test hit for the host's Titan`, `[gate] OTGC WRITE`.
+* **`20261206-065750-two-games-titan-link` PASS** (57 steps, 76 s): host caps2 0xFFFBDF, guest 0xFFFFDF (both with 0x800000), her
+  `the host takes the Titan link` at 12.6 s (her clock), the bring at 44.6 s (host clock) and `quad:0E001..0E003:100/100`,
+  her puppet shown 177 m off, `her hit #1 on quad 0E001 (kind 4 test, 5.0 measured): applied (life 100.0 -> 95.0)` at 48.9 s and
+  #2 `(95.0 -> 90.0)` at 49.2 s (both after the 48.8 s action), her status `health 90/100`, the puppet removed `the host's catcher
+  is gone` after his command 1. Real saves unchanged on both, 0 game-server writes, the Steam stats guard on both.
+* `boss-probe-titan-rematch` (new, probe, solo, story-pack): point 14, `story_area 1400`, `story_order_id 1 20610` (Order 64's
+  nightmare), `story_scene 1 20610`, the enemy census (flags 13) and `catcher_link 0` at +5 / +15 / +30 s, then `?catcher_link 1 5
+  2` (the Titan apply when the nearest record is a Titan). **`20261206-065410-boss-probe-titan-rematch` FAIL (a probe answer)**:
+  the jump lands at (0.1, 6.6, -15.7) in an empty nightmare 4, the order starts (attempt 4, `BossBattle 1`), the scene call runs,
+  but no catcher record, no Titan component and 0 enemies at +5 / +15 / +30 s; `catcher_link 1`: `no live catcher in this
+  world`. Saves unchanged, 0 game-server writes.
+* Route T-A (point 12, `story_order 1 69`, `story_area 600`), run once as `boss-probe-titan` (removed): **`20261206-065202` FAIL**:
+  Order 69 reads id 650 and starts (the episode set 2 -> 13, attempt 4), but `story_area 600` is refused: `Sam is not free: game
+  state: PrivateRoom` (point 12 opens in the private room; no scripted room exit, G65). Saves unchanged, 0 game-server writes.
+* Not run: anything on a live Titan (the apply, the phase floor, its puppet). Needs a seed inside Episode 9 or 13 (G26).
+
+## Round 47 M13 G106 / G107: catcher types, the S3-0 census and the one-sided puppet (`two-games-catcher-puppet`, `boss-probe-catcher`; [coop-session.md](coop-session.md) "Catcher types, the boss census and the one-sided puppet")
+
+* `boss-probe-catcher` gained the S3-0 census steps after the bring: `[bt] catlink: census: record 0E00[1-3] Quad (type 1):
+  components base, quad damage; life 100.0 / 100.0 (base +0x13C)` and `[boss] census \(solo\): ... quad:0E00[1-3]:100/100 (Quad
+  record, base +0x13C)` (`waitlog` is safe: no catcher exists before the bring); `# covers:` now adds `bt-catlink`.
+  **`20261206-063103-boss-probe-catcher` PASS** (46 steps, 61 s): the bring at 26.8 s, the three census record lines and the census
+  line `quad:0E001:100/100 ...; quad:0E002 ...; quad:0E003 ...` at 28.0 s (before it, at 9.7 s: `census (solo): none`); real
+  saves unchanged, 0 game-server writes, the Steam stats guard on.
+* `two-games-catcher-puppet` (new): `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-catcher-puppet
+  -SeedSaves complete-100 -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`, `bt_sync=2`, `catcher_link=1`,
+  both at bt-field-mknot-s; `# covers: bt-catlink bt-catcher`). Legs: A the host alone brings his catchers (`catcher_link 3 0`):
+  his census lists them, her `[boss] status from host: quad ...` (BST1 with kCap2LinkCensus), link mode host_only. B her
+  puppet: `puppet #1: the host's quad ... has none in her world`, the body `demo_ctq_main_def` ready, then shown, link mode
+  puppet, `catcher_link 5`. C `@guest catcher_link 2 5 2`: two test hits applied on his catcher from the one-sided state (100 ->
+  95 -> 90) and his status 90 to her. D her bring: the pair, the puppet removed `paired with hers now (the link)`, link modes pair
+  (her) / local (him). E `catcher_link 3 1` on the host: his catchers GONE, her paired catcher told to retreat by itself (`the
+  host's catcher is gone`), link mode none. Nologs: `FAULTED`, `byte check FAILED`, `[gate] OTGC WRITE`.
+* **`20261206-062813-two-games-catcher-puppet` PASS** (75 steps, 188 s): the host's census `quad:0E001:100/100 (Quad record, base
+  +0x13C)` (x3), her BST1 entries, link mode host_only -> puppet, the body loaded in about 0.5 s and `puppet quad shown for the
+  host's 0E001 at (-896.7 -36.1 535.0)` 177 m from her; `her hit #1 on quad 0E001 (kind 4 test, 5.0 measured): applied (life
+  100.0 -> 95.0)` and #2 `(95.0 -> 90.0)`; her bring paired `host 0E002 <-> hers 0E001`, the puppet removed; after his command 1
+  her `catcher 0E003 told to retreat (the host's catcher is gone)`: the automatic retreat (round 46's open item) ran without a
+  test op. Guest clock about 6 s behind the host's; the order was checked across both logs. Real saves unchanged on both, 0
+  game-server writes, the Steam stats guard on both. Screenshots: the puppet is 177 m off in fog and not visible in
+  `01-guest-puppet.png` (the logs prove its place and show).
+* Not run: a real hit (blood weapon / hematic grenade) through the detour, hits on the puppet, any Octopus / Whale / Titan / Ghost
+  record (no seed brings one; G107 has no story seed at Orders 16, 46, 68).
+
+## Round 46 M12 G103 + G104: the host's gazers sense her body, host-only gazers on her side (`two-games-bt-sense`; [coop-session.md](coop-session.md) "BTs that sense the partner")
+
+* `two-games-bt-sense`: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-bt-sense -SeedSaves
+  complete-100 -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`, `ini bt_sync=2`, `@guest ini
+  bt_gazer_mirror=0`: her game sends no GZST2, so the host's copy can react only from his own sensing; `start control 200`,
+  `dev_god 2`, `dev_weather 1` on both; `# covers: bt-sense bt-mirror`). Legs: A control (the host at (-1026, 40), 48 m from
+  gazer 40AB1A93; the guest at (-1090, 40)): no rise, no mirror. B (bt-field-mknot-s) the guest alone at (-978, 58), 9 m from
+  40AB1A93: `waitnew` the host's rise, `mirror: on: ... (source: this game's own gazer senses the partner's body)`, the turn,
+  the pair `(+0x80 1 +0x7C 10.0)`, his notice, `HGZ sent` with `sense her`, her `live in your world too; it senses you in his
+  world` and her line or `no line`. C she goes back west: the fall, `mirror: off ... (no GZST2 for 2 s)`, `back yes`, `HGZ end
+  sent`. D `action bt_sense 1 20` (the host's test host-only entry, loc 7E570001): her `NOT in your world (host only)`, her
+  notice, `host-only episode #1`, `host-only marker [A-E]0 ... placed`, `BTs in ... not in yours: route X`, her ping pool with
+  0 ping markers, status `added 1`, the removal 12-29 s after placement, `episode #1 ended`; nologs: a ping sent / received,
+  `FAILED`, `back NO`, `GameOver yes`.
+* **`20261206-051339-two-games-bt-sense` PASS** (75 steps, 86 s; final build): A no rise. B: `rise #1: this game's gazer loc
+  40AB1A93 (field 390B7DE4 bt211_01) senses the partner's body 9.1 m from it (trigger 20.0 m, state 2, flags 0x90A01), you
+  46.7 m from it`; `mirror: on: loc 40AB1A93 kind 0 agit 1.00 ... you 46.7 m from it (trigger 20.0 m) ... (source: this
+  game's own gazer senses the partner's body)`; `turn ... yaw 90.0 -> 87.0 (toward the partner's body ...)`; `+0 loc
+  40AB1A93: ... (+0x80 1 +0x7C 10.0)`; `notice: "A BT senses your partner"`; `HGZ sent #1: 2 of his 2 live gazers within 60
+  m of her body (1 sense her)`; hers: `live in your world too; it senses you in his world` and `no line for loc 40AB1A93: your
+  own copy of it senses you` (her own copy's NEAR bit: the first run to show it). C: the fall, the mirror off after 2 s, `back
+  yes`, `HGZ end sent`. D: her episode #1, marker D0 placed at the test entry (-1090, 60, 428), both info-log lines, removed
+  15.1 s after placement (the test's 10 s plus the 5 s hold), the episode ended; no ping either way. Real saves unchanged, 0
+  game-server writes, the Steam stats guard on both. Seen once on the host's still: "Lou's stress level is increasing." next to
+  his line (unattributed; the round 42 BB gate tied such steps to falls from that ledge).
+* **`20261206-051114-two-games-bt-sense` PASS** (an earlier build, the test HGZ sent every 250 ms): the same legs; the marker
+  was removed 3.0 s after placement on the end message (the cadence and the 5 s hold were fixed for 051339).
+* Not run: a real mission-only field (story points 10 / 11, the first BT encounter censused on both: not cheap this round), a
+  gazer with 0x400000 (never sensed: the game's own rule), a real-save guest (no marker: unit-tested in `MarkDecide`), an
+  older peer without `kCap2BtSense`.
+
+## Round 46 M12 G102: held items the receiver does not own, the maser gun's classification (`two-games-held-stream`, `two-games-maser-shots`; [coop-session.md](coop-session.md) "Held items the receiver does not own")
+
+* `two-games-held-stream`: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-held-stream -SeedSaves
+  story-pack -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`, `start story 11`: early game, the host owns
+  no sticky gun and no maser gun; `# covers: held-items weapons shots`). Steps: `[config] held_stream=1` on both, `dev_god 2`;
+  her `dev_give 0 446870126 1` (Sticky Gun) and `dev_give 0 1643247843 1` (Maser Gun) on her sandbox; the host 4 m behind her
+  (`shots 3 4 160`); her wheel's eight slots in turn (each: `pad dpad_right` + the stick, a still on both, LT 1.5 s, LT + RT
+  0.6 s). Required at the end (no sticky gun exists in either world before her give): the host's `held items:
+  'ds/entities/weapons/sticky_gun' streamed in`, `held clone ... (streamed by GUID: an item we do not own)`, `held clone n
+  'ds/entities/weapons/sticky_gun' shown`; no stream FAULT, byte check FAILED, `held clones off` or OTGC WRITE.
+* **`20261206-043748-two-games-held-stream` PASS** (132 steps, 215 s; run with the first cut of the scenario, whose stream lines
+  were optional, all present in its logs): her wheel's down slot took the sticky gun, its left slot the maser gun. The host
+  streamed each by its STR1 GUID (`'ds/entities/weapons/sticky_gun' streamed in 0.00 s: DSWeaponEntityResource ...`, the same
+  for `maser_gun`), made the held clone from it (5 components kept, the sound and `DSLaserBeamComponentResource` /
+  `DSElectricDischargeComponentResource` dropped) and showed it 0 ms after the layout (`held clone 5
+  'ds/entities/weapons/sticky_gun' shown`); `gear 26`: `2 entities created (0 approximate, 2 streamed), 0 not owned`. Stills
+  `14-host-sees-guest-down` / `16-host-sees-guest-left`: the black and orange gun in her right hand. Her LT + RT fired nothing
+  at point 11 (no round, no throwable: the sticky gun needs ammo there; `dev_ammo` was not used), so this run classifies
+  nothing. Real saves unchanged, 0 game-server writes, the Steam stats guard on.
+* `two-games-maser-shots`: `... -Scenarios two-games-maser-shots -SeedSaves complete-100 -GuestSeed profile-only -Id <id>`
+  (`start control 200`, `goto mknot-road`; her `dev_ammo 1`, the two gives; the host `gear 26 4 1`: his own resources ignored,
+  every clone streamed). Her first slot with the host on `gear 26 5 2` (the class fallback only), then `gear 26 5 1`; seven
+  slots, then empty hands. Required: her `our hand weapon 'assault_rifle' (weapon id 45, long gun) put away after ...: [1-9]
+  round(s) captured, [1-9] sent while held` (the control), her `our hand weapon 'maser_gun' (weapon id 90, maser gun) ... [the
+  maser gun's classification]`, the host's `(streamed by GUID: an item we do not own)`; optional: the host's `drawn as its class
+  fallback prop 'w_hand_gun'` and `weapon prop n 'w_hand_gun' shown`.
+* **`20261206-044209-two-games-maser-shots` PASS** (131 steps) and **`20261206-044552-two-games-maser-shots` PASS** (137
+  steps, 155 s; with the fallback step): her maser gun (top slot) fired with LT + RT (its arc and `Maser Gun 29/102` in her
+  still `10-guest-fire-top`) put `0 round(s) captured, 0 sent while held: no round through the bullet Enqueue` in 9.2 s; the
+  rifle (upper left) `6 round(s) captured, 6 sent`; the coating spray `10 round(s) captured, 0 sent` (attack 0, shot sync's
+  filter); the blood grenade, the climbing anchor and the PCC none. The host drew the maser as `w_hand_gun` on `held_stream=2`
+  (`no held clone here (...; held_stream 2): drawn as its class fallback prop 'w_hand_gun'`, shown 48 ms after its layout),
+  then, after `gear 26 5 1`, streamed it and drew the held clone; the anchor and the spray streamed too (forced). Real saves
+  unchanged, 0 game-server writes, the Steam stats guard on.
+* Not run: a stream that times out or a wrong object (unit-tested only: `heldrules::StreamStep`), a peer at another mirror
+  level, two PCs. The host's stills of `two-games-maser-shots` show his own Sam in front of her (the logs carry that run's proof).
+
+## Round 46 M12 G101: throws (`two-games-grenades`; [coop-session.md](coop-session.md) "Throws")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-grenades -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, `ini enemy_owner=0` and the round-25 keys pinned as
+  `two-games-enemy-melee`; about 90 s in the world; `# covers: throws enemy-hits`).
+* Steps: both `[config] throw_sync=1` and `[throw] <role>: throw sync on: ... watched (DSThrowable's MsgEntityInit
+  0x14292CB20): yes`; MULE Camp Southwest of Lake Knot City, every MULE resurrected, enemy sync and hits on; `throw_sync 2 0` on
+  both (the props ready, hidden); her attack entries 0x11 and 0x0D. The control: facing the mirror at 8 m before any throw of
+  hers, `enemy_hit_send 0x11 -4 0` is `NOT hers (dropped)`. Her `throw_sync 1 3` (electric) with the host's camera behind her
+  (`shots 3 6 150`): `waitnew` on the host's `the guest's #n (electric grenade, test): prop 'w_electric_grenade' shown at`,
+  screenshots, her `sent to the host`, the host's `ended (burst) ... drawn at n place(s), highest h m above its start`. Then
+  `enemy_hit_send 0x11 -4 0`: `as a grenade's blast: hers (the capture's rules) [her throw's blast rule]`, `HIT sent`, the host's
+  `HIT applied ... attack 0x11 kind 2`. The host's `throw_sync 1 1` drawn on hers as `w_grenade` (the same lines); her smoke
+  (`w_smoke_grenade`). Both statuses (`partner takes THR1: yes`, sent, drawn, 0 bad), her `hits by source` with `her throws'
+  blasts by the throw rule [1-9]`; no throw / enemy FAULT, `NOT watched`, props off, byte check FAILED or OTGC WRITE.
+* **`20261206-040844-two-games-grenades` PASS** (91 steps, 208 s): her electric test throw drawn on the host 6.7 m from him, 109
+  placements, 3.17 m apex, burst at the landing; his grenade on hers (107 placements); her smoke on his. The blast: NOT hers
+  before her throw; after it hers by the throw rule, `HIT sent #1 ... attack 0x11 ... her distance 15.0 m`, the host's `HIT
+  applied #1 id=02029 attack 0x11 kind 2`, `HIT effect id=02029 (#1): ... stamina 1000.0 -> 423.1 ... state 1 -> 2`, her `HITRES
+  #1 ... applied`. The attack entries: 0x11 damage 0, stun 750 (non-lethal); 0x0D damage 2000 (lethal: refused by the default).
+  A real DSJavelin (a MULE's spear, ~5 s after the blast) was seen by the detour on the host and NOT sent: its thrower is a
+  `DSControlledEntity`, not a Humanoid (`20261206-041133` PASS, the same run with the thrower's class in the log).
+* **`20261206-041413-two-games-grenades` PASS** (91 steps; the final build: an enemy is also an entity with
+  `DSNpcWeaponComponent` / `DSMuleComponent`): the same, plus `an enemy's #1: a DSJavelin (weapon 0, spear, ...; thrown by a
+  DSControlledEntity)` sent and drawn on the guest as `w_multi_rod` 12.1 m from her. Real saves unchanged, 0 game-server
+  writes, 0 cloud uploads, the Steam stats guard on in both games.
+* The screenshots are taken at the first placement (the grenade in the thrower's hand) and do not clearly show the small
+  prop; the logs carry the proof (every placement through `TrySetTransform` on our own prop).
+* Not run: a real grenade thrown from the pad (no pad path to a throw was found in earlier rounds), the spear's flight to its
+  end (the run quits ~2 s after it), a hematic kill in both worlds, smoke against the host's MULEs, an old-build peer (the CAPS
+  gate is unit-tested only), two PCs.
+
+## Round 45 M10 G84: the long trip (`two-games-long-trip`; [coop-session.md](coop-session.md) "Garages and online vehicles")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-long-trip -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, `timeout 1200` since the M11 carry-over (900 before): a scenario over
+  360 s, the user's decision of 2026-12-05; `# covers: vehicle-share save-guard`). Run-Batch.ps1 passes no `-TimeoutSec` unless
+  given, so the scenario's own line decides. One `waitlog` still waits 360 s at most: the trip's wait is two steps.
+* Steps: A. The host gets on the save's truck (`vehicle_sync 8`, X); her follower attaches. B (since the M11 carry-over). `vehicle_drive 25 1`, `vehicle_drive
+  22 -370 2170` (the long trip through route 1's 76 via points, 4.1 km): a via 40+ or the end within 360 s, then `ARRIVED` within
+  25 m of the target; he gets off (`save_guard 2 1`: his Sam there); `vehicle_dump 2` both; her per-id compare
+  before the save (optional, informational). C. `vehicle_share 10 0.5 1` (his mark), `vehicle_share 8 2 60` (the truck's
+  persisted entry at the far place), `save_guard 1 4 1` until `finished ok`. D. `save_guard 3` (his in-world load of that save),
+  her follow (offer #2, written, in the world, RESULT ok), `world ready (#2+)` both. E. `vehicle_share 10 0.5 2` on the host until
+  `EQUAL` (farther 0, missing 0, duplicates 0 / 0, extra 0); her `vehicle_share 3` and the snapshot, then `vehicle_share 10 0.5`
+  until `EQUAL` with the same counts; the truck at the far place in both `vehicle_dump 3`. No long trip FAILED / STOPPED, no
+  `[vshare]` / `[vdrive]` / `[save]` FAULT, no truck mirror FAILED, no OTGC write.
+* Results: `20261205-205155-two-games-long-trip` FAIL at B (104 s): leg 1 (100 m hops on the straight line) arrived 742 m away on
+  a 700 m summit in 45 s; the first hop of leg 2 went 45 m down its far side, the game ruined the truck ("Ruined: Truck:
+  Defensive.", zz-final) and the host's Sam was off it (`STOPPED: our Sam no longer drives`). The vehicle_drive 22 hops now follow
+  the terrain (60 m, 7 bearings, grade 0.3) and keep the truck's life whole. `20261205-205941-two-games-long-trip` FAIL at B (357
+  s): leg 1 swung +-60 deg around the steep waypoint (-750, 500), 86 hops without arriving, until the 300 s wait ran out. This run
+  is the first past the old cap (steps limit 855 s, game lifetime cap 900 s, steps up to 357 s). Fixed since: only a bearing that
+  brings the truck a quarter hop nearer counts (`TripPick`, unit-tested), and the life write runs only before a hop. Not run
+  again (the round's limit of two runs). Both runs: saves unchanged, 0 game-server writes, the Steam stats guard on (host and
+  guest), the online gate on.
+* Results (M11 carry-over, the fixes in coop-session.md "Long trips"): `20261205-215809-long-trip-survey` PASS (solo,
+  complete-100, 28 steps, 203 s; scenario `long-trip-survey`: Sam at five points, `vehicle_drive 23 600 20` at each: 3338-3372 of
+  3721 points with ground per square, 16 ms a square): the ground route 1 comes from. `20261205-221233` refused at once (a
+  `waitlog 660`: the parser takes 360 s at most). `20261205-221303` FAIL at E: ARRIVED (116 hops, 290 s, 1.0 m from the
+  target), C and D passed, his compare DIFFER: six unowned vehicles at Mountain Knot City (the save's writer drops them beyond
+  150 m of the player) missing after his reload. `20261205-222306` FAIL at E: ARRIVED (108 hops, 250 s), the mark left them out,
+  an area-100 trike the writer also refused came back (extra 1). `20261205-223049` FAIL at B: stalled on the route's zig-zag vias
+  up the pass (slope 1.1 there). `20261205-223509` FAIL at E: ARRIVED (105 hops, 240 s), his compare EQUAL, its result text cut
+  before `extra`. `20261205-224132-two-games-long-trip` **PASS** (83 steps, 353 s): ARRIVED 0.9 m from the target after 105 hops
+  in 243 s (0 vias skipped, the largest drop 7.9 m, 2069 m from the start); persisted entry at the far place 0.00 m; `[save]
+  finished ok: #1 (forced save F1)`; load #2 RESULT ok; his `per-id compare vs the mark: EQUAL: 17 reference, 17 ours ... worst
+  0.15 m ... extra 0` (5 the save does not write left out); hers `EQUAL: 18 reference, 18 ours ... worst 0.00 m`; truck 0x020005
+  at (-369.05, 2169.83, 217.44) in both `vehicle_dump 3`. All runs: saves unchanged, 0 game-server writes, Steam stats guard on
+  (both games), the online gate on.
+* Not run: the guest-parks-far case of the roadmap's test (she drives away and parks, he saves and reloads).
+
+## Round 44 M10 G83: vehicle battery (`two-games-vehicle-battery`; [coop-session.md](coop-session.md) "Vehicle battery")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-vehicle-battery -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: vehicle-battery vehicle-share`).
+* Steps: A. `vehicle battery copy on (2/2 byte checks ok)` both games; the partner's CAPS. B. Both Sams beside the save's truck
+  (`vehicle_sync 8`); his `vehicle_battery 2 0.2 15` (`dev set: truck .. -> 20.0 %`); her `battery from the host (periodic ...)
+  -> 20.0 %`; her `vehicle_battery 1 15` (`battery 20.0 % ... VOWN owner host`). C. She gets on (X); his grant; his `handed to the
+  guest ... our battery 20.0 %`; her handoff line; her read (19.5-20.9 %, `VOWN owner guest`). D (round 45, her charge: the user's
+  decision 2026-12-05): `[config] ... vehicle_battery_guest_charge=1` (the default; the launcher writes none); her
+  `vehicle_battery 2 0.6 15` in her sandbox while she owns it; his `battery from the guest (periodic ...) -> 59.6-60.5 % ... applied
+  (her charge, once)`; both reads 59.6-60.5 % (within 1 %), `VOWN owner guest`; his status `her charge applied [1-9] (... refused
+  0)`; no `her charge is not applied` line. No FAULT / FAILED / OTGC WRITE line.
+* Results: `20261205-060936-two-games-vehicle-battery` FAIL only at the last read's range (20.1 %: the truck's own trickle; the
+  range was 19.5-20.0). `20261205-061927-two-games-vehicle-battery` PASS (81 s): truck 0x020005 drained 100 % -> 20.0 % (4500 -> 900
+  / 4500); her copy 100 % -> 20.0 % by his periodic; his grant at epoch 1 with the handoff (20.0 %, hers already, nothing written);
+  her read 20.1 % as the owner; saves unchanged, 0 game-server writes, the Steam stats guard on. Round 45: `20261205-195623-two-games-vehicle-battery`
+  PASS (57 steps, 134 s): A-C as before; D her dev charge 20.1 % -> 60.0 % in her sandbox; his world applied it once (20.1 % -> 60.0 %,
+  902.9 -> 2700.1 / 4500); both read 60.0 % (2701.0 / 4500); his status `her charge applied 1 (again skipped 0, refused 0)`; saves
+  unchanged, 0 game-server writes, the Steam stats guard on (host and guest).
+* Not run: her handback's battery on the host after a drive, her charge by the game's own path (a generator), an older peer.
+
+## Round 44 M10 G80 + G81: roads and signs (`two-games-road-follow`; [coop-session.md](coop-session.md) "Roads and signs")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-road-follow -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, story point 13; `# covers: story-follow world-sync host-save`).
+* Steps: A. `[config] road_follow=1`; `byte checks: ok (... roads ok, signs ok)` both games; the host's road baseline
+  (`roads (world #1): 52 auto-pavers, 0 complete`). B. Both games' `world_sync 18 -1` (every paver) and `world_sync 19 1` (every
+  sign). C. The host's `world_sync 20 0`: the nearest unfinished paver's AddOwn + QueueLevelUp (`dev road: ... status 0, level-up
+  requested`); his watch `road completed (auto-paver id N ...): story follow armed; follow save: ...`; her `[orders] host: waiting
+  for his save`; his save offered; her `story follow verified`, the teleport. D. Both censuses again (`waitnew`); `world_sync 13`.
+  No FAULT / byte check FAILED / MISMATCH / OTGC WRITE line.
+* Results: `20261205-064939-two-games-road-follow` PASS (174 s; the sign line then said "placed" for kind 0).
+  `20261205-065601-two-games-road-follow` PASS (98 s, the final build): paver 2051 (road 165989191) level 1 -> 2 in 0.8 s; the follow
+  armed at once, autosave0 offered 3.1 s later; she verified it 4 s after the offer and her census read `52 auto-pavers, 1 complete, 1
+  worn, crc 0x3DE2214A` (the host's); the sign census crc 0x512B9440 in both games (own 1, saved 9; online 18 / 19); the gate
+  dropped one telemetry of the host's (hidden run), 0 OTGC writes; saves unchanged, the Steam stats guard on in both games.
+* Not run: the roadmap's `two-games-sign-gate` and `two-games-sign-share` (no sign can be placed by the mod or a hidden run yet: the
+  create call 0x1434660F0 takes the sign menu's resource objects); the ride-truck along the road before and after; road_follow=0;
+  her road contribution (round 45: built and proven, next section).
+
+## Round 45 M10 G80 phase B: her road devote, applied and paid by the host (`two-games-road-devote`; [coop-session.md](coop-session.md) "Roads and signs")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-road-devote -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, story point 13: all 52 auto-pavers at level 1 of 2; complete-100
+  has all 52 built; `# covers: host-pays world-sync story-follow host-save`).
+* Steps: A. Both `[config] road_follow=1 road_contrib=1`, `[kit] road contributions (host|guest): ...`, the world byte checks
+  (contrib, roads ok); both `resource_ledger 0` (road devotes 0, the partner takes them yes). B. Both `resource_ledger 3`, then
+  `dev_cargo 11 2 1` (the game's first metals list item, 1/1 arrived) and `resource_ledger 3` again (metals 1 piece). C. Her
+  `world_sync 20 0 2` (`dev road devote: auto-paver id N ... metals n (k piece(s) taken off her Sam)`); her `spend #1, a road
+  contribution (...) -> the host pays`; the host's `the guest's road contribution (spend #1) on auto-paver id N ... applied
+  0/0/n/0/0/0, excess 0/...; his paver invested A -> B`, the contributor line, `host paid for ...: spend #1 (a road
+  contribution, a dev test spend): she spent metals n; he paid metals n (... k piece(s) deleted ...); short nothing` (a
+  back-reference: the same n), `k of k deleted piece(s) gone from his Sam`; her `answered by the host: applied` and `applied to
+  the host's auto-paver id N: his paver invested ...`. D. Her `resource_ledger 1`: the host's `seen before (a resend): not debited
+  again`; his status (1 paid, 1 resend seen before, 0 refused, road devotes applied 1). E. The host's `world_sync 21 1`; her
+  second piece and devote; his `... (spend #2, ...) ... REFUSED: his game does not take road contributions now (test: world_sync
+  21); nothing applied` and the ledger's `REFUSED: ...; nothing applied, not debited`; her `REFUSED by the host ... native info
+  log: "Road contribution not taken by <host>'s world: not possible now"` and its `[nativeui] post`; his status (1 refused, road
+  devotes refused 1). F. His `story_follow 9` + `story_save 1`, her follow load, then her `after load #n her auto-paver id N
+  invested ... level 1/2, the host's after spend #1 ... level 1: equal (her paver follows his)`; her road census and status (2
+  sent, answered 2, 0 open, applied 1, refused 1, unsent 0). No ledger byte-check failure, no host fault / not read / not deleted,
+  no guest DIFFER / lost / not sent, no `[world]` FAULT or byte check FAILED, no OTGC WRITE.
+* Results: `20261205-202101-two-games-road-devote` FAIL at C (the host's answer buffer was the old 76-byte size: the road answer
+  is 108 bytes, so it was never sent; the apply and the payment were already right and happened once, the resends were answered
+  seen before). `20261205-202251-two-games-road-devote` PASS (93 steps, 97 s, after the fix): both Sams got metals piece
+  NameCode 28921446 (200); her devote of 200 at auto-paver 2051 (road 165989191, level 1/2); his paver invested 0/0/0/0/0/0 ->
+  0/0/200/0/0/0 (AddOthers, status 1: more needed); he paid metals 200 (1 piece deleted, an exact match by index, NameCode and
+  amount; his metals 200 -> 0 by `resource_ledger 3`); her resend answered seen before; spend #2 refused, her native line
+  posted (the info log's ring 3 -> 4); after his manualsave and her follow load her paver read 0/0/200/0/0/0 = his (her own
+  refused 200 went with the load: the save carries the paver's others' share). Saves unchanged, 0 game-server writes, 0
+  SetAchievement, the Steam stats guard on in both games.
+* Not run: a devote through the real paver terminal (the AddOwn detour's road branch; the dev op stands in), a devote that
+  completes the road (the level-up and its follow are phase A's), an older host (no kCap2Roads), a shortfall, crystals (her and
+  his crystals read 0 at story point 13).
+
+## Round 44 M10 G77 + G78 + G79: structures (`two-games-world-structures`, `world-pod-probe-solo`; [coop-session.md](coop-session.md) "Structure leftovers")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-world-structures -SeedSaves complete-100
+  -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`, Mountain Knot road; `# covers: world-sync gate`).
+  The probe: `-Scenarios world-pod-probe-solo -SeedSaves complete-100` (one game).
+* Steps: 1. The host's `dev_build` of catapult, jump ramp, chiral bridge, bridge 30 m, bridge 45 m and safe house: each ADD,
+  her mirror by the host's id ('loaded'), equal counts per type. 2. DUR (`dev_build_decay`). 3. REM manual for all six. 4.
+  Her dev shelter (GBUILD) created `printer 1 (dev)`, level 1 within 30 s, the contributor line (log only). 4b. `world_sync
+  30 1`: her build #2 REFUSED, her refund step once (`a dev build took no tool`). 5. Decay: DUR 0, `dev_build_remove 0 2`,
+  the host's `removed (decay)`, her `REM ... decay`. 6. The host's `dev_build 37`: nothing ADDed, no copy in hers (nolog).
+  No FAULT / byte check FAILED / OTGC WRITE / mirror FAIL line.
+* Results: `20261205-185411-two-games-world-structures` PASS (167 s): the six ADDs and REMs; level 1 for all six; the
+  catapult's DUR 359975 -> 596 s in hers; her shelter hid 10172 level 1 26 s after its GBUILD; REJ 1; decay REM 1 s after
+  the removal bits; counters ADD 7 / REM 7 / STATE 7 / DUR 9, mirrors 7 exact, FAIL 0; saves unchanged, 0 writes, the stats
+  guard on in both games. `20261205-185138-world-pod-probe-solo` PASS (the finding: an empty dev pod gets the removal bits
+  at once and is gone in 2 s). Failed runs kept as evidence: `20261205-081623` (no printer queue: her shelter stays at level
+  0; the default is now 1), `20261205-184246` (durability 0: no removal within 40 s; now the removal-bits stand-in),
+  `20261205-184751` (the dev pod was never ADDed).
+* Not run: a real catapult launch (the pod mirror, her pod kept local), a real PCC refund, the both-at-once pick-up, an
+  eviction, a reload per type, a jump-ramp vehicle run, the PCC UI build of each type.
+* Round 45 (G77 review fix: her pods are hers only with positive evidence): the scenario also waits for her
+  `cargo pods at world load (the copied save, the host's): N` line and, after `world_sync 3`, her counters with
+  `hers kept local 0`. `20261205-194726-two-games-world-structures` PASS (173 steps, 258 s): all round-44 steps again;
+  world-load pods 0 (complete-100 has no Player pods in the census; the net census's 2 pods are other players' online
+  ones), so the equal-bucket case with real host pods is unit-tested only; saves unchanged, 0 writes, the stats guard on.
+
+## Round 44 M10 G75: bots (`two-games-bot-follow`; [coop-session.md](coop-session.md) "Bots")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-bot-follow -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: bots`).
+* The complete-100 seed has one delivery bot in both worlds, in the hangar of Lake Knot City (id 0x042000, GUID AA5AC99E...).
+  Lake Knot is indoors (the host could not walk there: run 2), so both Sams stand on the road by Mountain Knot City (`mknot-road`).
+* Steps: A. `bot sync on` both games; the census (`bots 1`). A2. The guest's `bots 4 5000`: her bot launched beside her, the next
+  scan `her dispatch is REFUSED`, the native info-log line, the census `HELD` with a88 0x3. B. The host's `bots 2 5000`: his bot
+  launched beside him, Follow; `BOT1 #n: 1`; her copy `mirrors the host's bot id` (by GUID). He walks (`pad none 16500
+  ly=32767`). C. `bots 1`, `bots 0` (her status `after hold 0 (max 0)`), `bots 3` (the place error). No FAILED / FAULTED / AWAKE /
+  OTGC WRITE line.
+* Results: run 1 (lake-knot) FAIL: a `waitnew` for her census line logged before the step, and her game dropped BOT1 while her
+  world was not ready (it now drains and discards); the seed's bot is in the hangar. Run 2 PASS but the host did not walk (indoors;
+  moved 0.01 m). `20261205-052411-two-games-bot-follow` PASS (no A2): his bot launched beside him, he walked 47.7 m, it followed
+  (6.0 m from his Sam); her hangar copy launched and mirrored at his place; place error p50 0.09 / p95 0.65 / max 1.28 m (127).
+  `20261205-052729-two-games-bot-follow` PASS (the full proof, 96 s): her dispatch refused (one info-log line, held 1.1 m from her);
+  his walk 51.0 m; her mirror at his bot's place 52.1 m from her Sam; p50 0.06 / p95 0.48 / max 1.00 m (112); wrong_sam found 1
+  (before the hold), after hold 0; 1358 poses, 0 faults; BOT1 rx 146, 0 dropped; saves unchanged, 0 game-server writes, the Steam
+  stats guard on.
+* Not run: the release on unlink, an older peer (CAPS-gated only), several bots, a bot already out at link time, a real terminal
+  dispatch, riding a bot, bot cargo.
+
+## Round 43 M9 G67 + G74: deliveries (`two-games-delivery`, `probe-delivery-orders`; [coop-session.md](coop-session.md) "Deliveries")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-delivery -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, story point 13: Order 5, id 60 "Rare Metal Delivery", delivery
+  point 105, his Sam carries its 6 rare metals, NameCode 0x516B8D6D; `# covers: delivery handover world-cargo order-cargo`).
+* Steps: both `delivery on (10/10 byte checks ok ...)`, the CAPS both ways (`caps2 0xF`), `the partner takes the delivery`.
+  A. / B. as `two-games-handover`: he puts one rare metal down, she takes it over (G69), her proxy on her Sam. C. `delivery 2`
+  (her game's own terminal path for her proxy, her sandbox; logged only), then `delivery 1` (her DLV1 request without a
+  terminal, a dev request): his check, his game's own terminal path at point 105 (builder 0x1433BD3B0, evaluation, post), the
+  terminal's end (the result's order success 0x1433B79D0 / 0x1433B8C80, the list resets 0x1433A1760 / 0x1433A1500, the leave's
+  deletion of the pieces taken 0x1433B55E0), `COMPLETED in his world`, her proxy deleted on his answer, one G74 info-log line in
+  each game; the game's own quick save after it. D. `delivery 4` (her request again, same id, try 200): answered from his
+  ledger, NOT run again; counts his 0, hers 0. E. The mission system's lists `counts 0 0 0 0 0 0`, his forced autosave loaded
+  in the world (the guest follows): order 60 completed in both worlds, 0 rare metals in both. No FAULT / FAILED line.
+* Review fix (round 43): C. is now `delivery 2` only (her game's own terminal path: her proxy, made his order 60's cargo slot in
+  her sandbox, is in Order 5's entry; her detour takes it out and asks his game: a dev request), and the checks are strict:
+  `is COMPLETED in his world`, `answered completed`, his status `1 completed, 0 delivered`, her `the host's game completed`, her
+  order 60 `not completed` before the delivery and after his completion (D), `state 4 (completed)` in both games after the
+  reload (E), no guest-lock refusal, no `answered refused`, no proxy deselected in another order's entry.
+  `20261205-042007-two-games-delivery` PASS (158 steps, 107 s, first run): his HAND `his cargo slot 5 of the order`; her proxy
+  `made his order 60's cargo slot 5 in her sandbox (order key 0 -> 60, cargo id 0xFFFFFE0000000044 -> 0x500000000003C, +0xC0
+  0)`; `delivery 2`: `her order's entry built, partial ...; the detour took 1 entry out; afterwards her proxy is still on her`,
+  entry 0 `order key 60, 6 piece(s) (the delivered piece among them), selected 0, partial 1`, `taken out of her delivery of
+  order 60 at point 105`, delivery #39ADCF9E asked; his check `(... her point 105, her order 60) ... his game delivers it now`,
+  order 60 COMPLETED, answered completed, her proxy removed; her order 60 state 2 after it, state 4 in both after his save
+  loaded; saves unchanged, 0 game-server writes, the Steam stats guard on.
+* `20261205-010608-two-games-delivery` PASS (152 steps, 77 s of steps): delivery #2057AA72 (piece sid 3, his slot #48) at 53.83 s
+  (his clock): the request 1 entry, Order 5's entry partial with his 5 carried rare metals joined (the dev request on a
+  sandboxed host only), the lists after the post `0 0 1 1 0 0` (order 60 in the completed list), the result's success refused
+  at once (0x1433B0BC0 returned 0) and queued by the leave step (`event 0: key 60 kind 1`), the lists then `1 0 0 0 0 0`, his
+  order 60 completed (state 4) 0.0 s after; her proxy removed (DeleteBaggage); "The guest delivered the cargo for the host's
+  order" queued in both games. The game's quick save #1 and autosave #2 written at once (before the fix every save was
+  dropped); the resend answered from the ledger; counts 0 / 0; his forced save #3 loaded: order 60 completed in both worlds, 0
+  pieces in both. Real saves unchanged, 0 game-server writes, the Steam stats guard on in both games.
+* `20261205-010822-probe-delivery-orders` PASS (solo, `-SeedSaves story-pack`): points 13, 10, 11: every story order resource
+  kind 4; Order 5 (60) point 105, Order 1 (10) point 101, Order 2 (20) and Order 6 (65) none (a scene of their own); at point
+  10 two standard orders (kind 2, bit-62 keys) wait at point 101. Saves unchanged, 0 writes, stats guard on. (First run
+  `20261205-002835-probe-delivery-orders`.)
+* Development runs (FAIL at a scenario step, diagnostic): `20261205-001346` to `-004008` (the order and the builder found:
+  Order 2 has no delivery point, her builder leaves her proxy out), `-004143`, `-004558`, `-005009`, `-005437` (his saves
+  dropped after the delivery: the mission system's lists left non-empty, RE'd from the save processor 0x14341C350), `-005858`
+  (the order's success refused before the leave; the 0x81540 deletion queued later), `-010345` (his 5 carried pieces
+  unselected and deleted by the leave: the join now selects them, `cargo elsewhere` refuses, the leave waits). Every one kept
+  the real saves unchanged with 0 game-server writes and the stats guard on.
+* Not run: her real terminal reaching the detour (her builder does not put her proxy into Order 5's entry: `delivery 2` logs
+  `NOT built`), a real (non-dev) request, a one-piece order, a link drop or a crash between his run and her answer (the ledger
+  is in memory), a standard order, two PCs, an old-build peer (the CAPS gate is unit-tested; `st_delivery_rules_tests` 125
+  checks).
+
+## Round 43 M9 G69: hand-over (`two-games-handover`; [coop-session.md](coop-session.md) "Hand-over")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-handover -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, story point 11; `# covers: handover world-cargo order-cargo`).
+* Steps: both `[config] handover=1`, `hand-over on`, the CAPS both ways (`caps2 0x7`; `0xF` since G67), `the partner takes the hand-over`, G50
+  strips her copy of Order 2's morphine (NameCode 0x2A49BC9E, order 20); counts (his 1 on Sam). A. He puts his morphine down
+  (`dev_cargo 10 709475486`, `dev_cargo 2`): his table adds it, she draws its prop. B. Her request (`world_cargo 2`): his grant
+  (order cargo, on the ground), HAND, her proxy by the game's CreateAndAddBaggageToPlayer with his condition, PROXY made, one
+  native info-log line each, her prop removed; counts (hers 1 on Sam, his 1 on the ground); B1-B4 his stills of her body. C.
+  A 6 s link drop (`coop_session 1 6000` both): her proxy deleted (DeleteBaggage), his return logged exactly once with his
+  count 1 on the ground. D. Counts again (his 1 on the ground, hers 0); his status `1 handed, 1 returned, 0 cancelled`. E. His
+  forced auto save after the return, loaded in the world (`save_guard 1 4 1`, `save_guard 3`; the guest follows): his count 1
+  on the ground, hers 1 on the ground (his save's piece). No `[hand] ... NOT` / FAULT / wcargo FAILED / OTGC WRITE line.
+* `20261204-233043-two-games-handover` PASS (109 steps, 215 s), first run: his piece sid 1 (slot #34, contents 100%, coating 100%) granted at
+  49.25 s and handed over; her proxy on her Sam at 40.33 s (her clock; slot #34, condition set, 2 fields) and "The host handed
+  you the cargo"; his game "The guest carries your cargo" and her partner body's new gear layout (cargo 1, the game's own model;
+  B1 shows the case on her back); counts during: hers 1 on Sam, his 1 on the ground. Link drop: her proxy removed with
+  DeleteBaggage, his `returned to the host (the link went): exactly once (this hand-over's return 1 of 1, 1 in all)` with 1 on
+  the ground; after the link came back his gear line for her cargo 0. His save afterwards, loaded: 1 piece on the ground in his
+  world, 1 on the ground in hers. Real saves unchanged, 0 game-server writes, the Steam stats guard on in both games.
+* `20261204-233708-two-games-world-cargo` PASS (104 steps, 114 s): G68's scenario with caps2 `0x7` and the new refusal text
+  (a case without an order is not carried by the hand-over); saves unchanged, 0 game-server writes, stats guard on.
+* Not run: her pick-up from the pad (no native trigger yet), her drop / delivery of the proxy, her death's reload with the
+  proxy, his own pick-up during the grant (unit-tested: `HostPickedUp` revokes, `CensusRevokes`), two PCs, an old-build peer
+  (CAPS gate unit-tested).
+* Review fixes (round 43; both scenarios now also check `@guest nolog` for a second answer to an answered request):
+  `20261205-040245-two-games-handover` PASS (110 steps, 114 s): her request #1347813377 (a nonce id) processed once by the host,
+  granted from the live read ("the host's piece read now: on the ground"), the link drop cleared the answers and returned his
+  piece once, his save after: 1 piece; `20261205-040452-two-games-world-cargo` PASS (105 steps, 112 s): requests #1749549057 /
+  #1749549058 each processed once, one info-log line each; in the race the live read said "on his Sam" (one owner). Saves
+  unchanged, 0 game-server writes, stats guard on in both.
+
+## Round 43 M9 G68: world cargo (`two-games-world-cargo`; [coop-session.md](coop-session.md) "World cargo")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-world-cargo -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`; `# covers: world-cargo`).
+* Steps: both `[config] world_cargo=1`, `[wcargo] <role>: world cargo on`, the CAPS both ways (`caps2 0x3`; `0x7` since G69, `0xF` since G67), `partner takes
+  BAG1`. A. The host is given a Normal M case (`dev_cargo 1 1`) and drops it (`dev_cargo 2`): his table adds it, the guest
+  makes its prop and reads it back within 1 m; she goes 3.5 m from it and takes four screenshots (A1-A4, the camera turned a
+  quarter each). B. The guest's own case (`dev_cargo 1 2`, another NameCode) dropped: the host makes its prop (within 1 m),
+  his table adds it from her world; B1-B4. C. Her request for his piece (`world_cargo 2`) is refused (`not possible`; a Normal M case without an order: G69 grants order cargo only)
+  with her info-log line. D. The race: `world_cargo 3 1` on the host, her request and his `dev_cargo 3` pick-up back to back;
+  at the end exactly one owner (the host), her prop of it removed. No FAILED / NOT / `MORE than 1 m` / props-off line.
+* `20261204-224851-two-games-world-cargo` PASS (93 s): the guest's prop of his piece #837 (NameCode 0x486B35A7, sid 14,
+  NormalMiddle) read back 0.000 m from his game's piece; the host's prop of her piece 0.000 m; the pieces near
+  (-1153, 338) that lie in both saves matched as the same piece and not drawn; her request granted (test grant) and revoked
+  0.4 s later by his pick-up: owners 1 the host / 0 the guest. Real saves unchanged, 0 game-server writes, the Steam stats
+  guard on in both games.
+* `20261204-225129-two-games-world-cargo` PASS (104 steps, 102 s; the screenshots added): the same, 0.000 m both ways (her
+  prop 13.3 m then 3.8 m from her Sam, his 6.1 m from his), the refusal and her info-log line "The host's cargo cannot be
+  handed over yet" (queued), granted at 86.78 s and revoked at 86.88 s, final owners 1 / 0 / 14 on the ground. Saves
+  unchanged, 0 game-server writes, stats guard on. In the stills cases stand near the players (A3: one left of the host's
+  body; B4: a standing case beside the host); which case in a still is the drawn prop is not marked (no pin, the native-UI
+  rule).
+* Development run: `20261204-224644-two-games-world-cargo` FAIL at scenario line 76 only: the refusal regex lacked the
+  `(no proxy carry: G69)` text; A, B and C had worked.
+* Not run: a real drop / throw / spill from the pad, a river or fall spill, lost cargo found by one player, a reload with
+  pieces on the ground, two PCs, an old-build peer (the log line is unit-tested via the CAPS gate only).
+
+### Round 46: M12 review fixes
+
+`20261206-060247-two-games-grenades` PASS (91 steps): the smoke-prop step now matched `(smoke grenade, test): prop 'w_smoke_grenade' shown at`, not just any end of the throw; throw props are liveness-checked (PollProps) before DrawTick. `20261206-060419-two-games-catcher-link` PASS (69 steps): the catcher test paths still run in a hidden run after their new real-save gate, and the three Quads paired by place with the retreated list keyed by record key and component.
+
+## Round 49 M15 G132 + M2 G13: logs, the session header and crash dumps (`two-games-crash-test`; [coop-session.md](coop-session.md) "Logs, session header and crash dumps")
+
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-crash-test -Id g132-crash` (the launcher's Local
+  test files as they are; covers `logs host-save`). The supervisor now also collects `stranded_together.prev.log` of both games.
+* **`20261206-180202-two-games-crash-test` PASS** (47 steps, 89 s): both session headers (the host's `log rotations at start 1 (the last run's log:
+  stranded_together.prev.log)`, `role host|guest, host_save 1`, Windows and GPU lines), `[crash] minidumps on` in both (the
+  host's under `automation\out\crash`, the guest's under its instance's `automation\out\crash`), the peer lines on both
+  (`mod build ... the same`, `scene hello caps 0xFFEF`); the guest's test dump `crash-...-test.dmp (522 KB): no exception (a
+  test dump)`; the forced tick fault on the guest (`crash_test 1`): `[crash] test: the per-frame tick faults now`, `[mod]
+  EXCEPTION in the per-frame sync`, `[coop] host-held save session STOPPED (guest)`, `[seh] absorbed 1 fault(s) ... passed to
+  the game's report 0`, no real dump; 30 s later both games render (screenshots `01-*-30s-after-the-fault`), the host's link
+  still up, both exit 0 by WM_CLOSE. `game\stranded_together.prev.log` is the previous log (the user's 0.5.1 run of Nov 16),
+  moved back out of the game folder by the restore (`game-new\`). Saves unchanged, 0 game-server writes, stats guard on in both.
+* Two earlier runs failed on the scenario, not the mod: a regex for the test dump's text, and a `waitnew` for a line logged in
+  the same millisecond as the previous step's (now `waitlog`). The first run found two real bugs, fixed before the PASS: the
+  dumps went to the real mod folder (crash::Init ran before automation::Start set its out folder; the stray empty `crash\`
+  of that run was removed by hand) and ds.exe's own exit fault (after WM_CLOSE, exit code 0) left an empty `.dmp` and would
+  have held the exit 20 s (now: nothing during the process exit; written as `.partial` and renamed; the launcher ignores
+  empty dumps).
+* Collect logs on that run (never on the real game folder): a scratch copy (`stranded_together\` with the host's log, .prev
+  log, session.last.ini, link-status.json and a package.json; `instances\guest\` with the guest's files and its `crash\`
+  test dump; the game's settings.cfg), then `build\Release\StrandedTogether.exe --collect-logs --game-dir <scratch> --out
+  <scratch\out>`: `stranded-together-logs-local-<stamp>.zip` with 13 entries (mod/ 5, instances/guest/ 4 incl. the dump's
+  note, game/settings.cfg, manifest.txt, saves.txt, summary.txt), missing `mod/launcher.log`, the dump listed and not packed.
+  `Collect-Logs.ps1` (Windows PowerShell 5.1) on the same copy: the same 13 entries. No full SteamID, Windows user name,
+  secret or join code in either zip.
+
+## Round 49 M15 G131 (+ M2 G07 / G15): link stats and the one-PC Steam proofs (`two-games-link-stats`; [coop-session.md](coop-session.md) "Steam networking")
+
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-link-stats -Id g131-stats` (the launcher's Local
+  test files as they are, `launcherini local-test`, UDP on loopback; covers `link`).
+* **`20261206-185010-two-games-link-stats` PASS** (30 steps, 71 s): `[config] steam_send_rate_min_kbs=256 steam_send_rate_max_kbs=1024
+  steam_send_buffer_kb=1024` in both; both games' `[link] stats 10s: connected over udp, rtt 0-1 ms, jitter 0 ms, loss 0.0 %, ...,
+  tx 29.7 KB/s (frames 28.6, ..., combat 0.9), rx 25.8 KB/s` (no Steam suffix on UDP); the host's link-status.json `"net":{...}`
+  (loss_permille, jitter_ms, retransmits_per_s, tx_kbs, rx_kbs, the per-channel kbs, connecting_s 0, reject "", restarts 0).
+  The host's `steam_selftest 1` in that UDP game: Steam ready; `steam=config; ...; result=ok` (SetConfigValue on the real
+  steamclient); P the in-process socket pair: handshake 47 ms, frames 500/500, reliable 64/64, released 519/519; M
+  SendMessageToUser(self) result 1, delivered at once in the same process; E our Messages-leg transports through our own
+  SteamID: handshake 1906 ms, frames 300/300, reliable 32/32, released 837/837, the quick status read (loopback: ping -1,
+  send rate 100 MB/s); verdict pass; the UDP link ran on (the next stats line). Saves unchanged, 0 game-server writes, the
+  steam stats guard on in both.
+* Three earlier attempts failed on the scenario, not the mod: no `start control` (the host never left the title), a
+  `waitnew` after lines logged in the same 200 ms, the send config first applied on the Messages leg only (the pair is the
+  connection leg; now both legs).
+* Not provable on one PC: two processes on one account (one identity), relay / direct routes, NAT, real loss, the send-rate
+  clamp on a real route, reconnect after a host relaunch over Steam (two PCs, two accounts).
+
+## Round 49 M15 G131 impairment part (+ M2 G08): the -net profile (`two-games-*-net`; [coop-session.md](coop-session.md) "Steam networking")
+
+* **The -net profile.** Both games' sends go through the UDP transport's lab impairment (session.ini `test_net_*`, hidden
+  runs only; `[link] TEST impairment on this game's sends: +100 ms, jitter 0..60 ms, loss 30 per mille (bursts)` in each
+  log): `ini test_net_latency_ms=100`, `ini test_net_jitter_ms=60`, `ini test_net_loss_permille=30`, `ini test_net_burst=2`.
+  Each direction is +100 ms with a uniform 0..60 ms jitter and 3 % Gilbert-Elliott loss in bursts of 2 (mean), so the round
+  trip is 200..320 ms (the 10 s `[link] stats` lines measured 227-257 ms) and both directions lose 3 %. The keys are allowed
+  on top of `launcherini local-test` since round 49 (testenv_core LauncherIniOverrideAllowed); every -net scenario checks
+  both TEST lines and one `[link] stats` line with an rtt of 150 ms or more. The Steam transport ignores the keys.
+* The five -net scenarios: four copies of a clean scenario plus the profile (no regex loosened, no timeout raised) and a camp
+  scenario built from `two-games-enemy-camp`'s steps:
+  `two-games-launcher-local-test-net` (join, the save transfer, the shared vehicles, riding together; `-SeedSaves
+  complete-100 -GuestSeed profile-only`), `two-games-follow-save-net` (the story follow save; `story-pack`),
+  `two-games-hostsave-linkloss-net` (a 20 s and a 75 s link pull and the reconnects; `ini` files as the original;
+  `complete-100`), `two-games-enemy-camp-net` (camp ownership: A, a 60 s dwell, B of `two-games-enemy-camp` with its pins;
+  `complete-100`) and `two-games-handover-net` (the delivery hand-over and its link-drop return; `story-pack`).
+  `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios <name> -SeedSaves <seed> -GuestSeed profile-only -Id g08-net`.
+* **`20261206-190300-two-games-launcher-local-test-net` PASS** (106 steps, 185 s): the host's save (1792 chunks, 1762768
+  bytes) received in 25.2 s (68 KB/s; the host's `sent completely .. in 25.5 s`; RESULT 35.4 s after the offer, her 9.3 s
+  load included); the roadster bound and driven, both summons mirrored, the ride ACCEPTED and over; 311 link retransmits.
+* **`20261206-191042-two-games-enemy-camp-net` FAIL** (scenario): the dwell put her 18 m from a MULE; her camp noticed her at
+  once (phase 0 -> 5), stayed hers (as the rules say: a camp fighting her is hers) and fainted her, so B's goto was refused.
+  Fixed in the scenario (she stays 25 m or more away). A and the dwell had held: 1 change, no silence back.
+* **`20261206-191350-two-games-enemy-camp-net` PASS** (88 steps, 173 s): the proximity take `change #1, 1 in the last
+  minute`; a 60 s dwell with the camp hers (the host's test HIT relayed and applied; `own changes 1, most in a minute 1`; no
+  camp back, no silence back; no-owner>1s 0 and two-thinking 0 on both games); the calm back `(the host nearer ...); change
+  #2, 1 in the last minute`; `own changes 2, most in a minute 1`; no `FLIP-FLOP` line. Three members were given back one by
+  one during the dwell, each found in a MULE truck there (`follower .. in a vehicle .. given back`: by design, not network).
+  After the run B's member steps were pinned to the look's member 02029 (the bare id pattern matched those older lines;
+  this run's 02029 lines are at B: host 140.6 s, guest 133.7 s).
+* **`20261206-191728-two-games-follow-save-net` PASS** (61 steps, 80 s): his order start to her verified follow 20.2 s
+  (17.9 s unimpaired, `20261204-053009`); the follow save (138 KB) received in 2.5 s.
+* **`20261206-191902-two-games-hostsave-linkloss-net` PASS** (53 steps, 259 s): the first save received in 25.9 s; the 20 s
+  pull: `the link is back after 18.2 s`, 0.2 s after the pull ended; the 75 s pull: her QuitGame at 60 s, CONNECTED 0.4 s
+  after the pull ended, the late-join offer 0.3 s later, the save (1774952 bytes) received in 28.0 s, she was in the world
+  37 s after the pull ended.
+* **`20261206-192336-two-games-handover-net` PASS** (114 steps, 102 s): his morphine granted to her, the link drop returned
+  it exactly once, one piece in his world after his save.
+* Every run: saves unchanged, 0 game-server writes, the Steam stats guard on in both games.
+* The save transfer's bound: the reliable channel keeps at most 32 messages of 1 KB in flight (link_protocol.hpp
+  kReliableWindow), about 32 KB per round trip. st_net_tests' save transfer simulation (the link's own sender, receiver,
+  RTT estimator and the lab loss chain) gives 9.0 s on loopback, 15.6 s at +40 ms each way, 25.1 s at this profile (the run:
+  25.2 s) and 38.4 s at +200 ms each way. Earlier loss detection (a RACK-style early retransmit on the sender) gained about
+  1 s in that simulation and was not kept; a wider window is a protocol change (the RELACK's 32-bit map).
+
+## Round 49 M15 G134: the final lean regression (`Run-Batch -Id m15-g134-regression`; [friend-test.md](friend-test.md))
+
+Before the two-PC test: nine protected two-game scenarios of M1 and M4-M14, each run once, unchanged (no step, regex or
+timeout touched), every one with the launcher-generated ini (`launcherini local-test`), on build `0.51.0+3f0a51-87` (the
+working tree of round 49, after G130-G133). One batch id, one call per item (`-From k -Count 1`), the seed per item:
+
+```
+pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-launcher-local-test,two-games-gate-writes,two-games-enemy-camp,two-games-catcher-finish,two-games-host-pays,two-games-guest-gameover,two-games-follow-save,two-games-delivery,two-games-boss-puppet-story -Id m15-g134-regression -SeedSaves complete-100 -GuestSeed profile-only -From 1 -Count 1
+# items 2-6 the same with -From 2..6; items 7-9 with -SeedSaves story-pack
+```
+
+| Run | Covers | Result |
+|---|---|---|
+| `20261206-200931-two-games-launcher-local-test` | join, the save transfer, vehicles, riding together (M10, M14) | PASS, 100 steps, 150 s |
+| `20261206-201200-two-games-gate-writes` | the guest's game-server writes failed locally (M1) | PASS, 43 steps, 177 s |
+| `20261206-201457-two-games-enemy-camp` | camp ownership take, dwell, give-back (M11) | PASS, 219 steps, 190 s |
+| `20261206-201808-two-games-catcher-finish` | her hit finishing his catcher (M12, M13) | PASS, 66 steps, 80 s |
+| `20261206-201928-two-games-host-pays` | her spend taken from his stock (M8) | PASS, 79 steps, 130 s |
+| `20261206-202139-two-games-guest-gameover` | her Game Over, reload and teleport (M4) | PASS, 41 steps, 193 s |
+| `20261206-202453-two-games-follow-save` | his order start, her story follow (M5) | PASS, 56 steps, 74 s |
+| `20261206-202608-two-games-delivery` | her delivery of his order cargo, the porter loop (M9) | PASS, 158 steps, 96 s |
+| `20261206-202745-two-games-boss-puppet-story` | the puppet Higgs story fight (M13) | PASS, 134 steps, 149 s |
+
+9 of 9 passed on the first run; nothing needed fixing. Every run: the host's saves UNCHANGED (hash manifest), 0 game-server
+write requests built (gate-writes: its 1 write kind failed locally, as designed), the Steam stats guard on in both games,
+and no `EXCEPTION`, `session STOPPED`, `FLIP-FLOP` or byte-check mismatch line in either game's log. The M14 features and
+the -net profile were proven earlier in round 49 and round 48 and were not rerun (lean testing). Build and unit tests on
+the same tree: a clean full rebuild of every target (`--clean-first`: no compiler warning; the two known LNK4104 notes on
+the proxy's `DllCanUnloadNow` / `DllGetClassObject` exports), `ctest -C Release -E "e2e|probe_private"` 109/109.
+
+## Round 49 M15 G135: the README screenshot (`two-games-readme-shot`; [README](../README.md))
+
+The README's two pictures come from a hidden two-game run on the launcher's own Local test files (`launcherini
+local-test`), at 1920x1080 through two run options (the scenario itself keeps `graphics low`; the options replace its
+settings):
+
+```
+pwsh -NoProfile -Command "& .\tools\testenv\Run-Batch.ps1 -Scenarios two-games-readme-shot -SeedSaves complete-100 -GuestSeed profile-only -Id m15-g135-shot -StartTestRunArgs @('-SettingsCfg','tools\testenv\settings-readme-shot.cfg','-GameSettings','tools\testenv\game-settings-readme-shot.cfg')"
+```
+
+`settings-readme-shot.cfg` is `LowGraphicsSettingsCfg` with `rendering_width` / `window_right` 1920, `rendering_height` /
+`window_bottom` 1080, AO and SSR on and the shadow map size left to the game; `game-settings-readme-shot.cfg` sets the
+graphics menu's `GraphicQuality` 3 (both games, scratch profiles only). (`--` before Start-TestRun's switches does not
+survive `pwsh -File` from bash; pass them through `-StartTestRunArgs` as above.)
+
+The scenario: both into the world (`start control 200`), the host's sky cleared (`dev_weather 0`) and his clock at 10:00
+(`set_time_of_day 10`; her sky and clock follow through `bt_weather 2` and `time_sync`), the host to the river south-west of
+Lake Knot City (`goto 1350 1050`), the guest 2.4 m to his left (`goto 1348.18 1051.25`: the complete-100 spawn faces
+forward (0.566, 0.825), right (0.825, -0.566), and a goto keeps the facing, so both face the same way). Both cameras go
+round (`pad none 1300 rx=32767`, about 180 degrees) to their fronts; frames standing and while both walk slowly towards
+their cameras (`pad none 1 ly=-14000 keep`). No F9 menu, no dev overlay; the name tags read the role ("Guest" / "Host"),
+as two games on one Steam account always do in the Local test. The game's own HUD stays (its blood gauge shows beside a
+Sam who stands still, and also while walking).
+
+| Run | What | Result |
+|---|---|---|
+| `20261206-203616-two-games-readme-shot` | exploration: 4 places (river SW of Lake Knot City, beside Lake Knot City, south of the Craftsman, the snow field west of the Weather Station), camera steps of 330 ms | PASS, 103 steps; the river (place A) chosen: the rock pillar, the tarred bridge and the snowy range behind both |
+| `20261206-204037-two-games-readme-shot` | the guest 2.4 m to his RIGHT | FAIL on an optional `?waitnew` for the body line (it had come during the goto's own step); the pictures were taken: her view good, his had her at the frame's edge (the over-the-shoulder camera sits on the player's right) |
+| `20261206-204432-two-games-readme-shot` | the guest on his LEFT (the scenario as it is now) | PASS, 64 steps, 94 s |
+
+Chosen (looked at, at full size): `docs/images/readme-two-players.png` = the host's `02-host-front` (Sam left, Fragile right,
+"Guest" over her; scaled to 1600x900) and `docs/images/readme-both-views.png` = `06-host-walk-b` and `06-guest-walk-b` of the
+same moment side by side (each 960x540). All three runs: host saves UNCHANGED, 0 game-server write requests, the Steam stats
+guard on in both games, both games exit 0.
+
+## Round 49: M15 review fixes (`Run-Batch -Id m15r-fix`)
+
+The M15 review's seven fixes (docs/coop-roadmap.md M14 "Status (round 49, M15 review)"). Only the scenarios whose code changed were rerun, once each, with `-SeedSaves complete-100 -GuestSeed profile-only`:
+
+| Run | What it covers | Result |
+|---|---|---|
+| `20261206-213020-two-games-hostsave-continue` | coop_session.cpp's account line now logs only the last 4 digits (`the game runs as Steam account ...NNNN: its save folder is DeathStrandingDC\<account>` in both games); the host save path unchanged | PASS, 86 steps, 143 s |
+| `20261206-213232-two-games-link-stats` | steam_owner.cpp's acquisition (the fault latch on the faulted paths) through the Steam selftest, the UDP link stats | PASS, 30 steps, 71 s |
+
+Also: `tools\Test-Package.ps1` on a scratch package (`tools\package.ps1 -NoBuild -OutputRoot <scratch>`) with `-OldZip dist\StrandedTogether-0.50.0.zip`: 21/21, including the new check that neither Collect logs zip holds a fake account number (in a mod log line, a `DeathStrandingDC/<n>` path and launcher-settings.json) and the update test with a settings file the launcher accepts. The acquisition-fault restart limit is not provable in a hidden run (steamclient cannot be made to fault). Unrelated to these fixes: `st_road_rules_tests` (an untracked file of later work) fails one check on a name string.

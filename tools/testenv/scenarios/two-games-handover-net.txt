@@ -1,0 +1,135 @@
+# Round 49 (M15 G131 / M2 G08): two-games-handover over a simulated internet (the -net profile, docs/hidden-testing.md: each
+# game's sends +100 ms, uniform jitter 0..60 ms, 3 % loss in bursts of 2; a round trip of 200..320 ms), hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-handover-net -SeedSaves story-pack -GuestSeed profile-only
+# The delivery hand-over of the host's order cargo (his morphine) to the guest as a proxy, the link drop that returns it exactly
+# once, and his save after it, all with the impaired link: no piece twice, none lost.
+# Pass: every step of the clean run, both "[link] TEST impairment" lines, the impaired round trip in a '[link] stats' line.
+# covers: handover world-cargo order-cargo link
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini test_net_latency_ms=100
+ini test_net_jitter_ms=60
+ini test_net_loss_permille=30
+ini test_net_burst=2
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+waitlog 5 \[config\] handover=1
+@guest waitlog 5 \[config\] handover=1
+waitlog 5 \[hand\] host: hand-over on
+@guest waitlog 5 \[hand\] guest: hand-over on
+waitlog 30 \[link\] TEST impairment on this game's sends: \+100 ms, jitter 0\.\.60 ms, loss 30 per mille \(bursts\)
+@guest waitlog 30 \[link\] TEST impairment on this game's sends: \+100 ms, jitter 0\.\.60 ms, loss 30 per mille \(bursts\)
+waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*F\)
+@guest waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*F\)
+waitlog 30 \[hand\] host: the partner takes the hand-over
+@guest waitlog 30 \[hand\] guest: the partner takes the hand-over
+@guest waitlog 60 \[cargo\] guest:   #[0-9]+: 0x2A49BC9E attr 0 case [0-9]+ vol [0-9]+ order 20 state [0-9]+: order cargo -> stripped$
+@guest waitlog 15 \[cargo\] guest: after the strip .*\(ok\)
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+action handover 1 709475486
+waitnew 10 \[hand\] host: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(1 on Sam, 0 on the ground, 0 elsewhere\)
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: [0-9]+ piece
+# ---- A. the host puts his morphine down; the guest draws it
+log A: HOST PUTS HIS MORPHINE DOWN
+@guest log A: HOST PUTS HIS MORPHINE DOWN
+action dev_cargo 10 709475486
+waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 709475486
+action dev_cargo 2
+waitlog 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+waitlog 10 \[wcargo\] host: table: piece sid [0-9]+ \(NameCode 0x2A49BC9E\) added from the host's world
+@guest waitlog 15 \[wcargo\] guest: prop of the host's piece #[0-9]+ NameCode 0x2A49BC9E sid [1-9][0-9]* made:
+@guest pad none 1200 ly=32767
+@guest wait 1500
+@guest screenshot A1-guest-sees-his-morphine
+# ---- B. her request; his grant; her proxy
+log B: HAND-OVER
+@guest log B: HAND-OVER
+@guest action world_cargo 2
+waitnew 20 \[gear\] the partner's gear: [0-9]+ items
+waitlog 5 \[hand\] host: piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, order cargo, order 20, .*granted to the guest
+waitlog 5 \[wcargo\] host: the guest's pick-up request #[0-9]+ for piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E\): granted; owner the guest
+waitlog 5 \[hand\] host: piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, order 20\) handed over to the guest
+@guest waitlog 10 \[hand\] guest: the host hands over his piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E
+@guest waitlog 15 \[hand\] guest: the host's piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, order 20 on his side\) is on her Sam as a proxy
+@guest waitlog 5 \[hand\] guest: native info log: ".* handed you the cargo"
+waitlog 10 \[hand\] host: the guest's proxy of piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E\): made on her Sam
+waitlog 3 \[hand\] host: piece sid [1-9][0-9]*: the guest carries its proxy
+waitlog 3 \[hand\] host: native info log: ".* carries your cargo"
+@guest waitlog 10 \[wcargo\] guest: prop of the host's piece #[0-9]+ .*removed
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(1 on Sam
+action handover 1 709475486
+waitnew 10 \[hand\] host: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(0 on Sam, 1 on the ground, 0 elsewhere\)
+@guest action handover 0
+@guest waitnew 5 \[hand\] status \(guest: on; .*guest proxies 1 active, 1 made
+wait 1500
+screenshot B1-host-sees-her-carry
+pad none 700 rx=32767
+wait 500
+screenshot B2-host-sees-her-carry
+pad none 700 rx=32767
+wait 500
+screenshot B3-host-sees-her-carry
+pad none 700 rx=32767
+wait 500
+screenshot B4-host-sees-her-carry
+@guest screenshot B-guest-carries
+# ---- C. the link drops: the piece is his again, exactly once
+log C: LINK DROP
+@guest log C: LINK DROP
+@both action coop_session 1 6000
+@guest waitlog 15 \[hand\] guest: proxy of the host's piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, her slot #[0-9]+\): removed from her world with the game's DeleteBaggage \(the link went
+waitlog 15 \[hand\] host: piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E\) returned to the host \(the link went\): exactly once .*his piece lies where it lay; in his world: 1 piece\(s\) of that NameCode \(0 on his Sam, 1 on the ground, 0 elsewhere\)
+waitnew 40 \[hand\] host: the partner takes the hand-over
+@guest waitnew 40 \[hand\] guest: the partner takes the hand-over
+# ---- D. after the link is back
+log D: COUNTS AFTER THE RETURN
+wait 3000
+action handover 1 709475486
+waitnew 10 \[hand\] host: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(0 on Sam, 1 on the ground, 0 elsewhere\)
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 0 piece\(s\)
+action handover 0
+waitnew 5 \[hand\] status \(host: on; .*host holds 0 active, 1 offer\(s\), 1 handed, 1 returned, 0 cancelled
+# ---- E. his save after the return, loaded in the world (the guest follows)
+log E: SAVE AND RELOAD
+@guest log E: SAVE AND RELOAD
+until 30 1500 \[save\] #[0-9]+ pending \(forced save F[0-9]+\): auto save => action save_guard 1 4 1
+waitlog 60 \[save\] finished ok: #[0-9]+ \(forced save F[0-9]+\)
+wait 2000
+action save_guard 3
+waitnew 20 \[coop\] host: in-world Load \(type 0x4
+@guest waitnew 120 \[coop\] guest: wrote the host's save #[0-9]+ .*
+@guest waitnew 180 \[coop\] guest: in the world after .* save #[0-9]+
+waitnew 120 \[coop\] host: the partner's RESULT for load #[0-9]+: ok
+wait 6000
+action handover 1 709475486
+waitnew 10 \[hand\] host: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(0 on Sam, 1 on the ground, 0 elsewhere\)
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(0 on Sam, 1 on the ground
+screenshot E-host-after-load
+@guest screenshot E-guest-after-load
+nolog \[hand\].* NOT
+nolog \[hand\].*FAULT
+@guest nolog \[hand\].* NOT
+@guest nolog \[hand\].*FAULT
+nolog \[wcargo\].*FAILED
+@guest nolog \[wcargo\].*FAILED
+@guest nolog \[cargo\] .*FAULTED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+# round 43 review fix: one clock: an unanswered request goes again only after 3 s (never every tick), and a second
+# answer to an answered request is ignored (no second info-log line)
+@guest nolog \[wcargo\] guest: the host's answer to request #[0-9]+ again
+waitlog 30 \[link\] stats 10s: connected over udp, rtt ([2-9][0-9]{2}|1[5-9][0-9]) ms
+@guest waitlog 30 \[link\] stats 10s: connected over udp, rtt ([2-9][0-9]{2}|1[5-9][0-9]) ms
+@guest quit
+wait 3000
+quit

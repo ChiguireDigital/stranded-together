@@ -1270,6 +1270,71 @@ void TestMirrorsB() {
         ev.in_vehicle = true;
         CHECK(Eligible(ev) == Refusal::in_vehicle);
     }
+    // round 45 (M11 G99): the follower's lag and the MULE's exit as a seat verdict
+    {
+        CHECK(SeatLagKeeps(true, 0) && SeatLagKeeps(true, kV3SeatLagM) && !SeatLagKeeps(true, kV3SeatLagM + 0.1));
+        CHECK(!SeatLagKeeps(false, 6) && !SeatLagKeeps(true, -1));
+        LeaseIn s;
+        s.frozen_by_us = true, s.vehicle_check = true, s.in_vehicle_host = true, s.v3_live = true;
+        s.v3_seat = false, s.v3_unseated_ms = kV3SeatWaitMs + 500;
+        CHECK(Lease(s) == LeaseVerdict::release_vehicle);  // no truck within 5 m for 3 s: the round 28 release
+        s.v3_lag_seat = true;
+        CHECK(Lease(s) == LeaseVerdict::seated && SeatedV3(s));  // her follower of its truck lags: still seated
+        s.host_guard = true, s.host_realized = false;
+        CHECK(Lease(s) == LeaseVerdict::release_host_unrealized);  // unloaded there: given back, lag or not
+        // the exit clock
+        CHECK(SeatExitSince(0, true, false, 5000) == 5000);    // out of the vehicle while seated here: starts
+        CHECK(SeatExitSince(5000, true, false, 6000) == 5000); // kept
+        CHECK(SeatExitSince(5000, true, true, 6000) == 0);     // in a vehicle again
+        CHECK(SeatExitSince(5000, false, false, 6000) == 0);   // no longer seated here (shown, released)
+        CHECK(SeatExitSince(0, false, false, 6000) == 0);
+        CHECK(SeatExitSince(0, true, false, 0) > 0);           // a clock at 0 still starts
+        LeaseIn x;
+        x.frozen_by_us = true, x.vehicle_check = true, x.v3_live = true, x.in_vehicle_host = false;
+        x.v3_exit_ms = 0, x.v3_exit_clear = false;
+        CHECK(Lease(x) == LeaseVerdict::seat_exit && SeatExitV3(x) && !Releases(LeaseVerdict::seat_exit));
+        CHECK(std::strcmp(LeaseText(LeaseVerdict::seat_exit), "getting out of a V3 truck") == 0);
+        x.v3_exit_ms = kV3ExitWaitMs - 1;
+        CHECK(Lease(x) == LeaseVerdict::seat_exit);
+        x.v3_exit_ms = kV3ExitWaitMs;
+        CHECK(Lease(x) == LeaseVerdict::keep);  // the wait ended: shown and placed at the host's frames
+        x.v3_exit_ms = 500, x.v3_exit_clear = true;
+        CHECK(Lease(x) == LeaseVerdict::keep);  // clear of her truck: shown at once
+        x.v3_exit_clear = false, x.v3_exit_ms = -1;
+        CHECK(Lease(x) == LeaseVerdict::keep);  // never seated here: no exit wait
+        x.v3_exit_ms = 500, x.v3_live = false;
+        CHECK(Lease(x) == LeaseVerdict::keep);  // V3 not live
+        x.v3_live = true, x.in_vehicle_here = true;
+        CHECK(Lease(x) == LeaseVerdict::release_vehicle);  // her own copy in a vehicle: not ours
+        x.in_vehicle_here = false, x.host_guard = true, x.host_realized = false;
+        CHECK(Lease(x) == LeaseVerdict::release_host_unrealized);
+        x.host_guard = false, x.frame_age_ms = 1600;
+        CHECK(Lease(x) == LeaseVerdict::release_silence);  // silence first
+        x.frame_age_ms = 0, x.in_vehicle_host = true, x.v3_seat = true;
+        CHECK(Lease(x) == LeaseVerdict::seated);  // back in: seated wins
+        // the corpse and carry rules leave it to the seat rule
+        CorpseIn ci;
+        ci.on = true, ci.dead = true, ci.lease = LeaseVerdict::seat_exit;
+        CHECK(CorpseLease(ci) == CorpseAct::usual);
+        DownCarryIn di;
+        di.on = true, di.down = true, di.have_rec = true, di.state = CorpseState::carried, di.lease = LeaseVerdict::seat_exit;
+        CHECK(DownCarryLease(di) == CarryAct::usual);
+        CHECK(DownLease(true, true, LeaseVerdict::seat_exit, DownIn{}) == DownAct::usual);
+        // the host's ride fields still name the truck after the MULE got out: out here after 1 s clear and unlisted
+        CHECK(V3GotOutNow(true, true, true, false));
+        CHECK(!V3GotOutNow(false, true, true, false));  // never seated here
+        CHECK(!V3GotOutNow(true, false, true, false));  // her truck unknown: cannot tell
+        CHECK(!V3GotOutNow(true, true, false, false));  // within her truck's box
+        CHECK(!V3GotOutNow(true, true, true, true));    // a fresh occupant record names it
+        double since = V3GotOutSince(0, true, 10000);
+        CHECK(since == 10000 && !V3GotOut(since, 10000) && !V3GotOut(since, 10000 + kV3GotOutMs - 1) && V3GotOut(since, 10000 + kV3GotOutMs));
+        CHECK(V3GotOutSince(since, true, 10500) == 10000 && V3GotOutSince(since, false, 10500) == 0 && !V3GotOut(0, 99999));
+        CHECK(V3GotOutSince(0, true, 0) > 0);
+        CHECK(V3GotOutKeep(true, true, false));    // his test still stale: kept out
+        CHECK(!V3GotOutKeep(true, false, false));  // his test says out: the flag is done
+        CHECK(!V3GotOutKeep(true, true, true));    // named in a record again: boarded again
+        CHECK(!V3GotOutKeep(false, true, false));
+    }
     // the keys
     cfgval::MirrorKeys k;
     CHECK(k.hold_check && k.vehicle);
@@ -1806,12 +1871,12 @@ void TestCarryOutcome() {
     CHECK(CarryOutcome(Defeat::faint, true) == 0);
     CHECK(CarryOutcome(Defeat::sleep, true) == 1);
     CHECK(CarryOutcome(Defeat::restrained, true) == 2);
-    CHECK(CarryOutcome(Defeat::dead, true) == 0);  // never a standing MULE back: a kill carried as a faint
+    CHECK(CarryOutcome(Defeat::dead, true) == 0);  // lethal refused (the opt-out): never a standing MULE back, a kill carried as a faint
     CHECK(CarryOutcome(Defeat::other, true) == 0);
     for (std::uint8_t d = 0; d < kDefeats; ++d) {
         const Defeat dd = static_cast<Defeat>(d);
         CHECK(CarryOutcome(dd, false) == -1);
-        CHECK(CarryOutcome(dd, true) <= 2);                  // never k 3 (dead) this round
+        CHECK(CarryOutcome(dd, true) <= 2);                  // never k 3 (dead) with lethal refused
         CHECK((CarryOutcome(dd, true) >= 0) == (d != 0));  // every down is carried
     }
 }
@@ -1834,8 +1899,19 @@ void TestSamDown() {
     CHECK(DownOfState(kGsGameOver | kGsKnotSpace | kGsFaint) == static_cast<std::uint8_t>(PlayerDown::dead));
     CHECK(DownOfState(kGsKnotSpace | kGsFaint) == static_cast<std::uint8_t>(PlayerDown::knot));
     CHECK(DownOfState(1ull << 8) == 0);  // Subspace alone: not down
+    // round 38 (G37): PlayerDied (bit 42) is down at once (sent as the Knot Space code), before the Knot Space bit comes
+    static_assert(kGsPlayerDied == (1ull << 42));
+    CHECK(DownOfState(kGsPlayerDied) == static_cast<std::uint8_t>(PlayerDown::knot));
+    CHECK(DownOfState(kGsPlayerDied | kGsKnotSpace) == static_cast<std::uint8_t>(PlayerDown::knot));
+    CHECK(DownOfState(kGsPlayerDied | kGsGameOver) == static_cast<std::uint8_t>(PlayerDown::dead));
+    CHECK(DownOfState(kGsPlayerDied | kGsFaint) == static_cast<std::uint8_t>(PlayerDown::knot));
     for (std::uint8_t c = 0; c <= kPlayerDownMax; ++c) CHECK(std::strcmp(PlayerDownText(c), "?") != 0);
     CHECK(std::strcmp(PlayerDownText(kPlayerDownMax + 1), "?") == 0);
+    // round 38 (G35): the faint code: a notice, never a hold; sent only to a partner that takes it, a hold code first
+    static_assert(static_cast<std::uint8_t>(PlayerDown::faint) == 5 && kPlayerDownMax == 5, "the faint code");
+    CHECK(!DownHolds(0) && !DownHolds(5) && DownHolds(1) && DownHolds(2) && DownHolds(3) && DownHolds(4));
+    CHECK(BeaconDown(0, true, true) == 5 && BeaconDown(0, true, false) == 0 && BeaconDown(0, false, true) == 0);
+    CHECK(BeaconDown(2, true, true) == 2 && BeaconDown(1, false, false) == 1);
     // the sender's latch: down at once, back after 1 s of not down; a flicker under 1 s keeps it down
     DownLatch l;
     CHECK(l.Step(0, 0) == 0);
@@ -2224,7 +2300,559 @@ void TestIdMap() {
     CHECK(!s.complete && s.mapped == IdMap::kMax && s.host == IdMap::kMax + 1);
 }
 
+// Round 45 (M11 G87): the per-GUID id table
+// Round 45 (M11 G92 / G97): the hit's source, a case of hers by the cargo rule, one HIT per ram, the hit-pose boost, the feedback line.
+// Round 45 (M11 G94 + G95): the co-op pause policy and her camp alerts
+void TestPauseKeep() {
+    // the keep: fresh, within the cap; 0 = off
+    CHECK(PauseKeeps(true, 0, 120000) && PauseKeeps(true, 120000, 120000) && !PauseKeeps(true, 120001, 120000));
+    CHECK(!PauseKeeps(false, 1000, 120000) && !PauseKeeps(true, 1000, 0) && !PauseKeeps(true, -1, 120000));
+    CHECK(ClampPauseKeepS(-5) == 0 && ClampPauseKeepS(0) == 0 && ClampPauseKeepS(120) == 120 && ClampPauseKeepS(9999) == kPauseKeepMaxS);
+    CHECK(HoldGuestPlace(2999, false) && HoldGuestPlace(kGuestPlaceHoldMs, false) && !HoldGuestPlace(3001, false) && HoldGuestPlace(60000, true));
+    CHECK(PauseGuardHide(true, false) && !PauseGuardHide(true, true) && !PauseGuardHide(false, false));
+    // her camp while she is stopped: no silence, range, unrealized or proximity back; the forced ones still go
+    CampIn g;
+    g.owner = Owner::guest, g.r = 40, g.d_g = 10, g.d_h = 200, g.phase = 0, g.hold_over = true;
+    g.silence_ms = 9000, g.paused = false;
+    CHECK(CampDecide(g).act == OwnAct::forced_back && CampDecide(g).reason == OwnReason::silence);
+    g.paused = true;
+    CHECK(CampDecide(g).act == OwnAct::none);
+    g.silence_ms = 0, g.d_g = 5000;  // her held place far beyond the range
+    CHECK(CampDecide(g).act == OwnAct::none);
+    g.paused = false;
+    CHECK(CampDecide(g).act == OwnAct::forced_back && CampDecide(g).reason == OwnReason::range);
+    g.paused = true, g.d_g = 10, g.d_h = 5;  // the host walks in, calm: kept while she is stopped
+    CHECK(CampDecide(g).act == OwnAct::none && std::strcmp(CampStaysWhy(g), "her game is stopped (the pause keep)") == 0);
+    g.paused = false;
+    CHECK(CampDecide(g).act == OwnAct::back && CampDecide(g).reason == OwnReason::host_near);
+    g.paused = true, g.unrealized_guest = true;
+    CHECK(CampDecide(g).act == OwnAct::none);
+    g.forced = true;
+    CHECK(CampDecide(g).act == OwnAct::forced_back && CampDecide(g).reason == OwnReason::forced);
+    g.forced = false, g.refused = true;
+    CHECK(CampDecide(g).act == OwnAct::forced_back && CampDecide(g).reason == OwnReason::refused);
+    g.refused = false, g.pending = true, g.ack_wait_ms = kAckTimeoutMs + 1;
+    CHECK(CampDecide(g).act == OwnAct::forced_back && CampDecide(g).reason == OwnReason::ack_timeout);
+    // no take while she is stopped
+    CampIn h;
+    h.owner = Owner::host, h.r = 10, h.d_g = 10, h.d_h = 100, h.host_loaded = true, h.phase = 0, h.cp_phase = 0;
+    CHECK(CampDecide(h).act == OwnAct::take && CampTakeFirst(h, 0));
+    h.paused = true;
+    CHECK(CampDecide(h).act == OwnAct::none && CampTakeBlock(h) && std::strstr(CampTakeBlock(h), "stopped") && !CampTakeFirst(h, 0));
+    // the notice: once per run, after 3 s, at most a minute apart, only while something waits
+    CHECK(!PauseNoticeDue(true, 2999, true, false, 1e9) && PauseNoticeDue(true, 3000, true, false, 1e9));
+    CHECK(!PauseNoticeDue(false, 5000, true, false, 1e9) && !PauseNoticeDue(true, 5000, false, false, 1e9) && !PauseNoticeDue(true, 5000, true, true, 1e9));
+    CHECK(!PauseNoticeDue(true, 5000, true, false, 59999) && PauseNoticeDue(true, 5000, true, false, 60000));
+    CHECK(std::strstr(PauseNoticeText(1), "partner paused") && std::strstr(PauseNoticeText(2), "host paused"));
+}
+void TestCampAlert() {
+    AlertCampIn c;
+    c.cp_phase = 3, c.members = 5, c.mirrors = 5, c.hers = 0, c.her_dist_m = 40, c.since_sent_ms = 1e18;
+    CHECK(AlertBlock(c) == nullptr);
+    AlertCampIn x = c;
+    x.cp_phase = 2;
+    CHECK(AlertBlock(x) && std::strcmp(AlertBlock(x), "not alerted here") == 0);
+    x = c, x.cp_phase = kPhaseUnknown;
+    CHECK(AlertBlock(x) != nullptr);
+    x = c, x.mirrors = 4;  // a member runs here (not the host's mirror)
+    CHECK(AlertBlock(x) && std::strcmp(AlertBlock(x), "not wholly the host's") == 0);
+    x = c, x.hers = 1, x.mirrors = 4;
+    CHECK(AlertBlock(x) != nullptr);
+    x = c, x.mirrors = 0;
+    CHECK(AlertBlock(x) && std::strcmp(AlertBlock(x), "no mirror of the host's") == 0);
+    x = c, x.her_dist_m = kAlertNearM + 1;
+    CHECK(AlertBlock(x) && std::strcmp(AlertBlock(x), "her Sam not near it") == 0);
+    x = c, x.her_dist_m = -1;
+    CHECK(AlertBlock(x) != nullptr);
+    x = c, x.since_sent_ms = kAlertGapMs - 1;
+    CHECK(AlertBlock(x) && std::strcmp(AlertBlock(x), "sent within 10 s") == 0);
+    x.since_sent_ms = kAlertGapMs;
+    CHECK(AlertBlock(x) == nullptr);
+    x = c, x.cp_phase = 5;
+    CHECK(AlertBlock(x) == nullptr);
+    // the host's raise: to Caution at most, escalation only, his own realized members
+    CHECK(AlertRaiseTo(3) == kPhaseCaution && AlertRaiseTo(5) == kPhaseCaution && AlertRaiseTo(2) == kPhaseUnknown && AlertRaiseTo(6) == kPhaseUnknown);
+    CHECK(AlertRaises(true, false, true, 0, 3) && AlertRaises(true, false, true, 2, 3));
+    CHECK(!AlertRaises(true, false, true, 3, 3) && !AlertRaises(true, false, true, 5, 3));       // already alerted: never lowered
+    CHECK(!AlertRaises(false, false, true, 0, 3) && !AlertRaises(true, true, true, 0, 3));       // hers, in flight
+    CHECK(!AlertRaises(true, false, false, 0, 3) && !AlertRaises(true, false, true, kPhaseUnknown, 3) && !AlertRaises(true, false, true, 0, kPhaseUnknown));
+}
+void TestHitSources() {
+    CHECK(HitSourceOf(0x47, true, false) == HitSource::bullet);   // inside a bullet: a round whatever its attack
+    CHECK(HitSourceOf(0x117, false, false) == HitSource::melee && HitSourceOf(0x10B, false, false) == HitSource::melee);
+    CHECK(HitSourceOf(0x11E, false, false) == HitSource::melee && HitSourceOf(0x129, false, false) == HitSource::melee);
+    CHECK(HitSourceOf(0x157, false, false) == HitSource::ram && HitSourceOf(0x158, false, false) == HitSource::ram);
+    CHECK(HitSourceOf(0x15E, false, true) == HitSource::ram);     // our vehicle the attacker
+    CHECK(HitSourceOf(0x15E, false, false) == HitSource::other);  // her Push: body contact, not a punch (G92 review fix)
+    CHECK(!MeleeAttack(0x15E) && PushAttack(0x15E) && !PushAttack(0x117) && MeleeAttack(0x117));
+    // her push is never sent (review 2): not a melee or ram source, and PushAttack marks it for the drop
+    CHECK(PushAttack(kAttackPush) && !RamAttack(0x15E) && !CargoAttack(0x15E));
+    CHECK(HitSourceOf(0x106, false, false) == HitSource::cargo && HitSourceOf(0x104, false, false) == HitSource::cargo);
+    CHECK(HitSourceOf(0x15C, false, false) == HitSource::other && HitSourceOf(0x47, false, false) == HitSource::other);
+    CHECK(std::strcmp(HitSourceText(HitSource::ram), "a vehicle ram") == 0 && std::strcmp(HitSourceText(HitSource::cargo), "cargo") == 0);
+    // a case of hers: a cargo attack, the attacker a cargo entity, her Sam within 40 m
+    CHECK(ThrownOurs(0x106, true, 12.0) && ThrownOurs(0x104, true, 0.0) && ThrownOurs(0x105, true, kThrownOursM));
+    CHECK(!ThrownOurs(0x106, false, 12.0) && !ThrownOurs(0x106, true, 41.0) && !ThrownOurs(0x106, true, -1.0) && !ThrownOurs(0x117, true, 2.0));
+    // one HIT per ram per mirror (sliding 800 ms)
+    RamDedupe rd;
+    CHECK(rd.Take(0x2029, 1000.0));
+    CHECK(!rd.Take(0x2029, 1100.0) && !rd.Take(0x2029, 1850.0));  // the same ram (the window slides)
+    CHECK(rd.Take(0x2030, 1100.0));                                 // another mirror
+    CHECK(rd.Take(0x2029, 1850.0 + kRamDedupeMs));                  // a new ram after a gap
+    for (std::uint32_t i = 0; i < 40; ++i) rd.Take(0x2100 + i, 5000.0 + i);  // a full table reuses the oldest
+    CHECK(rd.Take(0x2029, 5100.0));
+    rd.Reset();
+    CHECK(rd.Take(0x2029, 5101.0));
+    // the hit-pose boost: within 5 s of her applied HIT, with the key
+    CHECK(HitPoseBoost(true, 1000.0, 1000.0) && HitPoseBoost(true, 1000.0, 1000.0 + kHitPoseMs));
+    CHECK(!HitPoseBoost(true, 1000.0, 1001.0 + kHitPoseMs) && !HitPoseBoost(false, 1000.0, 1500.0) && !HitPoseBoost(true, -1e18, 0.0));
+    CHECK(!HitPoseBoost(true, 2000.0, 1000.0));  // a clock behind the hit
+    {
+        // the MULE she hit (60 m) takes a pose slot from a nearer one when the count is full; a seated one keeps its lead
+        PoseSlots ps;
+        PoseCand c[4] = {{0x2001, 10.0, true}, {0x2002, 12.0, true}, {0x2003, 60.0, true}, {0x2004, 90.0, true, false, true}};
+        ps.Update(c, 4, 2);
+        CHECK(ps.SlotOf(0x2004) >= 0 && ps.SlotOf(0x2001) >= 0 && ps.SlotOf(0x2003) < 0);
+        c[2].hit = true;
+        ps.Update(c, 4, 2);
+        CHECK(ps.SlotOf(0x2004) >= 0 && ps.SlotOf(0x2003) >= 0 && ps.SlotOf(0x2001) < 0);
+        c[2].dist = 131.0;  // beyond the 120 m radius (+ 10 m for a member): the boost does not reach past it
+        ps.Update(c, 4, 2);
+        CHECK(ps.SlotOf(0x2003) < 0);
+    }
+    // her feedback line: an applied HITRES (not a restrain's), once a second per mirror, with the key
+    CHECK(FeedbackDue(true, 0, false, -1e18, 0.0) && FeedbackDue(true, 0, false, 1000.0, 1000.0 + kFeedbackGapMs));
+    CHECK(!FeedbackDue(true, 0, false, 1000.0, 1500.0) && !FeedbackDue(false, 0, false, -1e18, 0.0) && !FeedbackDue(true, 3, false, -1e18, 0.0));
+    CHECK(!FeedbackDue(true, 0, true, -1e18, 0.0) && FeedbackDue(true, 0, false, 5000.0, 100.0));  // a clock reset: due again
+}
+
+void TestIdtab() {
+    Idtab t;
+    IdPairT host[6], her[6];
+    for (unsigned i = 0; i < 6; ++i) host[i] = MakeIdPair(0x2001u + i, i), her[i] = MakeIdPair(0x2001u + i, i);
+    // no table until both sides listed
+    CHECK(t.Verdict(0x2001) == IdBind::no_table && !t.HaveHost() && !t.HaveHer());
+    t.SetHost(host, 6);
+    CHECK(t.Verdict(0x2001) == IdBind::no_table && t.HaveHost());
+    t.SetHer(her, 6);
+    // the same ids and GUIDs: every one bound
+    std::uint32_t hid = 0;
+    CHECK(t.Verdict(0x2003, &hid) == IdBind::bind && hid == 0x2003);
+    CHECK(t.Stats().bound == 6 && t.Stats().host_only == 0 && t.Stats().moved == 0 && t.Stats().collide == 0 && t.Stats().her_only == 0);
+    CHECK(t.Verdict(0x2007) == IdBind::unlisted && t.Verdict(0) == IdBind::unlisted && t.Verdict(0x1FFFFF) == IdBind::unlisted);
+    // her id 0x2002 is ANOTHER enemy (a GUID the host does not list): host 0x2002 is never bound (the id alone would have bound it)
+    her[1] = MakeIdPair(0x2002, 40);
+    t.SetHer(her, 6);
+    CHECK(t.Verdict(0x2002) == IdBind::host_only && t.Collides(0x2002) && !t.Collides(0x2001));
+    CHECK(t.Stats().bound == 5 && t.Stats().host_only == 1 && t.Stats().collide == 1 && t.Stats().her_only == 1);
+    // the host's GUID 1 is her 0x2101 (an id that moved): never bound, her id said
+    her[1] = MakeIdPair(0x2101, 1);
+    t.SetHer(her, 6);
+    CHECK(t.Verdict(0x2002, &hid) == IdBind::moved && hid == 0x2101 && !t.Collides(0x2002));
+    CHECK(t.Stats().moved == 1 && t.Stats().bound == 5 && t.Stats().collide == 0);
+    // moved AND her old id reused by another GUID: moved, and a collide
+    IdPairT her7[7];
+    for (unsigned i = 0; i < 6; ++i) her7[i] = her[i];
+    her7[6] = MakeIdPair(0x2002, 41);
+    t.SetHer(her7, 7);
+    CHECK(t.Verdict(0x2002) == IdBind::moved && t.Collides(0x2002) && t.Stats().collide == 1);
+    // a GUID twice on her side: dup, never bound
+    for (unsigned i = 0; i < 6; ++i) her7[i] = MakeIdPair(0x2001u + i, i);
+    her7[6] = MakeIdPair(0x2300, 4);
+    t.SetHer(her7, 7);
+    CHECK(t.Verdict(0x2005) == IdBind::dup && t.Verdict(0x2004) == IdBind::bind && t.Stats().dup == 1);
+    // a host id twice (two GUIDs): dup for that id
+    for (unsigned i = 0; i < 6; ++i) her[i] = MakeIdPair(0x2001u + i, i);
+    t.SetHer(her, 6);
+    IdPairT hd[7];
+    for (unsigned i = 0; i < 6; ++i) hd[i] = host[i];
+    hd[6] = MakeIdPair(0x2001, 50);
+    t.SetHost(hd, 7);
+    CHECK(t.Verdict(0x2001) == IdBind::dup && t.Verdict(0x2002) == IdBind::bind);
+    // zero GUIDs and bad ids are dropped on both sides
+    IdPairT z[3];
+    z[0] = MakeIdPair(0x2001, 0);
+    z[1] = MakeIdPair(0x2002, 1);
+    std::memset(z[1].guid, 0, 16);
+    z[2] = MakeIdPair(0x1FFFFF, 2);
+    t.SetHost(z, 3);
+    CHECK(t.Stats().host == 1 && t.Verdict(0x2002) == IdBind::unlisted && t.Verdict(0x2001) == IdBind::bind);
+    // List: the host-only ids, in id order
+    for (unsigned i = 0; i < 6; ++i) host[i] = MakeIdPair(0x2001u + i, i);
+    t.SetHost(host, 6);
+    IdPairT her3[3] = {MakeIdPair(0x2001, 0), MakeIdPair(0x2004, 3), MakeIdPair(0x2009, 5)};
+    t.SetHer(her3, 3);
+    std::uint32_t ids[4] = {};
+    CHECK(t.List(IdBind::host_only, ids, 4) == 3 && ids[0] == 0x2002 && ids[1] == 0x2003 && ids[2] == 0x2005);
+    CHECK(t.List(IdBind::moved, ids, 4) == 1 && ids[0] == 0x2006);
+    CHECK(t.List(IdBind::bind, nullptr, 0) == 2);
+    std::uint8_t g[16] = {};
+    CHECK(t.HostGuid(0x2002, g) && std::memcmp(g, host[1].guid, 16) == 0 && !t.HostGuid(0x2010, g));
+    // an empty list still counts as listed (a world with no enemies): every host id host only
+    t.SetHer(her3, 0);
+    CHECK(t.HaveHer() && t.Verdict(0x2001) == IdBind::host_only && t.Stats().host_only == 6);
+    t.ClearHer();
+    CHECK(!t.HaveHer() && t.Verdict(0x2001) == IdBind::no_table && t.Stats().bound == 0 && t.Stats().host == 6);
+    t.Clear();
+    CHECK(!t.HaveHost() && t.Stats().host == 0);
+    // the adoption: the host takes it, her table complete, its print the host's beacon's
+    IdtabStats all{};
+    all.host = all.her = all.bound = 150;
+    CHECK(IdtabAdopt(true, true, 0x1234, 0x1234, all, false, false));
+    CHECK(!IdtabAdopt(false, true, 0x1234, 0x1234, all, false, false) && !IdtabAdopt(true, false, 0x1234, 0x1234, all, false, false) &&
+          !IdtabAdopt(true, true, 0x1234, 0x1235, all, false, false) && !IdtabAdopt(true, true, 0, 0, all, false, false));
+    // round 45 review (G87 fix): 0 bound pairs never adopts (the finding: her old world's pairs against his new table)
+    IdtabStats none{};
+    none.host = 150, none.her = 120, none.host_only = 150, none.her_only = 120;
+    CHECK(!IdtabAdopt(true, true, 0x1234, 0x1234, none, false, false) && !IdtabAdopt(true, true, 0x1234, 0x1234, none, true, false));
+    IdtabStats empty{};
+    CHECK(!IdtabBoundEnough(empty, false) && !IdtabBoundEnough(empty, true));  // no pairs: no evidence
+    // the share: 50 % of the host's pairs and of hers to adopt, 25 % to keep
+    IdtabStats s{};
+    s.host = 100, s.her = 100, s.bound = 50;
+    CHECK(IdtabBoundEnough(s, false));
+    s.bound = 49;
+    CHECK(!IdtabBoundEnough(s, false) && IdtabBoundEnough(s, true));
+    s.bound = 25;
+    CHECK(IdtabBoundEnough(s, true));
+    s.bound = 24;
+    CHECK(!IdtabBoundEnough(s, true));
+    s.host = 10, s.her = 200, s.bound = 10;  // every host pair bound, but her world has 20x more (a much bigger old world)
+    CHECK(!IdtabBoundEnough(s, false));
+    s.her = 20;
+    CHECK(IdtabBoundEnough(s, false));
+    s.host = 1, s.her = 1, s.bound = 1;
+    CHECK(IdtabBoundEnough(s, false));
+    // the one test fake (one collide of 150) stays adopted
+    IdtabStats one = all;
+    one.bound = 149, one.collide = 1;
+    CHECK(IdtabAdopt(true, true, 0x1234, 0x1234, one, false, false) && IdtabAdopt(true, true, 0x1234, 0x1234, one, true, false));
+    // the host's world moved on without hers: refused even with every pair bound
+    CHECK(!IdtabAdopt(true, true, 0x5678, 0x5678, all, true, true));
+    CHECK(!IdtabHostMoved(0, 7, 0x5678, 0x5678, 8));        // nothing pinned in her world yet
+    CHECK(!IdtabHostMoved(0x1234, 7, 0x1234, 0x1234, 7));    // the same print, the same host world
+    CHECK(!IdtabHostMoved(0x1234, 7, 0, 0, 0) && !IdtabHostMoved(0x1234, 7, 0x1234, 0, 0));  // 0: not known (his load / fingerprint not done)
+    // his world counter moved on (he loaded another save, or reloaded the same one: the same print): moved
+    CHECK(IdtabHostMoved(0x1234, 7, 0x1234, 0x1234, 8) && IdtabHostMoved(0x1234, 7, 0x5678, 0x5678, 8));
+    // both counters known and equal: his counter decides (a print recomputed in the same world, e.g. after his private room: not moved)
+    CHECK(!IdtabHostMoved(0x1234, 7, 0x5678, 0x5678, 7));
+    // his counter not known now, or an older host (world 0): the print alone
+    CHECK(IdtabHostMoved(0x1234, 7, 0x5678, 0x1234, 0) && IdtabHostMoved(0x1234, 7, 0x1234, 0x5678, 0) && IdtabHostMoved(0x1234, 7, 0, 0x5678, 0));
+    // review 2: his counter and hers known and different: not his world, even with no pin yet; 0 on either side: not known
+    CHECK(IdtabWorldsDiffer(8, 7) && IdtabWorldsDiffer(7, 8) && !IdtabWorldsDiffer(7, 7) && !IdtabWorldsDiffer(0, 7) && !IdtabWorldsDiffer(8, 0));
+    CHECK(!IdtabHostMoved(0x1234, 0, 0x1234, 0x1234, 0) && !IdtabHostMoved(0x1234, 0, 0x1234, 0x1234, 8) && IdtabHostMoved(0x1234, 0, 0x5678, 0x5678, 8));
+    // the guest's gate: on / differ wait for the table while the host takes it (or its caps are not known yet)
+    CHECK(IdtabGuestGate(FpGate::on, true, false) == FpGate::no_table && IdtabGuestGate(FpGate::differ, true, false) == FpGate::no_table);
+    CHECK(IdtabGuestGate(FpGate::on, true, true) == FpGate::on && IdtabGuestGate(FpGate::differ, true, true) == FpGate::differ);
+    CHECK(IdtabGuestGate(FpGate::differ, false, false) == FpGate::differ && IdtabGuestGate(FpGate::on, false, false) == FpGate::on);
+    CHECK(IdtabGuestGate(FpGate::stale, true, false) == FpGate::stale && IdtabGuestGate(FpGate::no_peer, true, false) == FpGate::no_peer);
+    CHECK(std::strcmp(FpGateText(FpGate::no_table), "the host's per-GUID id table is not here yet") == 0);
+    // the host's sends: a change, a new link, every 30 s
+    CHECK(IdtabSendDue(true, false, 1000, 900) && IdtabSendDue(false, true, 1000, 900) && !IdtabSendDue(false, false, 1000, 900));
+    CHECK(IdtabSendDue(false, false, 31000, 1000) && !IdtabSendDue(false, false, 30999, 1000));
+    CHECK(std::strcmp(IdBindText(IdBind::host_only), "host only (its GUID is not in her world)") == 0);
+}
+
+// Round 45 (M11 G90 + G89): the host decides every death (CORPSE), her lethal rounds (refused, or staggered opt-in), her owned kills.
+void TestCorpses() {
+    // the host's state from its own read
+    CHECK(HostCorpseState({}) == CorpseState::none);
+    CorpseHostIn h;
+    h.dead = true;
+    CHECK(HostCorpseState(h) == CorpseState::lying);
+    h.hidden = true;
+    CHECK(HostCorpseState(h) == CorpseState::hidden);
+    h.realized = false;
+    CHECK(HostCorpseState(h) == CorpseState::unloaded);
+    h.carried = true;
+    CHECK(HostCorpseState(h) == CorpseState::carried);  // carried wins over unrealized and hidden
+    h.listed = false;
+    CHECK(HostCorpseState(h) == CorpseState::gone);     // missing from the walk wins over everything
+    CorpseHostIn alive;
+    alive.dead = false, alive.carried = true, alive.hidden = true;
+    CHECK(HostCorpseState(alive) == CorpseState::none);
+    for (unsigned i = 0; i < kCorpseStates; ++i) CHECK(std::strcmp(CorpseStateText(static_cast<std::uint8_t>(i)), "?") != 0);
+    CHECK(std::strcmp(CorpseStateText(kCorpseStates), "?") == 0);
+    static_assert(kCorpseFreshMs >= 3 * kCorpseResendMs && kCorpseForgetMs >= kCorpseResendMs);
+
+    // freshness and the merge
+    CHECK(CorpseFresh(0) && CorpseFresh(kCorpseFreshMs) && !CorpseFresh(kCorpseFreshMs + 1) && !CorpseFresh(-1));
+    CHECK(CorpseNewer(false, 1, 5, 1, 5));
+    CHECK(!CorpseNewer(true, 1, 5, 1, 5));
+    CHECK(!CorpseNewer(true, 1, 5, 1, 4));
+    CHECK(CorpseNewer(true, 1, 5, 1, 6));
+    CHECK(CorpseNewer(true, 1, 0xFFFF, 1, 0));  // the version wraps
+    CHECK(CorpseNewer(true, 1, 9, 2, 1));       // a new epoch replaces
+    CHECK(CorpseNewer(true, 2, 9, 1, 1));       // any other epoch replaces (the host's reset)
+
+    // the guest's lease
+    CorpseIn c;
+    c.on = true, c.dead = true, c.have_rec = true, c.state = CorpseState::lying, c.lease = LeaseVerdict::keep, c.have_pose = true;
+    CHECK(CorpseLease(c) == CorpseAct::keep);
+    {
+        CorpseIn o = c;
+        o.on = false;
+        CHECK(CorpseLease(o) == CorpseAct::usual);
+        o = c, o.dead = false;
+        CHECK(CorpseLease(o) == CorpseAct::usual);
+    }
+    // every verdict, lying with a pose
+    const LeaseVerdict usual_v[] = {LeaseVerdict::none, LeaseVerdict::hold, LeaseVerdict::forget_taken, LeaseVerdict::release_off, LeaseVerdict::release_unrealized,
+                                    LeaseVerdict::release_vehicle, LeaseVerdict::seated, LeaseVerdict::release_range};
+    for (LeaseVerdict v : usual_v) {
+        CorpseIn o = c;
+        o.lease = v;
+        CHECK(CorpseLease(o) == CorpseAct::usual);
+        o.have_rec = false;
+        CHECK(CorpseLease(o) == CorpseAct::usual);
+    }
+    // the releases the corpse overrides: silence (his frames stop on a corpse), his copy "hidden" (asleep) or "far"
+    const LeaseVerdict over_v[] = {LeaseVerdict::keep, LeaseVerdict::release_silence, LeaseVerdict::release_host_unrealized, LeaseVerdict::release_host_hidden,
+                                   LeaseVerdict::release_host_far};
+    for (LeaseVerdict v : over_v) {
+        CorpseIn o = c;
+        o.lease = v;
+        CHECK(CorpseLease(o) == CorpseAct::keep);
+        o.have_pose = false;
+        CHECK(CorpseLease(o) == CorpseAct::hide);  // never a standing corpse
+        o.have_pose = true, o.state = CorpseState::carried;
+        CHECK(CorpseLease(o) == CorpseAct::hide);
+        for (CorpseState st : {CorpseState::hidden, CorpseState::unloaded, CorpseState::gone, CorpseState::none}) {
+            o.state = st;
+            CHECK(CorpseLease(o) == CorpseAct::release);
+        }
+        // no record: kept only while the usual rules keep it
+        o = c, o.lease = v, o.have_rec = false;
+        CHECK(CorpseLease(o) == (v == LeaseVerdict::keep ? CorpseAct::keep : CorpseAct::usual));
+        o.have_pose = false;
+        CHECK(CorpseLease(o) == (v == LeaseVerdict::keep ? CorpseAct::hide : CorpseAct::usual));
+    }
+    for (unsigned a = 0; a < 4; ++a) CHECK(std::strlen(CorpseActText(static_cast<CorpseAct>(a))) > 0);
+
+    // the guest's re-entry of a lying corpse
+    CorpseEntryIn e;
+    e.on = true, e.dead = true, e.have_rec = true, e.state = CorpseState::lying;
+    CHECK(CorpseEntry(e));
+    e.a88 = 3, e.ours = 3;  // hidden and asleep by this game's release
+    CHECK(CorpseEntry(e));
+    e.ours = 1;             // asleep by the game itself
+    CHECK(!CorpseEntry(e));
+    e.a88 = 1;
+    CHECK(CorpseEntry(e));
+    e.ours = 0;             // hidden by the game (a sequence)
+    CHECK(!CorpseEntry(e));
+    e.a88 = 0;
+    CHECK(CorpseEntry(e));
+    {
+        CorpseEntryIn o = e;
+        o.her_dead = true;  // her own kill: never one
+        CHECK(!CorpseEntry(o));
+        o = e, o.state = CorpseState::carried;
+        CHECK(!CorpseEntry(o));
+        o = e, o.have_rec = false;
+        CHECK(!CorpseEntry(o));
+        o = e, o.on = false;
+        CHECK(!CorpseEntry(o));
+        o = e, o.dead = false;
+        CHECK(!CorpseEntry(o));
+    }
+}
+
+void TestLethalRounds() {
+    CHECK(LethalPolicy(false, false, false) == LethalAct::send);
+    CHECK(LethalPolicy(false, false, true) == LethalAct::send);
+    CHECK(LethalPolicy(true, true, false) == LethalAct::send);
+    CHECK(LethalPolicy(true, true, true) == LethalAct::send);
+    CHECK(LethalPolicy(true, false, false) == LethalAct::refuse);  // the opt-out enemy_hits_lethal=0
+    CHECK(LethalPolicy(true, false, true) == LethalAct::stagger);  // the opt-out with enemy_hits_lethal_stagger=1
+    static_assert(kAttackStagger == 0x47);
+    CHECK(LethalNoticeDue(false, LethalAct::refuse) && LethalNoticeDue(false, LethalAct::stagger));
+    CHECK(!LethalNoticeDue(false, LethalAct::send));
+    CHECK(!LethalNoticeDue(true, LethalAct::refuse) && !LethalNoticeDue(true, LethalAct::stagger));  // once
+    CHECK(std::strstr(LethalNoticeText(LethalAct::refuse), "Co-op:") == LethalNoticeText(LethalAct::refuse));
+    CHECK(std::strstr(LethalNoticeText(LethalAct::stagger), "stagger") != nullptr);
+    CHECK(std::strcmp(LethalNoticeText(LethalAct::refuse), LethalNoticeText(LethalAct::stagger)) != 0);
+    CHECK(std::strlen(LethalNoticeText(LethalAct::refuse)) < 96);
+    // her owned ones
+    CHECK(OwnedLethalDrop(true, true, true, true, false));
+    CHECK(!OwnedLethalDrop(false, true, true, true, false));
+    CHECK(!OwnedLethalDrop(true, false, true, true, false));
+    CHECK(!OwnedLethalDrop(true, true, false, true, false));
+    CHECK(!OwnedLethalDrop(true, true, true, false, false));
+    CHECK(!OwnedLethalDrop(true, true, true, true, true));
+    // the carry: a dead verdict is a faint unless lethal rounds are allowed (the lethal-on run: k 3)
+    CHECK(CarryOutcome(Defeat::dead, true) == 0);
+    CHECK(CarryOutcome(Defeat::dead, true, false) == 0);
+    CHECK(CarryOutcome(Defeat::dead, true, true) == 3);
+    CHECK(CarryOutcome(Defeat::dead, false, true) == -1);
+    CHECK(CarryOutcome(Defeat::faint, true, true) == 0);
+    CHECK(CarryOutcome(Defeat::restrained, true, true) == 2);
+    // Round 47 (M13 D1, the user's decision 2026-12-06): the defaults (enemy_hits_lethal=1, enemy_hits_lethal_section=1) let her
+    // lethal rounds through everywhere, never drop them on her owned ones, and carry her owned kill as dead (k 3)
+    for (int sec = 0; sec < 2; ++sec) {
+        const bool allowed = LethalAllowed(true, true, sec != 0);
+        CHECK(allowed);
+        CHECK(LethalPolicy(true, allowed, false) == LethalAct::send && LethalPolicy(true, allowed, true) == LethalAct::send);
+        CHECK(!OwnedLethalDrop(true, true, true, true, allowed));
+        CHECK(CarryOutcome(Defeat::dead, true, allowed) == 3);
+    }
+    // the opt-outs keep working with enemy_hits_lethal=0 in the open world: refused (or the stagger), her owned ones dropped by
+    // enemy_owned_lethal_guard (0: her world may kill it), her owned kill carried as a faint
+    {
+        const bool allowed = LethalAllowed(false, true, false);
+        CHECK(!allowed);
+        CHECK(LethalPolicy(true, allowed, false) == LethalAct::refuse && LethalPolicy(true, allowed, true) == LethalAct::stagger);
+        CHECK(OwnedLethalDrop(true, true, true, true, allowed) && !OwnedLethalDrop(false, true, true, true, allowed));
+        CHECK(CarryOutcome(Defeat::dead, true, allowed) == 0);
+    }
+    // her kill kept on the host until the return (HerDeadSticky): dead sets it, an unloaded frame keeps it, only a realized
+    // standing frame of hers clears it; a down (faint 1, sleep 2, restrained 3, other 5) never sets it
+    CHECK(HerDeadSticky(false, true, kSenDead) && HerDeadSticky(false, false, kSenDead) && HerDeadSticky(true, true, kSenDead));
+    CHECK(HerDeadSticky(true, false, 0));    // her copy unloaded there: kept (the bug: the back carried nothing)
+    CHECK(!HerDeadSticky(true, true, 0));    // realized and standing there again: the game revived it
+    CHECK(HerDeadSticky(true, true, 1) && HerDeadSticky(true, true, 5));  // a down frame never clears a kill
+    for (std::uint8_t d = 0; d < 8; ++d)
+        if (d != kSenDead) CHECK(!HerDeadSticky(false, true, d) && !HerDeadSticky(false, false, d));
+    static_assert(static_cast<std::uint8_t>(Defeat::dead) == kSenDead);
+    // her own corpse here: never a mirror of a live host copy; once his is dead too, mirrored as his corpse (and CorpseEntry takes it)
+    CHECK(HerCorpseRefused(true, false));
+    CHECK(!HerCorpseRefused(true, true) && !HerCorpseRefused(false, false) && !HerCorpseRefused(false, true));
+    {
+        CorpseEntryIn ce;
+        ce.on = ce.dead = ce.have_rec = true, ce.state = CorpseState::lying, ce.a88 = 3, ce.ours = 3;
+        ce.her_dead = HerCorpseRefused(true, true);
+        CHECK(CorpseEntry(ce));  // her own kill, his corpse lying: frozen again lying on her return
+        ce.her_dead = HerCorpseRefused(true, false);
+        CHECK(!CorpseEntry(ce));
+    }
+}
+
+// Round 45 (M11 G91): the bola's fallback and the tie keep; (G100) the carried down MULEs and her pick-up guard.
+void TestTieKeep() {
+    // the bola: attack 0x102 within 60 m (a test waives the distance); the strand's rule unchanged
+    CHECK(BolaFallback(0x102, 0.0, false));
+    CHECK(BolaFallback(0x102, 60.0, false));
+    CHECK(!BolaFallback(0x102, 60.1, false));
+    CHECK(!BolaFallback(0x102, -1.0, false));
+    CHECK(!BolaFallback(0x15C, 1.0, false));
+    CHECK(BolaFallback(0x102, 500.0, true));
+    CHECK(!BolaFallback(0x47, 1.0, true));
+    CHECK(!RestrainFallback(0x102, 41, 0.0, false));  // (the strand's own rule never takes the bola)
+    // the keep's clamp
+    CHECK(ClampTieKeep(-5) == 0 && ClampTieKeep(0) == 0 && ClampTieKeep(60) == 60 && ClampTieKeep(601) == kTieKeepMaxS);
+    static_assert(kTieKeepDefaultS == 60, "the roadmap's 60 s");
+    // the gauge's sanity
+    CHECK(TieGaugeOk(0.0f, 100.0f) && TieGaugeOk(100.0f, 100.0f));
+    CHECK(!TieGaugeOk(1.0f, 0.0f) && !TieGaugeOk(-1.0f, 100.0f) && !TieGaugeOk(std::nanf(""), 100.0f) && !TieGaugeOk(1.0f, std::nanf("")) && !TieGaugeOk(1.0f, 2.0e6f));
+    TieKeepIn t;
+    t.gauge = 40.0f, t.max = 100.0f, t.keep_ms = 60000;
+    CHECK(TieKeep(t) == TieDo::fill);  // first: the one fill (written only while lower)
+    t.filled = true;
+    t.gauge = 100.0f;
+    CHECK(TieKeep(t) == TieDo::wait);  // full, a type that never decays: nothing to do
+    t.gauge = 99.0f;
+    CHECK(TieKeep(t) == TieDo::wait);  // never decays: a lower gauge is the game's own (no top-up)
+    t.decays = true;
+    CHECK(TieKeep(t) == TieDo::top_up);  // decays: kept full
+    t.gauge = 100.0f;
+    CHECK(TieKeep(t) == TieDo::wait);
+    t.gauge = 50.0f, t.age_ms = 59999;
+    CHECK(TieKeep(t) == TieDo::top_up);
+    t.age_ms = 60000;
+    CHECK(TieKeep(t) == TieDo::over);  // the keep is over: the game's own decay from now
+    t.keep_ms = 0, t.age_ms = 500;
+    CHECK(TieKeep(t) == TieDo::over);  // enemy_tie_keep=0: the fill only
+    TieKeepIn u = t;
+    u.filled = false;
+    CHECK(TieKeep(u) == TieDo::fill);  // the fill even with the keep 0
+    t.keep_ms = 60000, t.age_ms = 1000;
+    t.defeat = static_cast<std::uint8_t>(Defeat::none);
+    CHECK(TieKeep(t) == TieDo::untied);  // a comrade (or the game) untied it: never tied again
+    t.defeat = static_cast<std::uint8_t>(Defeat::faint);
+    CHECK(TieKeep(t) == TieDo::untied);
+    t.defeat = static_cast<std::uint8_t>(Defeat::restrained);
+    t.comp = false;
+    CHECK(TieKeep(t) == TieDo::wait);  // unrealized: nothing written
+    t.comp = true, t.max = 0.0f;
+    CHECK(TieKeep(t) == TieDo::wait);  // an unreadable maximum: nothing written
+    t.max = 100.0f, t.same = false;
+    CHECK(TieKeep(t) == TieDo::lost);
+    t.same = true, t.owned = false;
+    CHECK(TieKeep(t) == TieDo::lost);  // the guest took it (or the host took it back): its owner's game decides
+    for (unsigned i = 0; i < 6; ++i) CHECK(std::strcmp(TieDoText(static_cast<TieDo>(i)), "") != 0);
+}
+void TestDownCarry() {
+    // the host's state of a down MULE
+    DownCarryHostIn h;
+    CHECK(HostDownCarryState(h) == CorpseState::none);  // standing: none (alive again)
+    h.down = true;
+    CHECK(HostDownCarryState(h) == CorpseState::lying);
+    h.carried = true;
+    CHECK(HostDownCarryState(h) == CorpseState::carried);
+    h.realized = false;
+    CHECK(HostDownCarryState(h) == CorpseState::unloaded);
+    h.listed = false;
+    CHECK(HostDownCarryState(h) == CorpseState::gone);
+    // a record only once carried, then kept until forgotten
+    CHECK(!HostDownTrack(false, true, false));
+    CHECK(HostDownTrack(false, true, true));
+    CHECK(!HostDownTrack(false, false, true));  // (never: carried is only read for a down one)
+    CHECK(HostDownTrack(true, false, false));
+    // the guest's mirror
+    DownCarryIn g;
+    g.on = true, g.down = true, g.have_rec = true, g.state = CorpseState::carried, g.lease = LeaseVerdict::keep;
+    CHECK(DownCarryLease(g) == CarryAct::hide);
+    g.lease = LeaseVerdict::release_host_hidden;
+    CHECK(DownCarryLease(g) == CarryAct::hide);  // (his copy hidden while on his back: still hidden here, kept frozen)
+    for (LeaseVerdict v : {LeaseVerdict::none, LeaseVerdict::hold, LeaseVerdict::forget_taken, LeaseVerdict::release_off, LeaseVerdict::release_unrealized,
+                           LeaseVerdict::release_vehicle, LeaseVerdict::seated, LeaseVerdict::release_range}) {
+        g.lease = v;
+        CHECK(DownCarryLease(g) == CarryAct::usual);
+    }
+    g.lease = LeaseVerdict::keep;
+    g.state = CorpseState::lying;
+    CHECK(DownCarryLease(g) == CarryAct::usual);  // put down: shown, his frames place it
+    g.state = CorpseState::carried;
+    g.on = false;
+    CHECK(DownCarryLease(g) == CarryAct::usual);
+    g.on = true, g.down = false;
+    CHECK(DownCarryLease(g) == CarryAct::usual);  // up again on the host
+    g.down = true, g.have_rec = false;
+    CHECK(DownCarryLease(g) == CarryAct::usual);  // no fresh record
+    // her pick-up of a host-owned mirror
+    CHECK(HerPickUpGuard(true, true, true));
+    CHECK(!HerPickUpGuard(false, true, true) && !HerPickUpGuard(true, false, true) && !HerPickUpGuard(true, true, false));
+    CHECK(std::strlen(kHerPickUpText) > 10 && std::strncmp(kHerPickUpText, "Co-op: ", 7) == 0);
+}
+
+void TestCampChangeWindow() {
+    // round 49 (M15 G08): the camp's own changes within a minute (a test op's forced change does not count)
+    CHECK(CampChangeCounts(OwnReason::proximity) && CampChangeCounts(OwnReason::silence) && CampChangeCounts(OwnReason::host_nearer));
+    CHECK(!CampChangeCounts(OwnReason::forced));
+    CampChangeWindow w;
+    CHECK(w.InLast(0) == 0 && w.total == 0 && w.max_min == 0);
+    CHECK(w.Add(1000) == 1);
+    CHECK(w.Add(16000) == 2);   // a back after the 15 s hold
+    CHECK(w.Add(31000) == 3);   // a take again after the hold: 3 within the minute
+    CHECK(w.max_min == 3 && w.total == 3);
+    CHECK(w.InLast(61000) == 2);   // 1000 has left the window (60 s old)
+    CHECK(w.InLast(200000) == 0);
+    CHECK(w.Add(200000) == 1 && w.max_min == 3 && w.total == 4);
+    // the ring keeps the newest 8: 20 changes 1 s apart, the window sees at most 8
+    CampChangeWindow r;
+    for (int i = 0; i < 20; ++i) r.Add(1000.0 * i);
+    CHECK(r.total == 20 && r.InLast(19000) == kCampChangeRing && r.max_min == kCampChangeRing);
+    CHECK(r.InLast(12000 + 60000 + 1) == kCampChangeRing - 1);  // the oldest kept (12 s) has left the window
+    // the 15 s hold caps the camp rules at 4 changes a minute; the gate is 2
+    static_assert(kCampFlipMaxPerMin == 2 && kCampHoldMs >= 15000.0, "the hold caps the camp rules at 4 changes a minute");
+}
+
 int main() {
+    TestCampChangeWindow();
+    TestTieKeep();
+    TestDownCarry();
+    TestCorpses();
+    TestLethalRounds();
     TestCampGeometry();
     TestCampTake();
     TestCampTakeFirst();
@@ -2273,6 +2901,10 @@ int main() {
     TestClassSetPrint();
     TestSectionLethal();
     TestIdMap();
+    TestIdtab();
+    TestHitSources();
+    TestPauseKeep();
+    TestCampAlert();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

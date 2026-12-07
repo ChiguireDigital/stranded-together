@@ -15,7 +15,9 @@
 #include <vector>
 
 #include "automation.hpp"
+#include "bt_rules.hpp"
 #include "coop_session.hpp"
+#include "dev_tools.hpp"
 #include "game_actions.hpp"
 #include "link.hpp"
 #include "log.hpp"
@@ -2646,6 +2648,305 @@ void AutoTick() {
     }
 }
 
+// ---------------------------------------------------------------- round 45 (M10 G84): the long trip (hidden runs)
+// vehicle_drive 22 <x> <y>: the vehicle our Sam drives goes to (x, y) in hops (no road, no pad: a 2 km trip in a few minutes):
+// each hop is the game's vehicle teleport (RequestTeleport, Sam aboard, as the autopilot's lap reset) onto the topmost static
+// ground the world ray finds there (+1 m), tilted to the ground's slope there (four probe rays), heading along the hop; the next
+// hop once it stands (or 6 s). It follows the terrain (vwire::TripChoose): 11 bearings (0 .. +-75 deg off the target's) at 60,
+// 45, 30, 15 and 8 m; never a hop more than kTripMaxDropM lower than the vehicle stands (runs 20261205-205155 / -213728: a
+// 38-45 m drop in one hop and the game ruined the truck at once; 10-18 m drops survived), never deeper into a BT field's 300 m
+// keep-out (bt_rules.hpp kKnownFields) or the Terrorist Camp Northwest's (run 20261205-213728 crossed bt209's on a detour and
+// its field went live); of the rest the gentle hop (grade and the landing's own slope) with the most progress, else the best
+// progress for its steepness. A trip whose distance left has not shrunk by 5 m in 15 hops ends FAILED (stalled; run
+// 20261205-213728 swung around a steep waypoint for 281 s). `vehicle_drive 25 1` makes the next trip go through a surveyed
+// route's via points first (kTripRoutes: the ground from the long-trip-survey run, a via reached within 15 m or passed);
+// `vehicle_drive 24 <m>` sets the arrival radius of the next trip (25 m by default). A test mover in a sandboxed
+// world: the vehicle's life is put back to its maximum before every hop. Ground not streamed in yet (no hit on any candidate):
+// wait 1 s, 40 tries. Its frames go to the partner as any drive (DRIVE / PARK), so her world sees the vehicle leave her
+// streaming range. `vehicle_drive 23 <r> <step>` (hidden runs, read only): the ground heights around our Sam to the log (the
+// route's survey: "[vdrive] ground scan").
+constexpr double kTripArriveM = 25.0, kTripMaxDropM = 8.0, kTripKeepoutM = 300.0, kTripProbeM = 3.0, kTripViaM = 15.0, kTripMaxTilt = 0.5;
+constexpr unsigned kTripMaxHops = 400, kTripMaxMisses = 40;
+constexpr unsigned kTripViaSkipHops = 6;  // a via not 5 m nearer in this many hops is skipped (its spot too steep to stand on)
+// Other keep-outs than the BT fields (300 m, as theirs): the Terrorist Camp Northwest of Mountain Knot City (places.txt
+// terrorist-camp-nw; its terrorists would fight the test truck).
+constexpr double kTripCamps[][2] = {{-1694.6, 1087.0}};
+// Route 1 (vehicle_drive 25 1): Mountain Knot City's road rebuilder (the complete-100 save's truck, -1212 280) to the
+// Incinerator West of Lake Knot City (-341 2226), 4.1 km, 76 via points. From the ground of run 20261205-215809-long-trip-survey
+// (five 1.2 km squares, a point every 20 m): the shortest path on that grid whose every 40-60 m step climbs or falls at most
+// 0.2 m per m, 310 m clear of the BT fields and the camp above, weighted toward the smoother ground (the lowland north-west of
+// the camp, the valley to the incinerator). Straight from the start it is 2.1 km; bt209 and the ridges between them close the
+// short ways. The grid's zig-zag up the pass west of bt209 (eight points around -1440 820) put vias on 1.1 slopes the truck
+// slid off (run 20261205-223049 stalled there): it is three points the truck stood on in runs 20261205-221303 / -222306.
+constexpr double kTripRoute1[][2] = {
+    {-1220, 280}, {-1260, 300}, {-1300, 320}, {-1320, 380}, {-1340, 420}, {-1380, 440}, {-1400, 500}, {-1440, 520}, {-1460, 560}, {-1440, 600},
+    {-1400, 620}, {-1380, 680}, {-1400, 740}, {-1440, 760}, {-1470, 795}, {-1420, 790}, {-1380, 810}, {-1400, 880}, {-1420, 940}, {-1360, 960}, {-1300, 980}, {-1340, 980}, {-1380, 980}, {-1320, 1000}, {-1320, 1040},
+    {-1300, 1100}, {-1280, 1140}, {-1300, 1200}, {-1360, 1180}, {-1340, 1240}, {-1320, 1300}, {-1300, 1360}, {-1300, 1400}, {-1320, 1340},
+    {-1340, 1300}, {-1380, 1320}, {-1360, 1360}, {-1380, 1420}, {-1420, 1400}, {-1440, 1360}, {-1440, 1400}, {-1460, 1340}, {-1480, 1400},
+    {-1500, 1460}, {-1500, 1500}, {-1500, 1540}, {-1500, 1580}, {-1480, 1640}, {-1460, 1680}, {-1440, 1740}, {-1420, 1780}, {-1380, 1800},
+    {-1340, 1820}, {-1300, 1840}, {-1260, 1860}, {-1220, 1880}, {-1180, 1900}, {-1140, 1920}, {-1100, 1940}, {-1060, 1960}, {-1040, 2000},
+    {-1000, 2000}, {-940, 2020}, {-920, 2060}, {-880, 2080}, {-860, 2140}, {-800, 2160}, {-740, 2180}, {-700, 2180}, {-680, 2220}, {-620, 2240},
+    {-560, 2220}, {-520, 2200}, {-460, 2220}, {-440, 2180}, {-400, 2180}
+};
+struct TripRoute {
+    const double (*pts)[2];
+    std::size_t n;
+};
+constexpr TripRoute kTripRoutes[] = {{nullptr, 0}, {kTripRoute1, sizeof(kTripRoute1) / sizeof(kTripRoute1[0])}};
+struct LongTrip {
+    bool on = false;
+    double tx = 0, ty = 0, sx = 0, sy = 0, sz = 0, arrive = kTripArriveM;
+    int route = 0;          // kTripRoutes index (0 none)
+    std::size_t via = 0;    // the next via point of the route (== n: the target itself)
+    double next_ms = 0, hop_ms = 0, t0 = 0;
+    unsigned hops = 0, misses = 0, detours = 0, steep = 0, life_fixes = 0, short_hops = 0, via_skips = 0;
+    double worst_drop = 0;
+    vwire::TripStall stall;
+    std::uint32_t id = 0;
+};
+LongTrip g_trip;
+double g_trip_arrive_next = kTripArriveM;  // vehicle_drive 24
+int g_trip_route_next = 0;                 // vehicle_drive 25
+
+void TripEnd(const char* why) {
+    g_trip.on = false;
+    static unsigned n = 0;
+    Log("[vdrive] long trip: %s (#%u)", why, ++n);  // "#n" counts per game (a scenario's waitlog matches the whole log)
+}
+
+// The life of the vehicle back to its maximum (the long trip's hops: a test mover in a sandboxed world).
+void TripKeepLife(std::uintptr_t e) {
+    float life = 0, max = 0;
+    if (!mem::Rd(e + kVLife, life) || !mem::Rd(e + kVLifeMax, max) || !std::isfinite(life) || !std::isfinite(max) || !(max > 0) || max > 1e6f) return;
+    if (life < max && WriteF32(e + kVLife, max) && ++g_trip.life_fixes == 1)
+        Log("[vdrive] long trip: life %.1f -> %.1f (the test mover keeps the vehicle whole before every hop; counted at the end)", life, max);
+}
+
+// The BT fields' centres (the keep-out circles).
+std::size_t TripFieldCentres(double (*out)[2], std::size_t cap) {
+    std::size_t n = 0;
+    for (const btrules::KnownField& f : btrules::kKnownFields)
+        if (n < cap) out[n][0] = f.cx, out[n][1] = f.cy, ++n;
+    for (const auto& c : kTripCamps)
+        if (n < cap) out[n][0] = c[0], out[n][1] = c[1], ++n;
+    return n;
+}
+
+// Our Sam no longer drives: why (the vehicle still in our world and its life, or gone: ruined or removed).
+void TripStopped() {
+    char why[320];
+    const char* what = "gone from our world (ruined or removed)";
+    char buf[160] = {};
+    for (const vshare::Unit& u : g_units)
+        if (u.key.id == g_trip.id && u.entity) {
+            float life = -1, max = -1;
+            mem::Rd(u.entity + kVLife, life);
+            mem::Rd(u.entity + kVLifeMax, max);
+            std::snprintf(buf, sizeof(buf), "still in our world, life %.0f of %.0f, at (%.1f, %.1f, %.1f)", life, max, u.xf.pos.x, u.xf.pos.y, u.xf.pos.z);
+            what = buf;
+            break;
+        }
+    std::snprintf(why, sizeof(why), "STOPPED: our Sam no longer drives (after %u hops in %.1f s; the vehicle 0x%06X %s)", g_trip.hops,
+                  (g_now - g_trip.t0) / 1000.0, g_trip.id, what);
+    TripEnd(why);
+}
+
+// The rotation of a vehicle heading (hx, hy) on ground rising gf per metre ahead and gr per metre to its right (rows: right,
+// forward, up, as the game's WorldTransform).
+void TripRot(double hx, double hy, double gf, double gr, WorldTransform& t) {
+    auto clamp = [](double g) { return !std::isfinite(g) ? 0.0 : g > kTripMaxTilt ? kTripMaxTilt : g < -kTripMaxTilt ? -kTripMaxTilt : g; };
+    double f[3] = {hx, hy, clamp(gf)}, r[3] = {hy, -hx, clamp(gr)};
+    auto norm = [](double* v) {
+        const double l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (l > 1e-9) v[0] /= l, v[1] /= l, v[2] /= l;
+    };
+    norm(f);
+    double u[3] = {r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]};  // right x forward
+    norm(u);
+    r[0] = f[1] * u[2] - f[2] * u[1], r[1] = f[2] * u[0] - f[0] * u[2], r[2] = f[0] * u[1] - f[1] * u[0];  // forward x up
+    for (int k = 0; k < 3; ++k)
+        t.rot.m[0][k] = static_cast<float>(r[k]), t.rot.m[1][k] = static_cast<float>(f[k]), t.rot.m[2][k] = static_cast<float>(u[k]);
+}
+
+void TripTick() {
+    if (!g_trip.on || g_now < g_trip.next_ms) return;
+    if (!g_drive.on || !g_drive.entity) return TripStopped();
+    WorldTransform xf{};
+    if (!ReadXf(g_drive.entity, xf)) {
+        g_trip.next_ms = g_now + 500;
+        return;
+    }
+    const Veh* v = FindV(g_drive.key.id);
+    const double speed = v ? v->speed_mps : 0;
+    if (g_trip.hops > 0 && speed > 0.8 && g_now - g_trip.hop_ms < 6000) {  // still settling after the last hop
+        g_trip.next_ms = g_now + 300;
+        return;
+    }
+    // the route's via points: the next one reached (within kTripViaM) or passed (nearer the one after it than the via itself
+    // is, within 45 m of it)
+    const TripRoute& rt = kTripRoutes[g_trip.route];
+    while (g_trip.via < rt.n) {
+        const double* p = rt.pts[g_trip.via];
+        const double nx = g_trip.via + 1 < rt.n ? rt.pts[g_trip.via + 1][0] : g_trip.tx, ny = g_trip.via + 1 < rt.n ? rt.pts[g_trip.via + 1][1] : g_trip.ty;
+        const double dv = std::hypot(p[0] - xf.pos.x, p[1] - xf.pos.y);
+        if (!(dv <= kTripViaM || (dv < 45.0 && std::hypot(nx - xf.pos.x, ny - xf.pos.y) < std::hypot(nx - p[0], ny - p[1])))) break;
+        ++g_trip.via;
+        g_trip.stall = vwire::TripStall{};
+        if (g_trip.via % 10 == 0 || g_trip.via == rt.n)
+            Log("[vdrive] long trip: via %zu of %zu (%.0f, %.0f) reached at (%.1f, %.1f, %.1f) after %u hops, %.1f s", g_trip.via, rt.n, p[0], p[1], xf.pos.x,
+                xf.pos.y, xf.pos.z, g_trip.hops, (g_now - g_trip.t0) / 1000.0);
+    }
+    const bool to_via = g_trip.via < rt.n;
+    const double gx = to_via ? rt.pts[g_trip.via][0] : g_trip.tx, gy = to_via ? rt.pts[g_trip.via][1] : g_trip.ty;
+    const double lx = g_trip.tx - xf.pos.x, ly = g_trip.ty - xf.pos.y, left_final = std::sqrt(lx * lx + ly * ly);
+    const double left = std::hypot(gx - xf.pos.x, gy - xf.pos.y);
+    if (!to_via && left_final <= g_trip.arrive) {
+        const double dx = xf.pos.x - g_trip.sx, dy = xf.pos.y - g_trip.sy;
+        char why[480];
+        std::snprintf(why, sizeof(why),
+                      "ARRIVED: %s 0x%06X at (%.2f, %.2f, %.2f), %.1f m from the target (arrival radius %.0f m), after %u hops (%u off the straight bearing, "
+                      "%u shorter, %u steep; the largest drop %.1f m; %u via(s) skipped) in %.1f s, %.0f m from where it started (%.1f, %.1f); life kept %u time(s)",
+                      vwire::KindName(g_drive.key.kind), g_drive.key.id, xf.pos.x, xf.pos.y, xf.pos.z, left_final, g_trip.arrive, g_trip.hops, g_trip.detours,
+                      g_trip.short_hops, g_trip.steep, g_trip.worst_drop, g_trip.via_skips, (g_now - g_trip.t0) / 1000.0, std::sqrt(dx * dx + dy * dy), g_trip.sx, g_trip.sy,
+                      g_trip.life_fixes);
+        return TripEnd(why);
+    }
+    if (g_trip.hops >= kTripMaxHops) return TripEnd("FAILED: too many hops (the vehicle does not stay where it is put?)");
+    const bool stalled = g_trip.hops > 0 && g_trip.stall.Note(left);
+    if (to_via && g_trip.stall.since >= kTripViaSkipHops) {
+        // a via point the truck cannot stand on (it slides off its slope): the next one (or the target)
+        Log("[vdrive] long trip: via %zu of %zu (%.0f, %.0f) skipped: not 5 m nearer in %u hops (too steep to stand on?), at (%.1f, %.1f, %.1f), %.0f m from it",
+            g_trip.via + 1, rt.n, gx, gy, kTripViaSkipHops, xf.pos.x, xf.pos.y, xf.pos.z, left);
+        ++g_trip.via, ++g_trip.via_skips;
+        g_trip.stall = vwire::TripStall{};
+        g_trip.next_ms = g_now;
+        return;
+    }
+    if (stalled) {
+        char why[200];
+        std::snprintf(why, sizeof(why), "FAILED: stalled at (%.1f, %.1f, %.1f), %.0f m from %s (%.0f, %.0f): no 5 m nearer in %u hops (the best %.0f m)",
+                      xf.pos.x, xf.pos.y, xf.pos.z, left, to_via ? "the via point" : "the target", gx, gy, vwire::kTripStallHops, g_trip.stall.best);
+        return TripEnd(why);
+    }
+    double bx = 0, by = 0, fx = 0, fy = 1;
+    vwire::TripHop(xf.pos.x, xf.pos.y, gx, gy, left, &bx, &by, &fx, &fy);
+    static double centres[64][2];
+    const std::size_t n_centres = TripFieldCentres(centres, 64);
+    constexpr int kN = vwire::kTripBearings * vwire::kTripDists;
+    vwire::TripCand c[kN];
+    double cx[kN] = {}, cy[kN] = {}, cz[kN] = {}, hx[kN] = {}, hy[kN] = {}, gf[kN] = {}, gr[kN] = {};
+    vwire::TripLimits lim;
+    lim.max_drop = kTripMaxDropM;
+    unsigned hits = 0;
+    for (int b = 0; b < vwire::kTripBearings; ++b) {
+        const double a = vwire::kTripOffDeg[b] * 0.017453292519943295, ca = std::cos(a), sa = std::sin(a);
+        const double dx = fx * ca - fy * sa, dy = fx * sa + fy * ca;
+        for (int d = 0; d < vwire::kTripDists; ++d) {
+            const int i = b * vwire::kTripDists + d;
+            const double len = (std::min)(vwire::kTripDistM[d], left);
+            hx[i] = dx, hy[i] = dy;
+            cx[i] = xf.pos.x + dx * len, cy[i] = xf.pos.y + dy * len;
+            double gz = std::numeric_limits<double>::quiet_NaN();
+            const int r = dev::GroundUnder(cx[i], cy[i], xf.pos.z + 400.0, xf.pos.z - 600.0, &gz);
+            if (r < 0) return TripEnd("FAILED: the world ray is not available (its byte checks, no physics world or a fault)");
+            c[i].hit = r > 0 && std::isfinite(gz);
+            hits += c[i].hit ? 1u : 0u;
+            cz[i] = gz;
+            c[i].dz = c[i].hit ? gz - xf.pos.z : 0;
+            c[i].dist = len;
+            c[i].progress = left - std::hypot(gx - cx[i], gy - cy[i]);
+            c[i].keepout = vwire::TripKeepout(cx[i], cy[i], xf.pos.x, xf.pos.y, centres, n_centres, kTripKeepoutM);
+            c[i].slope = std::numeric_limits<double>::quiet_NaN();
+            if (!c[i].hit || c[i].keepout || c[i].dz < -lim.max_drop || !(c[i].progress >= lim.min_progress * len)) continue;
+            // the landing's own slope: the ground kTripProbeM ahead / behind / left / right of it
+            double z4[4];
+            const double ox[4] = {dx, -dx, -dy, dy}, oy[4] = {dy, -dy, dx, -dx};
+            for (int k = 0; k < 4; ++k) {
+                z4[k] = std::numeric_limits<double>::quiet_NaN();
+                if (dev::GroundUnder(cx[i] + ox[k] * kTripProbeM, cy[i] + oy[k] * kTripProbeM, gz + 30.0, gz - 30.0, &z4[k]) <= 0)
+                    z4[k] = std::numeric_limits<double>::quiet_NaN();
+            }
+            c[i].slope = vwire::TripSlope(z4[0], z4[1], z4[2], z4[3], kTripProbeM);
+            gf[i] = (z4[0] - z4[1]) / (2 * kTripProbeM), gr[i] = (z4[3] - z4[2]) / (2 * kTripProbeM);
+        }
+    }
+    const int pick = vwire::TripChoose(c, kN, lim);
+    if (pick < 0) {
+        if (hits > 0) {
+            const vwire::TripRefusals rf = vwire::TripCount(c, kN, lim);
+            char why[300];
+            std::snprintf(why, sizeof(why),
+                          "FAILED: no safe hop from (%.1f, %.1f, %.1f), %.0f m left: of %u candidates with ground %u in a BT keep-out, %u more than %.0f m "
+                          "lower, %u without progress",
+                          xf.pos.x, xf.pos.y, xf.pos.z, left, rf.hit, rf.keepout, rf.drop, kTripMaxDropM, rf.progress);
+            return TripEnd(why);
+        }
+        ++g_trip.misses;
+        if (g_trip.misses % 5 == 1)
+            Log("[vdrive] long trip: no ground ahead of (%.1f, %.1f) yet (not streamed in?): try %u of %u", xf.pos.x, xf.pos.y, g_trip.misses, kTripMaxMisses);
+        if (g_trip.misses >= kTripMaxMisses) return TripEnd("FAILED: no ground found ahead (40 tries)");
+        g_trip.next_ms = g_now + 1000;
+        return;
+    }
+    const int pb = pick / vwire::kTripDists;
+    if (pb != 0) ++g_trip.detours;
+    if (c[pick].dist < (std::min)(vwire::kTripDistM[0], left) - 0.5) ++g_trip.short_hops;
+    const bool steep = std::fabs(c[pick].dz) / c[pick].dist > lim.max_grade || !(c[pick].slope <= lim.max_slope);
+    if (steep) ++g_trip.steep;
+    if (-c[pick].dz > g_trip.worst_drop) g_trip.worst_drop = -c[pick].dz;
+    WorldTransform t{};
+    t.pos.x = cx[pick], t.pos.y = cy[pick], t.pos.z = cz[pick] + 1.0;
+    TripRot(hx[pick], hy[pick], std::isfinite(c[pick].slope) ? gf[pick] : 0.0, std::isfinite(c[pick].slope) ? gr[pick] : 0.0, t);
+    TripKeepLife(g_drive.entity);
+    if (!vshare::RequestTeleport(g_drive.entity, t)) return TripEnd("FAILED: the vehicle teleport was refused");
+    ++g_trip.hops;
+    g_trip.misses = 0;
+    g_trip.hop_ms = g_now;
+    g_trip.next_ms = g_now + 1500;
+    const double rx = g_trip.tx - t.pos.x, ry = g_trip.ty - t.pos.y;
+    char via[48] = {};
+    if (to_via) std::snprintf(via, sizeof(via), " (via %zu of %zu)", g_trip.via + 1, rt.n);
+    Log("[vdrive] long trip: hop %u to (%.1f, %.1f, %.1f) (the ground %+.1f m, bearing %+.0f deg, %.0f m, grade %.2f, slope there %.2f%s), %.0f m to the target%s",
+        g_trip.hops, t.pos.x, t.pos.y, t.pos.z, c[pick].dz, vwire::kTripOffDeg[pb], c[pick].dist, std::fabs(c[pick].dz) / c[pick].dist, c[pick].slope,
+        steep ? ", STEEP" : "", std::sqrt(rx * rx + ry * ry), via);
+}
+
+// vehicle_drive 23 <r> <step> (hidden runs, read only): the topmost static ground on a square grid around our Sam, a row a line
+// ("[vdrive] ground scan #n row k/N: y Y, x X0..X1 step S: z z - z ..."; '-' no ground), for the long trip's route.
+unsigned TripScan(double r_m, double step_m) {
+    game::Entity* sam = nullptr;
+    WorldTransform s{};
+    if (!game::TryGetLocalPlayer(&sam) || !sam || !game::TryGetTransform(sam, &s)) return 0;
+    static unsigned serial = 0;
+    ++serial;
+    const int n = static_cast<int>(std::floor(r_m / step_m));
+    const double x0 = std::round(s.pos.x / step_m) * step_m - n * step_m, y0 = std::round(s.pos.y / step_m) * step_m - n * step_m;
+    Log("[vdrive] ground scan #%u: around our Sam at (%.1f, %.1f, %.1f): %d x %d points, step %.0f m, x %.0f..%.0f, y %.0f..%.0f", serial, s.pos.x, s.pos.y,
+        s.pos.z, 2 * n + 1, 2 * n + 1, step_m, x0, x0 + 2 * n * step_m, y0, y0 + 2 * n * step_m);
+    unsigned hits = 0;
+    for (int j = 0; j <= 2 * n; ++j) {
+        const double y = y0 + j * step_m;
+        char line[1900];
+        std::size_t k = 0;
+        for (int i = 0; i <= 2 * n && k + 8 < sizeof(line); ++i) {
+            double z = std::numeric_limits<double>::quiet_NaN();
+            const int r = dev::GroundUnder(x0 + i * step_m, y, s.pos.z + 800.0, s.pos.z - 500.0, &z);
+            if (r < 0) {
+                Log("[vdrive] ground scan #%u: the world ray is not available", serial);
+                return hits;
+            }
+            const int w = r > 0 && std::isfinite(z) ? std::snprintf(line + k, sizeof(line) - k, "%s%.0f", i ? " " : "", z)
+                                                    : std::snprintf(line + k, sizeof(line) - k, "%s-", i ? " " : "");
+            hits += r > 0 && std::isfinite(z) ? 1u : 0u;
+            if (w > 0) k += static_cast<std::size_t>(w);
+        }
+        line[k < sizeof(line) ? k : sizeof(line) - 1] = 0;
+        Log("[vdrive] ground scan #%u row %d/%d: y %.0f, x %.0f step %.0f: %s", serial, j + 1, 2 * n + 1, y, x0, step_m, line);
+    }
+    Log("[vdrive] ground scan #%u: done, %u of %d points with ground", serial, hits, (2 * n + 1) * (2 * n + 1));
+    return hits;
+}
+
 // ---------------------------------------------------------------- round 28 T1 (vehicle_mule_v3): the hello, the gate, the scan
 void OnV3Hello(std::uint8_t type, const std::uint8_t* msg, std::size_t size, std::uint32_t generation, double now) {
     (void)type;
@@ -2854,6 +3155,7 @@ void TickBody(const TickIn& in, double now) {
     MeasureTick(in);
     V3Tick();  // round 28 T1
     AutoTick();
+    TripTick();  // round 45 (M10 G84)
     OwnershipTick(in);
     PushTick(in);
     FollowTick(in);
@@ -2978,6 +3280,14 @@ void Install(const Config& config) noexcept {
 bool Active() noexcept { return g_on.load() && vshare::Active(); }
 const char* OffReason() noexcept { return Active() ? "" : g_off; }
 bool NativeFx() noexcept { return g_native_fx; }
+// Round 44 (M10 G83 / G76): this game's VOWN view of a shared vehicle (vehicle_battery.cpp, carrier_share.cpp). False: none kept.
+bool OwnerOf(std::uint32_t host_id, std::uint8_t* owner, std::uint32_t* epoch) noexcept {
+    const Veh* v = FindV(host_id);
+    if (!v) return false;
+    if (owner) *owner = v->own.owner;
+    if (epoch) *epoch = v->own.epoch;
+    return true;
+}
 
 unsigned TakeSend(game::Entity* local, std::uint32_t sender_ms, double now, std::uint8_t (*out)[vwire::kMaxDriveFrameSize], std::size_t* sizes,
                   unsigned max) noexcept {
@@ -3359,6 +3669,7 @@ void FillView(const Veh& v, std::uintptr_t entity, std::uintptr_t unit, DrivenVi
         d.frame_broken = f.f.Has(vwire::kDrvBroken) || f.f.Has(vwire::kDrvExploded);
         d.frame_ride_state = f.f.ride_state;
         d.frame_rx_age_ms = g_now - v.track_rx_ms;
+        d.frame_npc = f.f.Has(vwire::kDrvNpc);
     }
     *out = d;
 }
@@ -3383,6 +3694,30 @@ bool PartnerDriving(DrivenView* out) noexcept {
         return true;
     }
     return false;
+}
+
+std::size_t NpcFollowed(const double (&from)[3], DrivenView* out, std::size_t cap) noexcept {
+    if (!Active() || !out || !cap || g_role != 2 || !V3On()) return 0;
+    std::size_t n = 0;
+    double d2[8] = {};
+    for (auto& kv : g_veh) {
+        const Veh& v = kv.second;
+        if (!v.npc_follow || !v.block || !v.ctl_entity || !EntityLive(v.ctl_unit, v.ctl_entity, v.key.kind)) continue;
+        WorldTransform xf{};
+        if (!ReadXf(v.ctl_entity, xf)) continue;
+        const double dx = xf.pos.x - from[0], dy = xf.pos.y - from[1], dz = xf.pos.z - from[2];
+        const double dd = dx * dx + dy * dy + dz * dz;
+        // insertion by distance into at most min(cap, 8)
+        const std::size_t lim = (std::min)(cap, static_cast<std::size_t>(8));
+        std::size_t at = n;
+        while (at > 0 && d2[at - 1] > dd) --at;
+        if (at >= lim) continue;
+        for (std::size_t j = (std::min)(n, lim - 1); j > at; --j) out[j] = out[j - 1], d2[j] = d2[j - 1];
+        FillView(v, v.ctl_entity, v.ctl_unit, &out[at]);
+        d2[at] = dd;
+        if (n < lim) ++n;
+    }
+    return n;
 }
 
 bool FrameAtPlay(std::uint32_t host_id, double play_ms, float (&vel)[3], double* key_ms, float* speed_kmh) noexcept {
@@ -3581,6 +3916,49 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             const bool ok = vshare::RequestTeleport(e, t);
             Log("[vdrive] test: our vehicle put at place %d (%.1f, %.1f, %.1f) %s", place, t.pos.x, t.pos.y, t.pos.z, ok ? "requested" : "FAILED");
             return std::snprintf(msg, cap, "place %d %s", place, ok ? "requested" : "failed"), ok;
+        }
+        case 22: {
+            // round 45 (M10 G84, hidden runs with the save redirect): the long trip, the vehicle our Sam drives to (v[1], v[2]) in
+            // hops (TripTick); 'vehicle_drive 22 0 0' stops it
+            if (!automation::Enabled() || !automation::SavesRedirected()) return std::snprintf(msg, cap, "hidden runs only (the save redirect active)"), false;
+            if (v[1] == 0 && v[2] == 0) {
+                const bool was = g_trip.on;
+                if (was) TripEnd("stopped (vehicle_drive 22 0 0)");
+                return std::snprintf(msg, cap, "long trip %s", was ? "stopped" : "not running"), true;
+            }
+            if (!std::isfinite(v[1]) || !std::isfinite(v[2]) || std::fabs(v[1]) > 20000 || std::fabs(v[2]) > 20000)
+                return std::snprintf(msg, cap, "x, y out of range"), false;
+            if (!g_drive.on || !g_drive.entity) return std::snprintf(msg, cap, "our Sam drives no vehicle"), false;
+            WorldTransform xf{};
+            if (!ReadXf(g_drive.entity, xf)) return std::snprintf(msg, cap, "the vehicle's place is unreadable"), false;
+            g_trip = LongTrip{};
+            g_trip.on = true, g_trip.tx = v[1], g_trip.ty = v[2], g_trip.sx = xf.pos.x, g_trip.sy = xf.pos.y, g_trip.sz = xf.pos.z;
+            g_trip.t0 = g_now, g_trip.next_ms = g_now, g_trip.id = g_drive.key.id, g_trip.arrive = g_trip_arrive_next, g_trip.route = g_trip_route_next;
+            g_trip_arrive_next = kTripArriveM, g_trip_route_next = 0;
+            const double dx = v[1] - xf.pos.x, dy = v[2] - xf.pos.y;
+            Log("[vdrive] long trip: %s 0x%06X from (%.1f, %.1f, %.1f) to (%.1f, %.1f): %.0f m in hops of up to %.0f m, arrival radius %.0f m%s",
+                vwire::KindName(g_drive.key.kind), g_drive.key.id, xf.pos.x, xf.pos.y, xf.pos.z, v[1], v[2], std::sqrt(dx * dx + dy * dy), vwire::kTripDistM[0],
+                g_trip.arrive, g_trip.route ? ", through route 1's via points (the long-trip-survey ground)" : "");
+            return std::snprintf(msg, cap, "long trip to (%.1f, %.1f): %.0f m", v[1], v[2], std::sqrt(dx * dx + dy * dy)), true;
+        }
+        case 23: {
+            // round 45 (M10 G84, hidden runs, read only): the ground around our Sam to the log (the long trip's route survey)
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
+            const double r = v[1] >= 20 && v[1] <= 1500 ? v[1] : 600.0, step = v[2] >= 5 && v[2] <= 200 ? v[2] : 20.0;
+            if (r / step > 100) return std::snprintf(msg, cap, "too many points (r / step over 100)"), false;
+            const unsigned hits = TripScan(r, step);
+            return std::snprintf(msg, cap, "ground scan: %u points with ground", hits), hits > 0;
+        }
+        case 24:
+            // round 45 (M10 G84): the next long trip's arrival radius (an intermediate waypoint takes a wider one)
+            g_trip_arrive_next = v[1] >= 5 && v[1] <= 300 ? v[1] : kTripArriveM;
+            return std::snprintf(msg, cap, "the next long trip arrives within %.0f m", g_trip_arrive_next), true;
+        case 25: {
+            // round 45 (M10 G84): the next long trip goes through surveyed route v[1]'s via points first (0 none)
+            const int r = static_cast<int>(v[1]);
+            if (r < 0 || r >= static_cast<int>(sizeof(kTripRoutes) / sizeof(kTripRoutes[0]))) return std::snprintf(msg, cap, "no route %d (1: MKC -> the incinerator)", r), false;
+            g_trip_route_next = r;
+            return std::snprintf(msg, cap, "the next long trip goes through route %d (%zu via points)", r, kTripRoutes[r].n), true;
         }
         case 15:
             g_in_lead_ms = v[1] >= -100 && v[1] <= 100 ? v[1] : 16.0;

@@ -1,0 +1,84 @@
+# Round 39 (M5 G48, docs/coop-session.md "The host's subtitles on the guest"): the host's cutscene subtitles in the guest's own
+# native subtitles, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-sub-relay -SeedSaves story-pack -GuestSeed profile-only -Id g48-sub
+# The Local test's switches as plain ini lines (host_save=1, dev_tools=1, voice_sync=1, world_sync=1: launcherini takes no
+# cut_follow), the defaults cutscene_sync=1, sub_relay=1. The guest's cut_follow=0: the host's cutscene is one her game
+# does not follow (as an uncatalogued one), so she is held behind it and sees nothing of it but what the relay shows. Story point 13 (Episode 2, area 100), P-Cut's demo scene
+# cs02_s00850 (row 16, story-cut-play; its lines go through the subtitle request 0x14361A6C0: sub-relay-probe).
+# 0. The guest's test line ('sub_relay 1'): the native path draws in her game (screenshot 00-guest-test-line).
+# 1. The host plays the cutscene (story_cut 5 16, 4 16, 1 16); his game's subtitle requests go out as SUB1 ("[sub] tx line N
+#    (cutscene ..."); the guest is held and shows each one in her game's own subtitles ("[sub] rx n: ... -> shown in her game's own
+#    subtitles"), screenshots right after the first two (01-guest-line-1, 02-guest-line-2) and of the host at the same time.
+# covers: subtitles cutscene
+role host
+graphics low
+timeout 360
+ini host_save=1
+ini dev_tools=1
+ini voice_sync=1
+ini world_sync=1
+@guest ini cut_follow=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] sub_relay=1
+@guest waitlog 5 \[config\] sub_relay=1
+@guest waitlog 5 \[config\] cut_follow=0
+waitlog 5 \[sub\] native subtitle path: 9 byte checks ok
+@guest waitlog 5 \[sub\] native subtitle path: 9 byte checks ok
+waitlog 5 \[sub\] subtitle removal hook installed
+waitlog 5 \[sub\] subtitle relay on \(host\)
+@guest waitlog 5 \[sub\] subtitle relay on \(guest\)
+waitlog 5 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+wait 3000
+# ---- 0. her game's native path, alone
+log GUEST: SUB_RELAY 1 (THE TEST LINE)
+@guest action sub_relay 1 8
+@guest waitlog 5 \[sub\] test line #1 "Stranded Together: subtitle test #1" -> shown in this game's own subtitles
+wait 1500
+@guest screenshot 00-guest-test-line
+@guest waitlog 15 \[sub\] test line #1 removed
+# ---- 1. the host plays the cutscene; her game is held and shows his lines
+log HOST: STORY_CUT 5 16 (TO THE SCENE)
+action story_cut 5 16
+waitlog 5 \[story\] cut go cs02_s00850 \(row 16\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 10000
+action story_cut 4 16
+waitlog 5 \[story\] cut row 16: cs02_s00850, .*network 2a5c9947-c960-9948-bbfa-4797e798a102: [1-9][0-9]* of the
+log HOST: STORY_CUT 1 16 (THE PLAY FACT)
+action story_cut 1 16
+waitlog 5 \[story\] cut play cs02_s00850 \(row 16\): the play fact ldfn_00060_Cs02S00850_play \(Global, persistent 0, default 0\) set: 0 -> 1
+waitlog 25 \[story\] cut play row 16: the network left its wait node
+@guest waitlog 30 \[scene\] host cutscene kind [0-9]+ .*guest held
+waitlog 40 \[sub\] tx line [0-9]+ \(cutscene
+@guest waitlog 10 \[sub\] rx [0-9]+: line [0-9]+ \(host: cutscene.*-> shown in her game's own subtitles
+@guest screenshot 01-guest-line-1
+screenshot 01-host-line-1
+@guest waitnew 20 \[sub\] rx [0-9]+: line [0-9]+ \(host: cutscene.*-> shown in her game's own subtitles
+@guest screenshot 02-guest-line-2
+screenshot 02-host-line-2
+@guest ?waitlog 20 \[sub\] line [0-9]+ removed \(the host's removal\)
+?waitlog 120 \[story\] cut play cs02_s00850 \(row 16\): network started yes, ran yes
+@guest ?waitlog 30 \[scene\] host cutscene over
+wait 3000
+@guest screenshot 03-guest-after
+@guest action sub_relay 0
+action sub_relay 0
+wait 1000
+action story_cut 3
+wait 4000
+@guest nolog \[sub\].*FAULTED
+nolog \[sub\].*FAULTED
+@guest nolog \[sub\] rx: a bad SUB1
+@guest nolog \[sub\] test line #[0-9]+ removed: 
+nolog \[sub\] tx line [0-9]+ NOT sent
+nolog \[story\].*FAULT
+@guest quit
+wait 3000
+quit

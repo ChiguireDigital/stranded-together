@@ -1,0 +1,82 @@
+# Round 39 G45 (docs/coop-session.md "Mission steps and the guest's hold"): the mission graph's steps logged on both games,
+# the host's relayed to the guest (SCN1 NODE), and the guest held at a step of an order the host leads, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-mission-hold -SeedSaves story-pack -GuestSeed profile-only -Id g45-hold
+# The launcher's Local test files (host_save=1, dev_tools=1; mission_watch=1 by default, mission_hold=1 set for the guest). The host loads
+# story point 13 (Order 5 main id 60, Rare Metal Delivery to the Distribution Center West of Capital Knot City, and Order 6 sub
+# id 65 in progress) and stays there; the guest gets his save, his NODE feed and, 30 s into her world, her hold settles.
+# Then she is teleported ahead of him to Order 5's destination (dev_goto, the distribution center's place from dev_places,
+# run 20261203-233152) and walks there: the steps her copy of Order 5 takes there that his game has not taken are refused
+# ("[mission] node: Order 5 (main, id 60) msg 0x.. run #1: REFUSED (the host leads this order)"), the banner "<host> leads this
+# order" shows, and her story does not move (her done crc unchanged, Order 5 still in progress). Then the tables to the log.
+# Read only on the host: no game-server write, the host's saves unchanged.
+# covers: story-follow
+role host
+graphics low
+timeout 360
+launcherini local-test
+@guest ini mission_hold=1
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 10 \[mission\] watch on \(host\)
+@guest waitlog 30 \[config\] mission_watch=1 mission_hold=1
+@guest waitlog 30 \[mission\] watch on \(guest\): the handler run 0x1433A5B50 logged, compared with the host's NODE; mission_hold=1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 10 \[orders\] host: Order 5 \(main, id 60\), Order 6 \(sub, id 65\)$
+waitlog 30 \[mission\] the guest takes NODE
+@guest waitlog 30 \[mission\] guest: the host's world #[0-9]+ announced
+@guest waitlog 30 \[mission\] guest: the host's NODE feed is on
+@guest action story 0
+@guest screenshot 01-guest-point13
+# ---- her hold settles (30 s into her world)
+wait 30000
+@guest action mission 0
+@guest waitnew 10 \[mission\] guest: the host's world #[0-9]+, [0-9]+ node\(s\) of his .*settled 1, feed 1, [1-9] order\(s\) he leads
+# ---- a baggage event on the guest (dev_cargo: a Normal M case given, dropped, picked up; the baggage manager's events reach
+# the missions in progress as messages: 0x142CBA8E0 -> the broadcast 0x1433A5C20 -> the handler run)
+@guest action dev_cargo 1 1
+@guest waitlog 15 \[dev\] cargo Order 1 cargo .*: 1/1 arrived
+@guest action dev_cargo 2
+@guest waitlog 10 \[dev\] cargo drop: piece #[0-9]+: .*: (on the ground|NOT dropped)
+wait 1500
+@guest action dev_cargo 3
+@guest waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: (on Sam|NOT picked up)
+wait 2000
+?@guest waitlog 5 \[mission\] node: 
+@guest action mission 0
+# ---- ahead of the host: Order 5's destination
+log GUEST: TO ORDER 5's DESTINATION (DC West of Capital Knot City)
+@guest action dev_goto -441.22 264.47 0
+@guest waitworld 45 goto
+@guest screenshot 02-guest-at-dc-west
+@guest untilnew 12 500 ly=32763 -> ok: .*player moved ([1-9][0-9]*\.[0-9]+|0\.[3-9][0-9]*) m => pad none 1500 ly=32763
+?@guest waitnew 40 \[mission\] node: Order 5 \(main, id 60\) msg 0x[0-9A-F]{8} run #1: REFUSED \(the host leads this order\)
+?@guest waitlog 5 \[coop\] guest: mission hold banner ".* leads this order \(Order 5\): its next step waits for them"
+wait 1000
+@guest screenshot 03-guest-held
+wait 15000
+@guest action story 0
+@guest action mission 0
+@guest action mission 2
+@guest screenshot 04-guest-after
+# ---- does the handler run fire at all: the host starts Order 39 (the sandbox story_order 1 39, a start only, as
+# two-games-follow-save; his follow save and her reload follow). A new order's graph may run its first handler here.
+action story_order 0 39
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+log HOST: ORDER 39 START
+action story_order 1 39
+waitlog 40 \[story\] order 39 started: attempt [0-9]+ after
+?waitnew 20 \[mission\] node: 
+wait 5000
+action mission 0
+action mission 2
+wait 2000
+@guest nolog \[mission\] watch OFF
+nolog \[mission\] watch OFF
+nolog \[mission\] node: .*REFUSED
+@guest quit
+wait 3000
+quit

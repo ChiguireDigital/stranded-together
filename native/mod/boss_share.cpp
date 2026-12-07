@@ -18,6 +18,9 @@
 #include "boss_rules.hpp"
 #include "boss_share_rules.hpp"
 #include "boss_sync.hpp"
+#include "bt_catlink.hpp"
+#include "bt_catlink_rules.hpp"
+#include "dev_tools.hpp"
 #include "enemy_census.hpp"
 #include "enemy_combat.hpp"
 #include "enemy_probe_rules.hpp"
@@ -140,6 +143,7 @@ struct Host {
     bool pose_none_logged = false;
     bool puppet = false;     // round 35 puppet phase 2: sending for her puppet (Mode::puppet), not a shared copy
     bool down = false;       // ... and his player is down (bpup::HostDownNow): the frames go out with kSbsHidden
+    bool defeat_logged = false;  // round 47 (M13 G110): his defeat (state 2) logged once
 } g_h;
 unsigned g_sbs_sent = 0, g_sbs_pose = 0, g_sbs_unsent = 0;
 wire::JointFrame g_jf_tx, g_jf_rx;
@@ -164,6 +168,7 @@ struct Test {
     int left = 0;
     const S::Profile* p = nullptr;
     std::uint16_t attack = 0;
+    float amount = 0;  // round 47 (M13 G110): boss_hit_send's [amount] (0: the attack's own; at most erules::kHitAmountMax)
     double next = 0;
     bool send = false;
     std::uint32_t id = 0;
@@ -186,7 +191,10 @@ struct Mirror {
     bool we_hid = false;  // round 35 S2: the hidden follow hid her copy (vt+0x48(1)); shown again only then
     double phase_bad_since = -1;  // review fix: when phase_ok went false while frozen (GuestIn::phase_bad_ms)
     double hide_next_ms = 0;      // review fix: the hidden follow's next try (one per 300 ms)
+    bool defeated = false;        // round 47 (M13 G110): the defeat hold (bshare::DefeatLatch)
+    double defeat_since = 0;
 } g_m;
+unsigned g_defeats = 0;  // round 47: defeat holds this session (the status line)
 // A release whose Occupied{0} could not be posted then (a cutscene or an unload, he was not realized, the mod's stop): left
 // pending while the actor is still his, as the round 35 P lever's BossPending does (bit 14 must not stay on an actor that lives
 // on: his weapons stay off). Occupied{0} once he is realized and nothing stops it, then the +0x88 bits that call set undone.
@@ -281,6 +289,9 @@ bool WriteF(std::uintptr_t at, float v) noexcept {
     }
 }
 bool Due(unsigned n) noexcept { return n <= kHitLines || n % 50 == 0; }
+// Round 47 (M13 G110, lesson 6): the test hits (boss_hit, boss_hit_send, a kind-4 BHT1 taken by the host) write boss life: a hidden
+// run, or dev_tools on a sandboxed save only (dev::RealSaveRefusal), on both the sender and the applying host.
+bool ToolsNow() noexcept { return automation::Enabled() || (g_c.tools && dev::RealSaveRefusal() == nullptr); }
 std::uint32_t Ms32(double now) noexcept { return static_cast<std::uint32_t>(static_cast<std::uint64_t>(now) & 0xFFFFFFFFull); }
 int PhaseOf(std::uint8_t wire_phase) noexcept { return wire_phase <= 3 ? static_cast<int>(wire_phase) : -1; }
 
@@ -320,11 +331,20 @@ int GaugeCall(std::uintptr_t comp, int life, int max) noexcept {
     }
 }
 
+// The message post 0x1433BACF0 is hooked by world_share (round 39 G49) before Install runs: its prologue is checked first, by
+// PreHookChecks from the bootstrap, and that result stands for the site (the hook's JMP would fail the check later).
+bool g_post_pre_done = false, g_post_pre_ok = false;
+
+bool SiteOk(const Site& s) noexcept {
+    if (s.va == kGaugePost && g_post_pre_done) return g_post_pre_ok;
+    return mem::CodeMatches(A(s.va), s.sig);
+}
+
 bool GaugeCheck() noexcept {
     unsigned n = 0, ok = 0;
     for (const Site& s : kGaugeSites) {
         ++n;
-        if (mem::CodeMatches(A(s.va), s.sig)) ++ok;
+        if (SiteOk(s)) ++ok;
         else Log("[boss] share: gauge byte check FAILED: %s at 0x%llX", s.what, static_cast<unsigned long long>(s.va));
     }
     ++n;
@@ -477,7 +497,8 @@ void PendingTick() noexcept {
         // entry's damage is 0, or his handler dropped the hit): reported as no change, not applied
         const bool same = p.p && p.p->amount_from_entry && life == p.before;
         if (same) ++g_no_change;
-        if (Due(++g_lines)) AppliedLine(p, life, same);
+        // round 47 (M13 G110): a hit that took him to 0 (his defeat) is always logged
+        if (Due(++g_lines) || (life >= 0.0f && life < 0.5f && p.before >= 0.5f)) AppliedLine(p, life, same);
         if (p.her) {
             HitArgs a;
             a.her = true, a.hit_seq = p.hit_seq, a.her_id = p.her_id, a.attack = p.attack, a.kind = p.kind, a.flags = p.flags;
@@ -580,6 +601,12 @@ void HostSend() noexcept {
     const std::size_t n =
         EncodeHostSbs(p, g_h.id, g_h.actor, g_h.entity, g_h.slot, g_sbs_seq_tx + 1, g_h.enc, out, sizeof(out), &s, &phase, &state, g_h.puppet && g_h.down);
     if (n) ++g_sbs_seq_tx;  // the next frame's seq (a frame that did not build takes none)
+    // round 47 (M13 G110): his defeat in his own world (his death 0x142FBCB20 set +0x1F4 = 2): the frames carry kSbsDead from now on
+    if (n && !g_h.defeat_logged && !g_h.puppet && S::HostDefeated(s.flags, s.state)) {
+        g_h.defeat_logged = true;
+        Log("[boss] share: host's %s %05X defeated (state %d, life %.0f/%.0f, phase %d): SBS1 carry the dead flag (her copy is held, never killed there)",
+            p->name, g_h.id, state, static_cast<double>(s.life), static_cast<double>(s.max), phase);
+    }
     if (n && link::SendCombatFrame(out, n)) {
         ++g_sbs_sent;
         if (s.flags & S::kSbsPose) ++g_sbs_pose;
@@ -649,8 +676,10 @@ bool PostRelease(const S::Profile* p, std::uint32_t id, std::uintptr_t actor, st
 // and the host's newest SBS1 shows his visible, hers is shown once. A hide of the hidden follow's own (we_hid) is always undone.
 // Review fix: called after every release of a show_after_release profile (posted or not); x7 false (no Occupied{0} posted now):
 // only the hidden follow's own hide is undone.
+// Round 47 (M13 G110): the hidden follow's own hide (Cliff's too now, and the defeat hold's) is undone for every profile; the X7
+// show only for a show_after_release profile.
 void ShowAfter(const S::Profile* p, std::uint32_t id, std::uintptr_t actor, bool we_hid, bool x7) noexcept {
-    if (!p || !p->show_after_release) return;
+    if (!p || (!p->show_after_release && !we_hid)) return;
     std::uint32_t a88 = 0;
     if (!esync::BossFlags(actor, nullptr, &a88, nullptr, nullptr, nullptr, Cls(p))) return;
     const bool host_known = g_rx.have && g_rx.last.cls == p->cls;
@@ -661,7 +690,7 @@ void ShowAfter(const S::Profile* p, std::uint32_t id, std::uintptr_t actor, bool
             ok ? "vt+0x48(0) called" : "the show call FAULTED");
         return;
     }
-    if (!x7) return;
+    if (!x7 || !p->show_after_release) return;
     if (!S::ShowAfterRelease(*p, (a88 & 1u) != 0, host_known, host_hidden)) {
         if (a88 & 1u)
             Log("[boss] share: her %s %05X left hidden after the release (%s)", p->title, id & 0x1FFFFFu,
@@ -839,10 +868,15 @@ void GuestLife(float host_life) noexcept {
                 Log("[boss] share: her copy's life %.0f -> %.0f (the host's %.0f)", static_cast<double>(hers), static_cast<double>(want), static_cast<double>(host_life));
         }
     }
-    if (!p->gauge || !g_gauge_ok || !g_m.comp || !S::GaugeDue(g_m.gauge_last, want)) return;
-    const int r = GaugeCall(g_m.comp, static_cast<int>(want), static_cast<int>(mx > 0.0f ? mx : want));
+    // round 47 (M13 G110): defeated, her gauge shows 0 (the game's own post at his death) while her copy's life stays 1
+    const float gv = S::GaugeValue(g_m.defeated, want);
+    if (!p->gauge || !g_gauge_ok || !g_m.comp || !S::GaugeDue(g_m.gauge_last, gv)) return;
+    const int r = GaugeCall(g_m.comp, static_cast<int>(gv), static_cast<int>(mx > 0.0f ? mx : want));
     if (r == 1) {
-        g_m.gauge_last = static_cast<int>(want);
+        if (g_m.defeated && g_m.gauge_last != 0)
+            Log("[boss] share: her %s %05X gauge %d -> 0 (the host's defeat; her copy's own life stays %.0f)", p->title, g_m.id, g_m.gauge_last,
+                static_cast<double>(want));
+        g_m.gauge_last = static_cast<int>(gv);
         ++g_gauge_posts;
     } else if (r < 0) {
         g_gauge_ok = false;
@@ -870,6 +904,20 @@ void GuestHidden(std::uint32_t a88) noexcept {
     if (++g_hide_lines <= 20 || g_hide_lines % 50 == 0)
         Log("[boss] share: her %s %05X %s (the host's is %s): %s", p->title, g_m.id, hide ? "hidden" : "shown again", hide ? "hidden" : "visible",
             ok ? "vt+0x48 called" : "the call FAULTED");
+}
+// Round 47 (M13 G110): the defeat hold hides her copy once his frames stop (bshare::DefeatHide), through his own vt+0x48 (the hidden
+// follow's call); it stays hidden until the release (ShowAfter undoes it when her copy lives on).
+void DefeatHideTick(std::uint32_t a88) noexcept {
+    const S::Profile* p = g_m.p;
+    if (!p || !g_m.defeated) return;
+    const double age = g_rx.have && g_rx.last.cls == p->cls ? g_now - g_rx.rx_ms : -1.0;
+    if (!S::DefeatHide(true, age, (a88 & 1u) != 0) || g_now < g_m.hide_next_ms) return;
+    g_m.hide_next_ms = g_now + 300.0;
+    const bool ok = esync::BossSetHidden(g_m.actor, true, Cls(p));
+    if (ok) g_m.we_hid = true, ++g_hides;
+    if (++g_hide_lines <= 20 || g_hide_lines % 50 == 0)
+        Log("[boss] share: her %s %05X hidden (the defeat hold: no frame of the host's %05X for %.1f s): %s", p->title, g_m.id, g_m.host_id & 0x1FFFFFu,
+            age < 0 ? 0.0 : age / 1000.0, ok ? "vt+0x48 called" : "the call FAULTED");
 }
 void GuestPose() noexcept {
     if (g_m.slot >= 0 && !esync::BossSlotHeld(g_m.slot, g_m.sm)) {
@@ -1055,6 +1103,20 @@ void GuestTick(const bosssync::ShareView& v, bool connected) noexcept {
     in.retry_wait = g_now < g_holdoff_until || g_holdoff_area;
     in.occupied = (f1F8 & L.occ_bit) != 0;
     in.refreeze_ok = g_refreeze.Ok(g_now);
+    // round 47 (M13 G110): the host's defeat (his newest frame of the boss her copy follows) latches the defeat hold once
+    in.connected = g_c.on && connected && !g_stopped;
+    if (rx && S::DefeatLatch(*p, g_m.frozen, g_m.defeated, (g_rx.last.actor_id & 0x1FFFFFu) == (g_m.host_id & 0x1FFFFFu), g_rx.last.flags, g_rx.last.state)) {
+        g_m.defeated = true, g_m.defeat_since = g_now;
+        ++g_defeats;
+        const float before = F32(g_m.actor + L.life, -1.0f);
+        if (in.realized) GuestLife(g_rx.last.life);  // her copy's life to ClampLife's 1 and her gauge to 0 now
+        Log("[boss] share: her %s %05X defeat hold (the host's %05X is defeated: state %u, life %.0f): held to the section's end, her gauge 0, "
+            "her copy's own life %.0f -> %.0f (never killed here: no defeat, no BeatBoss in her world)",
+            p->title, g_m.id, g_m.host_id & 0x1FFFFFu, static_cast<unsigned>(g_rx.last.state), static_cast<double>(g_rx.last.life),
+            static_cast<double>(before), static_cast<double>(F32(g_m.actor + L.life, -1.0f)));
+    }
+    in.defeated = g_m.frozen && g_m.defeated;
+    in.defeat_ms = in.defeated ? g_now - g_m.defeat_since : 0.0;
     const S::GuestOut o = S::GuestStep(in);
     if (!g_m.frozen && v.have && (o.v != g_last_v || o.why != g_last_why))
         Log("[boss] share: her %s %05X: %s (%s)", p->title, v.our_id, S::GuestVText(o.v), S::GuestWhyTextFor(o.why, p->cls));
@@ -1080,6 +1142,7 @@ void GuestTick(const bosssync::ShareView& v, bool connected) noexcept {
             break;
         }
         case S::GuestV::hold:
+            if (g_m.defeated) DefeatHideTick(a88);  // round 47 (M13 G110)
             break;
         case S::GuestV::refreeze: {
             const bool ok = esync::BossOccupied(g_m.id, true);
@@ -1113,7 +1176,9 @@ void GuestTick(const bosssync::ShareView& v, bool connected) noexcept {
 }
 void GuestResult(const S::Bht& h) noexcept {
     const char* name = B::ClassName(h.cls);
-    if (++g_res_lines <= kHitLines || g_res_lines % 50 == 0) {
+    // round 47 (M13 G110): the result that took him to 0 (her hit was the final one) is always logged
+    const bool final_hit = h.result == S::HitR::applied && h.life_after >= 0.0f && h.life_after < 0.5f && h.life_before >= 0.5f;
+    if (++g_res_lines <= kHitLines || g_res_lines % 50 == 0 || final_hit) {
         if (h.result == S::HitR::applied || h.result == S::HitR::no_change)
             Log("[boss] her hit #%u on %s %05X attack 0x%X: %s on the host (life %.0f -> %.0f)", h.hit_seq, name, h.actor_id, static_cast<unsigned>(h.attack),
                 h.result == S::HitR::applied ? "applied" : "no change", static_cast<double>(h.life_before), static_cast<double>(h.life_after));
@@ -1135,6 +1200,10 @@ void DrainBht() noexcept {
         S::Bht h;
         if (!S::DecodeBht(buf, size, h)) {
             if (++g_bht_bad <= 3 || g_bht_bad % 100 == 0) Log("[boss] share: a bad BHT1 dropped (%u so far)", g_bht_bad);
+            continue;
+        }
+        if (btrules::catlink::TakesClass(h.cls)) {  // round 46 (M12 G105): the catcher link (bt_catlink) owns these classes, both ways
+            bt::catlink::OnBht(h, g_now);
             continue;
         }
         if (h.type == S::kBhtHit && g_c.host && g_c.linked) {
@@ -1164,7 +1233,7 @@ void DrainBht() noexcept {
             a.attack = h.attack, a.amount = h.amount, a.mult = h.mult, a.a20 = h.a20, a.power = h.power_bits, a.part = h.part, a.v130 = h.v130, a.v188 = h.v188;
             for (int k = 0; k < 3; ++k) a.offset[k] = h.point[k];
             // X18: the kind (a test needs the host's tools) and the measured flag for the class, before HitGate
-            a.pre = S::BhtKindGate(h.cls, h.kind, h.flags, g_c.tools);
+            a.pre = S::BhtKindGate(h.cls, h.kind, h.flags, ToolsNow());
             const bool ours = g_h.sending && g_h.p == p;
             // round 35 puppet phase 3: her hit on the puppet (we feed it: puppet mode) is taken as on a shared copy (boss_puppet_hits)
             const S::PuppetHitTake pt = S::PuppetHitTaken(ours, g_h.puppet, v.have, v.puppet, v.shared, g_c.puppet_hits);
@@ -1218,7 +1287,7 @@ void TestTick() noexcept {
             return;
         }
         ecombat::BossHit c;
-        c.id = g_m.id, c.attack = g_test.attack, c.kind = ewire::kKindTest, c.v184 = 0x3F800000u;
+        c.id = g_m.id, c.attack = g_test.attack, c.kind = ewire::kKindTest, c.v184 = 0x3F800000u, c.amount = g_test.amount;
         c.have_point = false;  // his chest: 1.2 m above his root
         SendHerHit(c, true);
         return;
@@ -1229,8 +1298,9 @@ void TestTick() noexcept {
 }
 
 bool ToolsOk(char* msg, std::size_t cap) noexcept {
-    if (g_c.tools) return true;
-    std::snprintf(msg, cap, "hidden runs or dev_tools only");
+    if (ToolsNow()) return true;
+    std::snprintf(msg, cap, g_c.tools ? "dev_tools on a real save: refused (%s)" : "hidden runs or dev_tools only",
+                  g_c.tools ? (dev::RealSaveRefusal() ? dev::RealSaveRefusal() : "?") : "");
     return false;
 }
 
@@ -1263,6 +1333,13 @@ const S::Profile* PickProfile(bosssync::ShareView* out) noexcept {
 }  // namespace
 
 // ---------------------------------------------------------------- public
+void PreHookChecks() noexcept {
+    if (!mem::Base() || g_post_pre_done) return;
+    for (const Site& s : kGaugeSites)
+        if (s.va == kGaugePost) g_post_pre_ok = mem::CodeMatches(A(s.va), s.sig);
+    g_post_pre_done = true;
+}
+
 void Install(const Config& cfg) noexcept {
     const bool hidden = automation::Enabled();
     g_c.linked = cfg.role == Role::host || cfg.role == Role::guest;
@@ -1348,7 +1425,10 @@ std::uint8_t AdvertiseMask() noexcept {
 bool MirrorWatch(std::uint32_t* id, double* age_ms) noexcept {
     if (g_c.guest && g_m.frozen) {
         if (id) *id = g_m.id;
-        if (age_ms) *age_ms = g_rx.have ? g_now - g_rx.rx_ms : 1e9;
+        // round 47 (M13 G110): a defeat hold is held on purpose (the host's frames stop with his Cliff): reported mirrored and fresh,
+        // so neither the boss watch's B1 (its stale frames: F1 would release her copy alive at life 1) nor its B2 (two bosses,
+        // run 20261206-075804: F2 forced the pair local) fires on it
+        if (age_ms) *age_ms = g_m.defeated ? 0.0 : g_rx.have ? g_now - g_rx.rx_ms : 1e9;
         return true;
     }
     if (g_c.host && g_h.sending) {
@@ -1435,9 +1515,13 @@ bool HitSend(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     t.p = g_m.p ? g_m.p : kCliffP;
     t.attack = v[0] >= 1 && v[0] <= 0xFFFF ? static_cast<std::uint16_t>(v[0]) : t.p->test_attack;
     t.left = v[1] >= 1 ? (v[1] > 50 ? 50 : static_cast<int>(v[1])) : 1;
+    // round 47 (M13 G110): [amount] (the host's hit gate caps it as any BHT1's: AmountCap)
+    t.amount = v[2] > 0 ? static_cast<float>(v[2] > static_cast<double>(erules::kHitAmountMax) ? erules::kHitAmountMax : v[2]) : 0.0f;
     t.id = g_m.id;
     g_test = t;
-    return std::snprintf(msg, cap, "%d test hit(s) of 0x%X at her %s %05X", t.left, t.attack, t.p->title, t.id), true;
+    return std::snprintf(msg, cap, "%d test hit(s) of 0x%X at her %s %05X (amount %.0f%s)", t.left, t.attack, t.p->title, t.id, static_cast<double>(t.amount),
+                         t.amount > 0.0f ? "" : ": the attack's own"),
+           true;
 }
 
 bool Status(const double (&)[3], char* msg, std::size_t cap) noexcept {
@@ -1460,17 +1544,21 @@ bool Status(const double (&)[3], char* msg, std::size_t cap) noexcept {
     const int slot = g_m.slot >= 0 ? g_m.slot : g_h.slot;
     char hid[64] = {};
     if (p->hidden_follow) std::snprintf(hid, sizeof(hid), ", hidden follow %u hides %u shows", g_hides, g_shows);
-    char line[800];
+    char dft[96] = {};  // round 47 (M13 G110)
+    if (p->defeat_hold && (g_defeats || g_h.defeat_logged))
+        std::snprintf(dft, sizeof(dft), ", defeat hold %s (%u this session)%s", g_m.frozen && g_m.defeated ? "on" : "off", g_defeats,
+                      g_h.defeat_logged ? ", the host's defeated" : "");
+    char line[900];
     std::snprintf(line, sizeof(line),
                   "[boss] share: role %s, %s, mode %s, capability %s, mirror %05X, frozen %d, place err %.2f m (sets %u, teleports %u, re-freezes %u), "
                   "pose slot %d applies %u captures %u (pushed %u), life host %.0f / hers %.0f (writes %u, gauge %u), hits sent %u applied %u refused %u "
                   "(at OnHit %u seen, %u captured, %u dropped; not applied %u, capped %u), SBS1 sent %u received %u dropped %u late %u other %u, "
-                  "BHT1 sent %u bad %u%s%s%s%s",
+                  "BHT1 sent %u bad %u%s%s%s%s%s",
                   g_c.role, g_c.on ? "on" : "off", v.have ? bosssync::ModeName(v.our_id) : "none", why, g_m.frozen ? g_m.id : g_h.id, g_m.frozen ? 1 : 0,
                   g_m.place_err, g_places, g_teleports, g_refreezes, slot, ps.applies, ps.captures, g_pushes, static_cast<double>(host_life),
                   static_cast<double>(her_life), g_life_writes, g_gauge_posts, g_her_sent, g_applied, g_refused, seen, capt, drop, bossbuff::MirrorZeroed(),
                   bossbuff::LethalCapped(), g_sbs_sent, g_sbs_received, g_sbs_dropped, g_sbs_late, g_sbs_other, g_bht_sent, g_bht_bad,
-                  RestorePending() ? ", a release pending" : "", p->cls == B::Class::cliff ? "" : ", class ", p->cls == B::Class::cliff ? "" : p->name, hid);
+                  RestorePending() ? ", a release pending" : "", p->cls == B::Class::cliff ? "" : ", class ", p->cls == B::Class::cliff ? "" : p->name, hid, dft);
     Log("%s", line);
     return std::snprintf(msg, cap, "%s", line + 7), true;
 }

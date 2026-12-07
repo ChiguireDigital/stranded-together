@@ -1,0 +1,70 @@
+# Round 38 (M4 G35, docs/coop-session.md "A faint"): a faint (knocked out by MULEs, DSGameState bit 14) moves a player far
+# away; the other player sees a banner, and the two regroup. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-host-faint -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed), the default faint_regroup=1. Both on the
+# highway west of Mountain Knot City (area 200, the guest 4 m beside the host).
+# A. dev_faint on the host (the game's own Faint request 0x14341F3D0; the wake point outside the Distribution Center North
+#    of Mountain Knot City, about 1.7 km away; the game's own wake point is logged beside it): his Faint flow runs (bit 14,
+#    the fade, the move, the fade in). The guest shows "<host> fainted (knocked out)" (his AREA's Faint bit); after his faint
+#    she logs his jump and gets the one-time regroup offer; the pad's X held 1.5 s accepts it: she is placed at the host.
+#    Pass: the host's jump over 200 m in both logs, the offer, the accept, and her distance check (and log_positions) within
+#    10 m of him.
+# B. dev_faint on the guest (back to the highway, about 1.7 km): the host shows "<guest> fainted" (her DOWN, kDownFaint); her
+#    own faint moved her over 200 m from him: she is taken back to him at once. Pass: the teleport and the distance check.
+# Pass: every step; no FAULT lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: section-follow
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] faint_regroup=1
+@guest waitlog 5 \[config\] faint_regroup=1
+waitlog 5 \[scene\] faint regroup on: his faint is a banner and a regroup offer
+@guest waitlog 5 \[scene\] faint regroup on: her faint that moves her
+goto road-holo
+@guest goto -1444.20 403.10 0
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+wait 3000
+@both action log_positions
+# ---- A. the host faints and is moved far away
+log HOST: DEV FAINT (A)
+action dev_faint -1741.90 2037.95 226.17
+waitlog 5 \[dev\] faint #1: the game's Faint request \(0x14341F3D0\) posted at
+waitlog 10 \[scene\] faint #1: this game's Sam \(his Sam\) fainted \(gs bit 14\)
+@guest waitlog 10 \[scene\] faint: the host fainted \(his AREA, gs bit 14\)
+@guest waitlog 5 \[scene\] host faint: banner only
+@guest screenshot 01-guest-host-fainted
+waitlog 60 \[scene\] faint #1 over: this game's Sam woke [0-9]+ m from where he fainted \(moved
+@guest waitlog 30 \[scene\] faint over: the host woke [0-9]+ m from where he fainted \(moved.*: the regroup offer opens
+@guest waitlog 5 \[scene\] regroup offer #1: '.* fainted and woke up .* away: hold F or the pad's X to join them
+@guest screenshot 02-guest-offer
+@guest pad X 1500
+@guest waitlog 10 \[scene\] regroup offer #1 accepted \(the pad's X
+@guest waitlog 20 \[scene\] regroup #1 \(the regroup offer\): placed at the host's position
+@guest waitlog 10 \[scene\] regroup #1 check: she is [0-9.]+ m from the host
+wait 2000
+@both action log_positions
+@guest screenshot 03-guest-with-host
+# ---- B. the guest faints and is moved far away: back to the host at once
+wait 3000
+log GUEST: DEV FAINT (B)
+@guest action dev_faint -1448.20 403.10 334.70
+@guest waitlog 5 \[dev\] faint #1: the game's Faint request \(0x14341F3D0\) posted at
+@guest waitlog 10 \[scene\] faint #1: this game's Sam \(her Fragile\) fainted \(gs bit 14\)
+waitlog 15 \[scene\] the guest fainted \(
+screenshot 04-host-guest-fainted
+@guest waitlog 60 \[scene\] faint #1 over: this game's Sam woke [0-9]+ m from where he fainted \(moved.*she is taken back to him
+@guest waitlog 20 \[scene\] regroup #2 \(her faint\): placed at the host's position
+@guest waitlog 10 \[scene\] regroup #2 check: she is [0-9.]+ m from the host
+wait 2000
+@both action log_positions
+@guest screenshot 05-guest-back
+nolog \[(scene|coop|dev|enemy)\].*FAULT
+@guest nolog \[(scene|coop|dev|enemy|rescue)\].*FAULT
+@guest nolog \[scene\] regroup .*NOT placed
+@guest quit
+wait 3000
+quit

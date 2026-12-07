@@ -1,0 +1,150 @@
+# Round 46 (M12 G102, docs/coop-session.md "Held items the receiver does not own"): an item in the partner's hand (or on
+# the partner's backpack) that the receiving game does not own is drawn anyway: its own DSWeaponEntityResource loaded by the
+# STR1 path + GUID through the game's streaming manager (held_items.cpp, the Hey relay's StreamingRef calls), the held clone
+# made from it; where that cannot work, its class's cutscene prop (held_stream=1, the default). Story point 11 (early game:
+# the host owns no sticky gun and no maser gun). The guest dev_gives herself a sticky gun and a maser gun (her sandbox; G62's
+# kit path), then takes each wheel slot in turn and fires (LT + RT): the host draws whatever she holds that he lacks from the
+# streamed resource; her shots module logs, per held weapon, the rounds captured through the bullet Enqueue (the maser gun's
+# classification: "[shots] our hand weapon 'maser_gun' ... [the maser gun's classification]").
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-held-stream -SeedSaves story-pack -GuestSeed profile-only -Id g102
+# Launcher Local test files as the launcher writes them (held_stream=1 by default; the launcher writes none).
+# The checks: no held items / stream FAULT, no byte check failed, no game-server write (the supervisor: 0 writes, the host's
+# saves unchanged).
+# covers: held-items weapons shots
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+waitlog 5 \[config\] held_items=2
+waitlog 5 \[config\] held_stream=1
+@guest waitlog 5 \[config\] held_stream=1
+waitlog 5 \[gear\] held_stream=1: streamed by GUID, else the class fallback prop
+@both action dev_god 2
+log G102: HER STICKY GUN AND MASER GUN (her sandbox; the host owns neither at point 11)
+@guest action dev_give 0 446870126 1
+@guest waitnew 20 \[dev\] give Sticky Gun: 1/1 arrived
+@guest action dev_give 0 1643247843 1
+@guest waitnew 20 \[dev\] give Maser Gun: 1/1 arrived
+wait 3000
+action shots 3 4 160
+wait 3000
+screenshot 01-host-sees-guest
+@guest screenshot 01-guest
+action gear 26 9
+@guest action gear 26 9
+log G102: HER WHEEL, SLOT BY SLOT (each: taken, the host's view, aimed and fired)
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=0 ly=32767 rx=0 ry=32767 keep
+@guest screenshot 10-guest-wheel-top
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 10-host-sees-guest-top
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest pad none 0
+wait 1500
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=23170 ly=23170 rx=23170 ry=23170 keep
+@guest screenshot 11-guest-wheel-upperright
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 11-host-sees-guest-upperright
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest pad none 0
+wait 1500
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=32767 ly=0 rx=32767 ry=0 keep
+@guest screenshot 12-guest-wheel-right
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 12-host-sees-guest-right
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest pad none 0
+wait 1500
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=23170 ly=-23170 rx=23170 ry=-23170 keep
+@guest screenshot 13-guest-wheel-lowerright
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 13-host-sees-guest-lowerright
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest pad none 0
+wait 1500
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=0 ly=-32767 rx=0 ry=-32767 keep
+@guest screenshot 14-guest-wheel-down
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 14-host-sees-guest-down
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest pad none 0
+wait 1500
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=-23170 ly=-23170 rx=-23170 ry=-23170 keep
+@guest screenshot 15-guest-wheel-lowerleft
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 15-host-sees-guest-lowerleft
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest pad none 0
+wait 1500
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=-32767 ly=0 rx=-32767 ry=0 keep
+@guest screenshot 16-guest-wheel-left
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 16-host-sees-guest-left
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest pad none 0
+wait 1500
+@guest pad dpad_right 600 keep
+@guest pad dpad_right 900 lx=-23170 ly=23170 rx=-23170 ry=23170 keep
+@guest screenshot 17-guest-wheel-upperleft
+@guest pad dpad_right 400 keep
+@guest pad none 0
+wait 2500
+screenshot 17-host-sees-guest-upperleft
+@guest pad none 1500 lt=255 keep
+@guest pad none 600 lt=255 rt=255 keep
+@guest pad none 0
+wait 2000
+log G102: THE COUNTERS
+action gear 26 9
+@guest action gear 26 9
+@guest action shots 0
+@guest waitnew 5 \[shots\] hand weapon:
+# (no sticky / maser gun exists in either world before her dev_give: these lines cannot come from an earlier cause)
+waitlog 3 \[gear\] held items: 'ds/entities/weapons/sticky_gun' streamed in [0-9.]+ s: DSWeaponEntityResource
+waitlog 3 \[gear\] held clone [0-9A-F]+ \(Entity, representation EntityRep\) of resource [0-9A-F]+ \(streamed by GUID: an item we do not own\)
+waitlog 3 \[gear\] held clone [0-9]+ 'ds/entities/weapons/sticky_gun' shown
+?waitlog 3 \[gear\] held clone [0-9]+ 'ds/entities/weapons/maser_gun' shown
+?@guest waitlog 3 \[shots\] our hand weapon 'maser_gun' .*\[the maser gun's classification\]
+nolog \[gear\] held items: the stream FAULTED
+nolog \[gear\] held items: byte check FAILED
+nolog \[gear\] .*held clones off for this session
+@guest nolog \[gear\] .*held clones off for this session
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

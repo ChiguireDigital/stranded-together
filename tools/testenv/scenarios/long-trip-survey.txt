@@ -1,0 +1,32 @@
+# Round 45 (M10 G84, docs/coop-session.md "The long trip"): the ground around Mountain Knot City and north of it, for the long
+# trip's route (two-games-long-trip), hidden, solo, read only:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios long-trip-survey -SeedSaves complete-100
+# Sam goes to five points (dev_goto) and logs the topmost static ground on a 1.2 km square around each, every 20 m
+# ("[vdrive] ground scan #n row k/N: ..."; vehicle_drive 23 600 20). The rows are the survey the trip's waypoints come from.
+# Pass: five scans with ground; saves unchanged.
+# covers: vehicle-share
+role solo
+graphics low
+timeout 360
+start
+wait 3000
+action vehicle_drive 23 600 20
+waitlog 10 \[vdrive\] ground scan #1: done
+goto -900 1200
+wait 6000
+action vehicle_drive 23 600 20
+waitlog 10 \[vdrive\] ground scan #2: done
+goto -500 1900
+wait 6000
+action vehicle_drive 23 600 20
+waitlog 10 \[vdrive\] ground scan #3: done
+goto -1500 1500
+wait 6000
+action vehicle_drive 23 600 20
+waitlog 10 \[vdrive\] ground scan #4: done
+goto -1200 2100
+wait 6000
+action vehicle_drive 23 600 20
+waitlog 10 \[vdrive\] ground scan #5: done
+goto mknot
+quit

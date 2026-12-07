@@ -1,0 +1,93 @@
+# Round 39 M5 G43 (docs/coop-session.md "Story follow"): the story-follow cap never cuts into a menu (or a terminal, the private
+# room, a boss fight, the result screen, a ride or a drive) and counts down 10 s first, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-story-cap -SeedSaves story-pack -GuestSeed profile-only -Id g43-cap
+# two-games-story-follow-gate's session (host_save=1, dev_tools=1; launcherini refuses story_follow_wait_s, not a test switch),
+# the guest with story_follow_wait_s=10 (the shortest cap). The guest opens the cuff map (START: HandcuffDevice / PauseMenu)
+# and stays in it; the host fakes a story change (story_follow 9) and saves (story_save 1): the story-follow save reaches her while she is in the menu. Before G43 the cap loaded
+# it 10 s later right into the menu (StoryCapBlock had no menu bit). Now: past the 10 s cap the gate logs that it never cuts into
+# the menu and nothing loads for 20 s more. She closes the menu: the 10 s countdown starts (round 40: one info-log line
+# "Syncing story with <host>: their save loads in 10 s" at the left, no banner and no live seconds; the screenshot
+# 04-guest-countdown-banner keeps its name and shows that line; the log's "(countdown banner" keeps its wording), and the load comes when it ran out ("the wait cap and its 10 s countdown"), not 3 s after
+# she was clear. Her world is the host's again and verified. Host saves unchanged, no game-server write (the supervisor).
+# covers: story-follow host-save
+role host
+graphics low
+timeout 360
+ini host_save=1
+ini dev_tools=1
+@guest ini story_follow_wait_s=10
+waitready 90
+@guest waitready 120
+waitlog 120 \[overlay\] input attached
+@guest waitlog 120 \[overlay\] input attached
+waitlog 10 \[coop\] host-held save session ON \(host
+@guest waitlog 10 \[coop\] host-held save session ON \(guest
+@guest waitlog 10 \[config\] story_follow=1 story_follow_wait_s=10 story_guest_lock=[0-9]
+@guest waitlog 10 \[coop\] guest: story follow gate: wait cap 10 s, then a 10 s countdown; .*combat reason on \(the game's in-danger flags
+wait 22000
+waitlog 30 \[link\] CONNECTED
+pad A 150
+waitlog 30 \[coop\] host: title Continue
+@guest waitlog 120 \[coop\] guest: wrote the host's save #1 as manualsave
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 30 \[coop\] host: story follow on:
+wait 6000
+@guest action story_follow 0
+@guest waitlog 5 \[coop\] story follow: guest: combat reason on \(combat 0, BT catcher 0\); wait cap 10 s, countdown 10 s
+screenshot 01-host-start
+@guest screenshot 01-guest-start
+# ---- the guest's cuff map, then the host's fake story change and save
+log GUEST: THE CUFF MAP (START)
+@guest pad START 150
+wait 1500
+@guest until 10 500 status: game state: \S+ \[[^\]]*(HandcuffDevice|PauseMenu) => action log_status
+log HOST: A FAKE STORY CHANGE, THEN A SAVE
+action story_follow 9
+waitlog 5 \[coop\] test: a fake story change \(#1\)
+waitlog 10 \[coop\] host: story changed \(episode -?[0-9]+, [0-9]+ completed, done crc 0x[0-9A-F]{8}, TEST: faked\)
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #[0-9]+, world #1
+@guest waitlog 60 \[coop\] guest: offer #[0-9]+ \(xfer [0-9]+\) from the host: manualsave[0-9]+ for story follow
+@guest waitlog 120 \[coop\] guest: the host's story moved on: its save #[0-9]+ is loaded once your game is clear for 3 s \(never in a cutscene; at the latest after 10 s\)
+@guest waitlog 5 \[coop\] guest: story follow waits \((HandcuffDevice|PauseMenu)\)
+log GUEST: PAST THE 10 S CAP IN THE MENU
+@guest waitlog 20 \[coop\] guest: story follow: past the 10 s wait cap, but a load never cuts into (HandcuffDevice|PauseMenu): it waits until that ends
+@guest screenshot 02-guest-menu-past-cap
+wait 20000
+@guest nolog \[coop\] guest: story follow: loading the host's save
+@guest nolog \[coop\] guest: story follow: the 10 s wait cap is over
+@guest action story_follow 0
+@guest waitnew 5 \[coop\] story follow: guest: story follow gate WAITING for save #[0-9]+ \((HandcuffDevice|PauseMenu)\); loaded world
+@guest screenshot 03-guest-menu-still
+# ---- she closes the map: the countdown, then the load
+log GUEST: THE MAP CLOSED (A for a notice over it, then START)
+@guest pad A 150
+wait 800
+@guest pad START 150
+@guest waitlog 20 \[coop\] guest: story follow: clear again after (HandcuffDevice|PauseMenu)
+@guest waitlog 5 \[coop\] guest: story follow: the 10 s wait cap is over: the host's save #[0-9]+ loads in 10 s \(countdown banner
+wait 3500
+@guest screenshot 04-guest-countdown-banner
+@guest nolog \[coop\] guest: story follow: loading the host's save
+@guest waitlog 15 \[coop\] guest: story follow: loading the host's save #[0-9]+ after [0-9.]+ s \(the wait cap and its 10 s countdown; still clear\)
+@guest waitlog 120 \[coop\] guest: wrote the host's save #[0-9]+ as manualsave
+@guest waitlog 180 \[coop\] guest: story follow: in the host's world #1 again \(save #[0-9]+\)
+@guest waitplayer 60
+@guest waitlog 25 \[coop\] guest: story follow verified \(episode
+wait 3000
+screenshot 05-host-after
+@guest screenshot 05-guest-after
+@guest nolog \[coop\] guest: story follow: loading the host's save #[0-9]+ after [0-9.]+ s \(clear for 3 s\)
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[coop\] byte check FAILED
+nolog \[coop\] host: story follow: a new world
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+@guest quit
+wait 3000
+quit

@@ -11,9 +11,13 @@
 #include <cstring>
 
 #include "log.hpp"
+#include "native_ui.hpp"
+#include "net_stats_rules.hpp"
+#include "redact_rules.hpp"
 #include "steam_owner.hpp"
 #include "stcoop/link_crypto.hpp"
 #include "stcoop/link_protocol.hpp"
+#include "stcoop/link_seal.hpp"
 #include "stcoop/link_session.hpp"
 #include "stcoop/steam_join_code.hpp"
 #include "stcoop/steam_net_callbacks.hpp"
@@ -52,6 +56,30 @@ void SetReason(const char* text) noexcept {
     std::snprintf(g_fail_reason, sizeof(g_fail_reason), "%s", text);
     ReleaseSRWLockExclusive(&g_reason_lock);
 }
+
+// Round 49 (M15 G131, M2 G10, docs/coop-session.md "Steam networking"): a failed Steam transport (resolve timeout, Steam not
+// ready, a fault inside steamclient) is stopped and started again by the restart thread after lab::RestartDelayMs (5 s up to
+// 60 s); a fault restarts at most lab::kMaxFaultRestarts times a run. The link session itself keeps its state meanwhile.
+lab::SteamTransportConfig g_steam_config{};
+lab::SteamSink g_steam_sink{};
+HANDLE g_restart_event = nullptr;
+volatile long g_restart_fault = 0;    // the failure to restart was a fault
+volatile long g_restart_pending = 0;  // failed, a restart is due: state "retrying"
+volatile long g_restart_stop = 0;     // the game shuts down: no restart
+volatile long g_restart_attempt = 0;  // attempts since the transport was last ready (the backoff)
+volatile long g_restarts = 0, g_fault_restarts = 0;
+
+// Round 49 (M15 G131; M2 G07 / G15): the link's diagnostics (net_stats_rules.hpp), from the transport thread's idle tick:
+// rates over 2 s for link-status.json, a '[link] stats' line every 10 s, the time spent connecting.
+constexpr std::uint64_t kRateWindowMs = 2000, kStatsLineMs = 10000;
+SRWLOCK g_stats_lock = SRWLOCK_INIT;
+netstats::Rates g_rates;                 // the newest 2 s window (under g_stats_lock)
+std::uint32_t g_loss_permille = 0, g_jitter_ms = 0;
+netstats::Counters g_rate_base{}, g_line_base{};
+std::uint64_t g_rate_base_ms = 0, g_line_base_ms = 0;
+std::uint64_t g_connecting_since_ms = 0;  // the link left connected (or started) without being connected again; 0 = connected
+volatile LONG64 g_paced = 0;              // idle ticks whose reliable packets Steam's pending bytes cut down
+char g_reject[24] = {};                   // the newest refusal's reason name (under g_stats_lock)
 
 char g_secret[lk::kSecretChars] = {};
 bool g_secret_valid = false;
@@ -182,6 +210,15 @@ SaveSink g_save_sink = nullptr;
 void* g_save_ctx = nullptr;
 volatile long g_save_burst = 0;
 volatile LONG64 g_rx_save = 0, g_tx_save = 0;
+// Round 48 (M14 G24): channel 4 sealed with AES-256-GCM in UDP mode (stcoop/link_seal.hpp; Steam encrypts its own
+// traffic). The keys come with each link session (SessionKeys::seal_*); under g_tx. Lines through LogLater (no file I/O
+// under g_tx); steam_invite's tick flushes them.
+lk::ChannelSeal g_seal;
+bool g_seal_wanted = false;                 // the UDP transport
+std::uint32_t g_seal_session = 0;           // the link session the seal belongs to
+bool g_seal_tx_logged = false, g_seal_rx_logged = false;
+std::uint8_t g_seal_buf[lk::kMaxReliableMessage];  // under g_tx: a sealed message on its way in or out
+volatile LONG64 g_seal_failed = 0, g_seal_refused = 0;
 // Received vehicle events (SVM1, channel 3; vehicle_wire.hpp; under g_veh_lock, taken inside g_tx or alone, never the other
 // way round), in delivery order, for PopVehicleEvent (game thread).
 constexpr unsigned kVehQueue = 64;
@@ -255,6 +292,114 @@ constexpr unsigned kBhtQueue = 16;
 RxBst g_bht_q[kBhtQueue];
 unsigned g_bht_head = 0, g_bht_count = 0;
 volatile LONG64 g_rx_bht = 0, g_rx_bht_dropped = 0;
+// Received ORD1 (round 39 G40, order_relay.cpp: the host's orders): split out the same way, 4 deep (the oldest dropped: only the
+// newest matters), at most kOrdersMax bytes. Under g_ord_lock (taken inside the channel 6 queue's lock).
+constexpr unsigned kOrdQueue = 4;
+struct RxOrd {
+    std::uint8_t bytes[kOrdersMax];
+    std::uint16_t size;
+    std::uint32_t generation;
+};
+SRWLOCK g_ord_lock = SRWLOCK_INIT;
+RxOrd g_ord_q[kOrdQueue];
+unsigned g_ord_head = 0, g_ord_count = 0;
+volatile LONG64 g_rx_ord = 0, g_rx_ord_dropped = 0;
+// Received SUB1 (round 39 G48, sub_relay.cpp: the host's subtitle lines): split out the same way, 16 deep (the oldest dropped),
+// at most kSubMax bytes. Under g_sub_lock (taken inside the channel 6 queue's lock).
+constexpr unsigned kSubQueue = 16;
+struct RxSub {
+    std::uint8_t bytes[kSubMax];
+    std::uint16_t size;
+    std::uint32_t generation;
+};
+SRWLOCK g_sub_lock = SRWLOCK_INIT;
+RxSub g_sub_q[kSubQueue];
+unsigned g_sub_head = 0, g_sub_count = 0;
+volatile LONG64 g_rx_sub = 0, g_rx_sub_dropped = 0;
+// Received PNG1 (round 41 M7 G60, ping_relay.cpp: the partner's pings): split out the same way, 8 deep (the oldest dropped), at
+// most kPingMax bytes. Under g_png_lock (taken inside the channel 6 queue's lock).
+constexpr unsigned kPngQueue = 8;
+struct RxPng {
+    std::uint8_t bytes[kPingMax];
+    std::uint16_t size;
+    std::uint32_t generation;
+};
+SRWLOCK g_png_lock = SRWLOCK_INIT;
+RxPng g_png_q[kPngQueue];
+unsigned g_png_head = 0, g_png_count = 0;
+volatile LONG64 g_rx_png = 0, g_rx_png_dropped = 0;
+// Received HEY1 (round 42, the Hey relay, hey_relay.cpp: the partner's 'Hey' call): split out the same way, 8 deep (the oldest
+// dropped), at most kHeyMax bytes. Under g_hey_lock.
+constexpr unsigned kHeyQueue = 8;
+struct RxHey {
+    std::uint8_t bytes[kHeyMax];
+    std::uint16_t size;
+    std::uint32_t generation;
+};
+SRWLOCK g_hey_lock = SRWLOCK_INIT;
+RxHey g_hey_q[kHeyQueue];
+unsigned g_hey_head = 0, g_hey_count = 0;
+volatile LONG64 g_rx_hey = 0, g_rx_hey_dropped = 0;
+// Received THR1 (round 46 M12 G101, throw_sync.cpp: the partner's throw samples): split out the same way, 64 deep (the oldest
+// dropped), at most kThrowMax bytes. Under g_thr_lock.
+constexpr unsigned kThrQueue = 64;
+struct RxThr {
+    std::uint8_t bytes[kThrowMax];
+    std::uint16_t size;
+    std::uint32_t generation;
+};
+SRWLOCK g_thr_lock = SRWLOCK_INIT;
+RxThr g_thr_q[kThrQueue];
+unsigned g_thr_head = 0, g_thr_count = 0;
+volatile LONG64 g_rx_thr = 0, g_rx_thr_dropped = 0;
+// Received BAG1 (round 43 M9 G68, world_cargo.cpp: the partner's census of cargo on the ground, the guest's pick-up requests,
+// the host's answers): split out the same way, 16 deep (the oldest dropped), at most kWorldCargoMax bytes. Under g_bag_lock.
+constexpr unsigned kBagQueue = 16;
+struct RxBag {
+    std::uint8_t bytes[kWorldCargoMax];
+    std::uint16_t size;
+    std::uint32_t generation;
+};
+SRWLOCK g_bag_lock = SRWLOCK_INIT;
+RxBag g_bag_q[kBagQueue];
+unsigned g_bag_head = 0, g_bag_count = 0;
+volatile LONG64 g_rx_bag = 0, g_rx_bag_dropped = 0;
+// Received BOT1 (round 44 M10 G75, bot_share.cpp: the host's bots out of their hangars): split out the same way, 8 deep (the
+// oldest dropped), at most kBotMax bytes. Under g_bot_lock.
+constexpr unsigned kBotQueue = 8;
+struct RxBot {
+    std::uint8_t bytes[kBotMax];
+    std::uint16_t size;
+    std::uint32_t generation;
+};
+SRWLOCK g_bot_lock = SRWLOCK_INIT;
+RxBot g_bot_q[kBotQueue];
+unsigned g_bot_head = 0, g_bot_count = 0;
+volatile LONG64 g_rx_bot = 0, g_rx_bot_dropped = 0;
+// Received LDG1 (round 42 M8 G63, res_ledger.cpp: the guest's spends, the host's answers): split out the same way, 16 deep (the
+// oldest dropped; the guest resends what was not answered), at most kLedgerMax bytes. Under g_ldg_lock.
+constexpr unsigned kLdgQueue = 16;
+struct RxLdg {
+    std::uint8_t bytes[kLedgerMax];
+    std::uint16_t size;
+    std::uint32_t generation;
+};
+SRWLOCK g_ldg_lock = SRWLOCK_INIT;
+RxLdg g_ldg_q[kLdgQueue];
+unsigned g_ldg_head = 0, g_ldg_count = 0;
+volatile LONG64 g_rx_ldg = 0, g_rx_ldg_dropped = 0;
+// Received BBS1 (round 42 M8 G64, bb_state.cpp: the partner's BB state): split out the same way, 4 deep (the oldest dropped: only
+// the newest state matters), at most kBbMax bytes. Under g_bbs_lock.
+constexpr unsigned kBbsQueue = 4;
+struct RxBbs {
+    std::uint8_t bytes[kBbMax];
+    std::uint16_t size;
+    std::uint32_t generation;
+};
+SRWLOCK g_bbs_lock = SRWLOCK_INIT;
+RxBbs g_bbs_q[kBbsQueue];
+unsigned g_bbs_head = 0, g_bbs_count = 0;
+volatile LONG64 g_rx_bbs = 0, g_rx_bbs_dropped = 0;
 // The combat frames (SEH1 the beacon, SEN1 enemy states, SEP1 enemy poses, SFX1 shots; docs/enemy-sync.md): raw bytes per kind
 // (the magic and the size bound checked here, the strict decoders run on the game thread), oldest first; when full the oldest
 // goes (counted). Queues of 2 / 8 / 16 / 32 / 4 / 4 (SEH1, SEN1, SEP1, SFX1, SPV1, SBS1). Under g_rx.
@@ -288,7 +433,26 @@ void DrainSaveLocked(std::uint64_t now, std::uint32_t generation) noexcept {
     std::size_t got = 0;
     while (g_save_count < kSaveQueue) {
         RxSave& slot = g_save_q[(g_save_head + g_save_count) % kSaveQueue];
-        if (!g_rel_rx[lk::kSaveChannel].Drain(slot.bytes, sizeof(slot.bytes), got, now)) break;
+        if (g_seal_wanted) {
+            // Round 48 (M14 G24): UDP: every channel 4 message is sealed; one that does not open is dropped (counted).
+            if (!g_rel_rx[lk::kSaveChannel].Drain(g_seal_buf, sizeof(g_seal_buf), got, now)) break;
+            std::size_t plain = 0;
+            const lk::OpenResult r = g_seal.Open(g_seal_buf, got, slot.bytes, sizeof(slot.bytes), plain);
+            if (r != lk::OpenResult::ok) {
+                const LONG64 n = InterlockedIncrement64(&g_seal_failed);
+                if (n == 1 || n % 100 == 0)
+                    LogLater("[link] channel 4: a sealed message (%zu B) did not open (%s; %lld so far): dropped", got, lk::OpenResultName(r),
+                             static_cast<long long>(n));
+                continue;
+            }
+            if (!g_seal_rx_logged) {
+                g_seal_rx_logged = true;
+                LogLater("[link] channel 4: first sealed message opened in session %u (%zu B -> %zu B, AES-256-GCM)", g_seal_session, got, plain);
+            }
+            got = plain;
+        } else if (!g_rel_rx[lk::kSaveChannel].Drain(slot.bytes, sizeof(slot.bytes), got, now)) {
+            break;
+        }
         slot.size = static_cast<std::uint16_t>(got);
         slot.generation = generation;
         ++g_save_count;
@@ -426,6 +590,186 @@ void DrainCombatLocked(std::uint64_t now, std::uint32_t generation) noexcept {
             InterlockedIncrement64(&g_rx_bst);
             continue;
         }
+        if (got >= 4 && std::memcmp(slot.bytes, "ORD1", 4) == 0) {  // round 39 G40: the host's orders
+            if (got > kOrdersMax) {
+                InterlockedIncrement64(&g_rx_ord_dropped);
+                continue;
+            }
+            AcquireSRWLockExclusive(&g_ord_lock);
+            if (g_ord_count == kOrdQueue) {
+                g_ord_head = (g_ord_head + 1) % kOrdQueue;
+                --g_ord_count;
+                InterlockedIncrement64(&g_rx_ord_dropped);
+            }
+            RxOrd& s = g_ord_q[(g_ord_head + g_ord_count) % kOrdQueue];
+            std::memcpy(s.bytes, slot.bytes, got);
+            s.size = static_cast<std::uint16_t>(got);
+            s.generation = generation;
+            ++g_ord_count;
+            ReleaseSRWLockExclusive(&g_ord_lock);
+            InterlockedIncrement64(&g_rx_ord);
+            continue;
+        }
+        if (got >= 4 && std::memcmp(slot.bytes, "SUB1", 4) == 0) {  // round 39 G48: the host's subtitle lines
+            if (got > kSubMax) {
+                InterlockedIncrement64(&g_rx_sub_dropped);
+                continue;
+            }
+            AcquireSRWLockExclusive(&g_sub_lock);
+            if (g_sub_count == kSubQueue) {
+                g_sub_head = (g_sub_head + 1) % kSubQueue;
+                --g_sub_count;
+                InterlockedIncrement64(&g_rx_sub_dropped);
+            }
+            RxSub& s = g_sub_q[(g_sub_head + g_sub_count) % kSubQueue];
+            std::memcpy(s.bytes, slot.bytes, got);
+            s.size = static_cast<std::uint16_t>(got);
+            s.generation = generation;
+            ++g_sub_count;
+            ReleaseSRWLockExclusive(&g_sub_lock);
+            InterlockedIncrement64(&g_rx_sub);
+            continue;
+        }
+        if (got >= 4 && std::memcmp(slot.bytes, "PNG1", 4) == 0) {  // round 41 G60: the partner's pings
+            if (got > kPingMax) {
+                InterlockedIncrement64(&g_rx_png_dropped);
+                continue;
+            }
+            AcquireSRWLockExclusive(&g_png_lock);
+            if (g_png_count == kPngQueue) {
+                g_png_head = (g_png_head + 1) % kPngQueue;
+                --g_png_count;
+                InterlockedIncrement64(&g_rx_png_dropped);
+            }
+            RxPng& s = g_png_q[(g_png_head + g_png_count) % kPngQueue];
+            std::memcpy(s.bytes, slot.bytes, got);
+            s.size = static_cast<std::uint16_t>(got);
+            s.generation = generation;
+            ++g_png_count;
+            ReleaseSRWLockExclusive(&g_png_lock);
+            InterlockedIncrement64(&g_rx_png);
+            continue;
+        }
+        if (got >= 4 && std::memcmp(slot.bytes, "BOT1", 4) == 0) {  // round 44 G75: the host's bots (bot_share.cpp)
+            if (got > kBotMax) {
+                InterlockedIncrement64(&g_rx_bot_dropped);
+                continue;
+            }
+            AcquireSRWLockExclusive(&g_bot_lock);
+            if (g_bot_count == kBotQueue) {
+                g_bot_head = (g_bot_head + 1) % kBotQueue;
+                --g_bot_count;
+                InterlockedIncrement64(&g_rx_bot_dropped);
+            }
+            RxBot& s = g_bot_q[(g_bot_head + g_bot_count) % kBotQueue];
+            std::memcpy(s.bytes, slot.bytes, got);
+            s.size = static_cast<std::uint16_t>(got);
+            s.generation = generation;
+            ++g_bot_count;
+            ReleaseSRWLockExclusive(&g_bot_lock);
+            InterlockedIncrement64(&g_rx_bot);
+            continue;
+        }
+        if (got >= 4 && std::memcmp(slot.bytes, "BAG1", 4) == 0) {  // round 43 G68: cargo on the ground (world_cargo.cpp)
+            if (got > kWorldCargoMax) {
+                InterlockedIncrement64(&g_rx_bag_dropped);
+                continue;
+            }
+            AcquireSRWLockExclusive(&g_bag_lock);
+            if (g_bag_count == kBagQueue) {
+                g_bag_head = (g_bag_head + 1) % kBagQueue;
+                --g_bag_count;
+                InterlockedIncrement64(&g_rx_bag_dropped);
+            }
+            RxBag& s = g_bag_q[(g_bag_head + g_bag_count) % kBagQueue];
+            std::memcpy(s.bytes, slot.bytes, got);
+            s.size = static_cast<std::uint16_t>(got);
+            s.generation = generation;
+            ++g_bag_count;
+            ReleaseSRWLockExclusive(&g_bag_lock);
+            InterlockedIncrement64(&g_rx_bag);
+            continue;
+        }
+        if (got >= 4 && std::memcmp(slot.bytes, "HEY1", 4) == 0) {  // round 42: the partner's 'Hey' call (hey_relay.cpp)
+            if (got > kHeyMax) {
+                InterlockedIncrement64(&g_rx_hey_dropped);
+                continue;
+            }
+            AcquireSRWLockExclusive(&g_hey_lock);
+            if (g_hey_count == kHeyQueue) {
+                g_hey_head = (g_hey_head + 1) % kHeyQueue;
+                --g_hey_count;
+                InterlockedIncrement64(&g_rx_hey_dropped);
+            }
+            RxHey& s = g_hey_q[(g_hey_head + g_hey_count) % kHeyQueue];
+            std::memcpy(s.bytes, slot.bytes, got);
+            s.size = static_cast<std::uint16_t>(got);
+            s.generation = generation;
+            ++g_hey_count;
+            ReleaseSRWLockExclusive(&g_hey_lock);
+            InterlockedIncrement64(&g_rx_hey);
+            continue;
+        }
+        if (got >= 4 && std::memcmp(slot.bytes, "THR1", 4) == 0) {  // round 46 (M12 G101): the partner's throws (throw_sync.cpp)
+            if (got > kThrowMax) {
+                InterlockedIncrement64(&g_rx_thr_dropped);
+                continue;
+            }
+            AcquireSRWLockExclusive(&g_thr_lock);
+            if (g_thr_count == kThrQueue) {
+                g_thr_head = (g_thr_head + 1) % kThrQueue;
+                --g_thr_count;
+                InterlockedIncrement64(&g_rx_thr_dropped);
+            }
+            RxThr& s = g_thr_q[(g_thr_head + g_thr_count) % kThrQueue];
+            std::memcpy(s.bytes, slot.bytes, got);
+            s.size = static_cast<std::uint16_t>(got);
+            s.generation = generation;
+            ++g_thr_count;
+            ReleaseSRWLockExclusive(&g_thr_lock);
+            InterlockedIncrement64(&g_rx_thr);
+            continue;
+        }
+        if (got >= 4 && std::memcmp(slot.bytes, "LDG1", 4) == 0) {  // round 42 G63: the resource ledger
+            if (got > kLedgerMax) {
+                InterlockedIncrement64(&g_rx_ldg_dropped);
+                continue;
+            }
+            AcquireSRWLockExclusive(&g_ldg_lock);
+            if (g_ldg_count == kLdgQueue) {
+                g_ldg_head = (g_ldg_head + 1) % kLdgQueue;
+                --g_ldg_count;
+                InterlockedIncrement64(&g_rx_ldg_dropped);
+            }
+            RxLdg& s = g_ldg_q[(g_ldg_head + g_ldg_count) % kLdgQueue];
+            std::memcpy(s.bytes, slot.bytes, got);
+            s.size = static_cast<std::uint16_t>(got);
+            s.generation = generation;
+            ++g_ldg_count;
+            ReleaseSRWLockExclusive(&g_ldg_lock);
+            InterlockedIncrement64(&g_rx_ldg);
+            continue;
+        }
+        if (got >= 4 && std::memcmp(slot.bytes, "BBS1", 4) == 0) {  // round 42 G64: the partner's BB state
+            if (got > kBbMax) {
+                InterlockedIncrement64(&g_rx_bbs_dropped);
+                continue;
+            }
+            AcquireSRWLockExclusive(&g_bbs_lock);
+            if (g_bbs_count == kBbsQueue) {
+                g_bbs_head = (g_bbs_head + 1) % kBbsQueue;
+                --g_bbs_count;
+                InterlockedIncrement64(&g_rx_bbs_dropped);
+            }
+            RxBbs& s = g_bbs_q[(g_bbs_head + g_bbs_count) % kBbsQueue];
+            std::memcpy(s.bytes, slot.bytes, got);
+            s.size = static_cast<std::uint16_t>(got);
+            s.generation = generation;
+            ++g_bbs_count;
+            ReleaseSRWLockExclusive(&g_bbs_lock);
+            InterlockedIncrement64(&g_rx_bbs);
+            continue;
+        }
         if (got >= 4 && std::memcmp(slot.bytes, "SCN1", 4) == 0) {  // round 32 B: the scene presence
             if (got > kSceneMax) {
                 InterlockedIncrement64(&g_rx_scn_dropped);
@@ -512,13 +856,10 @@ bool Random(void*, std::uint8_t* out, std::size_t size) noexcept {
     return BCRYPT_SUCCESS(BCryptGenRandom(nullptr, out, static_cast<ULONG>(size), BCRYPT_USE_SYSTEM_PREFERRED_RNG));
 }
 
+// Round 48 (M14 G24): masked (redact_rules.hpp): "steam:...1234", a public address as "a.b.x.x:port".
 void FormatEndpoint(const lab::Endpoint& e, char* out, std::size_t cap) noexcept {
-    if (g_use_steam) {
-        std::snprintf(out, cap, "steam:%llu", static_cast<unsigned long long>(lab::SteamIdOf(e)));
-    } else {
-        std::snprintf(out, cap, "%u.%u.%u.%u:%u", (e.address >> 24) & 255, (e.address >> 16) & 255,
-                      (e.address >> 8) & 255, e.address & 255, e.port);
-    }
+    if (g_use_steam) redact::FormatSteam(lab::SteamIdOf(e), out, cap);
+    else redact::FormatIpv4(e.address, e.port, out, cap);
 }
 
 void LogEvents(const lk::Event* events, unsigned count) noexcept {
@@ -531,14 +872,36 @@ void LogEvents(const lk::Event* events, unsigned count) noexcept {
             case lk::EventKind::reconnected:
                 Log("[link] CONNECTED session=%u peer=%s rtt=%ums remote_build=%s", e.session, peer, e.rtt_ms,
                     e.remote_build);
+                {  // round 49 (M15 G132): the session header's partner line, once per partner build
+                    static char s_peer_build[sizeof(e.remote_build)] = {};
+                    if (std::strcmp(s_peer_build, e.remote_build) != 0) {
+                        std::snprintf(s_peer_build, sizeof(s_peer_build), "%s", e.remote_build);
+                        Log("[session] peer: mod build %s (ours %s: %s), link protocol %u", e.remote_build, ST_BUILD_ID,
+                            std::strcmp(e.remote_build, ST_BUILD_ID) == 0 ? "the same" : "DIFFERENT", e.remote_proto);
+                    }
+                }
                 break;
             case lk::EventKind::lost:
                 Log("[link] lost peer=%s after %ums of silence", peer, e.gap_ms);
                 break;
             case lk::EventKind::rejected:
-                Log("[link] rejected: %s (verified=%d) - do both players run the same mod build and code?",
-                    lk::RejectReasonName(e.reason), e.verified ? 1 : 0);
+                if (e.reason == lk::RejectReason::pinned)  // round 48 (M14 G24)
+                    Log("[link] rejected: pinned (verified=%d) - this host already took another partner this session (the host restarts "
+                        "the game to take a new one)", e.verified ? 1 : 0);
+                else
+                    Log("[link] rejected: %s (verified=%d) - do both players run the same mod build and code?",
+                        lk::RejectReasonName(e.reason), e.verified ? 1 : 0);
                 { char r_[96]; std::snprintf(r_, sizeof(r_), "rejected: %s", lk::RejectReasonName(e.reason)); SetReason(r_); }
+                {  // round 49 (M15 G131, M2 G11): the reason in the game's own info log, once per reason a run (the guest's title label says it too)
+                    static unsigned s_posted = 0;
+                    const unsigned bit = 1u << (static_cast<unsigned>(e.reason) & 31u);
+                    if (!g_host && !(s_posted & bit)) {
+                        s_posted |= bit;
+                        const std::string text = netstats::RejectText(lk::RejectReasonName(e.reason));
+                        const bool posted = !text.empty() && nativeui::Post(text.c_str());
+                        Log("[link] rejection told in the game's info log: '%s' (%s)", text.c_str(), posted ? "posted" : "the info log is not up");
+                    }
+                }
                 break;
             case lk::EventKind::warn_build:
                 Log("[link] warning: peer build '%s' differs from ours '%s'", e.remote_build, ST_BUILD_ID);
@@ -554,6 +917,13 @@ void LogEvents(const lk::Event* events, unsigned count) noexcept {
                 break;
             case lk::EventKind::listening:
                 Log("[link] listening for the guest");
+                break;
+            case lk::EventKind::pinned:  // round 48 (M14 G24)
+                Log("[link] guest pinned: %s is the only guest this hosting session takes (pin_guest=1)", peer);
+                break;
+            case lk::EventKind::pin_refused:
+                Log("[link] refused a second guest %s with the right code: this session is pinned to its first guest (REJECT pinned; "
+                    "at most one line per %u s)", peer, static_cast<unsigned>(lk::kPinRefuseEventMs / 1000));
                 break;
             default:
                 Log("[link] event %d", static_cast<int>(e.kind));
@@ -612,6 +982,18 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
         g_name_sends = 0;  // the new partner gets our name with the next sends
         for (auto& t : g_rel_tx) t.Reset();
         for (auto& r : g_rel_rx) r.Reset();
+        if (g_seal_wanted) {  // round 48 (M14 G24): the new session's channel 4 keys (counters from 0)
+            std::uint8_t tx[lk::kSealKeyBytes], rx[lk::kSealKeyBytes];
+            const bool keys = g_session.SealKeys(tx, rx);
+            const bool ok = keys && g_seal.Start(tx, rx, g_host, static_cast<std::uint8_t>(lk::kSaveChannel));
+            lk::SecureZero(tx, sizeof(tx));
+            lk::SecureZero(rx, sizeof(rx));
+            if (!ok) g_seal.Stop();
+            g_seal_session = g_session.session_number();
+            g_seal_tx_logged = g_seal_rx_logged = false;
+            LogLater(ok ? "[link] channel 4 (the save transfer) sealed with AES-256-GCM (CNG) for session %u: keys fresh for this session"
+                        : "[link] channel 4: the seal did not start for session %u (CNG): nothing is sent on it this session", g_seal_session);
+        }
     }
     unsigned messages = 0;
     if (d.data && lk::ValidateBody(d.body, d.size, messages)) {
@@ -730,6 +1112,42 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
             g_bht_count = 0;  // round 35 S1: BHT1
             g_bht_head = 0;
             ReleaseSRWLockExclusive(&g_bst_lock);
+            AcquireSRWLockExclusive(&g_ord_lock);  // round 39 G40: ORD1
+            g_ord_count = 0;
+            g_ord_head = 0;
+            ReleaseSRWLockExclusive(&g_ord_lock);
+            AcquireSRWLockExclusive(&g_sub_lock);  // round 39 G48: SUB1
+            g_sub_count = 0;
+            g_sub_head = 0;
+            ReleaseSRWLockExclusive(&g_sub_lock);
+            AcquireSRWLockExclusive(&g_png_lock);  // round 41 G60: PNG1
+            g_png_count = 0;
+            g_png_head = 0;
+            ReleaseSRWLockExclusive(&g_png_lock);
+            AcquireSRWLockExclusive(&g_hey_lock);  // round 42: HEY1
+            g_hey_count = 0;
+            g_hey_head = 0;
+            ReleaseSRWLockExclusive(&g_hey_lock);
+            AcquireSRWLockExclusive(&g_thr_lock);  // round 46 (M12 G101): THR1
+            g_thr_count = 0;
+            g_thr_head = 0;
+            ReleaseSRWLockExclusive(&g_thr_lock);
+            AcquireSRWLockExclusive(&g_bag_lock);  // round 43 G68: BAG1
+            g_bag_count = 0;
+            g_bag_head = 0;
+            ReleaseSRWLockExclusive(&g_bag_lock);
+            AcquireSRWLockExclusive(&g_bot_lock);  // round 44 G75: BOT1
+            g_bot_count = 0;
+            g_bot_head = 0;
+            ReleaseSRWLockExclusive(&g_bot_lock);
+            AcquireSRWLockExclusive(&g_ldg_lock);  // round 42 G63: LDG1
+            g_ldg_count = 0;
+            g_ldg_head = 0;
+            ReleaseSRWLockExclusive(&g_ldg_lock);
+            AcquireSRWLockExclusive(&g_bbs_lock);  // round 42 G64: BBS1
+            g_bbs_count = 0;
+            g_bbs_head = 0;
+            ReleaseSRWLockExclusive(&g_bbs_lock);
             ReleaseSRWLockExclusive(&g_combat_lock);
         }
         DrainCombatLocked(now, g_generation + (new_session ? 1u : 0u));
@@ -902,6 +1320,8 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
     LogEvents(events, event_count);
 }
 
+void StatsTick(std::uint64_t now) noexcept;  // round 49 (M15 G131): below
+
 void OnIdle(void*) noexcept {
     constexpr unsigned kMaxEvents = 16;
     lk::Event events[kMaxEvents];
@@ -914,7 +1334,12 @@ void OnIdle(void*) noexcept {
         std::size_t budget = lk::kRetransmitBudgetBytes;
         const std::uint32_t rto = g_session.rtt().rto_ms();
         // 4 packets per tick; up to 16 while the save transfer has data queued at the title / loading screen.
-        const unsigned cap = lk::ReliablePacketsPerTick(!g_rel_tx[lk::kSaveChannel].idle(), InterlockedCompareExchange(&g_save_burst, 0, 0) != 0);
+        unsigned cap = lk::ReliablePacketsPerTick(!g_rel_tx[lk::kSaveChannel].idle(), InterlockedCompareExchange(&g_save_burst, 0, 0) != 0);
+        if (g_use_steam) {  // round 49 (M15 G131, M2 G07): no more than Steam can send (its pending bytes, our send ring)
+            const unsigned paced = lab::PacedReliablePackets(cap, g_steam.pending_bytes());
+            if (paced < cap) InterlockedIncrement64(&g_paced);
+            cap = paced;
+        }
         for (unsigned packets = 0; packets < cap; ++packets) {
             const bool due = lk::ReliableDue(g_rel_tx, now, rto, budget);
             lk::RelAckState acks[lk::kReliableChannels];
@@ -945,13 +1370,136 @@ void OnIdle(void*) noexcept {
     ReleaseSRWLockExclusive(&g_tx);
     DeliverSaves();
     LogEvents(events, event_count);
+    StatsTick(now);
 }
 
-void SteamReady(void*) noexcept { Log("[net] steam transport ready (self=%llu)", static_cast<unsigned long long>(steam::SelfId())); }
+void SteamReady(void*) noexcept {
+    char self[24];
+    redact::FormatSteam(steam::SelfId(), self, sizeof(self));  // round 48 (M14 G24): masked
+    Log("[net] steam transport ready (self=%s)", self);
+    // Round 49 (M15 G131, M2 G10): back after a restart: the link runs again; a host's transport takes its peer again.
+    InterlockedExchange(&g_restart_attempt, 0);
+    if (InterlockedExchange(&g_restart_pending, 0) || g_failed) {
+        InterlockedExchange(&g_failed, 0);
+        SetReason("");
+        Log("[link] steam transport back after %ld restart(s): the link runs again", static_cast<long>(g_restarts));
+    }
+    if (g_host) {
+        AcquireSRWLockShared(&g_tx);
+        const bool has = g_session.has_peer();
+        const lab::Endpoint peer = g_session.peer();
+        ReleaseSRWLockShared(&g_tx);
+        if (has && peer.address) g_steam.set_peer(lab::SteamIdOf(peer));
+    }
+}
 void SteamFailed(void*, const char* reason) noexcept {
     { char r_[96]; std::snprintf(r_, sizeof(r_), "steam: %s", reason ? reason : "failed"); SetReason(r_); }
     InterlockedExchange(&g_failed, 1);
     Log("[net] steam transport failed: %s", reason ? reason : "?");
+    // Round 49 (M15 G131, M2 G10): the restart thread takes it from here (not this thread: it cannot stop itself).
+    // Review M15: an acquisition fault (steam_owner latches it) counts as a fault too: one restart a run, not forever.
+    const bool fault = g_steam.faulted() || steam::Halted() || (reason && std::strcmp(reason, "fault") == 0);
+    if (!g_restart_event || g_restart_stop) return;
+    if (!lab::RestartAllowed(fault, static_cast<unsigned>(g_fault_restarts))) {
+        Log("[link] steam transport: no restart after a second fault inside steamclient: co-op stays off for this run (restart the game)");
+        return;
+    }
+    InterlockedExchange(&g_restart_fault, fault ? 1 : 0);
+    InterlockedExchange(&g_restart_pending, 1);
+    SetEvent(g_restart_event);
+}
+
+DWORD WINAPI RestartThread(LPVOID) {
+    for (;;) {
+        WaitForSingleObject(g_restart_event, INFINITE);
+        if (g_restart_stop) return 0;
+        const bool fault = g_restart_fault != 0;
+        const unsigned attempt = static_cast<unsigned>(InterlockedIncrement(&g_restart_attempt)) - 1;
+        const std::uint32_t delay = lab::RestartDelayMs(attempt);
+        {
+            char r_[96];
+            std::snprintf(r_, sizeof(r_), "Steam networking not ready: retrying in %u s", delay / 1000);
+            SetReason(r_);
+        }
+        Log("[link] steam transport %s: restarting it in %u s (restart #%ld%s)", fault ? "faulted" : "failed", delay / 1000,
+            static_cast<long>(g_restarts) + 1, fault ? ", the one restart after a fault" : "");
+        for (std::uint32_t waited = 0; waited < delay && !g_restart_stop; waited += 100) Sleep(100);
+        if (g_restart_stop) return 0;
+        g_steam.stop();
+        steam::RetryAfterFailure(fault);
+        if (fault) InterlockedIncrement(&g_fault_restarts);
+        InterlockedIncrement(&g_restarts);
+        if (!g_steam.start(g_steam_config, g_steam_sink)) {
+            Log("[link] steam transport restart #%ld did not start (error %d): trying again", static_cast<long>(g_restarts),
+                static_cast<int>(g_steam.error()));
+            InterlockedExchange(&g_restart_fault, 0);
+            SetEvent(g_restart_event);
+            continue;
+        }
+        if (g_restart_stop) g_steam.request_shutdown();  // the game began to shut down during the start
+        Log("[link] steam transport restarted (#%ld): waiting for Steam", static_cast<long>(g_restarts));
+    }
+}
+
+// Round 49 (M15 G131; M2 G07 / G15): transport thread, every idle tick (g_tx not held).
+void StatsTick(std::uint64_t now) noexcept {
+    if (now - g_rate_base_ms < kRateWindowMs && g_rate_base_ms) return;
+    netstats::Counters c{};
+    AcquireSRWLockExclusive(&g_tx);
+    const lk::SessionStats& ss = g_session.stats();
+    c.tx_bytes = ss.tx_bytes;
+    c.rx_bytes = ss.rx_bytes;
+    for (unsigned ch = 1; ch < lk::kReliableChannels && ch < netstats::kChannels; ++ch) c.rel_bytes[ch] = g_rel_tx[ch].sent_bytes();
+    for (const auto& t : g_rel_tx) c.retransmits += t.retransmits();
+    const lk::LinkState state = g_session.state();
+    const std::uint32_t loss = state == lk::LinkState::connected ? g_session.loss().Permille(now) : 0;
+    const std::uint32_t jitter = state == lk::LinkState::connected ? g_session.jitter().jitter_ms() : 0;
+    const std::uint32_t rtt = g_session.rtt().have() ? g_session.rtt().srtt_ms() : 0;
+    const lk::RejectReason reject = g_session.reject_reason();
+    ReleaseSRWLockExclusive(&g_tx);
+    if (state == lk::LinkState::connected) g_connecting_since_ms = 0;
+    else if (!g_connecting_since_ms) g_connecting_since_ms = now;
+    if (!g_rate_base_ms) {  // the first window starts now
+        g_rate_base = g_line_base = c;
+        g_rate_base_ms = g_line_base_ms = now;
+        return;
+    }
+    const netstats::Rates r = netstats::RatesOf(g_rate_base, c, now - g_rate_base_ms);
+    g_rate_base = c;
+    g_rate_base_ms = now;
+    AcquireSRWLockExclusive(&g_stats_lock);
+    g_rates = r;
+    g_loss_permille = loss;
+    g_jitter_ms = jitter;
+    std::snprintf(g_reject, sizeof(g_reject), "%s", reject == lk::RejectReason::none ? "" : lk::RejectReasonName(reject));
+    ReleaseSRWLockExclusive(&g_stats_lock);
+    if (now - g_line_base_ms < kStatsLineMs) return;
+    netstats::Line l;
+    l.state = g_failed ? (g_restart_pending ? "retrying" : "error") : lk::LinkStateName(state);
+    l.transport = g_use_steam ? "steam" : "udp";
+    l.window_s = static_cast<std::uint32_t>((now - g_line_base_ms + 500) / 1000);
+    l.rtt_ms = rtt;
+    l.jitter_ms = jitter;
+    l.loss_permille = loss;
+    l.rates = netstats::RatesOf(g_line_base, c, now - g_line_base_ms);
+    g_line_base = c;
+    g_line_base_ms = now;
+    if (g_use_steam) {
+        const lab::SteamTransportStats st = g_steam.steam_stats();
+        const auto route = g_steam.route();
+        l.steam = true;
+        l.route = route == stcoop::steam_net::Route::relay ? "relay" : route == stcoop::steam_net::Route::direct ? "direct" : "";
+        l.pending = st.quick_valid ? static_cast<std::int64_t>(st.pending_unreliable) + st.pending_reliable : -1;
+        l.send_rate = st.quick_valid ? st.send_rate : -1;
+        l.ping_ms = st.quick_valid ? st.ping_ms : -1;
+        l.quality_permille = st.quick_valid ? st.quality_local : -1;
+        l.send_fail = st.send_fail + st.send_invalid;
+        l.send_limit = st.send_limit;
+        l.ring_full = st.ring_full;
+        l.paced = static_cast<std::uint64_t>(g_paced);
+        l.restarts = static_cast<std::uint32_t>(g_restarts);
+    }
+    Log("[link] %s", netstats::StatsLine(l).c_str());
 }
 void SteamShutdown(void*) noexcept {
     // Best-effort goodbye so the peer frees its slot at once.
@@ -1011,6 +1559,13 @@ bool Start(const Config& c) noexcept {
     lk::SessionConfig sc{};
     sc.role = g_host ? lk::Role::host : lk::Role::guest;
     sc.play = true;
+    // Round 48 (M14 G24): a Steam host takes only its first guest SteamID (pin_guest, default 1); UDP seals channel 4.
+    sc.pin_first_peer = g_host && g_use_steam && c.pin_guest;
+    g_seal_wanted = !g_use_steam;
+    if (g_host && g_use_steam) Log("[link] pin_guest=%d: %s", c.pin_guest ? 1 : 0,
+                                   c.pin_guest ? "the first guest SteamID that connects is the only one this hosting session takes"
+                                               : "any guest with the code may take a free slot");
+    if (g_seal_wanted) Log("[link] UDP: the save transfer (channel 4) is sealed with AES-256-GCM, keys fresh for every link session");
     std::strncpy(sc.build, ST_BUILD_ID, lk::kBuildSize);
     lk::DerivePsk(g_secret, sc.psk);
 
@@ -1038,6 +1593,10 @@ bool Start(const Config& c) noexcept {
         t.pop_request = g_host ? &stcoop::steam_cb::PopSessionRequest : nullptr;
         t.dispatch = stcoop::steam_dispatch::InstallBits(stcoop::steam_dispatch::Variant::both, g_host);
         t.log = &SteamLog;
+        // Round 49 (M15 G131, M2 G07): Steam's send clamps and buffer (session.ini steam_send_*; 0 = Steam's default).
+        t.send_rate_min = static_cast<std::int32_t>(c.steam_send_rate_min_kbs) * 1024;
+        t.send_rate_max = static_cast<std::int32_t>(c.steam_send_rate_max_kbs) * 1024;
+        t.send_buffer = static_cast<std::int32_t>(c.steam_send_buffer_kb) * 1024;
         // self_id is learned on the transport thread through Resolve; the
         // guest filter only needs host_id.
         lab::SteamSink sink{};
@@ -1046,14 +1605,25 @@ bool Start(const Config& c) noexcept {
         sink.on_ready = &SteamReady;
         sink.on_failed = &SteamFailed;
         sink.on_shutdown = &SteamShutdown;
+        g_steam_config = t;  // round 49 (M15 G131, M2 G10): what a restart starts again
+        g_steam_sink = sink;
+        if (!g_restart_event) {
+            g_restart_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            HANDLE th = g_restart_event ? CreateThread(nullptr, 0, &RestartThread, nullptr, 0, nullptr) : nullptr;
+            if (th) CloseHandle(th);
+            else Log("[link] the steam restart thread did not start: a failed Steam transport stays off for this run");
+        }
         if (!g_steam.start(t, sink)) {
             { char r_[96]; std::snprintf(r_, sizeof(r_), "steam transport did not start"); SetReason(r_); }
             Log("[link] steam transport failed to start (error %d)", static_cast<int>(g_steam.error()));
             InterlockedExchange(&g_failed, 1);
             return false;
         }
-        Log("[link] steam %s started; peer=%llu", g_host ? "host" : "guest",
-            static_cast<unsigned long long>(c.peer_steam_id));
+        {
+            char peer_text[24];
+            redact::FormatSteam(c.peer_steam_id, peer_text, sizeof(peer_text));  // round 48 (M14 G24): masked
+            Log("[link] steam %s started; peer=%s", g_host ? "host" : "guest", g_host ? "(any guest)" : peer_text);
+        }
         if (c.test_net_latency_ms || c.test_net_jitter_ms || c.test_net_loss_permille) Log("[link] test_net_* ignored (the UDP link only)");
     } else {
         std::uint32_t peer_addr = 0x7F000001;
@@ -1097,8 +1667,11 @@ bool Start(const Config& c) noexcept {
             InterlockedExchange(&g_failed, 1);
             return false;
         }
-        Log("[link] udp %s started: local port %u, peer %s:%u", g_host ? "host" : "guest", c.udp_port_local,
-            c.udp_peer.c_str(), c.udp_port_peer);
+        {
+            char peer_text[32];
+            redact::FormatIpv4(peer_addr, c.udp_port_peer, peer_text, sizeof(peer_text));  // round 48 (M14 G24): masked when public
+            Log("[link] udp %s started: local port %u, peer %s", g_host ? "host" : "guest", c.udp_port_local, peer_text);
+        }
     }
     lk::SecureZero(&sc.psk, sizeof(sc.psk));
     return true;
@@ -1125,6 +1698,26 @@ bool AddNameFrame(lk::BodyWriter& w) noexcept {
     return true;
 }
 }  // namespace
+
+bool SendNameAlone() noexcept {
+    bool sent = false;
+    AcquireSRWLockExclusive(&g_tx);
+    if (g_name_send && g_local_name_len && g_session.CanSendData()) {
+        wire::NameFrame f;
+        f.flags = g_host ? wire::kNameFromHost : 0;
+        f.len = g_local_name_len;
+        std::memcpy(f.name, g_local_name, sizeof(f.name));
+        std::uint8_t buf[wire::kMaxNameFrameSize];
+        const std::size_t size = wire::EncodeName(f, buf, sizeof(buf));
+        lk::BodyWriter w(g_body, sizeof(g_body));
+        if (size && w.Add(lk::MsgType::frame, buf, size)) {
+            sent = g_session.SendData(g_body, w.size(), NowMs());
+            if (sent) InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(w.size()));
+        }
+    }
+    ReleaseSRWLockExclusive(&g_tx);
+    return sent;
+}
 
 void SetLocalName(const char* utf8, bool send) noexcept {
     char clean[wire::kMaxNameBytes + 1];
@@ -1239,7 +1832,7 @@ bool PopSound(wire::SoundFrame& out, std::uint32_t& generation) noexcept {
 }
 
 bool SendGear(const wire::GearFrame& gear) noexcept {
-    std::uint8_t buf[wire::kMaxGearFrameSize];
+    std::uint8_t buf[wire::kMaxGearWireSize];  // round 40 (M6 G55): room for the cargo condition trailer
     const std::size_t n = wire::EncodeGear(gear, buf, sizeof(buf));
     if (!n) return false;
     bool sent = false;
@@ -1403,8 +1996,27 @@ bool SendSave(const void* bytes, std::size_t size) noexcept {
     if (!bytes || size == 0 || size > lk::kMaxReliableMessage) return false;
     bool queued = false;
     AcquireSRWLockExclusive(&g_tx);
-    if (g_session.CanSendData())
-        queued = g_rel_tx[lk::kSaveChannel].Queue(bytes, size, lk::ReliableMode::append) == lk::ReliableResult::queued;
+    if (g_session.CanSendData()) {
+        if (g_seal_wanted) {
+            // Round 48 (M14 G24): UDP: sealed (AES-256-GCM, a fresh counter each time); never sent in the clear. Only with
+            // window room, so a full window does not use up counters for nothing (a used counter is never used again anyway).
+            if (g_rel_tx[lk::kSaveChannel].queued() < lk::kReliableWindow) {
+                const std::size_t n = g_seal.Seal(static_cast<const std::uint8_t*>(bytes), size, g_seal_buf, sizeof(g_seal_buf));
+                if (n) {
+                    queued = g_rel_tx[lk::kSaveChannel].Queue(g_seal_buf, n, lk::ReliableMode::append) == lk::ReliableResult::queued;
+                    if (queued && !g_seal_tx_logged) {
+                        g_seal_tx_logged = true;
+                        LogLater("[link] channel 4: first sealed message sent in session %u (%zu B -> %zu B, AES-256-GCM)", g_seal_session, size, n);
+                    }
+                } else if (InterlockedIncrement64(&g_seal_refused) == 1) {
+                    LogLater("[link] channel 4: a message (%zu B) could not be sealed (%s): not sent in the clear", size,
+                             g_seal.active() ? "too large for the seal" : "no seal this session");
+                }
+            }
+        } else {
+            queued = g_rel_tx[lk::kSaveChannel].Queue(bytes, size, lk::ReliableMode::append) == lk::ReliableResult::queued;
+        }
+    }
     ReleaseSRWLockExclusive(&g_tx);
     if (queued) InterlockedIncrement64(&g_tx_save);
     return queued;
@@ -1701,6 +2313,240 @@ void BossHitCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
     if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_bht_dropped, 0, 0));
 }
 
+bool PopOrders(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_ord_lock);
+    while (g_ord_count && out && g_ord_q[g_ord_head].size > cap) {  // never left to block the queue
+        g_ord_head = (g_ord_head + 1) % kOrdQueue;
+        --g_ord_count;
+        InterlockedIncrement64(&g_rx_ord_dropped);
+    }
+    if (g_ord_count && out) {
+        const RxOrd& s = g_ord_q[g_ord_head];
+        std::memcpy(out, s.bytes, s.size);
+        size = s.size;
+        generation = s.generation;
+        g_ord_head = (g_ord_head + 1) % kOrdQueue;
+        --g_ord_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_ord_lock);
+    return ok;
+}
+
+void OrdersCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
+    if (received) *received = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_ord, 0, 0));
+    if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_ord_dropped, 0, 0));
+}
+
+bool PopSub(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_sub_lock);
+    while (g_sub_count && out && g_sub_q[g_sub_head].size > cap) {  // never left to block the queue
+        g_sub_head = (g_sub_head + 1) % kSubQueue;
+        --g_sub_count;
+        InterlockedIncrement64(&g_rx_sub_dropped);
+    }
+    if (g_sub_count && out) {
+        const RxSub& s = g_sub_q[g_sub_head];
+        std::memcpy(out, s.bytes, s.size);
+        size = s.size;
+        generation = s.generation;
+        g_sub_head = (g_sub_head + 1) % kSubQueue;
+        --g_sub_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_sub_lock);
+    return ok;
+}
+
+bool PopPing(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_png_lock);
+    while (g_png_count && out && g_png_q[g_png_head].size > cap) {  // never left to block the queue
+        g_png_head = (g_png_head + 1) % kPngQueue;
+        --g_png_count;
+        InterlockedIncrement64(&g_rx_png_dropped);
+    }
+    if (g_png_count && out) {
+        const RxPng& s = g_png_q[g_png_head];
+        std::memcpy(out, s.bytes, s.size);
+        size = s.size;
+        generation = s.generation;
+        g_png_head = (g_png_head + 1) % kPngQueue;
+        --g_png_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_png_lock);
+    return ok;
+}
+
+void PingCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
+    if (received) *received = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_png, 0, 0));
+    if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_png_dropped, 0, 0));
+}
+
+bool PopHey(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_hey_lock);
+    while (g_hey_count && out && g_hey_q[g_hey_head].size > cap) {  // never left to block the queue
+        g_hey_head = (g_hey_head + 1) % kHeyQueue;
+        --g_hey_count;
+        InterlockedIncrement64(&g_rx_hey_dropped);
+    }
+    if (g_hey_count && out) {
+        const RxHey& s = g_hey_q[g_hey_head];
+        std::memcpy(out, s.bytes, s.size);
+        size = s.size;
+        generation = s.generation;
+        g_hey_head = (g_hey_head + 1) % kHeyQueue;
+        --g_hey_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_hey_lock);
+    return ok;
+}
+
+void HeyCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
+    if (received) *received = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_hey, 0, 0));
+    if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_hey_dropped, 0, 0));
+}
+
+bool PopThrow(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_thr_lock);
+    while (g_thr_count && out && g_thr_q[g_thr_head].size > cap) {  // never left to block the queue
+        g_thr_head = (g_thr_head + 1) % kThrQueue;
+        --g_thr_count;
+        InterlockedIncrement64(&g_rx_thr_dropped);
+    }
+    if (g_thr_count && out) {
+        const RxThr& s = g_thr_q[g_thr_head];
+        std::memcpy(out, s.bytes, s.size);
+        size = s.size;
+        generation = s.generation;
+        g_thr_head = (g_thr_head + 1) % kThrQueue;
+        --g_thr_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_thr_lock);
+    return ok;
+}
+
+void ThrowCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
+    if (received) *received = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_thr, 0, 0));
+    if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_thr_dropped, 0, 0));
+}
+
+bool PopWorldCargo(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_bag_lock);
+    while (g_bag_count && out && g_bag_q[g_bag_head].size > cap) {  // never left to block the queue
+        g_bag_head = (g_bag_head + 1) % kBagQueue;
+        --g_bag_count;
+        InterlockedIncrement64(&g_rx_bag_dropped);
+    }
+    if (g_bag_count && out) {
+        const RxBag& s = g_bag_q[g_bag_head];
+        std::memcpy(out, s.bytes, s.size);
+        size = s.size;
+        generation = s.generation;
+        g_bag_head = (g_bag_head + 1) % kBagQueue;
+        --g_bag_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_bag_lock);
+    return ok;
+}
+
+void WorldCargoCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
+    if (received) *received = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_bag, 0, 0));
+    if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_bag_dropped, 0, 0));
+}
+
+bool PopBot(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_bot_lock);
+    while (g_bot_count && out && g_bot_q[g_bot_head].size > cap) {  // never left to block the queue
+        g_bot_head = (g_bot_head + 1) % kBotQueue;
+        --g_bot_count;
+        InterlockedIncrement64(&g_rx_bot_dropped);
+    }
+    if (g_bot_count && out) {
+        const RxBot& s = g_bot_q[g_bot_head];
+        std::memcpy(out, s.bytes, s.size);
+        size = s.size;
+        generation = s.generation;
+        g_bot_head = (g_bot_head + 1) % kBotQueue;
+        --g_bot_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_bot_lock);
+    return ok;
+}
+
+void BotCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
+    if (received) *received = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_bot, 0, 0));
+    if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_bot_dropped, 0, 0));
+}
+
+bool PopLedger(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_ldg_lock);
+    while (g_ldg_count && out && g_ldg_q[g_ldg_head].size > cap) {  // never left to block the queue
+        g_ldg_head = (g_ldg_head + 1) % kLdgQueue;
+        --g_ldg_count;
+        InterlockedIncrement64(&g_rx_ldg_dropped);
+    }
+    if (g_ldg_count && out) {
+        const RxLdg& s = g_ldg_q[g_ldg_head];
+        std::memcpy(out, s.bytes, s.size);
+        size = s.size;
+        generation = s.generation;
+        g_ldg_head = (g_ldg_head + 1) % kLdgQueue;
+        --g_ldg_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_ldg_lock);
+    return ok;
+}
+
+void LedgerCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
+    if (received) *received = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_ldg, 0, 0));
+    if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_ldg_dropped, 0, 0));
+}
+
+bool PopBb(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_bbs_lock);
+    while (g_bbs_count && out && g_bbs_q[g_bbs_head].size > cap) {  // never left to block the queue
+        g_bbs_head = (g_bbs_head + 1) % kBbsQueue;
+        --g_bbs_count;
+        InterlockedIncrement64(&g_rx_bbs_dropped);
+    }
+    if (g_bbs_count && out) {
+        const RxBbs& s = g_bbs_q[g_bbs_head];
+        std::memcpy(out, s.bytes, s.size);
+        size = s.size;
+        generation = s.generation;
+        g_bbs_head = (g_bbs_head + 1) % kBbsQueue;
+        --g_bbs_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_bbs_lock);
+    return ok;
+}
+
+void BbCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
+    if (received) *received = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_bbs, 0, 0));
+    if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_bbs_dropped, 0, 0));
+}
+
+void SubCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
+    if (received) *received = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_sub, 0, 0));
+    if (dropped) *dropped = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_rx_sub_dropped, 0, 0));
+}
+
 bool SendCombatFrame(const std::uint8_t* bytes, std::size_t size) noexcept {
     const int k = CombatKindOf(bytes, size);
     if (k < 0) return false;
@@ -1887,7 +2733,7 @@ Info GetInfo() noexcept {
     const lab::Endpoint peer = g_session.peer();
     const bool has_peer = g_session.has_peer();
     ReleaseSRWLockShared(&g_tx);
-    i.state = g_failed ? "error" : lk::LinkStateName(s);
+    i.state = g_failed ? (g_restart_pending ? "retrying" : "error") : lk::LinkStateName(s);  // round 49: retrying (M2 G10)
     if (has_peer) FormatEndpoint(peer, i.peer, sizeof(i.peer));
     if (g_use_steam) {
         const auto r = g_steam.route();
@@ -1915,18 +2761,63 @@ Info GetInfo() noexcept {
 
     AcquireSRWLockShared(&g_tx);
     for (const auto& t : g_rel_tx) i.rel_retransmits += t.retransmits();
+    i.save_sealed = g_seal_wanted && g_seal.active();  // round 48 (M14 G24)
+    i.seal_sent = g_seal.sealed();
+    i.seal_opened = g_seal.opened();
+    i.pinned = g_session.pinned();
     ReleaseSRWLockShared(&g_tx);
+    i.seal_failed = static_cast<std::uint64_t>(g_seal_failed);
+    // Round 49 (M15 G131; M2 G07 / G10 / G11 / G15)
+    AcquireSRWLockShared(&g_stats_lock);
+    i.loss_permille = g_loss_permille;
+    i.jitter_ms = g_jitter_ms;
+    i.retransmits_x10 = g_rates.retransmits_x10;
+    i.tx_bps = g_rates.tx_bps;
+    i.rx_bps = g_rates.rx_bps;
+    for (unsigned ch = 0; ch < netstats::kChannels; ++ch) i.ch_bps[ch] = g_rates.ch_bps[ch];
+    std::snprintf(i.reject, sizeof(i.reject), "%s", g_reject);
+    ReleaseSRWLockShared(&g_stats_lock);
+    const std::uint64_t since = g_connecting_since_ms;
+    const std::uint64_t now = NowMs();
+    i.connecting_s = since && now > since && !i.connected ? static_cast<std::uint32_t>((now - since) / 1000) : 0;
+    i.restarts = static_cast<std::uint32_t>(g_restarts);
+    i.paced = static_cast<std::uint64_t>(g_paced);
+    if (g_use_steam) {
+        const lab::SteamTransportStats st = g_steam.steam_stats();
+        i.steam_quick = st.quick_valid;
+        i.steam_pending = st.quick_valid ? static_cast<std::int64_t>(st.pending_unreliable) + st.pending_reliable : -1;
+        i.steam_send_rate = st.quick_valid ? st.send_rate : -1;
+        i.steam_ping_ms = st.quick_valid ? st.ping_ms : -1;
+        i.steam_quality = st.quick_valid ? st.quality_local : -1;
+        i.steam_send_fail = st.send_fail + st.send_invalid;
+        i.steam_send_limit = st.send_limit;
+        i.steam_send_config = lab::SendConfigStateName(static_cast<lab::SendConfigState>(st.send_config));
+    }
     return i;
+}
+
+bool GuestPinned() noexcept {  // round 48 (M14 G25)
+    if (!g_running) return false;
+    AcquireSRWLockShared(&g_tx);
+    const bool pinned = g_session.pinned();
+    ReleaseSRWLockShared(&g_tx);
+    return pinned;
 }
 
 bool BuildJoinCode(char* out, std::size_t capacity) noexcept {
     if (!g_host || !g_secret_valid || !g_use_steam) return false;
     const std::uint64_t self = steam::SelfId();
     if (!self) return false;
-    return stcoop::steam_code::Format(g_secret, self, out, capacity);
+    // Round 49 (M15 G130): the code carries this build's version ("...@<id>#1.0.0", as the launcher's Host code), so a
+    // Steam Join Game / invite code of another version is refused by the partner's launcher with both versions named.
+    char version[stcoop::steam_code::kVersionChars + 1] = {};
+    stcoop::steam_code::VersionOfBuild(ST_BUILD_ID, version);
+    return stcoop::steam_code::Format(g_secret, self, version[0] ? version : nullptr, out, capacity);
 }
 
 void Shutdown() noexcept {
+    InterlockedExchange(&g_restart_stop, 1);  // round 49 (M2 G10): no transport restart from here on
+    if (g_restart_event) SetEvent(g_restart_event);
     if (!g_running) return;
     if (g_use_steam) g_steam.request_shutdown();
     else SteamShutdown(nullptr);

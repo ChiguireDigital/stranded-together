@@ -44,6 +44,7 @@ char g_persona[129] = {};  // Steam allows 128 bytes; a cut sequence is dropped 
 volatile long g_halt = 0;
 unsigned g_attempts = 0;
 bool g_want_requests = false;
+bool g_want_joins = false;  // round 48 (M14 G25): 337 GameRichPresenceJoinRequested
 bool g_logged_offline = false;
 void (*g_shutdown_handler)() = nullptr;
 using ShutdownFn = void (*)();
@@ -136,6 +137,7 @@ bool TryRegister(void* object, int id) noexcept {
 }  // namespace
 
 void WantSessionRequests(bool want) noexcept { g_want_requests = want; }
+void WantJoinRequests(bool want) noexcept { g_want_joins = want; }
 void SetShutdownHandler(void (*fn)()) noexcept { g_shutdown_handler = fn; }
 
 void Pump() noexcept {
@@ -152,7 +154,9 @@ void Pump() noexcept {
     HookShutdown(mod);
 
     std::int32_t user = 0;
-    if (!TryGetUser(user)) return Fail("SteamAPI_GetHSteamUser faulted");
+    // Review M15: an acquisition fault latches the fault like OnFault, so the link counts it against
+    // kMaxFaultRestarts (one more try a run) instead of re-arming the faulting call forever.
+    if (!TryGetUser(user)) { InterlockedExchange(&g_halt, 1); return Fail("SteamAPI_GetHSteamUser faulted"); }
     if (user == 0) return;  // SteamAPI_Init has not run yet
 
     void* user_if = nullptr;
@@ -163,6 +167,7 @@ void Pump() noexcept {
     if (!TryFind(user, kUserVersion, user_if) || !TryFind(user, kFriendsVersion, friends_if) ||
         !TryFind(user, sn::kMessagesVersion, messages) || !TryFind(user, sn::kSocketsVersion, sockets) ||
         !TryFind(0, sn::kUtilsVersion, utils)) {
+        InterlockedExchange(&g_halt, 1);
         return Fail("SteamInternal_FindOrCreateUserInterface faulted");
     }
     if (!user_if) return Fail("no ISteamUser");
@@ -173,7 +178,7 @@ void Pump() noexcept {
     bool logged_on = false;
     const char* persona = nullptr;
     std::uint64_t self = 0;
-    if (!TryIdentity(self, logged_on, persona)) return Fail("ISteamUser identity calls faulted");
+    if (!TryIdentity(self, logged_on, persona)) { InterlockedExchange(&g_halt, 1); return Fail("ISteamUser identity calls faulted"); }
     if (!logged_on || !stcoop::steam::is_individual_steamid(self)) {
         if (!g_logged_offline) {
             g_logged_offline = true;
@@ -198,6 +203,10 @@ void Pump() noexcept {
     if (g_want_requests && g_x.register_callback) {
         const bool ok = TryRegister(stcoop::steam_cb::SessionRequestObject(), sn::kCallbackSessionRequest);
         Log("[steam] SessionRequest (1251) callback %s", ok ? "registered" : "registration FAULTED");
+    }
+    if (g_want_joins && g_x.register_callback) {  // round 48 (M14 G25): a friend's Join Game while this game runs (steam_invite)
+        const bool ok = TryRegister(stcoop::steam_cb::JoinRequestObject(), sn::kCallbackJoinRequested);
+        Log("[steam] GameRichPresenceJoinRequested (337) callback %s", ok ? "registered" : "registration FAULTED");
     }
     g_phase.store(static_cast<int>(Phase::ready), std::memory_order_release);
     // The persona name is personal: logged as its length and a hash only (it travels to the
@@ -246,6 +255,30 @@ std::uint64_t QuerySelfId() noexcept {
     return stcoop::steam::is_individual_steamid(id) ? id : 0;
 }
 const char* PersonaName() noexcept { return GetPhase() == Phase::ready ? g_persona : ""; }
+
+namespace {
+std::atomic<bool> g_want_pump{false};
+}  // namespace
+
+bool Halted() noexcept { return g_halt != 0; }
+
+Phase RetryAfterFailure(bool clear_fault) noexcept {
+    // Round 49 (M15 G131, M2 G10): the link restarts its transport; the next Resolve waits for a fresh acquisition.
+    if (clear_fault && InterlockedExchange(&g_halt, 0)) Log("[steam] the fault latch is cleared for one more transport attempt");
+    if (GetPhase() == Phase::failed && !g_halt) {
+        g_first_try_ms = 0;
+        g_attempts = 0;
+        g_logged_offline = false;
+        g_reason = "";
+        g_phase.store(static_cast<int>(Phase::waiting_for_steam), std::memory_order_release);
+        Log("[steam] acquisition re-armed: waiting for Steam again");
+    }
+    return GetPhase();
+}
+
+void WantPump(bool want) noexcept { g_want_pump.store(want); }
+bool PumpWanted() noexcept { return g_want_pump.load(); }
+stcoop::lab::SteamNetApi Api() noexcept { return GetPhase() == Phase::ready ? g_api : stcoop::lab::SteamNetApi{}; }
 
 int Resolve(void*, stcoop::lab::SteamNetApi& out, const char*& reason) noexcept {
     switch (GetPhase()) {

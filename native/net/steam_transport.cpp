@@ -118,6 +118,23 @@ void TryRelease(void* message, bool* fault) {
     }
 }
 
+std::int32_t TryInfoQuick(ISteamNetworkingMessages002Abi* m, const Identity* id, void* info, void* quick, bool* fault) {
+    __try {
+        return m->GetSessionConnectionInfo(*id, info, quick);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *fault = true;
+        return 0;
+    }
+}
+bool TrySetInt(steam_net::ISteamNetworkingUtils004Abi* u, std::int32_t value, std::int32_t v, bool* fault) {
+    __try {
+        return u->SetConfigValue(value, steam_net::kConfigScopeGlobal, 0, steam_net::kConfigTypeInt32, &v);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *fault = true;
+        return false;
+    }
+}
+
 bool TryCheckPing(steam_net::ISteamNetworkingUtils004Abi* u, float max_age, bool* fault) {
     __try {
         return u->CheckPingDataUpToDate(max_age);
@@ -180,6 +197,16 @@ const char* AcceptViaName(AcceptVia via) noexcept {
     case AcceptVia::beacon: return "beacon";
     case AcceptVia::fnptr: return "fnptr";
     default: return "callback";
+    }
+}
+
+const char* SendConfigStateName(SendConfigState state) noexcept {
+    switch (state) {
+    case SendConfigState::ok: return "ok";
+    case SendConfigState::refused: return "refused";
+    case SendConfigState::no_utils: return "no_utils";
+    case SendConfigState::fault: return "fault";
+    default: return "off";
     }
 }
 
@@ -416,6 +443,12 @@ bool SteamTransport::start(const SteamTransportConfig& config, const SteamSink& 
     dispatch_reason_ = "";
     next_pump_ms_ = 0;
     last_accept_id_ = last_accept_ms_ = 0;
+    quick_valid_ = pending_unrel_ = pending_rel_ = send_rate_ = ping_ms_ = out_bps_ = in_bps_ = 0;
+    quality_local_ = quality_remote_ = -1;
+    send_config_ = static_cast<long>(SendConfigState::off);
+    quick_off_ = false;
+    logged_state_ = -1;
+    logged_route_ = 0;
     stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!stop_event_) { error_ = TransportError::thread; return false; }
     timer_ = config_.high_res_timer ? CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)
@@ -512,7 +545,25 @@ SteamTransportStats SteamTransport::steam_stats() const noexcept {
     s.accept_dup = Load64(self.accept_dup_);
     s.pumps = Load64(self.pumps_);
     s.dispatch = static_cast<std::uint8_t>(self.dispatch_state_);
+    s.send_limit = Load64(self.send_limit_);
+    s.quick_polls = Load64(self.quick_polls_);
+    s.quick_valid = self.quick_valid_ != 0;
+    s.pending_unreliable = static_cast<std::int32_t>(self.pending_unrel_);
+    s.pending_reliable = static_cast<std::int32_t>(self.pending_rel_);
+    s.send_rate = static_cast<std::int32_t>(self.send_rate_);
+    s.ping_ms = static_cast<std::int32_t>(self.ping_ms_);
+    s.quality_local = static_cast<std::int32_t>(self.quality_local_);
+    s.quality_remote = static_cast<std::int32_t>(self.quality_remote_);
+    s.out_bps = static_cast<std::uint32_t>(self.out_bps_);
+    s.in_bps = static_cast<std::uint32_t>(self.in_bps_);
+    s.send_config = static_cast<std::uint8_t>(self.send_config_);
     return s;
+}
+
+std::uint32_t SteamTransport::pending_bytes() const noexcept {
+    std::uint64_t n = static_cast<std::uint64_t>(ring_.Depth()) * steam_net::kMaxMessage;
+    if (quick_valid_) n += static_cast<std::uint64_t>(pending_unrel_) + static_cast<std::uint64_t>(pending_rel_);
+    return n > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<std::uint32_t>(n);
 }
 
 void SteamTransport::set_host(std::uint64_t id) noexcept {
@@ -633,7 +684,7 @@ void SteamTransport::drain_ring() noexcept {
             Identity identity{};
             steam_net::MakeSteamIdentity(SteamIdOf(to), identity);
             result = TrySendUser(api_.messages, &identity, data, static_cast<std::uint32_t>(size), steam_net::kMsgFlags,
-                                 steam_net::kLinkChannel, &f);
+                                 config_.channel_tx, &f);
         } else {
             result = TrySendConnection(api_.sockets, config_.conn, data, static_cast<std::uint32_t>(size), steam_net::kConnFlags, &f);
         }
@@ -643,8 +694,12 @@ void SteamTransport::drain_ring() noexcept {
             InterlockedIncrement64(&tx_);
             continue;
         }
-        if (result == steam_net::kResultInvalidParam) InterlockedIncrement64(&send_invalid_);
-        else InterlockedIncrement64(&send_fail_);
+        if (result == steam_net::kResultInvalidParam) {
+            InterlockedIncrement64(&send_invalid_);
+        } else {
+            InterlockedIncrement64(&send_fail_);
+            if (result == steam_net::kResultLimitExceeded) InterlockedIncrement64(&send_limit_);  // round 49: the send buffer is full
+        }
         const std::uint64_t now = NowMs();
         if (!send_fail_log_ms_ || now - send_fail_log_ms_ >= kSendFailLogMs) {
             send_fail_log_ms_ = now;
@@ -712,7 +767,7 @@ unsigned SteamTransport::receive() noexcept {
         void* messages[kReceiveBatch]{};
         bool f = false;
         std::int32_t n = config_.leg == SteamLeg::messages
-                             ? TryReceiveChannel(api_.messages, steam_net::kLinkChannel, messages, kReceiveBatch, &f)
+                             ? TryReceiveChannel(api_.messages, config_.channel_rx, messages, kReceiveBatch, &f)
                              : TryReceiveConnection(api_.sockets, config_.conn, messages, kReceiveBatch, &f);
         if (f) { fault("receive"); return total; }
         if (n <= 0) break;
@@ -814,8 +869,35 @@ void SteamTransport::route_poll(std::uint64_t now) noexcept {
     steam_net::MakeSteamIdentity(peer, identity);
     for (auto& b : info_) b = 0;
     bool f = false;
-    const std::int32_t state = TryInfo(api_.messages, &identity, info_, &f);
+    // Round 49 (M15 G131, M2 G07): the quick status too (0x78 bytes; the rest of quick_ is a guard that must stay as filled).
+    void* quick = nullptr;
+    if (!quick_off_) {
+        for (std::size_t i = 0; i < kQuickBuffer; ++i) quick_[i] = i < steam_net::kQuickStatusSize ? 0 : 0xA5;
+        quick = quick_;
+    }
+    const std::int32_t state = quick ? TryInfoQuick(api_.messages, &identity, info_, quick, &f) : TryInfo(api_.messages, &identity, info_, &f);
     if (f) { fault("info"); return; }
+    if (quick) {
+        bool guard = true;
+        for (std::size_t i = steam_net::kQuickStatusSize; i < kQuickBuffer; ++i) guard = guard && quick_[i] == 0xA5;
+        InterlockedIncrement64(&quick_polls_);
+        if (!guard) {
+            quick_off_ = true;
+            InterlockedExchange(&quick_valid_, 0);
+            log_line("steam=quick; off; reason=guard (more than 0x78 bytes written: the quick status is not read again)\r\n");
+        } else {
+            const steam_net::QuickStatus q = steam_net::DecodeQuickStatus(state, quick_);
+            InterlockedExchange(&quick_valid_, q.valid ? 1 : 0);
+            InterlockedExchange(&pending_unrel_, q.pending_unreliable);
+            InterlockedExchange(&pending_rel_, q.pending_reliable);
+            InterlockedExchange(&send_rate_, q.send_rate);
+            InterlockedExchange(&ping_ms_, q.ping_ms);
+            InterlockedExchange(&quality_local_, q.valid ? q.quality_local_permille : -1);
+            InterlockedExchange(&quality_remote_, q.valid ? q.quality_remote_permille : -1);
+            InterlockedExchange(&out_bps_, static_cast<long>(q.out_bytes_per_sec));
+            InterlockedExchange(&in_bps_, static_cast<long>(q.in_bytes_per_sec));
+        }
+    }
     const steam_net::RouteInfo route = steam_net::DecodeConnectionInfo(state, info_, peer);
     InterlockedExchange(&route_, static_cast<long>(route.route));
     InterlockedExchange(&steam_state_, state);
@@ -849,14 +931,16 @@ void SteamTransport::log_stats(std::uint64_t now, bool force) noexcept {
     if (SUCCEEDED(StringCchPrintfA(line, ARRAYSIZE(line),
             "steam=stats; tx=%llu; rx=%llu; ring_full=%llu; send_fail=%llu; foreign=%llu; bad_identity=%llu; accepted=%llu; "
             "closed_idle=%llu; release=%llu; received=%llu; denied=%llu; req_cb=%u; req_fn=%u; dup=%llu; failed=%u; pumps=%llu; "
-            "dispatch=%s\r\n",
+            "dispatch=%s; limit=%llu; pending=%d; rate=%d; ping=%d; quality=%d\r\n",
             static_cast<unsigned long long>(s.tx), static_cast<unsigned long long>(s.rx), static_cast<unsigned long long>(s.ring_full),
             static_cast<unsigned long long>(s.send_fail + s.send_invalid), static_cast<unsigned long long>(s.foreign),
             static_cast<unsigned long long>(s.bad_identity), static_cast<unsigned long long>(s.accepted),
             static_cast<unsigned long long>(s.closed_idle), static_cast<unsigned long long>(s.release),
             static_cast<unsigned long long>(s.received), static_cast<unsigned long long>(s.denied), cb.req_cb, cb.req_fn,
             static_cast<unsigned long long>(s.accept_dup), d.failed_fn, static_cast<unsigned long long>(s.pumps),
-            DispatchStateName(static_cast<DispatchState>(s.dispatch)))))
+            DispatchStateName(static_cast<DispatchState>(s.dispatch)), static_cast<unsigned long long>(s.send_limit),
+            s.quick_valid ? s.pending_unreliable + s.pending_reliable : -1, s.quick_valid ? s.send_rate : -1, s.quick_valid ? s.ping_ms : -1,
+            s.quick_valid ? s.quality_local : -1)))
         log_line(line);
 }
 
@@ -890,6 +974,40 @@ void SteamTransport::shutdown_sequence() noexcept {
     }
     log_stats(NowMs(), true);
     log_line("steam=parked; reason=shutdown\r\n");
+}
+
+void SteamTransport::apply_send_config() noexcept {
+    // Round 49 (M15 G131, M2 G07): Steam's send-rate clamps and send buffer, at Global scope before any session of ours
+    // sends (the Messages sessions are made by the first send or accept and take the global values).
+    const SteamSendConfig c = SanitizeSendConfig(config_.send_rate_min, config_.send_rate_max, config_.send_buffer);
+    // Both legs (the self-test's connection pair applies it too; the values are process-wide).
+    if (!c.rate_min && !c.rate_max && !c.buffer) return;
+    char line[192]{};
+    if (!api_.utils) {
+        InterlockedExchange(&send_config_, static_cast<long>(SendConfigState::no_utils));
+        log_line("steam=config; send=not_set; reason=no_utils\r\n");
+        return;
+    }
+    const std::int32_t ids[3] = {steam_net::kConfigSendRateMin, steam_net::kConfigSendRateMax, steam_net::kConfigSendBufferSize};
+    const std::int32_t values[3] = {c.rate_min, c.rate_max, c.buffer};
+    bool ok[3] = {true, true, true};
+    bool all = true;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (!values[i]) continue;
+        bool f = false;
+        ok[i] = TrySetInt(api_.utils, ids[i], values[i], &f);
+        if (f) {
+            InterlockedExchange(&send_config_, static_cast<long>(SendConfigState::fault));
+            fault("config");
+            return;
+        }
+        all = all && ok[i];
+    }
+    InterlockedExchange(&send_config_, static_cast<long>(all ? SendConfigState::ok : SendConfigState::refused));
+    if (SUCCEEDED(StringCchPrintfA(line, ARRAYSIZE(line), "steam=config; send_rate_min=%d%s; send_rate_max=%d%s; send_buffer=%d%s; result=%s\r\n",
+                                   c.rate_min, ok[0] ? "" : "(refused)", c.rate_max, ok[1] ? "" : "(refused)", c.buffer, ok[2] ? "" : "(refused)",
+                                   all ? "ok" : "refused")))
+        log_line(line);
 }
 
 void SteamTransport::install_dispatch() noexcept {
@@ -959,6 +1077,7 @@ void SteamTransport::run() noexcept {
             log_line(fresh ? "steam=relay; warm=fresh\r\n" : "steam=relay; warm=started\r\n");
         }
     }
+    if (!faulted_) apply_send_config();
     if (!faulted_) install_dispatch();
     std::uint64_t now = NowMs();
     next_idle_ms_ = now + config_.idle_interval_ms;

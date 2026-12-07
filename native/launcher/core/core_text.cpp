@@ -10,6 +10,8 @@
 
 #include "body_table.hpp"   // native/mod, pure data: the character list shared with the mod
 #include "core_util.hpp"
+#include "redact_rules.hpp"     // native/mod, pure: the mod log's redaction (round 48), used for public addresses anywhere
+#include "net_stats_rules.hpp"   // native/mod, pure: the link's reject text and the connecting-too-long rule (round 49)
 #include "self_voice_setting.hpp"   // native/mod, pure: the self_voice values the mod understands
 
 namespace st::core {
@@ -276,6 +278,22 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
                 " in the local test) and sandbox_foreign_saves=1 (it never runs on its own saves)";
         return false;
     }
+    if (s.story_guest_lock < 0 || s.story_guest_lock > 3) {
+        error = "story_guest_lock must be 0..3";
+        return false;
+    }
+    if (s.strip_order_cargo < 0 || s.strip_order_cargo > 2) {
+        error = "strip_order_cargo must be 0..2";
+        return false;
+    }
+    if (s.guest_kit < 0 || s.guest_kit > 2) {
+        error = "guest_kit must be 0..2";
+        return false;
+    }
+    if (s.resource_ledger < 0 || s.resource_ledger > 1) {
+        error = "resource_ledger must be 0..1";
+        return false;
+    }
     if (!s.local_input.empty() && s.local_input != "host" && s.local_input != "host_pad" && s.local_input != "guest") {
         error = "local_input must be host, host_pad or guest";
         return false;
@@ -355,6 +373,16 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
     if (!s.textures_defaults) t += "textures_defaults=0\n";
     if (s.world_sync) t += "world_sync=1\n";
     else if (s.host_save) t += "world_sync=0\n";  // the mod's default is on with host_save=1 (W3): a session says which
+    // Round 39 (G41): the guest lock, for every host_save guest (her game is the one that refuses).
+    if (guest && s.host_save) t += "story_guest_lock=" + std::to_string(s.story_guest_lock) + "\n";
+    // Round 40 (G50): her copy of his order cargo after each load, for every host_save guest (her game is the one that strips).
+    if (guest && s.host_save) t += "strip_order_cargo=" + std::to_string(s.strip_order_cargo) + "\n";
+    // Round 42 (G62): her own kit across loads of his save, for every host_save guest (her game is the one that restores).
+    if (guest && s.host_save) t += "guest_kit=" + std::to_string(s.guest_kit) + "\n";
+    // Round 42 (G63): the host pays for what the guest spends, for every host_save host and guest (both games take part).
+    if ((host || guest) && s.host_save) t += "resource_ledger=" + std::to_string(s.resource_ledger) + "\n";
+    // Round 39 (G42): the host's follow save, for every host_save host (his game is the one that saves).
+    if (host && s.host_save) t += std::string("story_follow_quicksave=") + (s.story_follow_quicksave ? "1" : "0") + "\n";
     // The host is always Sam (only the guest picks a character). Written for every host, so the
     // rule is plain in the file; the mod applies it too.
     if (host) t += std::string("my_character=") + kHostCharacter + "\n";
@@ -364,6 +392,7 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
     if (!host && s.self_character && !s.my_character.empty() && s.my_character != kHostCharacter) t += "self_character=1\n";
     if (!s.self_voice.empty()) t += "self_voice=" + s.self_voice + "\n";
     if (s.voice_sync) t += "voice_sync=1\n";
+    if (s.voice_subtitles) t += "voice_subtitles=1\n";
     if (s.sound_sync) t += "sound_sync=1\n";
     if (s.sound_sync && s.partner_volume < 100) t += "partner_volume=" + std::to_string(s.partner_volume) + "\n";
     if (!s.name_tags) t += "name_tags=0\n";
@@ -415,11 +444,17 @@ bool ParseSessionIniText(const std::string& text, SessionIni& out, std::string& 
         else if (k == "room_outfit") ok = (v == "black" || v == "suit") && (out.room_outfit = v, true);
         else if (k == "textures_defaults") ok = (v == "0" || v == "1") && (out.textures_defaults = v == "1", true);
         else if (k == "world_sync") ok = (v == "0" || v == "1") && (out.world_sync = v == "1", true);
+        else if (k == "story_guest_lock") ok = ParseIntStrict(v, 0, 3, out.story_guest_lock);
+        else if (k == "strip_order_cargo") ok = ParseIntStrict(v, 0, 2, out.strip_order_cargo);
+        else if (k == "guest_kit") ok = ParseIntStrict(v, 0, 2, out.guest_kit);
+        else if (k == "resource_ledger") ok = ParseIntStrict(v, 0, 1, out.resource_ledger);
+        else if (k == "story_follow_quicksave") ok = (v == "0" || v == "1") && (out.story_follow_quicksave = v == "1", true);
         else if (k == "my_character") out.my_character = v;
         else if (k == "partner_body") out.partner_body = v;
         else if (k == "self_character") out.self_character = IniBool(v);
         else if (k == "self_voice") ok = selfvoice::ParseMode(v, nullptr) && (out.self_voice = v, true);
         else if (k == "voice_sync") out.voice_sync = IniBool(v);
+        else if (k == "voice_subtitles") out.voice_subtitles = IniBool(v);
         else if (k == "sound_sync") out.sound_sync = IniBool(v);
         else if (k == "partner_volume") ok = ParseIntStrict(v, 0, 100, out.partner_volume);
         else if (k == "name_tags") out.name_tags = IniBool(v);
@@ -509,6 +544,20 @@ StatusView StatusViewOf(const json::Value& status, bool fresh, const std::string
     v.features_off = status.Str("features_off");
     v.rtt_ms = static_cast<int>(status.Int("rtt_ms", 0));
     v.fresh = fresh;
+    if (const json::Value* net = status.Find("net"); net && net->is_object()) {   // round 49 (M2 G15 / G11)
+        v.connecting_s = static_cast<int>(net->Int("connecting_s", 0));
+        v.reject = net->Str("reject");
+        if (v.state == "connected") {
+            const auto num = [&](const char* key) {
+                const json::Value* x = net->Find(key);
+                return x ? x->AsDouble(0.0) : 0.0;
+            };
+            char q[160];
+            std::snprintf(q, sizeof(q), "Loss %.1f %%, jitter %lld ms, up %.1f KB/s, down %.1f KB/s", num("loss_permille") / 10.0,
+                          static_cast<long long>(net->Int("jitter_ms", 0)), num("tx_kbs"), num("rx_kbs"));
+            v.quality = q;
+        }
+    }
     if (!fresh) {
         v.headline = "The game is not responding";
         v.detail = "Co-op has not reported for a while. If the game has frozen or closed, this clears by itself once it exits.";
@@ -574,6 +623,12 @@ StatusView StatusViewOf(const json::Value& status, bool fresh, const std::string
         v.headline = host ? "Waiting for your partner" : "Waiting for the host";
         v.detail = host ? "Send your partner the join code. They paste it on their Join tab."
                         : "The host's game is not reachable yet. It connects once they are in the game.";
+    } else if (s == "retrying") {
+        // Round 49 (M2 G10): Steam networking failed in the game; the mod restarts it by itself.
+        v.headline = "Waiting for Steam";
+        v.detail = "Steam networking is not ready in the game. Co-op restarts it by itself" + because +
+                   ". If this stays, check that Steam is online, then restart the game.";
+        v.tone = StatusView::Tone::warn;
     } else if (s == "connecting") {
         v.headline = "Connecting to " + partner;
         v.detail = v.transport == "udp" ? "Connecting directly over your network."
@@ -592,8 +647,11 @@ StatusView StatusViewOf(const json::Value& status, bool fresh, const std::string
         v.tone = StatusView::Tone::warn;
     } else if (s == "rejected") {
         v.headline = "The connection was refused";
-        v.detail = v.reason.empty() ? std::string("Check that you both use the same code and the same version of Stranded Together.")
-                                    : v.reason;
+        // Round 49 (M2 G11): the host's reason in plain words (net_stats_rules.hpp RejectText), as the guest's game says it.
+        const std::string plain = netstats::RejectText(v.reject.c_str());
+        v.detail = !plain.empty() ? plain + "."
+                   : v.reason.empty() ? std::string("Check that you both use the same code and the same version of Stranded Together.")
+                                      : v.reason;
         v.tone = StatusView::Tone::bad;
     } else if (s == "error") {
         v.headline = "Co-op hit an error";
@@ -611,6 +669,14 @@ StatusView StatusViewOf(const json::Value& status, bool fresh, const std::string
         v.headline = "Co-op is starting";
         v.detail = "The mod reported a state this launcher does not know (" + s + ").";
     }
+    // Round 49 (M2 G15): still not linked after a minute: a checklist instead of "a few seconds".
+    if (netstats::ConnectingTooLong(s.c_str(), static_cast<std::uint32_t>(v.connecting_s < 0 ? 0 : v.connecting_s))) {
+        v.headline = "Still connecting to " + partner;
+        v.detail = "Over a minute without a connection. Check that the host's game is running and past the title screen, that "
+                   "you used the newest code the host sent, that you both have the same Stranded Together version" +
+                   std::string(v.transport == "udp" ? ", and that the LAN / VPN address and ports are right." : ", and that Steam is online on both PCs.");
+        v.tone = StatusView::Tone::warn;
+    }
     return v;
 }
 
@@ -623,6 +689,53 @@ std::string PeerDisplay(const std::string& peer) {
         if (IsDigit(c)) digits.push_back(c);
     if (digits.size() < 4) return "a Steam player";
     return "Steam player ..." + digits.substr(digits.size() - 4);
+}
+
+// ---- Steam Join Game (round 48, M14 G25) ----------------------------------------------
+const char* JoinRequestStatusName(JoinRequestStatus status) {
+    switch (status) {
+    case JoinRequestStatus::ok: return "ok";
+    case JoinRequestStatus::empty: return "empty";
+    case JoinRequestStatus::bad_format: return "bad_format";
+    case JoinRequestStatus::stale: return "stale";
+    }
+    return "?";
+}
+
+JoinRequestStatus ParseJoinRequestFile(const std::string& text, std::int64_t now_ms, std::string& invite_out) {
+    invite_out.clear();
+    if (text.empty()) return JoinRequestStatus::empty;
+    if (text.size() > 512) return JoinRequestStatus::bad_format;
+    std::vector<std::string> lines;
+    std::string line;
+    for (char c : text) {
+        if (c == '\n') {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            lines.push_back(line);
+            line.clear();
+        } else {
+            line.push_back(c);
+        }
+    }
+    if (!line.empty()) lines.push_back(line);
+    if (lines.size() < 2) return JoinRequestStatus::bad_format;
+    static const char kInvite[] = "+stranded_join ";
+    static const char kTime[] = "utc_ms=";
+    const std::string& invite = lines[0];
+    if (invite.compare(0, sizeof(kInvite) - 1, kInvite) != 0 || invite.size() <= sizeof(kInvite) - 1) return JoinRequestStatus::bad_format;
+    for (char c : invite)
+        if (c < 0x20 || c > 0x7e) return JoinRequestStatus::bad_format;
+    const std::string& when = lines[1];
+    if (when.compare(0, sizeof(kTime) - 1, kTime) != 0 || when.size() == sizeof(kTime) - 1 || when.size() > sizeof(kTime) - 1 + 15)
+        return JoinRequestStatus::bad_format;
+    std::int64_t ms = 0;
+    for (std::size_t i = sizeof(kTime) - 1; i < when.size(); ++i) {
+        if (!IsDigit(when[i])) return JoinRequestStatus::bad_format;
+        ms = ms * 10 + (when[i] - '0');
+    }
+    if (ms > now_ms + 60 * 1000 || now_ms - ms > kJoinRequestMaxAgeMs) return JoinRequestStatus::stale;
+    invite_out = invite;
+    return JoinRequestStatus::ok;
 }
 
 // ---- Redaction (adapted from Diamond Dogs Together) -------------------------------
@@ -738,11 +851,15 @@ std::string RedactSensitive(const std::string& text) {
         }
         out.push_back(text[i++]);
     }
-    // 2. userdata\<account>.
+    // 2. Steam account numbers (the SteamID3 [U:1:N], i.e. the SteamID64 minus 76561197960265728):
+    //    userdata\<account>, DeathStrandingDC\<account> (the game's save folder), and the mod log's
+    //    "Steam account <n>" / "(account <n>" forms.
     std::string step2;
     for (std::size_t i = 0; i < out.size();) {
-        if (IStartsAt(out, i, "userdata")) {
-            std::size_t j = i + 8;
+        bool done = false;
+        for (const char* word : {"userdata", "DeathStrandingDC"}) {
+            if (!IStartsAt(out, i, word)) continue;
+            std::size_t j = i + std::strlen(word);
             std::size_t seps = j;
             while (seps < out.size() && (out[seps] == '\\' || out[seps] == '/')) ++seps;
             std::size_t digits = seps;
@@ -750,9 +867,25 @@ std::string RedactSensitive(const std::string& text) {
             if (seps > j && digits > seps) {
                 step2 += out.substr(i, seps - i) + "<account>";
                 i = digits;
-                continue;
+                done = true;
+                break;
             }
         }
+        if (!done) {
+            for (const char* word : {"Steam account ", "(account "}) {
+                if (!IStartsAt(out, i, word)) continue;
+                std::size_t j = i + std::strlen(word);
+                std::size_t digits = j;
+                while (digits < out.size() && IsDigit(out[digits])) ++digits;
+                if (digits > j) {
+                    step2 += out.substr(i, j - i) + "<account>";
+                    i = digits;
+                    done = true;
+                    break;
+                }
+            }
+        }
+        if (done) continue;
         step2.push_back(out[i++]);
     }
     // 3. X:\Users\<user>.
@@ -835,6 +968,24 @@ std::string RedactNetwork(const std::string& text) {
                 continue;
             }
         }
+        // Round 49 (M2 G09): a JSON key ending in "secret" (launcher-settings.json "host_secret"): its string value.
+        if (out.compare(i, 7, "secret\"") == 0) {
+            std::size_t p = i + 7;
+            while (p < out.size() && IsBlank(out[p])) ++p;
+            if (p < out.size() && out[p] == ':') {
+                ++p;
+                while (p < out.size() && IsBlank(out[p])) ++p;
+                if (p < out.size() && out[p] == '"') {
+                    std::size_t q = p + 1;
+                    while (q < out.size() && out[q] != '"' && out[q] != '\n') ++q;
+                    if (q < out.size() && out[q] == '"' && q > p + 1) {
+                        step2 += out.substr(i, p + 1 - i) + "<redacted>\"";
+                        i = q + 1;
+                        continue;
+                    }
+                }
+            }
+        }
         if ((i == 0 || !IsWordChar(out[i - 1])) && out.compare(i, sizeof(kSecret) - 1, kSecret) == 0) {
             const std::size_t p = i + sizeof(kSecret) - 1;
             std::size_t tok = p;
@@ -875,7 +1026,70 @@ std::string RedactNetwork(const std::string& text) {
     return step3;
 }
 
-std::string Redact(const std::string& text) { return RedactNetwork(RedactSensitive(text)); }
+// Round 49 (M15 G132): what Collect logs packs leaves this PC. On top of the launcher's two passes: every public IPv4 address
+// anywhere (the mod log's own rule, redact_rules.hpp: the game's stdout, a crash text, a hand-edited ini), and e-mail addresses.
+std::string Redact(const std::string& text) {
+    std::string r = RedactEmails(RedactNetwork(RedactSensitive(text)));
+    if (r.empty()) return r;
+    std::vector<char> buf(r.begin(), r.end());
+    buf.push_back(0);
+    const std::size_t n = redact::RedactLine(buf.data(), r.size());
+    return std::string(buf.data(), n);
+}
+
+namespace {
+bool EmailLocalChar(char c) { return IsWordChar(c) || c == '.' || c == '%' || c == '+' || c == '-'; }
+bool EmailDomainChar(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.'; }
+}  // namespace
+
+std::string RedactEmails(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    std::size_t copied = 0;  // text[0..copied) is in out
+    for (std::size_t at = text.find('@'); at != std::string::npos; at = text.find('@', at + 1)) {
+        if (at < copied) continue;
+        std::size_t b = at;
+        while (b > copied && EmailLocalChar(text[b - 1])) --b;
+        std::size_t e = at + 1;
+        while (e < text.size() && EmailDomainChar(text[e])) ++e;
+        while (e > at + 1 && (text[e - 1] == '.' || text[e - 1] == '-')) --e;  // a sentence's full stop
+        if (b == at || e == at + 1) continue;
+        // the domain: at least one dot, a top-level part of 2+ letters
+        const std::string domain = text.substr(at + 1, e - at - 1);
+        const std::size_t dot = domain.rfind('.');
+        if (dot == std::string::npos || dot == 0 || domain.size() - dot - 1 < 2) continue;
+        bool letters = true;
+        for (std::size_t i = dot + 1; i < domain.size(); ++i) letters = letters && ((domain[i] >= 'a' && domain[i] <= 'z') || (domain[i] >= 'A' && domain[i] <= 'Z'));
+        if (!letters) continue;
+        out.append(text, copied, b - copied);
+        out += "<email>";
+        copied = e;
+        at = e - 1;
+    }
+    out.append(text, copied, std::string::npos);
+    return out;
+}
+
+std::string RedactWords(const std::string& text, const std::vector<std::string>& words) {
+    std::string out = text;
+    for (const std::string& w : words) {
+        if (w.size() < 3) continue;
+        std::string next;
+        next.reserve(out.size());
+        std::size_t i = 0;
+        while (i < out.size()) {
+            if ((i == 0 || !IsWordChar(out[i - 1])) && i + w.size() <= out.size() && IEqualsAscii(out.substr(i, w.size()), w) &&
+                (i + w.size() == out.size() || !IsWordChar(out[i + w.size()]))) {
+                next += "<user>";
+                i += w.size();
+                continue;
+            }
+            next.push_back(out[i++]);
+        }
+        out.swap(next);
+    }
+    return out;
+}
 
 std::string RedactForLog(const std::string& text) {
     const std::string r = Redact(text);

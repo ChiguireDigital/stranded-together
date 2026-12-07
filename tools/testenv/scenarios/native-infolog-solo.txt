@@ -1,0 +1,48 @@
+# The native info log, solo (round 40; docs/coop-session.md "Native UI", docs/debug-actions.md "Dev infolog"), hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios native-infolog-solo -SeedSaves complete-100 -Id round40-infolog
+# A hidden run has the dev tools on and runs on a sandboxed save. Steps: the byte checks ("[nativeui] notices on"); the status
+# line (the manager UISystem + 0x48, its info-log table, the "{0}" item found, the ring count at mgr + 0xFC8); a test line
+# through the "{0}" item 0x3F549218 and a localized 'Order undertaken: "{0}."' line (0x2E4BD2BB), each logged with the ring
+# count before / after and the newest slot's item and text read back; screenshots of the info log; then the same line twice
+# (the second dropped as a duplicate) and the status again.
+# Pass: every step ok, the [nativeui] lines named above, the lines on screen (look at 01 / 02), no OFF / refused / fault line.
+# covers: native-ui
+role solo
+timeout 300
+ini dev_tools=1
+start
+waitlog 30 \[nativeui\] notices on \(native_notices=1\): [0-9]+ byte checks ok
+action dev_infolog 0
+waitlog 5 \[nativeui\] status: ready; .*"\{0\}" item found
+# the Continue's episode title holds the info log for a while (the HUD's suppression 0x2, reason 1, logged by the status): a line
+# posted now waits in the mod's queue ("held"), then goes when the hold ends or is dropped after 15 s (optional: the hold may be over)
+action dev_infolog 1 2
+?waitlog 5 \[nativeui\] held: the HUD's suppression 0x[0-9A-F]+ \(reason [1-9][0-9]*\) hides item 0x3F549218 .*test #2
+wait 15000
+?waitlog 2 \[nativeui\] (post: text 0x3F549218 "Stranded Together: native info log test #2"|dropped \(queued .*test #2)
+action dev_infolog 0
+waitnew 5 \[nativeui\] status: the HUD's suppression
+# ---- a plain text line through the "{0}" item
+action dev_infolog 1 1
+waitlog 10 \[nativeui\] post: text 0x3F549218 "Stranded Together: native info log test #1": ring count [0-9]+ -> [0-9]+, newest slot [0-9]+ item 0x3F549218 "Stranded Together: native info log test #1"
+wait 500
+# ---- a localized order line
+action dev_infolog 2 0
+waitlog 10 \[nativeui\] post: order undertaken 0x2E4BD2BB "Stranded Together test order": ring count [0-9]+ -> [0-9]+, newest slot [0-9]+ item 0x2E4BD2BB
+wait 600
+screenshot 01-infolog
+wait 2000
+screenshot 02-infolog-later
+# the entries' flags: 2 = handed to the HUD (shown)
+action dev_infolog 0
+waitnew 5 \[nativeui\]   #[0-9]+ slot [0-9]+ item 0x2E4BD2BB flags
+# ---- the same line twice: the second is dropped
+action dev_infolog 3 7
+waitlog 10 \[nativeui\] post: text 0x3F549218 "Stranded Together: native info log test #7"
+waitlog 5 \[nativeui\] dropped \(the same line within 10 s\): "Stranded Together: native info log test #7"
+wait 600
+screenshot 03-infolog-dedup
+action dev_infolog 0
+waitnew 5 \[nativeui\] status: ready; .*posted [34], duplicates 1
+nolog \[nativeui\] notices OFF
+nolog \[nativeui\] refused

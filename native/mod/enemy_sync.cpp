@@ -14,6 +14,7 @@
 #include <set>
 #include <vector>
 
+#include "MinHook.h"
 #include "automation.hpp"
 #include "coop_session.hpp"
 #include "enemy_rules.hpp"
@@ -26,7 +27,9 @@
 #include "dev_tools.hpp"
 #include "game_actions.hpp"
 #include "log.hpp"
+#include "native_ui.hpp"
 #include "partner_source.hpp"
+#include "player_sync.hpp"
 #include "real_body.hpp"
 #include "rescue_rules.hpp"
 #include "sam_damage.hpp"
@@ -1186,6 +1189,67 @@ erules::FpGate g_last_gate = erules::FpGate::not_ours;
 bool g_differ_logged = false, g_gate_logged = false;
 double g_next_fp_try = 0, g_fp_retry = 0;
 
+// ---- round 45 (M11 G87, docs/enemy-sync.md "Round 45: the per-GUID id table"): the open world's per-GUID id table. Both games
+// say kCap2EnemyIdtab (enemy_idtab=1): the host sends its {actor id, GUID} pairs (IDMP); the guest binds a host id only when her
+// actor of the same id carries the same GUID, and adopts the host's print (her beacon and her SCB1 headers say the host's), so a
+// host-only enemy no longer turns all enemy sync off. Sections keep the equal-print gate (round 34) unchanged.
+erules::Idtab g_idt;                    // the guest: the host's pairs (its newest complete table) and hers
+bool g_idt_want = false;                // enemy_idtab=1 with enemy sync installed
+ewire::IdmpCollect g_idt_collect;       // the guest: the host's IDMP packets
+bool g_idt_complete = false;            // the guest: a complete host table is in g_idt
+std::uint32_t g_idt_t_guids = 0, g_idt_t_ids = 0;  // ... its print (the host's key)
+std::uint16_t g_idt_t_count = 0, g_idt_t_seq = 0;
+bool g_idt_adopted = false;             // the guest: the host's print adopted (the table decides each binding)
+// Round 45 review (G87 fix): the guest's pin. The host print she adopted in her current world (0 none), his beacon's world counter
+// then (0 an older host), her world counter then; host_moved latched when his world moved on without hers (erules::IdtabHostMoved):
+// no adoption until her own world changes (her follow load). Kept over a link drop (a host that reloaded meanwhile is still caught).
+std::uint32_t g_idt_pin_guids = 0, g_idt_pin_host_world = 0, g_idt_pin_world = 0;
+bool g_idt_host_moved = false;
+bool g_idt_fake_moved = false;          // enemy_sync 10 3 1 (hidden runs, the guest): the host's beacon world counter read as moved on
+unsigned g_idt_moved_count = 0, g_idt_share_refused = 0;
+// round 45 review 2: his beacon's world counter and hers differ (erules::IdtabWorldsDiffer): adoption refused; spells counted
+bool g_idt_worlds_differ = false;
+unsigned g_idt_differ_count = 0;
+bool g_idt_share_logged = false;
+double g_idt_next = 0;                  // both: the next census of our pairs
+std::vector<enemy::IdGuid> g_idt_ours;  // both: our newest pairs
+std::uint32_t g_idt_ours_hash = 0;
+bool g_idt_have_ours = false;
+std::uint32_t g_idt_walk_hash = 0;      // both: the enemy ids of the newest walk (a change brings the census forward)
+std::uint16_t g_idt_seq = 0;            // the host: its map generation
+double g_idt_sent_ms = -1e18;
+std::uint32_t g_idt_sent_gen = 0xFFFFFFFFu;
+bool g_idt_dirty = true;
+std::vector<std::vector<std::uint8_t>> g_idt_out;  // the host: IDMP packets not yet taken by channel 6
+unsigned g_idt_tx = 0, g_idt_maps = 0, g_idt_rx = 0, g_idt_rx_bad = 0, g_idt_censuses = 0;
+std::uint32_t g_idt_fake = 0;           // the guest, enemy_sync 10 1 <id> (hidden runs): her GUID for this id differs
+std::set<std::uint32_t> g_idt_refused_ids, g_idt_collide_ids;  // the guest: host ids refused (any verdict) / refused as collide
+unsigned g_idt_logged = 0, g_idt_released = 0, g_idt_binds = 0;
+erules::IdtabStats g_idt_last;          // the last stats logged
+bool g_idt_old_logged = false;
+double g_gen_ms = 0;                    // this link generation's start (an old peer's missing CAPS: 15 s)
+int g_idt_peer_last = -2;
+// The partner's table capability: 1 it takes it, 0 it does not (an old build, or enemy_idtab=0 there), -1 not known yet (its CAPS
+// not here: at most 15 s into a link session).
+int IdtPeer(double now) {
+    if (!g_idt_want) return 0;
+    if (scene::PeerTakesEnemyIdtab()) return 1;
+    if (scene::PeerCapsKnown() || now - g_gen_ms > 15000) return 0;
+    return -1;
+}
+// The table decides each binding: the guest, her table adopted, in the open world.
+bool IdtOn() { return g_role == 2 && g_idt_adopted && !g_in_section; }
+// The world key every SCB1 header and our beacon carry: the host's print once the guest adopted it, else our own.
+std::uint32_t KeyGuids() { return g_role == 2 && g_idt_adopted ? g_idt_t_guids : g_fp_done ? g_guids : 0; }
+std::uint32_t KeyIds() { return g_role == 2 && g_idt_adopted ? g_idt_t_ids : g_fp_done ? g_ids : 0; }
+std::uint16_t KeyCount() { return g_role == 2 && g_idt_adopted ? g_idt_t_count : g_fp_done ? g_count : std::uint16_t{0}; }
+void IdtGuestRx(const std::vector<std::uint8_t>& m, double now);  // (below)
+void GuidHex(const std::uint8_t (&g)[16], char (&out)[33]) {
+    static const char* const kHex = "0123456789ABCDEF";
+    for (int k = 0; k < 16; ++k) out[2 * k] = kHex[g[k] >> 4], out[2 * k + 1] = kHex[g[k] & 15];
+    out[32] = 0;
+}
+
 // guards' counters (worker threads)
 std::atomic<unsigned> g_att_drop{0}, g_att_seen{0}, g_att_logged{0}, g_att_obs_logged{0}, g_host_hits_logged{0};
 std::atomic<unsigned> g_tgt_drop{0}, g_tgt_ours{0}, g_tgt_replays{0}, g_tgt_others{0}, g_tgt_rcx{0}, g_tgt_rcx20{0}, g_tgt_rcx38{0};
@@ -1244,6 +1308,16 @@ void WalkEnemies(std::vector<LocalEnemy>& out) {
             if (enemy::IsHumanEnemyId(id)) out.push_back(LocalEnemy{id, o});
         }
     }
+}
+// Round 45 (G87): a walk's enemy ids changed (a spawn, a despawn, a resurrect): our pairs' census comes forward (300 ms).
+void IdtWalk(const std::vector<LocalEnemy>& v, double now) {
+    if (!g_idt_want) return;
+    std::uint32_t h = enemy::kFnvSeed, x = 0;
+    for (const LocalEnemy& e : v) x ^= e.id * 2654435761u, h += e.id;  // order-free
+    h ^= x * 16777619u;
+    if (h == g_idt_walk_hash) return;
+    g_idt_walk_hash = h;
+    if (g_idt_next > now + 300) g_idt_next = now + 300;
 }
 // One enemy actor's state now (false: not the same in-use MULE actor any more).
 struct ActorNow {
@@ -1506,6 +1580,7 @@ void NoteVehicle(std::uint32_t id, const char* who, erules::VehTest was, erules:
 void HostWalk(const double (&guest)[3], bool have_guest, double now) {
     std::vector<LocalEnemy> all;
     WalkEnemies(all);
+    IdtWalk(all, now);  // round 45 (G87)
     std::vector<HostEnemy> next;
     next.reserve(all.size());
     for (const LocalEnemy& le : all) {
@@ -1562,6 +1637,7 @@ bool HostEntry(HostEnemy& h, double now, const double (&guest)[3], bool have_gue
     return true;
 }
 
+void HostCorpseTick(const TickIn& in, double now);  // round 45 (M11 G90): the host's corpses (below)
 void HostTick(const TickIn& in, double now) {
     double guest[3] = {};
     const bool have_guest = in.body && LocalPlace(in.body, guest);
@@ -1573,12 +1649,14 @@ void HostTick(const TickIn& in, double now) {
     if (now >= g_host_walk_next) {
         g_host_walk_next = now + 500;
         HostWalk(guest, have_guest, now);
+        HostCorpseTick(in, now);  // round 45 (M11 G90): its corpses' states (CORPSE to a guest that takes them)
         // the pose slots (2 Hz): the nearest realized within 120 m (P1b: not the guest's: they are her captures)
         std::vector<erules::PoseCand> pc;
         // P2: a dead or down one is still posed (it lies where the host's lies), in the 5 Hz half, never taking a live one's fast rank
         for (const HostEnemy& h : g_host) {
             const bool down = h.now.dead || ecombat::HostDefeat(h.id) != 0;
-            pc.push_back(erules::PoseCand{h.id, h.dist, h.now.realized && !HostSkips(h.id), down, truckv3::SeatHostOccupant(h.id)});
+            pc.push_back(erules::PoseCand{h.id, h.dist, h.now.realized && !HostSkips(h.id), down, truckv3::SeatHostOccupant(h.id),
+                                          erules::HitPoseBoost(true, ecombat::HerHitAt(h.id), now)});  // round 45 (M11 G97)
         }
         UpdateCaptureSlots(pc.data(), static_cast<unsigned>(pc.size()), [](std::uint32_t id) -> std::uintptr_t {
             for (const HostEnemy& h : g_host)
@@ -1670,9 +1748,21 @@ struct Mirror {
     // round 28 T1 (vehicle_mule_v3): since when its host copy is in a vehicle with no truck of hers near (0: not), the truck
     double v3_unseated_since = 0;
     std::uint32_t v3_truck = 0;
+    // round 45 (M11 G99): since when its host copy is out of the vehicle while it is seated (hidden) here (0: not; SeatExitSince)
+    double v3_exit_since = 0;
+    bool v3_exit_logged = false, v3_lag_logged = false;
+    // round 45 (M11 G99): its host copy got out although his ride fields still name the truck (erules::V3GotOut; sticky until his
+    // test says out or a fresh occupant record names it again)
+    double v3_out_since = 0;
+    bool v3_got_out = false;
     bool seated_v = false;  // its newest lease verdict was `seated` (or it entered seated): the status line's "all seated" counts only these
 };
 std::map<std::uint32_t, erules::Track> g_tracks;
+// Round 47 (M13 D1; the host): the enemies she owns whose copy her SEN1 said dead (erules::HerDeadSticky): her kill carried as dead at
+// the return even when her newest frame no longer says so (her copy unloaded or freed there first). Ended by the return (consumed),
+// a take, any own reset and a world change.
+std::set<std::uint32_t> g_her_dead;
+unsigned g_her_dead_seen = 0, g_her_dead_kept = 0;
 std::map<std::uint32_t, PoseRx> g_prx;
 std::vector<Mirror> g_mirrors;
 std::vector<LocalEnemy> g_local;
@@ -1703,6 +1793,7 @@ unsigned g_sets_win = 0, g_tp_win = 0;
 double g_gs_next = 0, g_att_next = 0;
 unsigned g_logged_refusals = 0;
 std::map<std::uint32_t, int> g_refused_once;  // id -> refusal logged
+std::set<std::uint32_t> g_her_corpse_logged;   // round 47 (M13 D1): her own corpse's refusal (id) / entry (id | 0x80000000) logged
 struct FarCheck {
     std::uint32_t id;
     std::uintptr_t actor;
@@ -1817,6 +1908,430 @@ void UnhideDead(bool all, const char* why) {
         it = g_dead_hidden.erase(it);
     }
 }
+// ---------------------------------------------------------------- round 45 (M11 G90, P5): corpses
+// The host decides every death (docs/enemy-sync.md "Round 45: corpses and lethal rounds"). The host tracks its dead enemies
+// (HostCorpseTick: lying, carried by its Sam, hidden, unloaded, gone; erules::HostCorpseState) and sends them as CORPSE (SCB1 type
+// 14) to a guest whose scene CAPS say kCap2EnemyCorpse: a change at once, the set within 500 m of her every 5 s. The guest keeps
+// the newest record per id, keeps the newest SEP1 frame of a dead one (its lying pose) and, for a mirror whose host copy is dead
+// (erules::CorpseLease): keeps it frozen and posed lying where his lies, hides it (kept frozen) while he carries it or until a lying
+// frame is here, gives it back hidden and asleep once his is hidden, unloaded or gone, and mirrors it again lying when she comes
+// back to it (erules::CorpseEntry: this game's own earlier hide and his SEN1 'asleep' do not refuse it). Open world only (a
+// section keeps its 3 s dead release).
+bool g_corpse_want = false;  // enemy_corpses=1 with enemy sync installed
+bool LogNth(unsigned n) { return n <= 60 || n % 50 == 0; }  // the corpse lines: the first 60, then every 50th
+struct HostCorpse {
+    std::uint8_t state = 0, flags = 0;
+    std::uint16_t ver = 0;
+    double pos[3] = {};
+    float yaw = 0;
+    double dist = -1;
+    double end_ms = 0;   // when it became alive again or gone (forgotten kCorpseForgetMs later)
+    bool dirty = true;   // changed since the last send
+};
+std::map<std::uint32_t, HostCorpse> g_hcorpse;
+std::map<std::uint32_t, std::uint8_t> g_corpse_fake;  // hidden runs (enemy_sync 11): the state the host reports for an id (a test)
+std::uint16_t g_corpse_ver = 0;
+std::uint8_t g_corpse_epoch = 1;
+double g_corpse_full_next = 0;
+int g_corpse_peer_last = -2;
+std::uint32_t g_corpse_seq = 0;
+std::vector<std::vector<std::uint8_t>> g_corpse_out;
+unsigned g_hc_changes = 0, g_hc_entries = 0, g_hc_msgs = 0, g_hc_logged = 0, g_hc_carried = 0, g_hc_gone = 0;
+std::uint32_t g_hc_newest = 0;  // the newest corpse (enemy_sync 11's id 0)
+struct GuestCorpse {
+    std::uint8_t state = 0, flags = 0, epoch = 0;
+    std::uint16_t ver = 0;
+    double pos[3] = {};
+    float yaw = 0;
+    double rx = -1e18;
+};
+std::map<std::uint32_t, GuestCorpse> g_gcorpse;
+struct CorpseFrame {
+    wire::JointFrame f;
+    double rx = -1e18;
+};
+std::map<std::uint32_t, CorpseFrame> g_corpse_pose;  // the newest SEP1 frame of a dead one: its lying pose, kept
+struct CorpseHid {
+    std::uintptr_t actor = 0;
+    bool ours = false;  // this game set its +0x88 bit 0 (only that is ever cleared)
+};
+std::map<std::uint32_t, CorpseHid> g_corpse_hid;    // corpse mirrors hidden here, kept frozen
+// Round 45 (M11 G100; docs/enemy-sync.md 36): the carried down MULEs (a knocked-out, asleep or tied MULE his Sam carries): the host's
+// records (kCorpseDown entries of CORPSE, their own version counter), the guest's records, the mirrors hidden for them, her pick-up
+// guard.
+bool g_carry_want = false;  // enemy_carry=1 (with enemy_corpses) and enemy sync installed
+std::map<std::uint32_t, HostCorpse> g_hdown;
+std::map<std::uint32_t, std::uint8_t> g_down_fake;  // hidden runs (enemy_sync 12): the state the host reports for a down id (a test)
+std::uint16_t g_down_ver = 0;
+int g_carry_peer_last = -2;
+unsigned g_hd_changes = 0, g_hd_carried = 0, g_hd_entries = 0;
+std::uint32_t g_hd_newest = 0;
+std::map<std::uint32_t, GuestCorpse> g_gdown;
+std::set<std::uint32_t> g_carry_hid;     // mirrors hidden here as carried by the host's Sam (their +0x88 bit through CorpseHide)
+std::set<std::uint32_t> g_pickup_hid;    // her pick-ups of host-owned mirrors refused (hidden, kept frozen)
+bool g_pickup_posted = false;            // the one native info-log line of a session
+unsigned g_gd_rx = 0, g_gd_hides = 0, g_gd_shows = 0, g_pickups = 0;
+std::map<std::uint32_t, std::uint8_t> g_corpse_did;  // the last corpse act logged per id
+// round 45 review (G90): a corpse mirror's entry number (g_gc_entries), put on its first act line after that entry, so a test can
+// tell the line of a re-entered corpse from the one before she left (the act lines are otherwise the same)
+std::map<std::uint32_t, unsigned> g_corpse_entry_no;
+unsigned g_gc_rx = 0, g_gc_bad = 0, g_gc_old = 0, g_gc_frames = 0, g_gc_kept = 0, g_gc_hides = 0, g_gc_released = 0, g_gc_entries = 0, g_gc_logged = 0;
+bool CorpsesOn() { return g_corpse_want && g_role == 2 && !g_in_section && scene::PeerTakesEnemyCorpses(); }
+const GuestCorpse* CorpseRec(std::uint32_t id, double now) {
+    const auto it = g_gcorpse.find(id);
+    return it != g_gcorpse.end() && erules::CorpseFresh(now - it->second.rx) ? &it->second : nullptr;
+}
+bool HostDeadHere(std::uint32_t id) { return ecombat::GuestDefeat(id) == static_cast<std::uint8_t>(erules::Defeat::dead); }
+// Round 45 (M11 G100): the guest takes the host's carried down MULEs now; its fresh record of one.
+bool CarryOn() { return g_carry_want && CorpsesOn() && scene::PeerTakesEnemyCarry(); }
+const GuestCorpse* DownRec(std::uint32_t id, double now) {
+    const auto it = g_gdown.find(id);
+    return it != g_gdown.end() && erules::CorpseFresh(now - it->second.rx) ? &it->second : nullptr;
+}
+// The kept lying frame of a corpse (the host's copy dead here), else nullptr.
+const wire::JointFrame* CorpseFrameOf(std::uint32_t id) {
+    if (!CorpsesOn() || !HostDeadHere(id)) return nullptr;
+    const auto it = g_corpse_pose.find(id);
+    return it != g_corpse_pose.end() ? &it->second.f : nullptr;
+}
+// Hidden here, kept frozen (the +0x88 bit 0 only: never put to sleep while frozen). One line per spell.
+void CorpseHide(const Mirror& m, const char* why) {
+    if (g_corpse_hid.count(m.id)) return;
+    ActorNow a;
+    if (!ReadActor(m.actor, m.id, a)) return;
+    CorpseHid h;
+    h.actor = m.actor, h.ours = !(a.a88 & 1u);
+    const bool ok = !h.ours || ActorBool(m.actor, kVtHidden, 1);
+    g_corpse_hid[m.id] = h;
+    ++g_gc_hides;
+    if (LogNth(++g_gc_logged))
+        Log("[enemy] corpse id=%05X hidden here, kept frozen (%s; a88 0x%X -> 0x%X%s)", m.id, why, a.a88, U32(m.actor + kActFlags88), ok ? "" : ", the call FAULTED");
+}
+// Shown again (only the bit this game set, only while it is still that in-use MULE): before any release, on a revive, a reset.
+void CorpseShow(std::uint32_t id, const char* why) {
+    const auto it = g_corpse_hid.find(id);
+    if (it == g_corpse_hid.end()) return;
+    ActorNow a;
+    if (it->second.ours && ReadActor(it->second.actor, id, a) && (a.a88 & 1u)) {
+        const bool ok = ActorBool(it->second.actor, kVtHidden, 0);
+        if (LogNth(++g_gc_logged))
+            Log("[enemy] corpse id=%05X shown here (%s; a88 0x%X -> 0x%X%s)", id, why, a.a88, U32(it->second.actor + kActFlags88), ok ? "" : ", the call FAULTED");
+    }
+    g_corpse_hid.erase(it);
+}
+void CorpseShowAll(const char* why) {
+    while (!g_corpse_hid.empty()) CorpseShow(g_corpse_hid.begin()->first, why);
+    g_carry_hid.clear(), g_pickup_hid.clear();  // round 45 (M11 G100): hidden through CorpseHide, shown above
+}
+// The guest's records and frames forgotten (a world, the link, the switch).
+void CorpseGuestForget(const char* why) {
+    if (!g_gcorpse.empty() || !g_corpse_pose.empty())
+        Log("[enemy] corpses: %zu record(s) and %zu lying frame(s) of the host's forgotten (%s)", g_gcorpse.size(), g_corpse_pose.size(), why);
+    if (!g_gdown.empty()) Log("[enemy] carried down MULEs: %zu record(s) of the host's forgotten (%s)", g_gdown.size(), why);
+    g_gcorpse.clear(), g_corpse_pose.clear(), g_corpse_did.clear(), g_corpse_entry_no.clear(), g_gdown.clear();
+}
+// One CORPSE message (SCB1 type 14) from the host (OwnDrain, after the world check).
+void CorpseGuestRx(const std::vector<std::uint8_t>& m, double now) {
+    static ewire::Corpse c[ewire::kCorpseMax];
+    ewire::ScbHeader h;
+    if (g_role != 2 || !g_corpse_want || !ewire::DecodeCorpses(m.data(), m.size(), h, c)) {
+        ++g_gc_bad;
+        return;
+    }
+    ++g_gc_rx;
+    for (unsigned i = 0; i < h.n; ++i) {
+        const ewire::Corpse& x = c[i];
+        if (x.flags & ewire::kCorpseDown) {  // round 45 (M11 G100): a carried down MULE (its own records and versions)
+            ++g_gd_rx;
+            if (!g_carry_want) continue;
+            GuestCorpse& r = g_gdown[x.key];
+            const bool have = r.rx > -1e17;
+            if (!erules::CorpseNewer(have, r.epoch, r.ver, x.epoch, x.ver)) {
+                r.rx = now;
+                continue;
+            }
+            const bool changed = !have || r.state != x.state;
+            r.state = x.state, r.flags = x.flags, r.epoch = x.epoch, r.ver = x.ver, r.yaw = x.yaw, r.rx = now;
+            std::memcpy(r.pos, x.pos, sizeof(r.pos));
+            if (changed && LogNth(++g_gc_logged))
+                Log("[enemy] carried down MULE id=%05X: the host's is %s at (%.1f %.1f %.1f) (ver %u%s)", x.key,
+                    x.state == static_cast<std::uint8_t>(erules::CorpseState::none) ? "up again" : erules::CorpseStateText(x.state), x.pos[0], x.pos[1], x.pos[2], x.ver,
+                    (x.flags & ewire::kCorpseTest) ? "; a test state (enemy_sync 12)" : "");
+            if (x.state == static_cast<std::uint8_t>(erules::CorpseState::none)) g_gdown.erase(x.key);
+            continue;
+        }
+        GuestCorpse& r = g_gcorpse[x.key];
+        const bool have = r.rx > -1e17;
+        if (!erules::CorpseNewer(have, r.epoch, r.ver, x.epoch, x.ver)) {
+            ++g_gc_old;
+            r.rx = now;  // (a resend of what we have: still fresh)
+            continue;
+        }
+        const bool changed = !have || r.state != x.state;
+        r.state = x.state, r.flags = x.flags, r.epoch = x.epoch, r.ver = x.ver, r.yaw = x.yaw, r.rx = now;
+        std::memcpy(r.pos, x.pos, sizeof(r.pos));
+        if (changed && LogNth(++g_gc_logged))
+            Log("[enemy] corpse id=%05X: the host's is %s at (%.1f %.1f %.1f) (ver %u, a88 hidden %d asleep %d, realized %d%s)", x.key, erules::CorpseStateText(x.state),
+                x.pos[0], x.pos[1], x.pos[2], x.ver, (x.flags & ewire::kCorpseHidden) ? 1 : 0, (x.flags & ewire::kCorpseAsleep) ? 1 : 0,
+                (x.flags & ewire::kCorpseRealized) ? 1 : 0, (x.flags & ewire::kCorpseTest) ? "; a test state (enemy_sync 11)" : "");
+        if (x.state == static_cast<std::uint8_t>(erules::CorpseState::none)) {
+            g_gcorpse.erase(x.key);
+            g_corpse_pose.erase(x.key);
+        }
+    }
+}
+// A SEP1 frame (GuestDrain): kept as the lying pose while the host's copy is dead.
+void CorpseNoteFrame(std::uint32_t id, const wire::JointFrame& f, double now) {
+    if (!g_corpse_want || g_role != 2 || !HostDeadHere(id)) return;
+    CorpseFrame& c = g_corpse_pose[id];
+    const bool first = c.rx < -1e17;
+    c.f = f, c.rx = now;
+    ++g_gc_frames;
+    if (first && LogNth(++g_gc_logged)) Log("[enemy] corpse id=%05X: its lying frame is kept here (the host's SEP1 of his dead copy)", id);
+}
+// The host's Sam carries it: its entity's parent chain (+0x70, up to 4 levels) reaches our Sam (fault-free reads).
+bool CarriedBySam(std::uintptr_t entity, std::uintptr_t sam) {
+    if (!entity || !sam) return false;
+    std::uintptr_t p = entity;
+    for (int d = 0; p && d < 4; ++d) {
+        p = mem::Q(p + 0x70);
+        if (p && erules::NearKey(p, sam)) return true;
+    }
+    return false;
+}
+void CorpseHostLine(std::uint32_t id, const HostCorpse& c, const char* was) {
+    if (!LogNth(++g_hc_logged)) return;
+    Log("[enemy] corpse id=%05X on the host: %s -> %s at (%.1f %.1f %.1f), %.0f m from her (ver %u, a88 hidden %d asleep %d, realized %d%s)", id, was,
+        erules::CorpseStateText(c.state), c.pos[0], c.pos[1], c.pos[2], c.dist, c.ver, (c.flags & ewire::kCorpseHidden) ? 1 : 0, (c.flags & ewire::kCorpseAsleep) ? 1 : 0,
+        (c.flags & ewire::kCorpseRealized) ? 1 : 0, (c.flags & ewire::kCorpseTest) ? "; a TEST state (enemy_sync 11)" : "");
+}
+void CorpseHostReset(const char* why) {
+    if (!g_hcorpse.empty()) Log("[enemy] corpses: %zu host record(s) forgotten (%s)", g_hcorpse.size(), why);
+    if (!g_hdown.empty()) Log("[enemy] carried down MULEs: %zu host record(s) forgotten (%s)", g_hdown.size(), why);
+    g_hcorpse.clear(), g_corpse_out.clear(), g_hdown.clear();
+    g_corpse_epoch = static_cast<std::uint8_t>(g_corpse_epoch >= 255 ? 1 : g_corpse_epoch + 1);
+    g_corpse_full_next = 0;
+}
+// Round 45 (M11 G100): the host's down (not dead) enemies his Sam carries: a record from the first carry on (erules::HostDownTrack),
+// carried / lying where he put it down / unloaded / gone / alive again (up: forgotten 10 s later). Its CORPSE entries carry
+// kCorpseDown and go only to a guest that takes them (kCap2EnemyCarry).
+void HostDownTick(std::uintptr_t sam, double now) {
+    if (!g_carry_want) return;
+    const int p = scene::PeerTakesEnemyCarry() ? 1 : scene::PeerCapsKnown() ? 0 : -1;
+    if (p != g_carry_peer_last && p >= 0) {
+        if (p == 1) Log("[enemy] carried down MULEs: the partner takes them (kCap2EnemyCarry): a knocked-out, asleep or tied MULE our Sam carries is sent (her mirror hidden while carried)");
+        else Log("[enemy] carried down MULEs: the partner does not take them (an older build, or enemy_carry=0 there): nothing sent (her mirror stays where it was)");
+        g_carry_peer_last = p;
+    }
+    std::set<std::uint32_t> seen;
+    for (const HostEnemy& h : g_host) {
+        auto it = g_hdown.find(h.id);
+        const bool known = it != g_hdown.end() && it->second.state != static_cast<std::uint8_t>(erules::CorpseState::none);
+        const erules::Defeat d = h.now.realized ? erules::OutcomeOf(U32(h.actor + 0xEA0), h.now.ea4) : static_cast<erules::Defeat>(ecombat::HostDefeat(h.id));
+        const bool down = !h.now.dead && d != erules::Defeat::none && d != erules::Defeat::dead;
+        const bool carried = down && h.now.realized && CarriedBySam(h.now.entity, sam);
+        const auto f = g_down_fake.find(h.id);
+        const bool fake = f != g_down_fake.end() && down;
+        if (!fake && !erules::HostDownTrack(known, down, carried)) continue;
+        seen.insert(h.id);
+        erules::DownCarryHostIn ci;
+        ci.listed = true, ci.down = down, ci.realized = h.now.realized, ci.carried = carried;
+        std::uint8_t st = static_cast<std::uint8_t>(erules::HostDownCarryState(ci));
+        std::uint8_t fl = static_cast<std::uint8_t>(((h.now.a88 & 1u) ? ewire::kCorpseHidden : 0) | ((h.now.a88 & 2u) ? ewire::kCorpseAsleep : 0) |
+                                                    (h.now.realized ? ewire::kCorpseRealized : 0));
+        if (fake) st = f->second, fl |= ewire::kCorpseTest;
+        if (it == g_hdown.end()) it = g_hdown.emplace(h.id, HostCorpse{}).first, it->second.state = 0xFF;
+        HostCorpse& c = it->second;
+        if (h.now.have_xf) std::memcpy(c.pos, h.now.pos, sizeof(c.pos)), c.yaw = YawOfXf(h.now.xf);
+        c.dist = h.dist;
+        if (st != c.state || fl != c.flags) {
+            const bool state_changed = st != c.state;
+            const char* was = c.state == 0xFF ? "new" : erules::CorpseStateText(c.state);
+            c.state = st, c.flags = fl, c.ver = ++g_down_ver, c.dirty = true;
+            if (state_changed) {
+                ++g_hd_changes;
+                if (st == static_cast<std::uint8_t>(erules::CorpseState::carried)) ++g_hd_carried, g_hd_newest = h.id;
+                if (LogNth(++g_hc_logged))
+                    Log("[enemy] carried down MULE id=%05X on the host (%s): %s -> %s at (%.1f %.1f %.1f), %.0f m from her (ver %u%s)", h.id, erules::DefeatText(static_cast<std::uint8_t>(d)),
+                        was, st == static_cast<std::uint8_t>(erules::CorpseState::none) ? (h.now.dead ? "dead (a corpse now)" : "up again") : erules::CorpseStateText(st), c.pos[0], c.pos[1], c.pos[2], c.dist, c.ver,
+                        (fl & ewire::kCorpseTest) ? "; a TEST state (enemy_sync 12)" : "");
+            }
+            c.end_ms = st == static_cast<std::uint8_t>(erules::CorpseState::none) || st == static_cast<std::uint8_t>(erules::CorpseState::gone) ? now : 0;
+        }
+    }
+    for (auto& kv : g_hdown) {
+        if (seen.count(kv.first) || kv.second.state == static_cast<std::uint8_t>(erules::CorpseState::gone) ||
+            kv.second.state == static_cast<std::uint8_t>(erules::CorpseState::none))
+            continue;
+        kv.second.state = static_cast<std::uint8_t>(erules::CorpseState::gone), kv.second.flags = 0, kv.second.ver = ++g_down_ver, kv.second.dirty = true;
+        kv.second.end_ms = now;
+        ++g_hd_changes;
+        Log("[enemy] carried down MULE id=%05X on the host: gone from the walk (dead, removed or unloaded for good)", kv.first);
+    }
+}
+// The host's step (HostTick's 2 Hz walk): its dead enemies' states, the messages queued.
+void HostCorpseTick(const TickIn& in, double now) {
+    if (!g_corpse_want || g_role != 1 || g_in_section) return;
+    const int p = scene::PeerTakesEnemyCorpses() ? 1 : scene::PeerCapsKnown() ? 0 : -1;
+    if (p != g_corpse_peer_last && p >= 0) {
+        if (p == 1) Log("[enemy] corpses: the partner takes them (kCap2EnemyCorpse): this game sends its corpses (lying, carried, hidden, unloaded, gone)");
+        else Log("[enemy] corpses: the partner does not take them (an older build, or enemy_corpses=0 there): nothing sent (her dead mirror is hidden at its release)");
+        g_corpse_peer_last = p;
+    }
+    if (p != 1) return;
+    const std::uintptr_t sam = in.local_ok ? reinterpret_cast<std::uintptr_t>(in.local) : 0;
+    std::set<std::uint32_t> seen;
+    for (const HostEnemy& h : g_host) {
+        auto it = g_hcorpse.find(h.id);
+        const bool known = it != g_hcorpse.end() && it->second.state != static_cast<std::uint8_t>(erules::CorpseState::none);
+        // dead by its entity, the outcome table, or (unloaded: no entity to read) a corpse already known
+        const bool dead = h.now.dead || ecombat::HostDefeat(h.id) == static_cast<std::uint8_t>(erules::Defeat::dead) || (known && !h.now.realized);
+        if (!dead && it == g_hcorpse.end()) continue;
+        seen.insert(h.id);
+        erules::CorpseHostIn ci;
+        ci.dead = dead, ci.listed = true, ci.realized = h.now.realized, ci.hidden = (h.now.a88 & 1u) != 0;
+        ci.carried = dead && h.now.realized && CarriedBySam(h.now.entity, sam);
+        std::uint8_t st = static_cast<std::uint8_t>(erules::HostCorpseState(ci));
+        std::uint8_t fl = static_cast<std::uint8_t>(((h.now.a88 & 1u) ? ewire::kCorpseHidden : 0) | ((h.now.a88 & 2u) ? ewire::kCorpseAsleep : 0) |
+                                                    (h.now.realized ? ewire::kCorpseRealized : 0));
+        if (const auto f = g_corpse_fake.find(h.id); f != g_corpse_fake.end() && dead) st = f->second, fl |= ewire::kCorpseTest;
+        if (it == g_hcorpse.end()) it = g_hcorpse.emplace(h.id, HostCorpse{}).first, it->second.state = 0xFF;
+        HostCorpse& c = it->second;
+        if (h.now.have_xf) std::memcpy(c.pos, h.now.pos, sizeof(c.pos)), c.yaw = YawOfXf(h.now.xf);
+        c.dist = h.dist;
+        if (st != c.state || fl != c.flags) {
+            const bool state_changed = st != c.state;
+            const char* was = c.state == 0xFF ? "new" : erules::CorpseStateText(c.state);
+            c.state = st, c.flags = fl, c.ver = ++g_corpse_ver, c.dirty = true;
+            if (state_changed) {
+                ++g_hc_changes;
+                if (st == static_cast<std::uint8_t>(erules::CorpseState::carried)) ++g_hc_carried;
+                if (st == static_cast<std::uint8_t>(erules::CorpseState::lying)) g_hc_newest = h.id;
+                CorpseHostLine(h.id, c, was);
+            }
+            c.end_ms = st == static_cast<std::uint8_t>(erules::CorpseState::none) || st == static_cast<std::uint8_t>(erules::CorpseState::gone) ? now : 0;
+        }
+    }
+    // no longer in the walk (the actor gone from this world: incinerated, voided, removed): gone, once
+    for (auto& kv : g_hcorpse) {
+        if (seen.count(kv.first) || kv.second.state == static_cast<std::uint8_t>(erules::CorpseState::gone) ||
+            kv.second.state == static_cast<std::uint8_t>(erules::CorpseState::none))
+            continue;
+        const char* was = erules::CorpseStateText(kv.second.state);
+        kv.second.state = static_cast<std::uint8_t>(erules::CorpseState::gone), kv.second.flags = 0, kv.second.ver = ++g_corpse_ver, kv.second.dirty = true;
+        kv.second.end_ms = now;
+        ++g_hc_changes, ++g_hc_gone;
+        CorpseHostLine(kv.first, kv.second, was);
+    }
+    HostDownTick(sam, now);  // round 45 (M11 G100): the carried down MULEs
+    // the messages: the changed ones at once (any distance), the whole set within 500 m every 5 s
+    const bool full = now >= g_corpse_full_next;
+    if (full) g_corpse_full_next = now + erules::kCorpseResendMs;
+    ewire::Corpse batch[ewire::kCorpseMax];
+    unsigned n = 0;
+    auto flush = [&]() {
+        if (!n) return;
+        ewire::ScbHeader hh;
+        hh.guids_fp = KeyGuids(), hh.seq = ++g_corpse_seq;
+        std::vector<std::uint8_t> buf(ewire::kScbHeader + ewire::kCorpseMax * ewire::kCorpseSize);
+        const std::size_t size = ewire::EncodeCorpses(hh, batch, n, buf.data(), buf.size());
+        if (size && g_corpse_out.size() < 32) {
+            buf.resize(size);
+            g_corpse_out.push_back(std::move(buf));
+            g_hc_entries += n;
+        }
+        n = 0;
+    };
+    for (auto& kv : g_hcorpse) {
+        HostCorpse& c = kv.second;
+        const bool close_by = c.dist >= 0 && c.dist <= erules::kCorpseSendM;
+        if (!c.dirty && !(full && close_by)) continue;
+        c.dirty = false;
+        ewire::Corpse& x = batch[n++];
+        x = ewire::Corpse{};
+        x.key = kv.first, x.ver = c.ver, x.state = c.state, x.flags = c.flags, x.yaw = c.yaw, x.epoch = g_corpse_epoch;
+        std::memcpy(x.pos, c.pos, sizeof(x.pos));
+        if (n == ewire::kCorpseMax) flush();
+    }
+    // round 45 (M11 G100): the carried down MULEs, flagged kCorpseDown (only to a guest that takes them: kCap2EnemyCarry)
+    if (scene::PeerTakesEnemyCarry()) {
+        for (auto& kv : g_hdown) {
+            HostCorpse& c = kv.second;
+            const bool close_by = c.dist >= 0 && c.dist <= erules::kCorpseSendM;
+            if (!c.dirty && !(full && close_by)) continue;
+            c.dirty = false;
+            ewire::Corpse& x = batch[n++];
+            x = ewire::Corpse{};
+            x.key = kv.first, x.ver = c.ver, x.state = c.state, x.flags = static_cast<std::uint8_t>(c.flags | ewire::kCorpseDown), x.yaw = c.yaw, x.epoch = g_corpse_epoch;
+            std::memcpy(x.pos, c.pos, sizeof(x.pos));
+            ++g_hd_entries;
+            if (n == ewire::kCorpseMax) flush();
+        }
+    }
+    flush();
+    // forgotten 10 s after alive again or gone (sent by then)
+    for (auto it = g_hcorpse.begin(); it != g_hcorpse.end();)
+        if (it->second.end_ms > 0 && now - it->second.end_ms > erules::kCorpseForgetMs) it = g_hcorpse.erase(it);
+        else ++it;
+    for (auto it = g_hdown.begin(); it != g_hdown.end();)
+        if (it->second.end_ms > 0 && now - it->second.end_ms > erules::kCorpseForgetMs) it = g_hdown.erase(it);
+        else ++it;
+}
+// Every tick (P1Tick): the queued CORPSE messages out on the reliable channel 6.
+void CorpseFlush() {
+    while (!g_corpse_out.empty() && link::SendCombat(g_corpse_out.front().data(), g_corpse_out.front().size())) {
+        g_corpse_out.erase(g_corpse_out.begin());
+        ++g_hc_msgs;
+    }
+}
+// enemy_sync 0 / 11: the corpses' state.
+void CorpseStatus() {
+    if (!g_corpse_want) {
+        Log("[enemy] corpses: off (enemy_corpses=0)");
+        return;
+    }
+    if (g_role == 1) {
+        unsigned by[erules::kCorpseStates] = {};
+        for (const auto& kv : g_hcorpse) ++by[kv.second.state < erules::kCorpseStates ? kv.second.state : 0];
+        Log("[enemy] corpses (host): partner %s; %zu tracked (lying %u, carried %u, hidden %u, unloaded %u, gone %u); changes %u, carried %u, gone %u; sent %u "
+            "entries in %u messages (epoch %u, ver %u); test states %zu",
+            g_corpse_peer_last == 1 ? "takes them" : g_corpse_peer_last == 0 ? "does not take them" : "not known yet", g_hcorpse.size(), by[1], by[2], by[3], by[4],
+            by[5], g_hc_changes, g_hc_carried, g_hc_gone, g_hc_entries, g_hc_msgs, g_corpse_epoch, g_corpse_ver, g_corpse_fake.size());
+        for (const auto& kv : g_hcorpse)
+            Log("[enemy] corpse id=%05X (host): %s at (%.1f %.1f %.1f), %.0f m from her, ver %u%s", kv.first, erules::CorpseStateText(kv.second.state),
+                kv.second.pos[0], kv.second.pos[1], kv.second.pos[2], kv.second.dist, kv.second.ver, (kv.second.flags & ewire::kCorpseTest) ? " (a test state)" : "");
+        return;
+    }
+    unsigned shown = 0, hidden = 0;
+    for (const Mirror& m : g_mirrors)
+        if (m.frozen && HostDeadHere(m.id)) ++(g_corpse_hid.count(m.id) ? hidden : shown);
+    Log("[enemy] corpses (guest): %s; records %zu, lying frames %zu (frames %u); corpse mirrors shown lying %u, hidden here %u; rx %u (bad %u, old %u); kept %u, "
+        "hides %u, released hidden %u, frozen again lying %u",
+        CorpsesOn() ? "on" : g_in_section ? "a section (the 3 s dead release)" : "off (the host does not send them)", g_gcorpse.size(), g_corpse_pose.size(), g_gc_frames,
+        shown, hidden, g_gc_rx, g_gc_bad, g_gc_old, g_gc_kept, g_gc_hides, g_gc_released, g_gc_entries);
+}
+// enemy_sync 12 (round 45, M11 G100): the carried down MULEs' state.
+void CarryStatus() {
+    if (!g_carry_want) {
+        Log("[enemy] carried down MULEs: off (enemy_carry=0 or enemy_corpses=0)");
+        return;
+    }
+    if (g_role == 1) {
+        unsigned by[erules::kCorpseStates] = {};
+        for (const auto& kv : g_hdown) ++by[kv.second.state < erules::kCorpseStates ? kv.second.state : 0];
+        Log("[enemy] carried down MULEs (host): partner %s; %zu tracked (carried %u, lying %u, unloaded %u, gone %u, up %u); changes %u, carried %u; sent %u entries "
+            "(ver %u); test states %zu",
+            g_carry_peer_last == 1 ? "takes them" : g_carry_peer_last == 0 ? "does not take them" : "not known yet", g_hdown.size(), by[2], by[1], by[4], by[5], by[0],
+            g_hd_changes, g_hd_carried, g_hd_entries, g_down_ver, g_down_fake.size());
+        for (const auto& kv : g_hdown)
+            Log("[enemy] carried down MULE id=%05X (host): %s at (%.1f %.1f %.1f), %.0f m from her, ver %u%s", kv.first, erules::CorpseStateText(kv.second.state),
+                kv.second.pos[0], kv.second.pos[1], kv.second.pos[2], kv.second.dist, kv.second.ver, (kv.second.flags & ewire::kCorpseTest) ? " (a test state)" : "");
+        return;
+    }
+    Log("[enemy] carried down MULEs (guest): %s; records %zu (rx %u); hidden now %zu (hides %u, shown again %u); her pick-ups refused %u (now %zu)",
+        CarryOn() ? "on" : "off (the host does not send them, or a section)", g_gdown.size(), g_gd_rx, g_carry_hid.size(), g_gd_hides, g_gd_shows, g_pickups,
+        g_pickup_hid.size());
+}
 // M0 (enemy_host_guard): the mirrors given back hidden and asleep here because the host's copy is hidden there (never a live MULE
 // beside her that the host's world put away). Shown and woken again (only the a88 bits we set, only while it is still the same
 // in-use MULE) once the host's newest frame says realized and not hidden, the frames stop, or on off / reset.
@@ -1913,6 +2428,7 @@ void UnhideNotHolding(bool all, const char* why, double now) {
 static_assert(erules::kPlayerDownMax == shotw::kBeaconDownMax, "the beacon's down byte carries erules::PlayerDown");
 std::uint8_t g_peer_down = 0;   // the partner's player: erules::PlayerDown in force here (0 up)
 std::uint8_t g_our_down = 0;    // ours, as the beacon is told (latched, or the fake)
+bool g_our_faint = false, g_peer_faint = false;  // round 38 (G35): the faint code (5) we send / the partner's: a notice, never a hold
 int g_peer_fake = -1, g_our_fake = -1;  // enemy_sync 9 (hidden runs): -1 none
 erules::DownLatch g_our_latch;
 double g_down_t0 = 0, g_down_own_next = 0;
@@ -2221,6 +2737,8 @@ bool PostRelease(const Mirror& m, const char* why) {
 bool ReleaseMirror(Mirror& m, const char* why) {
     if (!m.frozen) return false;
     DownUnhideMirror(m.id, "released");  // round 23 C: shown first (never released hidden)
+    CorpseShow(m.id, "released");        // round 45 (M11 G90): likewise (PostRelease hides a dead one again with its own bits)
+    g_carry_hid.erase(m.id), g_pickup_hid.erase(m.id);  // round 45 (M11 G100): (shown by CorpseShow above)
     SeatShowMirror(m.id, "released", 0, !g_stopped && g_switch);  // round 28 T1: likewise (round 29 T2: moved out of her truck, its capsule back once clear while ticking)
     g_down_held.erase(m.id);
     m.frozen = false;
@@ -2272,6 +2790,7 @@ void RestoreFar(const char* why) {
     g_far_orig.clear();
 }
 void GuestReset() {
+    CorpseShowAll("reset");  // round 45 (M11 G90)
     UnhideDead(true, "reset");
     UnhideHostHidden(true, "reset", 0);
     UnhideNotHolding(true, "reset", 0);
@@ -2287,6 +2806,7 @@ void GuestReset() {
     g_local.clear();
     g_far_checks.clear();
     g_refused_once.clear();
+    g_her_corpse_logged.clear();
 }
 
 // P1b (below): whether this game takes a peer's SEN1 entry (the host: only the guest's owned ones with their epoch; the guest:
@@ -2325,6 +2845,19 @@ void GuestDrain(double now) {
             erules::Track& tr = g_tracks[e.actor_id];
             const std::uint8_t was = tr.Newest() ? ewire::SenDefeat(tr.Newest()->state) : 0;
             tr.Push(s, now);
+            if (g_role == 1 && (f.flags & ewire::kFromGuest)) {
+                // round 47 (M13 D1): her kill of one she owns, kept until its return
+                const bool had = g_her_dead.count(e.actor_id) != 0;
+                const bool dead = erules::HerDeadSticky(had, (e.state & ewire::kRealized) != 0, ewire::SenDefeat(e.state));
+                if (dead && !had) {
+                    g_her_dead.insert(e.actor_id), ++g_her_dead_seen;
+                    Log("[enemy] OWN id=%05X dead on her side (her kill #%u of one she owns): carried as %s at its return", e.actor_id, g_her_dead_seen,
+                        erules::LethalAllowed(g_ecfg.enemy_hits_lethal, g_ecfg.enemy_hits_lethal_section, g_in_section) ? "dead (k 3)" : "a faint (enemy_hits_lethal=0)");
+                } else if (!dead && had) {
+                    g_her_dead.erase(e.actor_id);
+                    Log("[enemy] OWN id=%05X standing again on her side (realized, not down): her kill is not carried", e.actor_id);
+                }
+            }
             // round 23: the replay flush (its down outcome reached this game by the partner's SEN1)
             if (g_ecfg.enemy_replay_flush && erules::FlushOnDefeat(was, ewire::SenDefeat(e.state))) shots::FlushEnemyReplays(e.actor_id, "the partner's SEN1", true);
             if (ewire::DefeatOfState(e.state) && !(f.flags & ewire::kFromGuest)) ecombat::NoteSenDefeat(e.actor_id, ewire::DefeatOfState(e.state));
@@ -2351,6 +2884,7 @@ void GuestDrain(double now) {
         r.a = r.b, r.ta = r.tb;
         r.b = p.joints, r.tb = t;
         r.rx = now;
+        CorpseNoteFrame(p.actor_id, p.joints, now);  // round 45 (M11 G90): a dead one's frame kept as its lying pose
     }
 }
 
@@ -2359,7 +2893,10 @@ Mirror* FindMirror(std::uint32_t id) {
         if (m.id == id) return &m;
     return nullptr;
 }
+// Round 45 (G87): her actor for a host id; with the table on, only a bound one (the same id and GUID in both worlds): a host id
+// whose actor here is another enemy, or none, is never taken, driven or mirrored.
 std::uintptr_t LocalActor(std::uint32_t id) {
+    if (IdtOn() && g_idt.Verdict(id) != erules::IdBind::bind) return 0;
     for (const LocalEnemy& l : g_local)
         if (l.id == id) return l.actor;
     return 0;
@@ -2372,6 +2909,23 @@ void RefuseOnce(std::uint32_t id, const char* why) {
     r = 1;
     ++g_logged_refusals;
     Log("[enemy] mirror refused id=%05X: %s", id, why);
+}
+// Round 45 (G87): a host id the table does not bind; each id logged once (at most 60 lines), with the GUIDs.
+void IdtRefuse(std::uint32_t id, erules::IdBind b) {
+    const bool first = g_idt_refused_ids.insert(id).second;
+    const bool collide = g_idt.Collides(id);
+    if (collide) g_idt_collide_ids.insert(id);
+    if (!first || g_idt_logged >= 60) return;
+    ++g_idt_logged;
+    std::uint8_t hg[16] = {};
+    char hs[33] = "-";
+    if (g_idt.HostGuid(id, hg)) GuidHex(hg, hs);
+    std::uint32_t her = 0;
+    g_idt.Verdict(id, &her);
+    char extra[64] = "";
+    if (b == erules::IdBind::moved) std::snprintf(extra, sizeof(extra), "; her id for it %05X", her);
+    Log("[enemy] idtab: id=%05X not bound: %s (host GUID %s%s%s)", id, erules::IdBindText(b), hs, extra,
+        collide ? "; her actor of this id is ANOTHER GUID: the id alone would have bound the wrong enemy" : "");
 }
 
 // A MULE seated in a vehicle: its entity's parent chain (+0x70, up to 4 levels) names a vehicle class (untested: refused).
@@ -2420,6 +2974,11 @@ void TryEnter(std::uint32_t id, const erules::Track& tr, double now, const doubl
     if (!z || g_mirrors.size() >= kMaxMirrors) return;
     if (Dist3(z->pos, sam) > g_ecfg.enemy_mirror_radius) return;
     if (g_sec_local.count(id)) return RefuseOnce(id, "section local AI (the boss watch's F2, until the next section edge)");
+    // round 45 (G87): with the table, only a host id whose actor here has the same GUID
+    if (IdtOn()) {
+        const erules::IdBind b = g_idt.Verdict(id);
+        if (b != erules::IdBind::bind) return IdtRefuse(id, b);
+    }
     const std::uintptr_t actor = LocalActor(id);
     if (!actor) return;
     ActorNow a;
@@ -2427,7 +2986,18 @@ void TryEnter(std::uint32_t id, const erules::Track& tr, double now, const doubl
     erules::EligibleIn e;
     e.fresh = now - tr.rx_ms <= erules::FreshMs(erules::Class::near10);
     e.realized = a.realized;
-    e.dead = a.dead;
+    // round 47 (M13 D1): her own corpse (the entity bit or the MULE state 3 / 5) only as the host's corpse (erules::HerCorpseRefused)
+    const std::uint32_t her_st = U32(actor + 0xEA0);
+    const bool her_dead_here = a.dead || (a.realized && (her_st == 3 || her_st == 5));
+    e.dead = erules::HerCorpseRefused(her_dead_here, HostDeadHere(id));
+    if (e.dead && !a.dead) {
+        if (g_her_corpse_logged.insert(id).second && g_logged_refusals < 40)
+            ++g_logged_refusals,
+                Log("[enemy] mirror refused id=%05X: her own corpse here (MULE state %u) and the host's copy is not dead: never a mirror of a live one", id, her_st);
+    } else if (her_dead_here && !e.dead && g_her_corpse_logged.insert(id | 0x80000000u).second) {
+        Log("[enemy] mirror entry id=%05X: her own corpse here (MULE state %u, entity dead %d) and the host's is dead too: mirrored as his corpse", id, her_st,
+            a.dead ? 1 : 0);
+    }
     e.hidden_or_asleep = a.hidden_or_asleep;
     e.sequence_only = a.seq_only;
     e.held_here = a.held;
@@ -2453,6 +3023,21 @@ void TryEnter(std::uint32_t id, const erules::Track& tr, double now, const doubl
         e.host_dist_m = g_have_hostp ? Dist3(z->pos, g_hostp) : -1;
         e.host_far_m = g_ecfg.enemy_host_far;
     }
+    // Round 45 (M11 G90): a corpse the host keeps lying (his record) is mirrored again: his SEN1 'asleep' (kHidden) and this game's
+    // own earlier hide and sleep at its release (HideDead) do not refuse it; her own dead copy only once his is dead too (round 47)
+    bool corpse_entry = false;
+    std::uint32_t corpse_ours = 0;
+    if (CorpsesOn() && HostDeadHere(id)) {
+        const GuestCorpse* cr = CorpseRec(id, now);
+        const auto dh = g_dead_hidden.find(id);
+        corpse_ours = dh != g_dead_hidden.end() && dh->second.actor == actor ? dh->second.set_bits & 3u : 0u;
+        erules::CorpseEntryIn ce;
+        ce.on = true, ce.dead = true, ce.have_rec = cr != nullptr;
+        ce.state = cr ? static_cast<erules::CorpseState>(cr->state) : erules::CorpseState::none;
+        ce.a88 = a.a88 & 3u, ce.ours = corpse_ours, ce.her_dead = e.dead;  // (round 47: false here, his copy is dead)
+        corpse_entry = erules::CorpseEntry(ce);
+        if (corpse_entry) e.hidden_or_asleep = false, e.host_hidden = false;
+    }
     const erules::Refusal r = erules::Eligible(e);
     if (r == erules::Refusal::owner_down) return void(++g_ds.refused);
     if (r != erules::Refusal::ok) {
@@ -2477,12 +3062,21 @@ void TryEnter(std::uint32_t id, const erules::Track& tr, double now, const doubl
     // would be harmless to her)
     if (!shots::MirrorGuardReady()) return RefuseOnce(id, "the shots' hooks are not in (the Enqueue or the drop at the bullet): a frozen copy could be shot here");
     if (g_ecfg.enemy_shots && !shots::EnemyReplayReady()) return RefuseOnce(id, "the enemy rounds cannot be replayed here (enemy_shots=1)");
+    // round 45 (M11 G90): a corpse this game put to sleep at its release is woken first (still hidden: shown once posed lying); put
+    // back to sleep when the freeze does not take
+    const bool corpse_woke = corpse_entry && (corpse_ours & 2u) && (a.a88 & 2u) && ActorBool(actor, kVtSleep, 0);
     // freeze, then read it back
     const std::uint32_t ea4_pre = U32(actor + kMuleSeq);
     NoteWeaponPre(id, actor);
-    if (!Post(id, kOccupiedVt, 1)) return RefuseOnce(id, "the post faulted");
+    if (!Post(id, kOccupiedVt, 1)) {
+        if (corpse_woke) ActorBool(actor, kVtSleep, 1);
+        return RefuseOnce(id, "the post faulted");
+    }
     const std::uint32_t ea4 = U32(actor + kMuleSeq);
-    if (!((ea4 >> 14) & 1u)) return RefuseOnce(id, "freeze did not take");
+    if (!((ea4 >> 14) & 1u)) {
+        if (corpse_woke) ActorBool(actor, kVtSleep, 1);
+        return RefuseOnce(id, "freeze did not take");
+    }
     Mirror m;
     m.id = id, m.actor = actor, m.entity = a.entity, m.sm = mem::Q(a.entity + 0xB8);
     m.frozen = true, m.t_frozen = now, m.ea4_entry = ea4;
@@ -2507,8 +3101,28 @@ void TryEnter(std::uint32_t id, const erules::Track& tr, double now, const doubl
             scene::SectionLabel(g_area), id, err);
     }
     if (e.v3_seat) ++g_seat_entries;
-    Log("[enemy] mirror on id=%05X (dist %.1f m, err at entry %.2f m, ea4 0x%X)%s", id, Dist3(z->pos, sam), err, ea4,
-        e.v3_seat ? " (seated in a V3 truck on the host: not placed, hidden here)" : "");
+    if (IdtOn()) ++g_idt_binds;
+    // round 45 (M11 G90): a corpse enters hidden (the GuestTick shows it once its lying frame is pushed: never a standing corpse);
+    // the +0x88 bit 0 this game set at its release becomes the corpse hide's (cleared at its show), its g_dead_hidden entry dropped
+    if (corpse_entry) {
+        const Mirror& cm = g_mirrors.back();
+        if (corpse_ours & 1u) {
+            g_corpse_hid[id] = CorpseHid{actor, true};
+            ++g_gc_hides;
+        } else {
+            CorpseHide(cm, "a corpse's entry (shown once posed lying)");
+        }
+        g_dead_hidden.erase(id);
+        ++g_gc_entries;
+        // (its act is logged again for this entry, tagged with the entry number)
+        g_corpse_did.erase(id);
+        g_corpse_entry_no[id] = g_gc_entries;
+        if (LogNth(++g_gc_logged))
+            Log("[enemy] corpse id=%05X frozen again lying: the host's corpse still lies there (her copy's a88 0x%X, this game's bits 0x%X%s) (corpse entry #%u)", id, a.a88,
+                corpse_ours, corpse_woke ? ", woken" : "", g_gc_entries);
+    }
+    Log("[enemy] mirror on id=%05X (dist %.1f m, err at entry %.2f m, ea4 0x%X)%s%s", id, Dist3(z->pos, sam), err, ea4,
+        e.v3_seat ? " (seated in a V3 truck on the host: not placed, hidden here)" : "", IdtOn() ? " (idtab: the same GUID in both worlds)" : "");
     if (e.v3_seat) SeatHideMirror(g_mirrors.back(), now);
 }
 
@@ -2575,9 +3189,18 @@ bool TakeSlot(Mirror& m) {
     else if (k >= 0) g_palloc.Free(k);
     return m.slot >= 0;
 }
+// Round 45 (M11 G90): a corpse's kept lying frame pushed (its slot held while it lies). False: no frame or no slot.
+bool CorpsePush(Mirror& m) {
+    const wire::JointFrame* cf = CorpseFrameOf(m.id);
+    if (!cf || (m.slot < 0 && !TakeSlot(m))) return false;
+    m.posed_once = true;
+    realbody::PushEnemyFrame(static_cast<unsigned>(m.slot), *cf);
+    return true;
+}
 void GivePose(Mirror& m, const erules::Track& tr, double render, bool posed_on_host) {
     auto it = g_prx.find(m.id);
     const bool have = it != g_prx.end() && it->second.tb > -1e17 && posed_on_host;
+    if (!have && CorpsePush(m)) return;  // round 45 (M11 G90): the host no longer poses his corpse: its lying frame, held
     if (!have) {
         if (m.slot >= 0 && g_tnow - (it != g_prx.end() ? it->second.rx : -1e18) > 1500) FreeSlot(m);
         ++g_gs.no_pose;
@@ -2884,6 +3507,7 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
     if (now >= g_local_next) {
         g_local_next = now + 500;
         WalkEnemies(g_local);
+        IdtWalk(g_local, now);  // round 45 (G87)
     }
     const double render = g_clock.Render(now);
     // lease and drive
@@ -2938,16 +3562,82 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
             l.vehicle_check = true;
             l.in_vehicle_here = m.veh != erules::VehTest::none;
             l.in_vehicle_host = it != g_tracks.end() && it->second.Newest() && (it->second.Newest()->flags & ewire::kInVehicle);
+            // round 45 (M11 G99): the MULE got out of her V3 truck though the host's ride fields still name the truck
+            if (truckv3::V3Live() && !l.in_vehicle_here && it != g_tracks.end() && it->second.Newest()) {
+                const auto sh = g_seat_hid.find(m.id);
+                const bool seat_hid = sh != g_seat_hid.end() && sh->second.actor == m.actor;
+                truckv3::SeatFind sf;
+                truckv3::SeatFindFor(m.id, now, sf);
+                const bool in_rec = sf.in.on && sf.in.record;
+                if (l.in_vehicle_host && !m.v3_got_out) {
+                    const std::uint32_t tid = seat_hid && sh->second.truck ? sh->second.truck : m.v3_truck;
+                    truckv3::Xf tx;
+                    const bool tk = seat_hid && tid && truckv3::V3TruckXf(tid, tx);
+                    const bool clear = tk && truckv3::SeatClearOf(tx, it->second.Newest()->pos);
+                    m.v3_out_since = erules::V3GotOutSince(m.v3_out_since, erules::V3GotOutNow(seat_hid, tk, clear, in_rec), now);
+                    if (erules::V3GotOut(m.v3_out_since, now)) {
+                        m.v3_got_out = true;
+                        Log("[enemy] mirror id=%05X got out of V3 truck 0x%06X on the host (G99): its host place clear of her truck and no occupant record "
+                            "for %.1f s, though his ride fields still name the truck: out of the vehicle here",
+                            m.id, tid, (now - m.v3_out_since) / 1000.0);
+                    }
+                } else if (!l.in_vehicle_host) {
+                    m.v3_out_since = 0;
+                }
+                if (m.v3_got_out) {
+                    m.v3_got_out = erules::V3GotOutKeep(true, l.in_vehicle_host, in_rec);
+                    if (!m.v3_got_out) {
+                        m.v3_out_since = 0;
+                        Log("[enemy] mirror id=%05X: %s (G99)", m.id, l.in_vehicle_host ? "a fresh occupant record names it again: in the truck again"
+                                                                                   : "the host's own test says out of the vehicle now");
+                    }
+                }
+                if (m.v3_got_out) l.in_vehicle_host = false;
+            }
             // round 28 T1 (vehicle_mule_v3): its host copy in a vehicle that is a truck she follows (within 5 m of the host's place)
             if (l.in_vehicle_host && !l.in_vehicle_here && truckv3::V3Live()) {
                 std::uint32_t truck = 0;
                 l.v3_live = true;
                 l.v3_seat = truckv3::V3SeatNear(it->second.Newest()->pos, trucks::kV3SeatNearM, &truck);
+                // round 45 (M11 G99): her follower of the truck it sat in lags more than 5 m: still seated (SeatLagKeeps)
+                if (!l.v3_seat && m.v3_truck) {
+                    truckv3::Xf tx;
+                    double lead[3];
+                    const bool followed = truckv3::V3FollowedXf(m.v3_truck, tx, lead);
+                    const double dl = followed ? Dist3(tx.pos, it->second.Newest()->pos) : -1;
+                    l.v3_lag_seat = erules::SeatLagKeeps(followed, dl);
+                    if (l.v3_lag_seat && !m.v3_lag_logged) {
+                        m.v3_lag_logged = true;
+                        Log("[enemy] mirror id=%05X: her follower of V3 truck 0x%06X lags %.1f m behind its host copy: kept seated (G99: within %.0f m)", m.id, m.v3_truck,
+                            dl, erules::kV3SeatLagM);
+                    }
+                }
                 if (l.v3_seat) m.v3_truck = truck, m.v3_unseated_since = 0;
+                else if (l.v3_lag_seat) m.v3_unseated_since = 0;
                 else if (m.v3_unseated_since == 0) m.v3_unseated_since = now;
-                l.v3_unseated_ms = l.v3_seat ? 0 : now - m.v3_unseated_since;
+                l.v3_unseated_ms = (l.v3_seat || l.v3_lag_seat) ? 0 : now - m.v3_unseated_since;
             } else {
                 m.v3_unseated_since = 0;
+            }
+            // round 45 (M11 G99): the MULE's exit: its host copy is out of the vehicle while it is seated (hidden) here
+            {
+                const auto sh = g_seat_hid.find(m.id);
+                const bool seat_hid = sh != g_seat_hid.end() && sh->second.actor == m.actor;
+                const double was = m.v3_exit_since;
+                m.v3_exit_since = erules::SeatExitSince(m.v3_exit_since, seat_hid, l.in_vehicle_host, now);
+                if (m.v3_exit_since > 0 && !l.in_vehicle_here && truckv3::V3Live() && it != g_tracks.end() && it->second.Newest()) {
+                    l.v3_live = true;
+                    l.v3_exit_ms = now - m.v3_exit_since;
+                    const std::uint32_t truck = sh->second.truck ? sh->second.truck : m.v3_truck;
+                    truckv3::Xf tx;
+                    l.v3_exit_clear = !(truck && truckv3::V3TruckXf(truck, tx)) || truckv3::SeatClearOf(tx, it->second.Newest()->pos);
+                    if (was == 0) {
+                        m.v3_exit_logged = false;
+                        Log("[enemy] mirror id=%05X: its host copy got out of V3 truck 0x%06X: %s (G99)", m.id, truck,
+                            l.v3_exit_clear ? "it stands clear of her truck already: moved out and shown"
+                                            : "kept hidden here until it stands clear of her truck (at most 3 s)");
+                    }
+                }
             }
             // round 25 V1 (enemy_single_hold_vehicle): while a member of its camp is hers as a single take, its in-vehicle release waits
             if (g_ecfg.enemy_single_hold_vehicle && (l.in_vehicle_here || l.in_vehicle_host) && CampOwnedHere(m.actor)) {
@@ -2957,7 +3647,7 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
             }
         }
         const erules::LeaseVerdict v = erules::Lease(l);
-        m.seated_v = v == erules::LeaseVerdict::seated;
+        m.seated_v = v == erules::LeaseVerdict::seated || v == erules::LeaseVerdict::seat_exit;
         if (v == erules::LeaseVerdict::forget_taken) {
             ++g_gs.taken;
             m.frozen = false;
@@ -2993,14 +3683,139 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
         g_down_held.erase(m.id);
         DownUnhideMirror(m.id, "the usual rules again");  // (only one we hid: a far standing one, or the hold turned off)
         // round 28 T1: seated in the truck she follows: hidden and asleep, nothing written; out of it: shown first
-        if (v == erules::LeaseVerdict::seated) {
+        if (v == erules::LeaseVerdict::seated || v == erules::LeaseVerdict::seat_exit) {  // round 45 (M11 G99): its exit too
             if (same) {
                 SeatHideMirror(m, now);
                 SeatShowTick(m, a, it != g_tracks.end() ? &it->second : nullptr, render, now);  // round 29 T2: shown at its seat when it can be
             }
             continue;
         }
-        SeatShowMirror(m.id, l.in_vehicle_host ? "no truck of hers near its host copy" : "its host copy is out of the vehicle", now);
+        // round 45 (M11 G99): the exit's end (clear of her truck, or the 3 s wait) names itself
+        char exit_why[96] = "its host copy is out of the vehicle";
+        if (!l.in_vehicle_host && l.v3_exit_ms >= 0 && !m.v3_exit_logged && g_seat_hid.count(m.id)) {
+            m.v3_exit_logged = true;
+            std::snprintf(exit_why, sizeof(exit_why), "its host copy got out (%s after %.1f s)", l.v3_exit_clear ? "clear of her truck" : "the 3 s exit wait ended",
+                          l.v3_exit_ms / 1000.0);
+        }
+        SeatShowMirror(m.id, l.in_vehicle_host ? "no truck of hers near its host copy" : exit_why, now);
+        // Round 41 (M7 G57, docs/coop-session.md "Fast travel"): the host is mid fast travel (his FAST start, at most 60 s): his
+        // copies unload and his Sam is far or hidden only for the travel, so these releases wait (the mirror stays frozen) until
+        // his FAST end; then the usual rules
+        if ((v == erules::LeaseVerdict::release_host_unrealized || v == erules::LeaseVerdict::release_host_hidden ||
+             v == erules::LeaseVerdict::release_host_far)) {
+            std::uint32_t ft_no = 0;
+            if (scene::PartnerTravelling(&ft_no)) {
+                static std::uint32_t told = 0;
+                if (told != ft_no) {
+                    told = ft_no;
+                    Log("[enemy] the host is mid fast travel (FAST #%u): mirror id=%05X's '%s' release waits for its end (and every other mirror's)", ft_no, m.id,
+                        erules::LeaseText(v));
+                }
+                continue;
+            }
+        }
+        // Round 45 (M11 G90, P5): the host's copy is dead: a corpse lying where his lies (posed with his lying frame, kept), hidden
+        // here while he carries it or until a lying frame is here, given back hidden once his is hidden, unloaded or gone
+        // Round 45 (M11 G100): her own pick-up of this mirror of a host-owned MULE (her Sam's parent chain reaches it): refused,
+        // hidden here (kept frozen) while she holds it, one native info-log line a session; shown again (his frames place it) after
+        if (g_carry_want && same && a.realized && in.local_ok) {
+            const bool hers = CarriedBySam(a.entity, reinterpret_cast<std::uintptr_t>(in.local));
+            if (erules::HerPickUpGuard(true, true, hers)) {
+                if (g_pickup_hid.insert(m.id).second) {
+                    ++g_pickups;
+                    CorpseHide(m, "her pick-up of a host-owned MULE refused");
+                    const bool queued = !g_pickup_posted && nativeui::Post(erules::kHerPickUpText);
+                    if (!g_pickup_posted) Log("[enemy] pick-up refused: \"%s\"%s", erules::kHerPickUpText, queued ? " (to the info log)" : " (log only: the native notices are off)");
+                    g_pickup_posted = true;
+                    Log("[enemy] pick-up refused id=%05X: her Sam carries a mirror of a host-owned MULE (the host's game decides it): hidden here, kept frozen", m.id);
+                }
+                continue;
+            }
+            if (g_pickup_hid.erase(m.id)) CorpseShow(m.id, "no longer on her Sam: shown where the host's frames place it");
+        }
+        // Round 45 (M11 G100): a down MULE the host's Sam carries: hidden here (kept frozen) while carried, shown again at the drop
+        // (his frames place it where he put it down)
+        if (g_carry_want && !HostDeadHere(m.id)) {
+            const std::uint8_t gd = ecombat::GuestDefeat(m.id);
+            const GuestCorpse* dr = DownRec(m.id, now);
+            erules::DownCarryIn di;
+            di.on = CarryOn(), di.down = erules::DownDefeat(gd), di.have_rec = dr != nullptr, di.lease = v;
+            di.state = dr ? static_cast<erules::CorpseState>(dr->state) : erules::CorpseState::none;
+            if (erules::DownCarryLease(di) == erules::CarryAct::hide) {
+                if (same && g_carry_hid.insert(m.id).second) {
+                    ++g_gd_hides;
+                    CorpseHide(m, "a down MULE carried by the host's Sam");
+                    Log("[enemy] carried down MULE id=%05X: hidden here while the host's Sam carries it (%s there; kept frozen)", m.id, erules::DefeatText(gd));
+                }
+                continue;
+            }
+            if (g_carry_hid.erase(m.id)) {
+                ++g_gd_shows;
+                CorpseShow(m.id, "put down by the host's Sam");
+                Log("[enemy] carried down MULE id=%05X: shown again at the drop (the host's is %s at (%.1f %.1f %.1f); his frames place it)", m.id,
+                    dr ? (dr->state == static_cast<std::uint8_t>(erules::CorpseState::none) ? "up" : erules::CorpseStateText(dr->state)) : "no record", dr ? dr->pos[0] : 0.0,
+                    dr ? dr->pos[1] : 0.0, dr ? dr->pos[2] : 0.0);
+            }
+        }
+        if (g_corpse_hid.count(m.id) && !HostDeadHere(m.id) && !g_pickup_hid.count(m.id)) CorpseShow(m.id, "alive again on the host");
+        if (g_corpse_want && HostDeadHere(m.id)) {
+            erules::CorpseIn ci;
+            ci.on = CorpsesOn(), ci.dead = true, ci.lease = v;
+            const GuestCorpse* cr = CorpseRec(m.id, now);
+            ci.have_rec = cr != nullptr;
+            ci.state = cr ? static_cast<erules::CorpseState>(cr->state) : erules::CorpseState::none;
+            const auto pr = g_prx.find(m.id);
+            const bool live = it != g_tracks.end() && it->second.Newest() && (it->second.Newest()->state & ewire::kPosed) && pr != g_prx.end() && pr->second.tb > -1e17;
+            ci.have_pose = live || CorpseFrameOf(m.id) != nullptr;
+            const erules::CorpseAct ca = erules::CorpseLease(ci);
+            if (ca == erules::CorpseAct::usual) g_corpse_did.erase(m.id), g_corpse_entry_no.erase(m.id);  // (logged again when it is one again: frozen again lying)
+            if (ca != erules::CorpseAct::usual) {
+                std::uint8_t& did = g_corpse_did[m.id];
+                if (did != static_cast<std::uint8_t>(ca) + 1) {
+                    // the first act line after a corpse entry carries its number ("(corpse entry #n)"), once
+                    const auto en = g_corpse_entry_no.find(m.id);
+                    char entry[40] = "";
+                    if (en != g_corpse_entry_no.end()) std::snprintf(entry, sizeof(entry), " (corpse entry #%u)", en->second), g_corpse_entry_no.erase(en);
+                    if (LogNth(++g_gc_logged))
+                        Log("[enemy] corpse id=%05X: %s (the host's %s; lease %s%s)%s", m.id, erules::CorpseActText(ca), cr ? erules::CorpseStateText(cr->state) : "dead (no record)",
+                            erules::LeaseText(v), ci.have_pose ? (live ? "; his live frames" : "; its kept lying frame") : "; no lying frame yet", entry);
+                }
+                did = static_cast<std::uint8_t>(static_cast<std::uint8_t>(ca) + 1);
+            }
+            if (ca == erules::CorpseAct::release) {
+                ++g_gc_released;
+                ReleaseMirror(m, cr ? (cr->state == static_cast<std::uint8_t>(erules::CorpseState::gone) ? "a corpse gone on the host (incinerated, voided or removed)"
+                                       : cr->state == static_cast<std::uint8_t>(erules::CorpseState::unloaded) ? "a corpse unloaded on the host"
+                                                                                                               : "a corpse hidden on the host")
+                                    : "a corpse");
+                continue;
+            }
+            if (ca == erules::CorpseAct::hide) {
+                if (same) CorpseHide(m, ci.state == erules::CorpseState::carried ? "carried by the host's Sam" : "no lying frame yet");
+                continue;
+            }
+            if (ca == erules::CorpseAct::keep) {
+                ++g_gc_kept;
+                // placed where his lies: his frames, else the record's place (his frames may stop while the record says lying)
+                double cpos[3] = {};
+                float cyaw = 0;
+                const bool have_place = have_target || cr;
+                if (have_target) std::memcpy(cpos, pos, sizeof(cpos)), cyaw = yaw;
+                else if (cr) std::memcpy(cpos, cr->pos, sizeof(cpos)), cyaw = cr->yaw;
+                if (same && a.have_xf && have_place && DriveMirror(m, a, cpos, cyaw, now)) {
+                    ++g_mb.nothold;
+                    const std::uintptr_t actor = m.actor;
+                    const std::uint32_t id = m.id;
+                    if (ReleaseMirror(m, "not holding (a corpse: the host's place, after 3 teleports in 2 s)") && same) HideNotHolding(id, actor, now);
+                    continue;
+                }
+                if (it != g_tracks.end()) GivePose(m, it->second, render, live);
+                else CorpsePush(m);
+                if (m.slot >= 0 && m.posed_once) CorpseShow(m.id, "posed lying where the host's lies");
+                else if (same) CorpseHide(m, "no pose slot for its lying frame");
+                continue;
+            }
+        }
         if (erules::Releases(v)) {
             if (v == erules::LeaseVerdict::release_host_unrealized || v == erules::LeaseVerdict::release_host_hidden || v == erules::LeaseVerdict::release_host_far)
                 ++g_gs.host_released;
@@ -3117,6 +3932,25 @@ double g_own_walk_next = 0, g_own_log_next = 0, g_hfar_next = 0, g_gsen_next = 0
 std::vector<double> g_change_times, g_refuse_times;
 bool g_guest_cut = false;  // her newest frame says she is in a cutscene
 bool g_cp_logged = false;
+// Round 45 (M11 G94, docs/enemy-sync.md 38): the co-op pause policy. The partner's stop state comes on its poses (player_sync's
+// PartnerStopped); the host keeps her camps hers while hers is fresh (erules::PauseKeeps, enemy_pause_keep_s).
+double g_pause_keep_ms = erules::kPauseKeepDefaultS * 1000.0;
+bool g_pause_keep = false;        // the host: her stop state keeps her camps hers now
+double g_pause_keep_since = 0;
+bool g_pause_noted = false;       // the native line posted in this stop run of the partner's
+double g_pause_note_last = -1e18;
+struct PauseStats {
+    unsigned keeps = 0, capped = 0, notices = 0;
+    double longest_ms = 0;
+} g_ps;
+// Round 45 (M11 G95, docs/enemy-sync.md 38.3): her camp alerts on camps the host owns (ALERT, SCB1 type 15).
+bool g_alert_want = false;        // enemy_camp_alert=1 with enemy sync installed
+double g_alert_next = 0;
+std::map<std::uint64_t, double> g_alert_sent;  // the guest: a camp key -> its newest ALERT
+struct AlertStats {
+    unsigned sent = 0, tests = 0, no_peer = 0, rx = 0, bad = 0, raised = 0, skipped = 0;
+} g_as;
+bool g_alert_peer_logged = false, g_alert_off_logged = false;
 // P1c (round 21, docs/enemy-sync.md 13): camps change owner as a whole. A camp's key: kCampCp | the CP actor id, or kCampLoose | the
 // MULE's id (a MULE in no camp list: a camp of one, P1b's distances).
 constexpr std::uint64_t kCampCp = 1ull << 32, kCampLoose = 2ull << 32;
@@ -3137,8 +3971,18 @@ struct CampRec {
     erules::CampIn last;
     erules::OwnVerdict v;
     unsigned n = 0, hers = 0;
+    erules::CampChangeWindow changes;  // round 49 (M15 G08): the camp rules' own changes (no test-forced one), per minute
 };
 std::map<std::uint64_t, CampRec> g_camps;
+unsigned g_camp_flip_max = 0;  // round 49: the most changes of one camp within a minute this session (the -net gate: <= 2)
+// Counts a camp's change; returns the " (change #n, k in the last minute)" text for its line ("" for a test-forced one).
+const char* CampChangeNote(CampRec& cr, erules::OwnReason why, double now, char* buf, std::size_t cap) {
+    if (!erules::CampChangeCounts(why)) return "";
+    const unsigned k = cr.changes.Add(now);
+    if (cr.changes.max_min > g_camp_flip_max) g_camp_flip_max = cr.changes.max_min;
+    std::snprintf(buf, cap, "; change #%u, %u in the last minute%s", cr.changes.total, k, k > erules::kCampFlipMaxPerMin ? " (FLIP-FLOP)" : "");
+    return buf;
+}
 // Round 27 M4, take first (erules::CampTakeFirst; enemy_target_pick bit 64): the members of the camps it holds now, rebuilt at
 // every 2 Hz camp walk (empty when no walk ran within kTakeFirstStaleMs)
 struct TakeFirstRec {
@@ -3445,7 +4289,7 @@ bool TakeMirrorOut(std::uint32_t id, Mirror* out) {
 void OwnSend(std::uint8_t type, const ewire::Own& o) {
     std::uint8_t buf[ewire::kScbHeader + ewire::kOwnSize];
     ewire::ScbHeader h;
-    h.guids_fp = g_fp_done ? g_guids : 0, h.seq = g_own_seq + 1;
+    h.guids_fp = KeyGuids(), h.seq = g_own_seq + 1;
     const std::size_t n = ewire::EncodeOwns(h, type, &o, 1, buf, sizeof(buf));
     if (!n) {
         Log("[enemy] OWN id=%05X: the message did not encode (type %u)", o.id, type);
@@ -3457,7 +4301,7 @@ void OwnSend(std::uint8_t type, const ewire::Own& o) {
 void OwnSendReset() {
     std::uint8_t buf[ewire::kScbHeader + ewire::kOwnResetSize];
     ewire::ScbHeader h;
-    h.guids_fp = g_fp_done ? g_guids : 0, h.seq = ++g_own_seq;
+    h.guids_fp = KeyGuids(), h.seq = ++g_own_seq;
     const std::size_t n = ewire::EncodeOwnReset(h, g_own_gen, buf, sizeof(buf));
     if (n) g_own_out.emplace_back(buf, buf + n);
 }
@@ -3527,7 +4371,12 @@ void HostBackDone(std::uint32_t id, HostRec& r, const double* pos, float yaw, st
     g_tracks.erase(id), g_prx.erase(id);
     Log("[enemy] OWN id=%05X back here (epoch %u; %s; err %.2f m; %s; health not carried; released ea4 0x%X->0x%X)", id, r.e.epoch, how, err, ph, ea4_before,
         same ? U32(r.actor + kMuleSeq) : 0);
-    // P1c: her outcome on it (down or dead on her side) carried onto the host's copy: never back standing
+    // P1c: her outcome on it (down or dead on her side) carried onto the host's copy: never back standing. Round 47 (M13 D1): her
+    // kill kept since her SEN1 said dead (g_her_dead) counts even when her newest frame lost it (her copy unloaded or freed there)
+    if (g_her_dead.erase(id) && !(her_state & ewire::kDead)) {
+        her_state = static_cast<std::uint8_t>(her_state | ewire::kDead), ++g_her_dead_kept;
+        Log("[enemy] OWN id=%05X her kill kept: her newest frame no longer says dead (state 0x%02X): carried as her kill", id, her_state);
+    }
     if (same && her_state) CarryOutcomeTo(id, r.actor, her_state, g_tnow);
     SingleEnd(id, how);  // round 24: a single hand-over over
 }
@@ -3544,7 +4393,7 @@ bool PendingHas(std::uint32_t id) {
 }
 // One try of the setter: true when it is settled (done, failed or down here already), false: try again (deferred).
 bool CarryTry(const CarryWait& w, double now, bool last) {
-    static const char* const kK[3] = {"faint", "sleep", "restrained"};
+    static const char* const kK[4] = {"faint", "sleep", "restrained", "dead"};  // (round 45 G90: k 3 only with lethal allowed on the host)
     const char* her = erules::DefeatText(w.d);
     // (the host's game saving or a cutscene holding the copy's return: the copy is still ours, frozen; never set under a save)
     if (saveguard::Busy() || PendingHas(w.id)) {
@@ -3576,7 +4425,10 @@ void CarryOutcomeTo(std::uint32_t id, std::uintptr_t actor, std::uint8_t her_sta
     const erules::Defeat d = (her_state & ewire::kDead) ? erules::Defeat::dead : dv > 5 ? erules::Defeat::other : static_cast<erules::Defeat>(dv);
     if (d == erules::Defeat::none) return;
     if (d == erules::Defeat::dead) g_no_take[id] = erules::kCampNoTakeWorld;  // her corpse: never taken again this world (rv-gameplay 1 / 10)
-    const int k = erules::CarryOutcome(d, g_camp_carry && ecombat::CarryReady());
+    // round 45 (M11 G90): her kill is carried as dead (k 3) only when the host allows lethal rounds here (enemy_hits_lethal: 1 by
+    // default since 2026-12-06, the user's decision; round 47 D1 ran it); else (enemy_hits_lethal=0) as faint
+    const bool lethal = erules::LethalAllowed(g_ecfg.enemy_hits_lethal, g_ecfg.enemy_hits_lethal_section, g_in_section);
+    const int k = erules::CarryOutcome(d, g_camp_carry && ecombat::CarryReady(), lethal);
     if (k < 0) {
         ++g_carry_failed;
         Log("[enemy] OWN id=%05X her outcome %s NOT carried (enemy_owner_outcomes=0 or its checks): back standing", id, erules::DefeatText(static_cast<std::uint8_t>(d)));
@@ -3603,7 +4455,7 @@ void CarryTick(double now) {
             continue;
         }
         const int got = ecombat::OutcomeNow(w.actor, w.id);
-        const int want = w.k + 1;  // k 0 faint, 1 sleep, 2 restrained -> erules::Defeat 1, 2, 3
+        const int want = w.k + 1;  // k 0 faint, 1 sleep, 2 restrained, 3 dead (round 45) -> erules::Defeat 1, 2, 3, 4
         if (got != want) ++g_carry_failed;  // (a mismatch counts as a fallback: spec 6.2)
         Log("[enemy] OWN id=%05X outcome readback: k %d -> now %s%s", w.id, w.k, got < 0 ? "unread (it left this world)" : erules::DefeatText(static_cast<std::uint8_t>(got)),
             got == want ? "" : got == 0 ? ": NOT TAKEN (a fallback)" : ": a mismatch (a fallback)");
@@ -3637,8 +4489,10 @@ void FollowerGuardTick(std::uint32_t id, std::uintptr_t actor, const ActorNow& a
     } else {
         g_fbad_since.erase(id);
     }
-    const bool hide = erules::FollowerGuard(now - t_rx, bad ? now - since : 0) == erules::Guard::hide;
+    // round 45 (M11 G94): her paused world is not a reason: no follower hidden or shown while the pause keep holds
+    const bool hide = erules::PauseGuardHide(erules::FollowerGuard(now - t_rx, bad ? now - since : 0) == erules::Guard::hide, g_pause_keep);
     const bool hidden = g_fhid.count(id) != 0;
+    if (g_pause_keep && hidden) return;
     if (hide && !hidden) {
         FollowHid h;
         h.actor = actor, h.pre = (a.a88 & 1u) != 0;
@@ -3673,6 +4527,7 @@ void HostTakeOne(const HostEnemy& h, HostRec& r, double now, erules::OwnReason w
     r.damaged = false, r.have_base = false, r.forced = false, r.t_rx = now;
     r.g_phase = erules::kPhaseUnknown, r.g_state = 0, r.g_damaged = false;
     g_tracks.erase(h.id), g_prx.erase(h.id);
+    g_her_dead.erase(h.id);  // round 47 (M13 D1): a new take starts clean
     g_change_times.push_back(now);
     ++g_os.takes;
     // an unrealized copy's place and phase are stale here (its AI does not run on the host): neither is sent, her copy stays where
@@ -3898,6 +4753,7 @@ void HostOwnReset(const char* why, bool announce, bool world_gone) {
         if (kept) Log("[enemy] own reset (%s): %u host copies still in this world: released here", why, kept);
     }
     g_hown.clear();
+    g_her_dead.clear();  // round 47 (M13 D1): the returns above consumed theirs; a world's ids never carry over (keys are reused)
     g_single.clear(), g_single_req.clear();  // (round 24)
     for (auto& kv : g_camps) kv.second.refused = kv.second.force_take = false;
     if (world_gone) {
@@ -3949,9 +4805,11 @@ void CampTake(std::uint64_t key, CampRec& cr, const std::vector<const HostEnemy*
     cr.hold_until = now + (failed ? erules::kCampRefuseHoldMs : erules::kCampHoldMs);
     cr.t_change = now, cr.refused = cr.force_take = false;
     g_camp_last_take = now;
-    Log("[enemy] camp %s -> guest (%s: n=%u of %u, guest %.1f m, host %.1f m, r %.0f m, engage %.0f m, margin %.0f m, loaded %d, phase %u, camp %u; ids %s)%s",
+    char note[96] = "";
+    const char* change = n ? CampChangeNote(cr, why, now, note, sizeof(note)) : "";
+    Log("[enemy] camp %s -> guest (%s: n=%u of %u, guest %.1f m, host %.1f m, r %.0f m, engage %.0f m, margin %.0f m, loaded %d, phase %u, camp %u; ids %s)%s%s",
         CampName(key), erules::OwnReasonText(why), n, ci.members, ci.d_g, ci.d_h, ci.r, erules::CampEngage(ci.r), erules::CampMargin(ci.r), ci.host_loaded ? 1 : 0, ci.phase,
-        ci.cp_phase, ids, failed ? (n ? "; a copy did not freeze: back at once" : "; no copy froze") : "");
+        ci.cp_phase, ids, failed ? (n ? "; a copy did not freeze: back at once" : "; no copy froze") : "", change);
 }
 void CampBack(std::uint64_t key, CampRec& cr, const std::vector<const HostEnemy*>& ms, const erules::CampIn& ci, const erules::OwnVerdict& v, double now) {
     unsigned n = 0;
@@ -3966,9 +4824,11 @@ void CampBack(std::uint64_t key, CampRec& cr, const std::vector<const HostEnemy*
     cr.hold_until = now + erules::kCampHoldMs;
     cr.t_change = now, cr.refused = cr.force_take = false;
     g_camp_last_take = now;  // a back is a change too: one change at a time (review rv-gameplay 13)
-    Log("[enemy] camp %s -> host (%s%s: n=%u, guest %.1f m, host %.1f m, r %.0f m, her phase %u, a member down there %d, silence %.1f s)", CampName(key),
+    char note[96] = "";
+    const char* change = n ? CampChangeNote(cr, v.reason, now, note, sizeof(note)) : "";
+    Log("[enemy] camp %s -> host (%s%s: n=%u, guest %.1f m, host %.1f m, r %.0f m, her phase %u, a member down there %d, silence %.1f s)%s", CampName(key),
         erules::OwnReasonText(v.reason), v.act == erules::OwnAct::forced_back && v.reason != erules::OwnReason::forced ? ", forced" : "", n, ci.d_g, ci.d_h, ci.r, ci.phase, ci.down_guest ? 1 : 0,
-        ci.silence_ms / 1000.0);
+        ci.silence_ms / 1000.0, change);
 }
 // One camp member as erules::CampAggregate reads it (her newest frame for hers; the host's read for the host's).
 erules::CampMember MemberOf(const HostEnemy& h, double now) {
@@ -4028,7 +4888,8 @@ void CampHostTick(double now, const double (&guest_in)[3], bool have_guest_in, c
     double guest[3] = {guest_in[0], guest_in[1], guest_in[2]};
     bool have_guest = have_guest_in;
     if (have_guest) std::memcpy(g_guest_last, guest, sizeof(guest)), g_guest_last_t = now;
-    else if (now - g_guest_last_t <= erules::kGuestPlaceHoldMs) std::memcpy(guest, g_guest_last, sizeof(guest)), have_guest = true;
+    // round 45 (M11 G94): held for as long as the pause keep holds too
+    else if (g_guest_last_t > 0 && erules::HoldGuestPlace(now - g_guest_last_t, g_pause_keep)) std::memcpy(guest, g_guest_last, sizeof(guest)), have_guest = true;
     std::map<std::uint64_t, std::vector<const HostEnemy*>> views;
     std::set<std::uint32_t> seen;
     for (const HostEnemy& h : g_host)
@@ -4082,6 +4943,7 @@ void CampHostTick(double now, const double (&guest_in)[3], bool have_guest_in, c
         ci.range_m = range;
         ci.refused = cr.refused;
         ci.outcomes_ok = carry_ok;
+        ci.paused = g_pause_keep;  // round 45 (M11 G94)
         erules::OwnVerdict v = erules::CampDecide(ci);
         if (cr.force_take && ci.owner == erules::Owner::host && !ci.pending && !took) v = {erules::OwnAct::take, erules::OwnReason::forced};
         if (down_freeze && v.act != erules::OwnAct::none) v = {erules::OwnAct::none, v.reason}, ++down_kept;
@@ -4128,6 +4990,7 @@ void CampHostTick(double now, const double (&guest_in)[3], bool have_guest_in, c
         ci.hold_over = now >= cr.hold_until;
         ci.range_m = range;
         ci.outcomes_ok = carry_ok;
+        ci.paused = g_pause_keep;  // round 45 (M11 G94)
         const erules::OwnVerdict v = erules::CampDecide(ci);
         if (v.act != erules::OwnAct::back && v.act != erules::OwnAct::forced_back) continue;
         if (down_freeze) {
@@ -4167,6 +5030,7 @@ void CampHostTick(double now, const double (&guest_in)[3], bool have_guest_in, c
         ci.hold_over = false;
         ci.range_m = range;
         ci.outcomes_ok = carry_ok;
+        ci.paused = g_pause_keep;  // round 45 (M11 G94)
         const erules::OwnVerdict v = erules::CampDecide(ci);
         if (v.act != erules::OwnAct::forced_back) continue;
         if (down_freeze) {
@@ -4311,6 +5175,163 @@ void SingleTick(double now, const double (&guest)[3], bool have_guest, const dou
     }
     for (const SingleReq& q : keep) g_single_req.push_back(q);
 }
+// ---- round 45 (M11 G94): the co-op pause policy (both roles, every tick; docs/enemy-sync.md 38)
+void PauseTick(const TickIn& in, double now) {
+    double last = 0, since = 0;
+    const bool fresh = in.net && (g_role == 1 || g_role == 2) && sync::PartnerStopped(&last, &since);
+    const double run = fresh && since > 0 ? now - since : -1;
+    const bool keep = g_role == 1 && g_own_on && erules::PauseKeeps(fresh, run, g_pause_keep_ms);
+    if (keep != g_pause_keep) {
+        if (keep) {
+            g_pause_keep_since = now, ++g_ps.keeps;
+            Log("[enemy] pause keep on: the guest's game is stopped (%.1f s; her pause menu, map or system pause): her camps stay hers (n=%u members; no "
+                "silence, range or proximity back, no take; up to %.0f s, enemy_pause_keep_s)",
+                run / 1000.0, GuestOwnedCount(), g_pause_keep_ms / 1000.0);
+        } else {
+            const double held = now - g_pause_keep_since;
+            if (held > g_ps.longest_ms) g_ps.longest_ms = held;
+            if (fresh && g_own_on) ++g_ps.capped;
+            Log("[enemy] pause keep over after %.1f s: %s (n=%u members hers)", held / 1000.0,
+                !g_own_on ? "ownership off" : fresh ? "the cap (enemy_pause_keep_s): the ordinary rules again" : "her game runs again", GuestOwnedCount());
+        }
+        g_pause_keep = keep;
+    }
+    // the native line on the game that waits (the native-UI rule: the game's own info log, no banner)
+    if (!fresh) g_pause_noted = false;
+    const bool waits = g_role == 1 ? g_own_on && GuestOwnedCount() != 0 : g_mirroring.load() && g_any_frozen.load();
+    if (erules::PauseNoticeDue(fresh, run, waits, g_pause_noted, now - g_pause_note_last)) {
+        g_pause_noted = true, g_pause_note_last = now, ++g_ps.notices;
+        const char* text = erules::PauseNoticeText(g_role);
+        const bool q = nativeui::Post(text);
+        Log("[enemy] pause notice %s: \"%s\" (the partner stopped %.1f s ago)", q ? "posted" : "NOT posted (the native notices are off)", text, run / 1000.0);
+    }
+}
+// ---- round 45 (M11 G95): her camp alert on a camp the host owns (the guest, 2 Hz; docs/enemy-sync.md 38.3)
+struct AlertCamp {
+    erules::AlertCampIn in;
+    std::vector<std::uint32_t> ids;  // her frozen mirrors' ids (the host's enemies)
+};
+// The camps of her world (CP camps only) as erules::AlertBlock reads them.
+void AlertCamps(double now, const double* sam, std::map<std::uint64_t, AlertCamp>& out) {
+    std::map<std::uintptr_t, const Mirror*> mir;
+    for (const Mirror& m : g_mirrors)
+        if (m.frozen && !m.own) mir[m.actor] = &m;
+    for (const auto& kv : g_camp_of) {
+        const CampSeen& cs = kv.second;
+        if ((cs.key >> 32) != 1 || now - cs.t > 2000.0) continue;
+        AlertCamp& c = out[cs.key];
+        c.in.cp_phase = cs.phase;
+        ++c.in.members;
+        const auto mi = mir.find(kv.first);
+        std::uint32_t id = 0;
+        if (mi != mir.end()) {
+            ++c.in.mirrors, id = mi->second->id;
+            if (c.ids.size() < ewire::kAlertMax) c.ids.push_back(id);
+        } else {
+            for (const auto& g : g_gown)
+                if (g.second.g.owned && g.second.actor == kv.first) ++c.in.hers, id = g.first;
+        }
+        ActorNow a;
+        if (sam && id && ReadActor(kv.first, id, a) && a.have_xf) {
+            const double sp[3] = {sam[0], sam[1], sam[2]};
+            const double d = Dist3(a.pos, sp);
+            if (c.in.her_dist_m < 0 || d < c.in.her_dist_m) c.in.her_dist_m = d;
+        }
+        const auto s = g_alert_sent.find(cs.key);
+        c.in.since_sent_ms = s != g_alert_sent.end() ? now - s->second : 1e18;
+    }
+}
+bool AlertSend(std::uint64_t key, const AlertCamp& c, std::uint8_t phase, bool test, double now) {
+    ewire::Alert al[ewire::kAlertMax];
+    unsigned n = 0;
+    for (std::uint32_t id : c.ids)
+        if (n < ewire::kAlertMax) al[n].key = id, al[n].phase = phase, al[n].flags = test ? ewire::kAlertTest : 0, ++n;
+    if (!n) return false;
+    std::uint8_t buf[ewire::kScbHeader + ewire::kAlertMax * ewire::kAlertSize];
+    ewire::ScbHeader h;
+    h.guids_fp = KeyGuids(), h.seq = ++g_own_seq;
+    const std::size_t size = ewire::EncodeAlerts(h, al, n, buf, sizeof(buf));
+    if (!size) {
+        Log("[enemy] camp alert %s: the message did not encode", CampName(key));
+        return false;
+    }
+    g_own_out.emplace_back(buf, buf + size);
+    g_alert_sent[key] = now;
+    ++(test ? g_as.tests : g_as.sent);
+    Log("[enemy] camp alert %s -> host%s: her camp's phase %u (%s) with every member a frozen mirror of the host's (n=%u, her Sam %.1f m from it): ids %05X..",
+        CampName(key), test ? " (a TEST: enemy_sync 13 1)" : "", phase, erules::PhaseText(phase), n, c.in.her_dist_m, c.ids.front());
+    return true;
+}
+void AlertGuestTick(const TickIn& in, double now) {
+    if (!g_alert_want || g_role != 2 || !g_cp_ok || g_in_section || now < g_alert_next) return;
+    g_alert_next = now + 500;
+    CampWalk(now);
+    double sam[3] = {};
+    const bool have_sam = in.local_ok && LocalPlace(in.local, sam);
+    std::map<std::uint64_t, AlertCamp> camps;
+    AlertCamps(now, have_sam ? sam : nullptr, camps);
+    for (const auto& kv : camps) {
+        if (erules::AlertBlock(kv.second.in)) continue;
+        if (!scene::PeerTakesEnemyAlert()) {
+            ++g_as.no_peer;
+            if (!g_alert_peer_logged) {
+                g_alert_peer_logged = true;
+                Log("[enemy] camp alert %s not sent: the host does not take camp alerts (its build or enemy_camp_alert=0: no kCap2EnemyAlert)", CampName(kv.first));
+            }
+            g_alert_sent[kv.first] = now;
+            continue;
+        }
+        AlertSend(kv.first, kv.second, kv.second.in.cp_phase, false, now);
+    }
+}
+// The host: her ALERT (its members raised to at most Caution where they are his, realized and calmer).
+void AlertHostRx(const std::vector<std::uint8_t>& m) {
+    static ewire::Alert al[ewire::kAlertMax];
+    ewire::ScbHeader h;
+    if (g_role != 1 || !ewire::DecodeAlerts(m.data(), m.size(), h, al)) {
+        ++g_as.bad;
+        return;
+    }
+    ++g_as.rx;
+    if (!g_alert_want || !g_own_ok) {
+        if (!g_alert_off_logged) {
+            g_alert_off_logged = true;
+            Log("[enemy] camp alert from the guest dropped: %s", !g_alert_want ? "enemy_camp_alert=0" : "the ownership byte checks (RisePhase) are not ok");
+        }
+        return;
+    }
+    unsigned raised = 0, skipped = 0;
+    std::uint32_t ex_id = 0;
+    std::uint8_t ex_before = erules::kPhaseUnknown, ex_after = erules::kPhaseUnknown;
+    std::uint64_t key = 0;
+    const std::uint8_t to = erules::AlertRaiseTo(al[0].phase);
+    for (unsigned i = 0; i < h.n; ++i) {
+        const HostEnemy* he = nullptr;
+        for (const HostEnemy& x : g_host)
+            if (x.id == al[i].key) he = &x;
+        if (!he) {
+            ++skipped;
+            continue;
+        }
+        if (!key) key = CampKeyOf(he->id, he->actor);
+        const auto o = g_hown.find(he->id);
+        const bool host_owned = o == g_hown.end() || o->second.e.owner == erules::Owner::host;
+        const bool pending = o != g_hown.end() && o->second.e.pending;
+        const std::uint8_t before = PhaseOf(he->actor);
+        if (!erules::AlertRaises(host_owned, pending, he->now.realized, before, to) || !CallPhase(kRisePhase, he->actor, to)) {
+            ++skipped;
+            continue;
+        }
+        ++raised;
+        if (!ex_id) ex_id = he->id, ex_before = before, ex_after = PhaseOf(he->actor);
+    }
+    g_as.raised += raised, g_as.skipped += skipped;
+    Log("[enemy] camp alert from the guest%s (%s, her camp's phase %u): n=%u members, raised %u to %s%s, skipped %u (hers, in flight, unrealized, not in the host's "
+        "list or already alerted)",
+        (al[0].flags & ewire::kAlertTest) ? " (a TEST)" : "", key ? CampName(key) : "camp ?", al[0].phase, h.n, raised, erules::PhaseText(to), "", skipped);
+    if (ex_id) Log("[enemy] camp alert: id=%05X phase %u -> %u (RisePhase, the game's own decay from here)", ex_id, ex_before, ex_after);
+}
+
 void OwnHostTick(const TickIn& in, double now, const double (&guest)[3], bool have_guest) {
     if (!g_own_on) return;
     double hs[3] = {};
@@ -4454,10 +5475,10 @@ bool GuestRefreeze(std::uint32_t id, GuestRec& r, double now, std::uint32_t* ea4
     const std::uint32_t st = same ? U32(r.actor + 0xEA0) : 0;
     if (same && a.realized && (a.dead || st == 3 || st == 5)) {
         // dead here (she killed it while it was hers): never frozen and posed from the host's standing frames (a corpse that
-        // walks; review rv-safety 6). Left lying as her world's own corpse (nothing written; Eligible refuses a dead one, so it
-        // is never mirrored again). The host's copy comes back alive: the known gap (her outcomes do not reach the host yet,
-        // docs/enemy-sync.md 10)
-        Log("[enemy] OWN id=%05X dead here: not frozen again (her world's corpse; the host's copy is released alive)", id);
+        // walks; review rv-safety 6). Left lying as her world's own corpse (nothing written). The host carries her kill onto his
+        // copy (CarryOutcomeTo: dead, k 3, with lethal rounds allowed, the default; a faint with enemy_hits_lethal=0); round 47
+        // (M13 D1): her corpse becomes a mirror again only once his copy is dead too (erules::HerCorpseRefused: then it is his corpse)
+        Log("[enemy] OWN id=%05X dead here: not frozen again (her world's corpse; the host carries her kill onto his copy)", id);
         if (dead_out) *dead_out = true;
     } else if (same && a.realized) {
         frozen = FreezeCopy(id, r.actor, &b13, &ea4);
@@ -4671,7 +5692,9 @@ void OwnDrain(double now) {
         std::uint32_t gen = 0;
         while (link::PopCombat(buf, sizeof(buf), n, gen)) {
             if (gen != link::Generation() || n < 5) continue;
-            if (buf[4] == ewire::kScbOwn || buf[4] == ewire::kScbOwnAck || buf[4] == ewire::kScbOwnReset) g_own_in.emplace_back(buf, buf + n);
+            if (buf[4] == ewire::kScbOwn || buf[4] == ewire::kScbOwnAck || buf[4] == ewire::kScbOwnReset || buf[4] == ewire::kScbIdMap || buf[4] == ewire::kScbCorpse ||
+                buf[4] == ewire::kScbAlert)
+                g_own_in.emplace_back(buf, buf + n);
         }
     }
     if (g_own_in.empty()) return;
@@ -4690,8 +5713,21 @@ void OwnDrain(double now) {
         }
     for (const auto& m : in) {
         ewire::ScbHeader h;
-        if (!ewire::DecodeScbHeader(m.data(), m.size(), h) || (g_fp_done && h.guids_fp != g_guids)) {
+        // round 45 (G87): the host's id table carries the host's print (before the guest adopted it): taken before the world check
+        if (ewire::DecodeScbHeader(m.data(), m.size(), h) && h.type == ewire::kScbIdMap) {
+            IdtGuestRx(m, now);
+            continue;
+        }
+        if (!ewire::DecodeScbHeader(m.data(), m.size(), h) || (KeyGuids() && h.guids_fp != KeyGuids())) {
             ++g_os.stale;
+            continue;
+        }
+        if (h.type == ewire::kScbCorpse) {  // round 45 (M11 G90): the host's corpses (whatever the ownership)
+            CorpseGuestRx(m, now);
+            continue;
+        }
+        if (h.type == ewire::kScbAlert) {  // round 45 (M11 G95): her camp alert (whatever the ownership)
+            AlertHostRx(m);
             continue;
         }
         if (h.type == ewire::kScbOwnReset) {
@@ -4903,7 +5939,22 @@ void DownTick(double now, bool have_peer, const shotw::Beacon& peer) {
     const std::uint8_t raw = game::ReadStopGates(&flags, &mask) ? erules::DownOfState(flags) : std::uint8_t{0};
     const std::uint8_t latched = g_our_latch.Step(raw, now);
     const std::uint8_t ours = g_our_fake >= 0 ? static_cast<std::uint8_t>(g_our_fake) : latched;
-    const std::uint8_t carried = shots::SetPlayerDown(ours);
+    // round 38 (G35): no hold code: the faint (bit 14) while this game's Sam is fainted, to a partner that takes it (kCapFaint)
+    const bool fainted = (flags & erules::kGsFaint) != 0;
+    const bool peer_faint_ok = scene::PeerTakesFaint();
+    const std::uint8_t beacon = erules::BeaconDown(ours, fainted, peer_faint_ok);
+    const std::uint8_t carried = shots::SetPlayerDown(beacon);
+    const bool faint_sent = beacon == static_cast<std::uint8_t>(erules::PlayerDown::faint);
+    if ((fainted && !ours) != g_our_faint) {
+        g_our_faint = fainted && !ours;
+        if (g_our_faint)
+            Log("[enemy] our %s fainted: %s", role == 1 ? "Sam" : "Fragile",
+                !peer_faint_ok ? "not in our beacon (the partner's build or faint_regroup cannot take the faint code)"
+                : carried == beacon && faint_sent ? "told the partner in our beacon (code 5, no hold)"
+                                                  : "not sent (the partner's build or settings cannot take it)");
+        else
+            Log("[enemy] our %s faint over: told the partner", role == 1 ? "Sam" : "Fragile");
+    }
     if (ours != g_our_down) {
         if (ours)
             Log("[enemy] our %s down (%s%s): told the partner in our beacon%s", role == 1 ? "Sam" : "Fragile", erules::PlayerDownText(ours),
@@ -4929,7 +5980,16 @@ void DownTick(double now, bool have_peer, const shotw::Beacon& peer) {
     }
     // the partner's
     // (review: no beacon, none yet or none for 20 s, keeps the code in force: "unknown", never "back")
-    const std::uint8_t pd = erules::PeerDownNow(g_peer_fake, have_peer, peer.player_down, g_peer_down);
+    const std::uint8_t pd_raw = erules::PeerDownNow(g_peer_fake, have_peer, peer.player_down, g_peer_down);
+    // round 38 (G35): the partner's faint is a notice only (MULEs knock players down; the game may move the fainted one away): logged,
+    // never a hold (its copies stay under the usual rules)
+    const bool pf = have_peer && g_peer_fake < 0 && pd_raw == static_cast<std::uint8_t>(erules::PlayerDown::faint);
+    if (pf != g_peer_faint) {
+        g_peer_faint = pf;
+        if (pf) Log("[enemy] %s fainted (its beacon, code 5): no hold (a faint changes nothing for the enemies; the game may move them away)", DownWho(false));
+        else Log("[enemy] %s faint over (its beacon)", DownWho(false));
+    }
+    const std::uint8_t pd = erules::DownHolds(pd_raw) ? pd_raw : std::uint8_t{0};
     if (!have_peer && g_peer_fake < 0 && g_peer_down && !g_down_nobeacon_logged) {
         g_down_nobeacon_logged = true;
         Log("[enemy] %s down, and no beacon from the partner now: the hold kept (no beacon is no \"back\")", DownWho(false));
@@ -5067,6 +6127,400 @@ void FireTick(double now) {
         Log("[enemy] fire loop: burst %u at id %05X (%s): %s%s", g_fire.bursts, id, g_fire.attack ? "test HITs" : "her rifle", ok ? "" : "refused: ", msg);
 }
 
+// ---- round 45 (M11 G87): the per-GUID id table (docs/enemy-sync.md "Round 45: the per-GUID id table")
+// The guest's view of the table changed (her census or the host's table): the counts and the host-only / moved ids logged on a
+// change; with the table on, a mirror whose id is no longer the same GUID in both worlds is released at once.
+void IdtGuestApply(const char* why) {
+    if (!g_idt.HaveHost() || !g_idt.HaveHer()) return;
+    const erules::IdtabStats& s = g_idt.Stats();
+    if (std::memcmp(&s, &g_idt_last, sizeof(s)) != 0) {
+        g_idt_last = s;
+        Log("[enemy] idtab (%s): host pairs %u, hers %u: bound %u, host only %u, moved %u, collide %u (her actor of the id is another GUID: never "
+            "bound), dup %u, hers only %u",
+            why, s.host, s.her, s.bound, s.host_only, s.moved, s.collide, s.dup, s.her_only);
+        for (int k = 0; k < 2; ++k) {
+            const erules::IdBind which = k == 0 ? erules::IdBind::host_only : erules::IdBind::moved;
+            std::uint32_t ids[16] = {};
+            const unsigned n = g_idt.List(which, ids, 16);
+            if (!n) continue;
+            char line[400] = {};
+            std::size_t at = 0;
+            for (unsigned i = 0; i < n && i < 16 && at + 16 < sizeof(line); ++i) {
+                std::uint32_t her = 0;
+                g_idt.Verdict(ids[i], &her);
+                at += static_cast<std::size_t>(k == 0 ? std::snprintf(line + at, sizeof(line) - at, " %05X", ids[i])
+                                                      : std::snprintf(line + at, sizeof(line) - at, " %05X->%05X", ids[i], her));
+            }
+            Log("[enemy] idtab: %s (%u):%s%s (never bound; logged only: no marker or puppet is drawn for them)", k == 0 ? "host only" : "moved (host id->hers)", n,
+                line, n > 16 ? " ..." : "");
+        }
+    }
+    if (!IdtOn()) return;
+    unsigned rel = 0;
+    for (Mirror& m : g_mirrors) {
+        if (!m.frozen) continue;
+        const erules::IdBind b = g_idt.Verdict(m.id);
+        if (b == erules::IdBind::bind) continue;
+        Log("[enemy] idtab: mirror id=%05X released: %s (%s)%s", m.id, erules::IdBindText(b), why,
+            g_idt.Collides(m.id) ? "; her actor of this id is ANOTHER GUID now" : "");
+        if (g_idt.Collides(m.id)) g_idt_collide_ids.insert(m.id);
+        g_idt_refused_ids.erase(m.id);  // its refusal from now is logged once (IdtRefuse)
+        ReleaseMirror(m, "idtab: no longer the same GUID in both worlds");
+        ++rel;
+    }
+    if (rel) {
+        g_mirrors.erase(std::remove_if(g_mirrors.begin(), g_mirrors.end(), [](const Mirror& x) { return !x.frozen; }), g_mirrors.end());
+        PublishMirrors();
+        g_idt_released += rel;
+    }
+    for (const auto& kv : g_gown)
+        if (kv.second.g.owned && g_idt.Verdict(kv.first) != erules::IdBind::bind)
+            Log("[enemy] idtab: her owned id=%05X is no longer the same GUID in both worlds (%s): left to the ownership's own checks", kv.first,
+                erules::IdBindText(g_idt.Verdict(kv.first)));
+}
+// Our pairs (300 ms after a walk saw the enemy ids change, else every 30 s): the host marks its table to send, the guest re-checks.
+void IdtCensus(double now) {
+    if (now < g_idt_next) return;
+    g_idt_next = now + erules::kIdtabRecomputeMs;
+    std::vector<enemy::IdGuid> v;
+    std::uint32_t ids = 0, guids = 0;
+    std::uint16_t count = 0;
+    LARGE_INTEGER f{}, q0{}, q1{};
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&q0);
+    if (!enemy::IdGuids(&v, &ids, &guids, &count)) return;
+    QueryPerformanceCounter(&q1);
+    const double ms = f.QuadPart ? static_cast<double>(q1.QuadPart - q0.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart) : 0.0;
+    ++g_idt_censuses;
+    bool faked = false;
+    if (g_role == 2 && g_idt_fake)
+        for (enemy::IdGuid& x : v)
+            if (x.id == g_idt_fake) x.guid[15] ^= 0x5A, faked = true;  // enemy_sync 10 1 (hidden runs): her GUID for it differs
+    std::uint32_t h = enemy::kFnvSeed;
+    for (const enemy::IdGuid& x : v) h = enemy::Fnv1a(enemy::Fnv1a(h, &x.id, 4), x.guid, 16);
+    if (g_idt_have_ours && h == g_idt_ours_hash) return;
+    static unsigned changes = 0;
+    ++changes;
+    if (changes <= 20 || changes % 20 == 0)
+        Log("[enemy] idtab: %s %zu pairs with a GUID (of %u enemies; census #%u, %.1f ms)%s", g_idt_have_ours ? "our census changed:" : "our census:", v.size(), count,
+            g_idt_censuses, ms, faked ? " (enemy_sync 10 1: the test's differing GUID applied to our id)" : "");
+    g_idt_ours.swap(v);
+    g_idt_ours_hash = h, g_idt_have_ours = true;
+    if (g_role == 1) {
+        g_idt_dirty = true;
+    } else {
+        g_idt.SetHer(g_idt_ours.data(), static_cast<unsigned>(g_idt_ours.size()));
+        IdtGuestApply("her census");
+    }
+}
+// The host: its table as IDMP packets (its print in the header and in each packet: count, guids, and its ids print in the
+// classes field), on a change, a new link session, and every 30 s; queued for channel 6 (IdtFlush).
+void IdtHostSend(double now) {
+    if (!g_idt_have_ours || !g_fp_done) return;
+    const bool new_link = g_idt_sent_gen != g_gen;
+    if (!erules::IdtabSendDue(g_idt_dirty, new_link, now, g_idt_sent_ms) || !g_idt_out.empty()) return;
+    const bool changed = g_idt_dirty || new_link;
+    if (g_idt_dirty || !g_idt_seq) g_idt_seq = static_cast<std::uint16_t>(g_idt_seq == 0xFFFF ? 1 : g_idt_seq + 1);
+    const unsigned total = static_cast<unsigned>((std::min)(g_idt_ours.size(), static_cast<std::size_t>(ewire::kIdmpTotalMax)));
+    const unsigned packets = ewire::IdmpPackets(total);
+    static ewire::IdmpPart p;
+    for (unsigned i = 0; i < packets; ++i) {
+        p = ewire::IdmpPart{};
+        p.total = static_cast<std::uint16_t>(total);
+        p.index = static_cast<std::uint8_t>(i), p.packets = static_cast<std::uint8_t>(packets);
+        p.count = g_count, p.map_seq = g_idt_seq, p.guids = g_guids, p.classes = g_ids;
+        p.n = static_cast<std::uint8_t>(ewire::IdmpPairsIn(total, i));
+        for (unsigned k = 0; k < p.n; ++k) {
+            const enemy::IdGuid& x = g_idt_ours[i * ewire::kIdmpMax + k];
+            p.pair[k].id = x.id;
+            std::memcpy(p.pair[k].guid, x.guid, 16);
+        }
+        std::uint8_t buf[ewire::kIdmpMaxSize];
+        ewire::ScbHeader hh;
+        hh.guids_fp = g_guids, hh.seq = ++g_own_seq;
+        const std::size_t n = ewire::EncodeIdmp(hh, p, buf, sizeof(buf));
+        if (!n) {
+            Log("[enemy] idtab: the table #%u did not encode (packet %u of %u): not sent", g_idt_seq, i, packets);
+            g_idt_out.clear();
+            g_idt_sent_ms = now;  // tried again in 30 s
+            return;
+        }
+        g_idt_out.emplace_back(buf, buf + n);
+    }
+    g_idt_dirty = false, g_idt_sent_gen = g_gen, g_idt_sent_ms = now;
+    ++g_idt_maps;
+    if (changed)
+        Log("[enemy] idtab: sent the table #%u: %u pairs in %u packet(s) (count %u, print ids %08X guids %08X)%s", g_idt_seq, total, packets, g_count, g_ids, g_guids,
+            total < g_idt_ours.size() ? " (more than 512 pairs: the rest left out, never bound there)" : "");
+}
+void IdtFlush() {
+    while (!g_idt_out.empty() && link::SendCombat(g_idt_out.front().data(), g_idt_out.front().size())) {
+        g_idt_out.erase(g_idt_out.begin());
+        ++g_idt_tx;
+    }
+}
+// The guest: one IDMP packet of the host's (OwnDrain, before the world check: it carries the host's print).
+void IdtGuestRx(const std::vector<std::uint8_t>& m, double now) {
+    (void)now;
+    if (g_role != 2 || !g_idt_want) {
+        ++g_os.stale;
+        return;
+    }
+    ewire::ScbHeader h;
+    static ewire::IdmpPart p;
+    if (!ewire::DecodeIdmp(m.data(), m.size(), h, p)) {
+        if (++g_idt_rx_bad <= 3) Log("[enemy] idtab: an IDMP packet did not decode (%zu B; %u bad)", m.size(), g_idt_rx_bad);
+        return;
+    }
+    ++g_idt_rx;
+    g_idt_collect.Add(p);
+    if (!g_idt_collect.Complete()) return;
+    if (g_idt_complete && g_idt_collect.MapSeq() == g_idt_t_seq && g_idt_collect.Guids() == g_idt_t_guids && g_idt_collect.Classes() == g_idt_t_ids &&
+        g_idt_collect.Count() == g_idt_t_count)
+        return;  // the same table again (the 30 s resend)
+    g_idt.SetHost(g_idt_collect.Data(), g_idt_collect.Pairs());
+    g_idt_t_seq = g_idt_collect.MapSeq(), g_idt_t_guids = g_idt_collect.Guids(), g_idt_t_ids = g_idt_collect.Classes(), g_idt_t_count = g_idt_collect.Count();
+    g_idt_complete = true;
+    Log("[enemy] idtab: the host's table #%u: %u pairs (count %u, print ids %08X guids %08X; ours ids %08X guids %08X: %s)", g_idt_t_seq, g_idt_collect.Pairs(),
+        g_idt_t_count, g_idt_t_ids, g_idt_t_guids, g_ids, g_guids, g_fp_done && g_ids == g_idt_t_ids && g_guids == g_idt_t_guids ? "equal" : "differ");
+    IdtGuestApply("the host's table");
+}
+// A world (ours) or the link changed.
+void IdtReset(bool world_changed, bool link_changed, double now) {
+    if (link_changed) {
+        g_gen_ms = now;
+        g_idt_collect.Reset();
+        g_idt_complete = false;
+        g_idt_out.clear();
+        g_idt_peer_last = -2;
+    }
+    if (world_changed) {
+        g_idt.ClearHer();
+        g_idt_ours.clear();
+        g_idt_have_ours = false, g_idt_dirty = true;
+        g_idt_next = 0;
+        g_idt_refused_ids.clear();
+        g_idt_last = erules::IdtabStats{};
+        if (g_role == 1) g_idt_out.clear();
+    }
+    if ((link_changed || world_changed) && g_idt_adopted) {
+        g_idt_adopted = false;
+        Log("[enemy] idtab: the host's print dropped (%s)", world_changed ? "our world changed" : "the link changed");
+    }
+}
+
+// ---- round 45 (M11 G87): her reinforcement calls refused in her sandbox while her enemy sync is on. The script exports
+// RequestMuleReinforce (0x142B2DCE0; 13 args, the 13th the out list of the ids it spawned) and RequestReinforceForEachRoute
+// (0x142B2EB70; 12 args) both return at once when their first argument is 0 (the decompile: `if (param_1 != 0) { ... }`); the
+// detour returns without calling them (no MULE spawned, the out list untouched) while blocked. Registered by the DSMuleManager's
+// export table builder 0x142AE8880 (LEA of the name and the function, byte-checked through their RIP targets).
+constexpr std::uintptr_t kReinfFn[2] = {0x142B2DCE0, 0x142B2EB70};
+constexpr std::uintptr_t kReinfRegName[2] = {0x142AE8AC4, 0x142AE89D8}, kReinfRegFn[2] = {0x142AE8ACB, 0x142AE89DF};
+constexpr std::uintptr_t kReinfStr[2] = {0x143DB8B70, 0x143DB8B28};
+constexpr const char* kReinfSig[2] = {"4C 8B DC 49 89 73 18 49 89 7B 20 41 55 41 56 41 57 48 81 EC 40 02 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4",
+                                      "40 57 41 57 48 81 EC 68 02 00 00 C5 78 29 8C 24 20 02 00 00 C5 78 29 AC 24 E0 01 00 00 48 8B 05"};
+constexpr const char* kReinfName[2] = {"RequestMuleReinforce", "RequestReinforceForEachRoute"};
+using U = std::uintptr_t;
+using FnReinfMule = void (*)(U, U, U, U, U, U, U, U, U, U, U, U, U);
+using FnReinfRoute = void (*)(U, U, U, U, U, U, U, U, U, U, U, U);
+FnReinfMule o_reinf_mule = nullptr;
+FnReinfRoute o_reinf_route = nullptr;
+std::atomic<bool> g_reinf_block{false}, g_reinf_force{false};
+std::atomic<unsigned> g_reinf_refused[2] = {}, g_reinf_passed[2] = {};
+bool g_reinf_on = false;
+unsigned g_reinf_logged = 0;
+void H_ReinfMule(U a1, U a2, U a3, U a4, U a5, U a6, U a7, U a8, U a9, U a10, U a11, U a12, U a13) {
+    if (g_reinf_block.load(std::memory_order_relaxed) || g_reinf_force.load(std::memory_order_relaxed)) {
+        g_reinf_refused[0].fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    g_reinf_passed[0].fetch_add(1, std::memory_order_relaxed);
+    o_reinf_mule(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
+}
+void H_ReinfRoute(U a1, U a2, U a3, U a4, U a5, U a6, U a7, U a8, U a9, U a10, U a11, U a12) {
+    if (g_reinf_block.load(std::memory_order_relaxed) || g_reinf_force.load(std::memory_order_relaxed)) {
+        g_reinf_refused[1].fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    g_reinf_passed[1].fetch_add(1, std::memory_order_relaxed);
+    o_reinf_route(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+}
+bool ReinfInstall() {
+    unsigned ok = 0;
+    for (int k = 0; k < 2; ++k) {
+        const bool code = mem::CodeMatches(A(kReinfFn[k]), kReinfSig[k]);
+        const bool name = mem::RipTarget(A(kReinfRegName[k]), 3, 7) == A(kReinfStr[k]);
+        const bool fn = mem::RipTarget(A(kReinfRegFn[k]), 3, 7) == A(kReinfFn[k]);
+        if (code && name && fn) {
+            ++ok;
+            continue;
+        }
+        Log("[enemy] reinforce guard: byte check FAILED: %s 0x%llX (code %d, its export name %d, its export entry %d): the guard OFF", kReinfName[k],
+            static_cast<unsigned long long>(kReinfFn[k]), code ? 1 : 0, name ? 1 : 0, fn ? 1 : 0);
+    }
+    if (ok != 2) return false;
+    void* t0 = reinterpret_cast<void*>(A(kReinfFn[0]));
+    void* t1 = reinterpret_cast<void*>(A(kReinfFn[1]));
+    MH_STATUS st = MH_CreateHook(t0, reinterpret_cast<void*>(&H_ReinfMule), reinterpret_cast<void**>(&o_reinf_mule));
+    if (st == MH_OK) st = MH_CreateHook(t1, reinterpret_cast<void*>(&H_ReinfRoute), reinterpret_cast<void**>(&o_reinf_route));
+    if (st == MH_OK) st = MH_EnableHook(t0);
+    if (st == MH_OK) st = MH_EnableHook(t1);
+    if (st != MH_OK) {
+        MH_DisableHook(t0), MH_DisableHook(t1);
+        MH_RemoveHook(t0), MH_RemoveHook(t1);
+        Log("[enemy] reinforce guard: the detours failed (%s): the guard OFF", MH_StatusToString(st));
+        return false;
+    }
+    return true;
+}
+void ReinfLine() {
+    const unsigned r = g_reinf_refused[0].load() + g_reinf_refused[1].load();
+    if (r == g_reinf_logged) return;
+    if (r - g_reinf_logged >= 1 && (g_reinf_logged < 20 || r / 50 != g_reinf_logged / 50))
+        Log("[enemy] reinforce guard: refused %u reinforcement call(s) in her sandbox (%s %u, %s %u; passed %u / %u): her enemy sync is on, the host's world "
+            "decides its enemies",
+            r - g_reinf_logged, kReinfName[0], g_reinf_refused[0].load(), kReinfName[1], g_reinf_refused[1].load(), g_reinf_passed[0].load(), g_reinf_passed[1].load());
+    g_reinf_logged = r;
+}
+// enemy_sync 10 2 (hidden runs, the guest): the detour called with a forced block and all-zero arguments (the game's own export with a
+// first argument 0 returns at once, so nothing is spawned either way): refused, nothing called.
+bool ReinfDevCheck(char* msg, std::size_t cap) {
+    if (!g_reinf_on) return std::snprintf(msg, cap, "enemy_sync 10 2: the reinforce guard is off (%s)", g_role == 2 ? "byte checks or enemy_reinforce_guard=0" : "the guest only"), false;
+    const unsigned before = g_reinf_refused[0].load() + g_reinf_refused[1].load();
+    g_reinf_force.store(true);
+    bool ok = true;
+    __try {
+        H_ReinfMule(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        H_ReinfRoute(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    g_reinf_force.store(false);
+    const unsigned after = g_reinf_refused[0].load() + g_reinf_refused[1].load();
+    const bool refused = ok && after == before + 2;
+    if (refused) g_reinf_refused[0].fetch_sub(1), g_reinf_refused[1].fetch_sub(1);  // the check's own two: not counted as her game's calls
+    Log("[enemy] reinforce guard: dev check: both exports' detours called with a forced block: %s (refused %u -> %u)%s", refused ? "refused, nothing called" : "NOT refused",
+        before, after, ok ? "" : " (FAULT)");
+    return std::snprintf(msg, cap, "reinforce guard: %s", refused ? "refused" : "NOT refused"), refused;
+}
+
+// enemy_sync 0 / 10: the table's state.
+void IdtStatus() {
+    const erules::IdtabStats& s = g_idt.Stats();
+    Log("[enemy] idtab: %s (partner %s), role %s; ours %zu pairs (censuses %u); %s: table #%u %s (rx %u, bad %u; sent maps %u, packets %u); host pairs %u, hers "
+        "%u: bound %u, host only %u, moved %u, collide %u, dup %u, hers only %u; refused ids %zu (collide %zu), mirrors released %u, binds %u; reinforce guard %s "
+        "(refused %u / %u, passed %u / %u)",
+        !g_idt_want ? "off (enemy_idtab=0)" : g_role == 1 ? (g_idt_peer_last == 1 ? "on (this game sends the table)" : "not sent") : IdtOn() ? "on" :
+        g_idt_adopted ? "adopted (a section: the equal-print gate)" : "not adopted",
+        g_idt_peer_last == 1 ? "takes it" : g_idt_peer_last == 0 ? "does not take it" : "not known yet", g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo",
+        g_idt_ours.size(), g_idt_censuses, g_role == 1 ? "sent" : "the host's", g_role == 1 ? g_idt_seq : g_idt_t_seq,
+        g_role == 1 ? "" : g_idt_complete ? "complete" : "not complete", g_idt_rx, g_idt_rx_bad, g_idt_maps, g_idt_tx, s.host, s.her, s.bound, s.host_only, s.moved,
+        s.collide, s.dup, s.her_only, g_idt_refused_ids.size(), g_idt_collide_ids.size(), g_idt_released, g_idt_binds,
+        g_reinf_on ? (g_reinf_block.load() ? "on, blocking now" : "on, not blocking now") : "off", g_reinf_refused[0].load(), g_reinf_refused[1].load(),
+        g_reinf_passed[0].load(), g_reinf_passed[1].load());
+    if (g_role == 2)
+        Log("[enemy] idtab: pinned host print %08X (his world %u, in her world %u; hers now %u)%s; his world moved on %u time(s), his world counter not hers %u time(s)%s, too few bound %u time(s)%s",
+            g_idt_pin_guids, g_idt_pin_host_world, g_idt_pin_world, g_world, g_idt_host_moved ? ": HIS WORLD MOVED ON WITHOUT HERS, refused until hers changes" : "",
+            g_idt_moved_count, g_idt_differ_count, g_idt_worlds_differ ? " (now)" : "", g_idt_share_refused, g_idt_fake_moved ? " (enemy_sync 10 3 1: the test's moved world on)" : "");
+    // every frozen mirror's verdict (the proof that none binds a differing GUID)
+    unsigned n = 0, ok = 0;
+    for (const Mirror& m : g_mirrors)
+        if (m.frozen) ++n, ok += !IdtOn() || g_idt.Verdict(m.id) == erules::IdBind::bind ? 1u : 0u;
+    if (g_role == 2) {
+        if (!IdtOn()) Log("[enemy] idtab: frozen mirrors %u (the table is off: not checked)", n);
+        else if (ok == n) Log("[enemy] idtab: frozen mirrors %u: every one the same GUID in both worlds", n);
+        else Log("[enemy] idtab: frozen mirrors %u: %u NOT the same GUID in both worlds", n, n - ok);
+    }
+}
+
+// The table's step (P1Tick, before the gate): the partner's capability, our census, the host's table, the guest's adoption.
+// Returns IdtPeer (1 / 0 / -1).
+int IdtTick(const TickIn& in, double now, bool have_peer, const shotw::Beacon& peer) {
+    const int p = in.net && (g_role == 1 || g_role == 2) ? IdtPeer(now) : 0;
+    if (p != g_idt_peer_last && g_idt_want && in.net && (g_role == 1 || g_role == 2) && p >= 0) {
+        if (p == 1)
+            Log("[enemy] idtab: the partner takes the per-GUID id table (kCap2EnemyIdtab): %s", g_role == 1 ? "this game sends its {actor id, GUID} pairs" :
+                "a host id is bound here only when her actor of the same id has the same GUID");
+        else if (!g_idt_old_logged || g_idt_peer_last != -2)
+            Log("[enemy] idtab: the partner does not take the per-GUID id table (an older build, or enemy_idtab=0 there): the equal-print gate as before (keyed by "
+                "the actor id alone)");
+        if (p == 0) g_idt_old_logged = true;
+    }
+    if (p >= 0) g_idt_peer_last = p;
+    if (p == 0 || !g_ready || !g_fp_done) {
+        if (g_idt_adopted) {
+            g_idt_adopted = false;
+            Log("[enemy] idtab: the host's print dropped (%s)", p == 0 ? "the partner does not take the table" : "the world is not ready");
+        }
+        return p;
+    }
+    IdtCensus(now);
+    if (g_role == 1 && p == 1) IdtHostSend(now);
+    if (g_role == 1) IdtFlush();
+    if (g_role == 2) {
+        // round 45 review (G87 fix): the pin belongs to her world: cleared when hers changed (her follow load)
+        if ((g_idt_pin_guids || g_idt_host_moved) && g_idt_pin_world != g_world) {
+            Log("[enemy] idtab: her world changed (world %u -> %u): the pinned host print %08X%s cleared", g_idt_pin_world, g_world, g_idt_pin_guids,
+                g_idt_host_moved ? " and the 'his world moved on' refusal" : "");
+            g_idt_pin_guids = g_idt_pin_host_world = 0, g_idt_host_moved = false;
+        }
+        const std::uint32_t beacon_guids = have_peer ? peer.guids_fp : 0;
+        std::uint32_t beacon_world = have_peer ? peer.world : 0;
+        if (g_idt_fake_moved && beacon_world) beacon_world += 0x10000u;  // enemy_sync 10 3 1 (a test): as if he loaded another world
+        if (!g_idt_host_moved &&
+            erules::IdtabHostMoved(g_idt_pin_guids, g_idt_pin_host_world, g_idt_complete ? g_idt_t_guids : 0, beacon_guids, beacon_world)) {
+            g_idt_host_moved = true;
+            ++g_idt_moved_count;
+            Log("[enemy] idtab: the host's world moved on without hers (adopted %08X with his world %u in her world %u; now his table %08X, beacon %08X, "
+                "world %u): his print refused here until her own world changes (her follow load)",
+                g_idt_pin_guids, g_idt_pin_host_world, g_idt_pin_world, g_idt_complete ? g_idt_t_guids : 0, beacon_guids, beacon_world);
+        }
+        // round 45 review 2: his counter and hers differ (his reload while her follow is late): not his world, pin or no pin
+        const bool worlds_differ = erules::IdtabWorldsDiffer(beacon_world, g_world);
+        if (worlds_differ != g_idt_worlds_differ) {
+            g_idt_worlds_differ = worlds_differ;
+            if (worlds_differ) ++g_idt_differ_count;
+            Log("[enemy] idtab: %s (his world %u, hers %u)", worlds_differ ? "the host's world counter is not hers: his print refused here until they match" :
+                "the host's world counter is hers again", beacon_world, g_world);
+        }
+        const erules::IdtabStats& st = g_idt.Stats();
+        const bool table_ok = g_idt_complete && g_idt.HaveHer() && g_idt_t_guids != 0 && g_idt_t_guids == beacon_guids && p == 1;
+        const bool adopt = !g_in_section && erules::IdtabAdopt(p == 1, g_idt_complete && g_idt.HaveHer(), g_idt_t_guids, beacon_guids, st, g_idt_adopted,
+                                                               g_idt_host_moved || worlds_differ);
+        // the bound share too low (her world is not his): logged once per refusal spell
+        if (!g_in_section && table_ok && !g_idt_host_moved && !worlds_differ && !erules::IdtabBoundEnough(st, g_idt_adopted)) {
+            if (!g_idt_share_logged) {
+                g_idt_share_logged = true;
+                ++g_idt_share_refused;
+                Log("[enemy] idtab: the host's print NOT adopted: too few pairs bound (bound %u of host %u / hers %u; needs >= %u and %u%% of each%s): her "
+                    "world is not his",
+                    st.bound, st.host, st.her, erules::kIdtabAdoptMinBound, g_idt_adopted ? erules::kIdtabKeepPct : erules::kIdtabAdoptPct,
+                    g_idt_adopted ? ", kept down to that" : "");
+            }
+        } else {
+            g_idt_share_logged = false;
+        }
+        if (adopt != g_idt_adopted) {
+            g_idt_adopted = adopt;
+            if (adopt) {
+                g_idt_pin_guids = g_idt_t_guids, g_idt_pin_host_world = beacon_world, g_idt_pin_world = g_world;
+                Log("[enemy] idtab: adopted the host's print (count %u, ids %08X guids %08X; ours count %u ids %08X guids %08X: %s; bound %u of host %u / hers "
+                    "%u; pinned to his world %u, hers %u): each host id bound only on the same GUID",
+                    g_idt_t_count, g_idt_t_ids, g_idt_t_guids, g_count, g_ids, g_guids, g_ids == g_idt_t_ids && g_guids == g_idt_t_guids ? "equal" : "differ",
+                    st.bound, st.host, st.her, beacon_world, g_world);
+                g_idt_last = erules::IdtabStats{};
+                IdtGuestApply("adopted");
+            } else {
+                Log("[enemy] idtab: the host's print dropped (%s)", g_in_section ? "a section: the equal-print gate there" :
+                    !g_idt_complete ? "no complete table" : g_idt_host_moved ? "the host's world moved on without hers" :
+                    g_idt_t_guids != beacon_guids ? "the host's beacon says another print (its world changed)" :
+                    !g_idt.HaveHer() ? "her census not here" : "too few pairs bound");
+            }
+        }
+    }
+    return p;
+}
+
 void P1Tick(const TickIn& in, double now) {
     g_tnow = now;
     g_body = in.body;
@@ -5089,6 +6543,7 @@ void P1Tick(const TickIn& in, double now) {
                 Log("[enemy] the world changed: %zu + %zu + %zu hidden mirror(s) of the old world forgotten", g_dead_hidden.size(), g_host_hid.size(),
                     g_nothold.size());
             g_dead_hidden.clear(), g_host_hid.clear();
+            g_corpse_hid.clear();  // round 45 (M11 G90): likewise
             g_nothold.clear(), g_nothold_n.clear();  // round 23 review: the not-holding ones too (never touched in the new world)
             if (!g_seat_hid.empty()) Log("[enemy] the world changed: %zu seated (V3) mirror(s) of the old world forgotten", g_seat_hid.size());
             g_seat_hid.clear();  // round 28 T1 (likewise)
@@ -5105,13 +6560,19 @@ void P1Tick(const TickIn& in, double now) {
         if (gen != g_gen) {
             if (g_peer_fake >= 0 || g_our_fake >= 0) Log("[enemy] enemy_sync 9: the fakes cleared (the link changed)");
             g_peer_fake = g_our_fake = -1;
+            if (!g_corpse_fake.empty()) Log("[enemy] enemy_sync 11: %zu corpse test state(s) cleared (the link changed)", g_corpse_fake.size());
+            g_corpse_fake.clear();
         }
+        // round 45 (M11 G90): the corpses of the old world / link session (a new host epoch; her records and kept frames dropped)
+        CorpseHostReset(world_changed ? "the world changed" : "the link changed");
+        CorpseGuestForget(world_changed ? "the world changed" : "the link changed");
         ReleaseAll(world_changed ? "world" : "link");
         if (world_changed) g_far_orig.clear();  // that world's actors: nothing to put back
         else RestoreFar("link");
         HostReset();
         g_tracks.clear(), g_prx.clear(), g_clock.Reset();
         if (world_changed) g_fp_done = false, g_count = 0, g_ids = g_guids = 0, g_differ_logged = false, g_fp_retry = 0;
+        IdtReset(counter != g_world || ready != g_ready, gen != g_gen, now);  // round 45 (G87)
         g_ready = ready, g_world = counter, g_gen = gen;
         g_ready_ms = now;
         g_mirroring = false;
@@ -5129,24 +6590,33 @@ void P1Tick(const TickIn& in, double now) {
         }
     }
     const std::uint8_t parts = OurParts();
-    shots::SetEnemyBeacon(parts, g_fp_done ? g_count : 0, g_fp_done ? g_ids : 0, g_fp_done ? g_guids : 0, parts ? 1 : 0);
     // the gate
     shotw::Beacon peer;
     double age = 1e18;
     const bool have_peer = shots::PeerBeacon(&peer, &age);
-    const erules::Print ours{parts, g_fp_done ? g_count : std::uint16_t{0}, g_fp_done ? g_ids : 0, g_fp_done ? g_guids : 0};
+    // round 45 (G87): the per-GUID id table first: the guest's adopted print (the host's) is the key both gates compare
+    const int idt_peer = IdtTick(in, now, have_peer, peer);
+    shots::SetEnemyBeacon(parts, KeyCount(), KeyIds(), KeyGuids(), parts ? 1 : 0, g_ready ? g_world : 0);  // round 45 review: + our world counter
+    const erules::Print ours{parts, KeyCount(), KeyIds(), KeyGuids()};
     const erules::Print theirs{peer.parts, peer.enemy_count, peer.ids_fp, peer.guids_fp};
-    const erules::FpGate gate = in.net && g_ready && (g_role == 1 || g_role == 2) ? erules::FingerprintGate(ours, theirs, have_peer, age) : erules::FpGate::not_ours;
+    erules::FpGate gate = in.net && g_ready && (g_role == 1 || g_role == 2) ? erules::FingerprintGate(ours, theirs, have_peer, age) : erules::FpGate::not_ours;
+    // the guest: while the host takes the table (or its CAPS are not here yet), never on before her table is adopted (open world only)
+    if (g_role == 2 && !g_in_section && in.net && g_ready) gate = erules::IdtabGuestGate(gate, idt_peer != 0, g_idt_adopted);
     DownTick(now, have_peer, peer);  // round 23 C: ours told, the partner's read (before this tick's pass)
     // round 34 H: F3 (the watchdog) turns this game's sync off for the section, until the next section edge (SectionRestore)
     const bool on = gate == erules::FpGate::on && !g_section_off;
     if (gate == erules::FpGate::differ && !g_differ_logged) {
         g_differ_logged = true;
-        Log("[enemy] fingerprints differ (ids ours %08X theirs %08X, guids ours %08X theirs %08X, count %u/%u): enemy sync off until they match (ours "
-            "recomputed every 30 s)", ours.ids, theirs.ids, ours.guids, theirs.guids, ours.count, theirs.count);
+        if (g_role == 1 && idt_peer == 1 && !g_in_section)
+            Log("[enemy] fingerprints differ (ids ours %08X theirs %08X, guids ours %08X theirs %08X, count %u/%u): waiting for the guest to adopt this game's "
+                "per-GUID id table (idtab)", ours.ids, theirs.ids, ours.guids, theirs.guids, ours.count, theirs.count);
+        else
+            Log("[enemy] fingerprints differ (ids ours %08X theirs %08X, guids ours %08X theirs %08X, count %u/%u): enemy sync off until they match (ours "
+                "recomputed every 30 s)", ours.ids, theirs.ids, ours.guids, theirs.guids, ours.count, theirs.count);
     }
-    // spawn timing can make the two first prints differ (review rv-safety 10): ours again every 30 s while they do, logged on change
-    if (gate == erules::FpGate::differ && g_fp_done && now >= g_fp_retry) {
+    // spawn timing can make the two first prints differ (review rv-safety 10): ours again every 30 s while they do, logged on change.
+    // Round 45 (G87): not on the host whose guest takes the table (its first print is the key she adopts: it stays for the world)
+    if (gate == erules::FpGate::differ && g_fp_done && now >= g_fp_retry && !(g_role == 1 && idt_peer == 1 && !g_in_section)) {
         if (g_fp_retry > 0) {
             std::uint32_t ids = 0, guids = 0;
             std::uint16_t count = 0;
@@ -5161,8 +6631,11 @@ void P1Tick(const TickIn& in, double now) {
     if (on != g_mirroring) {
         g_mirroring = on;
         if (on)
-            Log("[enemy] sync on (%s): count %u, fp ids %08X guids %08X (equal: key = actor id); freeze occupied, poses %d, radius %.0f m, shots %d", g_role == 1 ? "host" : "guest",
-                g_count, g_ids, g_guids, g_ecfg.enemy_pose_count, g_ecfg.enemy_mirror_radius, g_ecfg.enemy_shots ? 1 : 0);
+            Log("[enemy] sync on (%s): count %u, fp ids %08X guids %08X (equal: key = actor id%s); freeze occupied, poses %d, radius %.0f m, shots %d",
+                g_role == 1 ? "host" : "guest", KeyCount(), KeyIds(), KeyGuids(),
+                IdtOn() ? (g_ids == g_idt_t_ids && g_guids == g_idt_t_guids ? "; idtab: bound only on the same GUID" : "; idtab: the host's print adopted (ours differs), bound only on the same GUID")
+                : g_role == 1 && idt_peer == 1 && !g_in_section ? "; idtab: the guest binds only on the same GUID" : "",
+                g_ecfg.enemy_pose_count, g_ecfg.enemy_mirror_radius, g_ecfg.enemy_shots ? 1 : 0);
         else
             Log("[enemy] sync off: %s", g_section_off ? "off for this section (the boss watch's F3)" : erules::FpGateText(gate));
         if (!on) {
@@ -5194,15 +6667,21 @@ void P1Tick(const TickIn& in, double now) {
         }
     }
     if (in.net) OwnDrain(now);
+    PauseTick(in, now);  // round 45 (M11 G94)
+    // round 45 (G87): her reinforcement calls refused while her enemy sync is on in the open world
+    g_reinf_block.store(g_reinf_on && g_role == 2 && on && !g_in_section, std::memory_order_relaxed);
+    if (g_reinf_on) ReinfLine();
     shots::SetEnemyShots(on && g_ecfg.enemy_shots ? (g_own_on ? shotw::kEnemyCapture | shotw::kEnemyReplay : g_role.load()) : 0);
     if (g_role == 1) {
         if (on) HostTick(in, now);
     } else if (g_role == 2) {
         GuestTick(in, now, !on, gate == erules::FpGate::differ ? "world" : "off");
+        if (on) AlertGuestTick(in, now);  // round 45 (M11 G95)
     }
     if (g_down_announce) DownAnnounce();  // round 23 C (after this tick's pass)
     if (g_fire.on) FireTick(now);  // round 34 E (enemy_look -12, hidden runs)
     if (in.net) OwnFlush();
+    if (in.net && g_role == 1) CorpseFlush();  // round 45 (M11 G90)
     OwnLine(now, false);
     if ((g_any_frozen.load() || g_att_drop.load() || g_tgt_drop.load() || shots::MirrorBulletDrops()) && now >= g_att_next) {
         g_att_next = now + 10000;
@@ -5312,6 +6791,35 @@ void Install(const Config& config) noexcept {
     g_npc_filter = npcdmg::Ensure("enemy") && npcdmg::Register(&MirrorTargetFilter, "enemy: hits on frozen mirrors (P1a: the host decides)");
     if (!g_sam_filter) Log("[enemy] the Sam damage filter is not in (%s): the guest freezes nothing (the host still sends)", samdmg::OffReason());
     if (!g_npc_filter) Log("[enemy] the NPC damage filter is not in (%s): hits on mirrors are not dropped", npcdmg::OffReason());
+    // round 45 (M11 G87): the per-GUID id table (both games must take it: scene CAPS kCap2EnemyIdtab) and her reinforcement guard
+    g_idt_want = config.enemy_idtab;
+    Log("[enemy] idtab: %s", g_idt_want ? "on (the open world's mirrors keyed by the per-GUID id table when the partner takes it too: kCap2EnemyIdtab)"
+                                        : "off (enemy_idtab=0: the equal-print gate, keyed by the actor id alone)");
+    // round 45 (M11 G90, P5): the host's corpses (both games must take them: scene CAPS kCap2EnemyCorpse)
+    g_corpse_want = config.enemy_corpses;
+    // round 45 (M11 G100): the carried down MULEs (both games must take them: scene CAPS kCap2EnemyCarry; they ride on CORPSE)
+    g_carry_want = config.enemy_corpses && config.enemy_carry;
+    Log("[enemy] carried down MULEs: %s", g_carry_want ? "on (a knocked-out, asleep or tied MULE the host's Sam carries is hidden on her mirror and shown at the drop; "
+                                                         "her pick-up of a host-owned mirror refused; when the partner takes them too: kCap2EnemyCarry)"
+                                                       : "off (enemy_carry=0 or enemy_corpses=0)");
+    Log("[enemy] corpses: %s", g_corpse_want ? "on (the host's corpses lie on her mirrors where his lie, when the partner takes them too: kCap2EnemyCorpse)"
+                                             : "off (enemy_corpses=0: a dead mirror is hidden at its release, the old rule)");
+    // round 45 (M11 G94 + G95): the pause keep and her camp alerts
+    g_pause_keep_ms = erules::ClampPauseKeepS(config.enemy_pause_keep_s) * 1000.0;
+    g_alert_want = config.enemy_camp_alert;
+    Log("[enemy] pause keep: %s; camp alerts: %s", g_pause_keep_ms > 0 ? "on (her camps stay hers while her game is stopped, up to enemy_pause_keep_s)" : "off (enemy_pause_keep_s=0)",
+        g_alert_want ? "on (her world's alert of a host-owned camp raises the host's members to at most Caution, when the partner takes it too: kCap2EnemyAlert)"
+                     : "off (enemy_camp_alert=0)");
+    if (config.role == Role::guest) {
+        if (!config.enemy_reinforce_guard) {
+            Log("[enemy] reinforce guard: off (enemy_reinforce_guard=0)");
+        } else {
+            g_reinf_on = ReinfInstall();
+            if (g_reinf_on)
+                Log("[enemy] reinforce guard: on (2/2 byte checks ok; her RequestMuleReinforce / RequestReinforceForEachRoute calls refused in her sandbox while her "
+                    "enemy sync is on in the open world)");
+        }
+    }
     Log("[enemy] sync installed: radius %.0f m, poses %d, far placement %d, shots %d (hurt %d, sound %d), guard %d", config.enemy_mirror_radius, config.enemy_pose_count,
         config.enemy_place_far ? 1 : 0, config.enemy_shots ? 1 : 0, config.enemy_shots_hurt ? 1 : 0, config.enemy_shots_sound ? 1 : 0, config.enemy_mirror_guard ? 1 : 0);
     // round 23 B: the mirror diagnostics (always), the not-holding rule, the in-vehicle test (docs/enemy-sync.md 14.8)
@@ -5378,6 +6886,12 @@ void Tick(const TickIn& in, double now) noexcept {
     if (!P1Guarded(in, now)) Stop("the tick");
 }
 
+bool TakesIdtab() noexcept { return g_idt_want; }
+bool OwnedIdOf(std::uintptr_t entity, std::uint32_t* id) noexcept { return entity && g_oset.Size() && g_oset.Find(entity, id); }
+bool AnyOwned() noexcept { return g_oset.Size() != 0; }
+bool TakesCorpses() noexcept { return g_corpse_want; }
+bool TakesCarry() noexcept { return g_carry_want; }
+bool TakesAlert() noexcept { return g_alert_want; }
 bool IsFrozenMirror(std::uintptr_t entity) noexcept { return g_any_frozen.load(std::memory_order_relaxed) && g_mset.Find(entity); }
 bool AnyFrozen() noexcept { return g_any_frozen.load(std::memory_order_relaxed); }
 bool HoldCopy(std::uint32_t id, double ms, const char* why) noexcept {
@@ -5439,7 +6953,10 @@ GateView Gate() noexcept {
     GateView g;
     g.role = g_role.load();
     g.mirroring = g_mirroring.load();
+    // round 45 review (G87 fix): our own world print for every other module's "same world" check (bt_sync KILL, bt_void, odradek:
+    // host-side gates on his real save), the enemy key (the host's print once the guest adopted it) only for enemy_combat / enemy_phit
     g.guids = g_fp_done ? g_guids : 0;
+    g.key_guids = KeyGuids();
     g.world = g_world;
     g.gen = g_gen;
     return g;
@@ -5462,6 +6979,11 @@ bool MirrorOf(std::uint32_t actor_id, std::uintptr_t* actor, std::uintptr_t* ent
 }
 std::uint32_t PickedId() noexcept { return g_pick.actor && StillOurs() ? g_pick.id : 0; }
 std::uint32_t LookId() noexcept { return g_look_id; }
+bool PosedHere(std::uint32_t id) noexcept {
+    for (const Mirror& m : g_mirrors)
+        if (m.id == id && m.frozen) return m.slot >= 0;
+    return false;
+}
 bool RenderClock(double* render_ms) noexcept {
     if (!g_clock.have) return false;
     *render_ms = g_clock.Render(g_tnow);
@@ -5564,8 +7086,8 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             Log("[enemy] sync: role %s, %s, parts ours 0x%02X theirs 0x%02X%s, fp ids %08X guids %08X count %u (%s), mirrors n=%zu frozen=%u posed=%u/%d%s, SEN1 rx %u (bad %u) "
                 "SEP1 rx %u, sent: SEN1 %u SEP1 %u; %s; guards: attacker drops %u, target drops %u, shot drops %u",
                 g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo", !g_want ? "off (enemy_sync=0)" : g_stopped ? "STOPPED" : !g_switch ? "off (enemy_sync 2)" : g_mirroring ? "on" : "waiting",
-                OurParts(), hp ? peer.parts : 0, hp ? "" : " (no beacon)", g_ids, g_guids, g_count,
-                hp && peer.ids_fp == g_ids && peer.guids_fp == g_guids && peer.enemy_count == g_count && g_count ? "equal" : "differ", g_mirrors.size(), frozen, posed,
+                OurParts(), hp ? peer.parts : 0, hp ? "" : " (no beacon)", KeyIds(), KeyGuids(), KeyCount(),
+                hp && peer.ids_fp == KeyIds() && peer.guids_fp == KeyGuids() && peer.enemy_count == KeyCount() && KeyCount() ? "equal" : "differ", g_mirrors.size(), frozen, posed,
                 g_ecfg.enemy_pose_count, all_seated, g_gs.rx_sen, g_gs.rx_bad, g_gs.rx_sep, g_ss.sen, g_ss.sep, es, g_att_drop.load(), g_tgt_drop.load(), dropped);
             Log("[enemy] host guard (M0): %s, entries refused %u (host unrealized / hidden / far), mirrors released %u (host unrealized / hidden / far), "
                 "hidden here for the host now %u; entry err max %.0f m, host far %.0f m",
@@ -5577,6 +7099,9 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
                 g_our_fake >= 0 ? "fake" : "game state", erules::PlayerDownText(g_peer_down), g_peer_fake >= 0 ? "fake" : "beacon", g_down_held.size(),
                 DownHiddenNow(), DownFreeze() ? "frozen" : "free", g_ds.downs, g_ds.resumed, g_ds.holds, g_ds.hides, g_ds.refused, g_ds.no_change);
             AttackLine(" (status)");
+            IdtStatus();
+            CorpseStatus();  // round 45 (M11 G90)
+            CarryStatus();   // round 45 (M11 G100)
             ecombat::Status();
             {
                 unsigned pending = 0;
@@ -5674,7 +7199,140 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             g_tp_cadence = static_cast<int>(v[1]) == 3 ? 3 : 0;
             Log("[enemy] the driver's teleport cadence: %s", g_tp_cadence ? "every 500 ms" : "above 2 m only");
             return std::snprintf(msg, cap, "cadence %d", g_tp_cadence), true;
-        default: return std::snprintf(msg, cap, "unknown op %d (0 status, 1 on, 2 off, 3 table, 4 outcomes, 5 ownership, 6 variant, 7 cadence, 8 0/1 ownership, 9 1|2 0|1|2 a player down faked)", op), false;
+        case 10: {
+            // round 45 (M11 G87): the per-GUID id table. 10 [0]: its state; 10 1 <id> (hidden runs, the guest): her GUID for that id made
+            // to differ (-1 the first frozen mirror; 0 clears), her census at once; 10 2 (hidden runs, the guest): the reinforce guard's check;
+            // 10 3 <1|0> (hidden runs, the guest; round 45 review): 1 the host's beacon world counter read as moved on (her adopted print
+            // dropped and refused: erules::IdtabHostMoved), 0 that cleared and her pin cleared as her own world change (a follow load) does
+            const int sub = static_cast<int>(v[1]);
+            if (sub == 0) {
+                IdtStatus();
+                return std::snprintf(msg, cap, "idtab: %s, bound %u, host only %u, moved %u, collide %u",
+                                     IdtOn() || (g_role == 1 && g_idt_peer_last == 1) ? "on" : "off", g_idt.Stats().bound, g_idt.Stats().host_only,
+                                     g_idt.Stats().moved, g_idt.Stats().collide), true;
+            }
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
+            if (g_role != 2) return std::snprintf(msg, cap, "the guest only"), false;
+            if (sub == 2) return ReinfDevCheck(msg, cap);
+            if (sub == 3) {
+                g_idt_fake_moved = v[2] != 0;
+                if (!g_idt_fake_moved) g_idt_pin_guids = g_idt_pin_host_world = 0, g_idt_host_moved = false;
+                Log("[enemy] idtab: enemy_sync 10 3: %s", g_idt_fake_moved ? "the host's world counter read as moved on (a test)" :
+                    "the test's moved world cleared, her pin cleared as her own world change does");
+                return std::snprintf(msg, cap, "idtab moved test %d", g_idt_fake_moved ? 1 : 0), true;
+            }
+            if (sub != 1) return std::snprintf(msg, cap, "enemy_sync 10 [0 | 1 <id: -1 the first frozen mirror, 0 clear> | 2 | 3 <1|0>]"), false;
+            std::uint32_t id = 0;
+            if (v[2] < 0) {
+                for (const Mirror& m : g_mirrors)
+                    if (m.frozen && !id) id = m.id;
+                if (!id) return std::snprintf(msg, cap, "enemy_sync 10 1 -1: no frozen mirror now"), false;
+            } else {
+                id = static_cast<std::uint32_t>(v[2]);
+            }
+            g_idt_fake = id;
+            g_idt_next = 0;
+            Log("[enemy] idtab: enemy_sync 10 1: %s", id ? "her GUID for one id made to differ (a test; her census again at once)" : "the test's differing GUID cleared");
+            if (id) Log("[enemy] idtab: test: her GUID for id=%05X differs from now (it is %s here)", id, FindMirror(id) ? "a frozen mirror" : "no mirror");
+            return std::snprintf(msg, cap, "idtab test id %05X", id), true;
+        }
+        case 11: {
+            // round 45 (M11 G90): the corpses. 11 [0]: their state; 11 <state 1..5 | -1> [id | 0] (hidden runs, the host): the state its
+            // CORPSE reports for that dead enemy (0: the newest lying corpse), a test (1 lying, 2 carried, 3 hidden, 4 unloaded, 5 gone);
+            // -1 clears every test state
+            const int sub = static_cast<int>(v[1]);
+            if (sub == 0) {
+                CorpseStatus();
+                return std::snprintf(msg, cap, "corpses: %s, host %zu, guest records %zu, frames %zu", g_corpse_want ? "on" : "off", g_hcorpse.size(), g_gcorpse.size(),
+                                     g_corpse_pose.size()), true;
+            }
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
+            if (g_role != 1) return std::snprintf(msg, cap, "the host only"), false;
+            if (sub < 0) {
+                Log("[enemy] enemy_sync 11 -1: %zu corpse test state(s) cleared (the real states again)", g_corpse_fake.size());
+                g_corpse_fake.clear();
+                return std::snprintf(msg, cap, "corpse test states cleared"), true;
+            }
+            if (sub > 5) return std::snprintf(msg, cap, "enemy_sync 11 [0 | <state 1..5> [id | 0] | -1]"), false;
+            const std::uint32_t id = v[2] > 0 ? static_cast<std::uint32_t>(v[2]) : g_hc_newest;
+            if (!id || !g_hcorpse.count(id)) return std::snprintf(msg, cap, "enemy_sync 11: no such corpse (%05X)", id), false;
+            g_corpse_fake[id] = static_cast<std::uint8_t>(sub);
+            Log("[enemy] enemy_sync 11: corpse id=%05X reported as %s from now (a TEST state; its real state: %s)", id, erules::CorpseStateText(static_cast<std::uint8_t>(sub)),
+                erules::CorpseStateText(g_hcorpse[id].state));
+            return std::snprintf(msg, cap, "corpse %05X test state %d", id, sub), true;
+        }
+        case 12: {
+            // round 45 (M11 G100): the carried down MULEs. 12 [0]: their state; 12 <state 1..5 | -1> [id | 0] (hidden runs, the host): the
+            // state its CORPSE kCorpseDown entry reports for that down MULE (0: the newest tie-up this game keeps, else the newest carried),
+            // a test (1 lying, 2 carried, 3 hidden, 4 unloaded, 5 gone); -1 clears every test state
+            const int sub = static_cast<int>(v[1]);
+            if (sub == 0) {
+                CarryStatus();
+                return std::snprintf(msg, cap, "carried down MULEs: %s, host %zu, guest records %zu, hidden %zu", g_carry_want ? "on" : "off", g_hdown.size(), g_gdown.size(),
+                                     g_carry_hid.size()), true;
+            }
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
+            if (g_role != 1) return std::snprintf(msg, cap, "the host only"), false;
+            if (sub < 0) {
+                Log("[enemy] enemy_sync 12 -1: %zu carried-MULE test state(s) cleared (the real states again)", g_down_fake.size());
+                g_down_fake.clear();
+                return std::snprintf(msg, cap, "carried-MULE test states cleared"), true;
+            }
+            if (sub > 5) return std::snprintf(msg, cap, "enemy_sync 12 [0 | <state 1..5> [id | 0] | -1]"), false;
+            std::uint32_t id = v[2] > 0 ? static_cast<std::uint32_t>(v[2]) : ecombat::TieNewest();
+            if (!id) id = g_hd_newest;
+            const HostEnemy* he = nullptr;
+            for (const HostEnemy& h : g_host)
+                if (h.id == id) he = &h;
+            if (!id || !he) return std::snprintf(msg, cap, "enemy_sync 12: no such enemy here (%05X)", id), false;
+            const erules::Defeat d = he->now.realized ? erules::OutcomeOf(U32(he->actor + 0xEA0), he->now.ea4) : erules::Defeat::none;
+            if (d == erules::Defeat::none || d == erules::Defeat::dead || he->now.dead)
+                return std::snprintf(msg, cap, "enemy_sync 12: %05X is not down (%s)", id, erules::DefeatText(static_cast<std::uint8_t>(d))), false;
+            g_down_fake[id] = static_cast<std::uint8_t>(sub);
+            Log("[enemy] enemy_sync 12: down MULE id=%05X (%s) reported as %s from now (a TEST state of the carried-MULE entry)", id, erules::DefeatText(static_cast<std::uint8_t>(d)),
+                erules::CorpseStateText(static_cast<std::uint8_t>(sub)));
+            return std::snprintf(msg, cap, "carried MULE %05X test state %d", id, sub), true;
+        }
+        case 13: {
+            // round 45 (M11 G94 + G95): 13 [0] the pause keep and the camp alerts; 13 1 [phase 3..5] (hidden runs, the guest): a TEST
+            // ALERT for the nearest camp of hers whose members are all frozen mirrors of the host's (its phase, the gap and her distance
+            // not checked)
+            const int sub = static_cast<int>(v[1]);
+            double last = 0, since = 0;
+            const bool fresh = sync::PartnerStopped(&last, &since);
+            if (sub == 0) {
+                Log("[enemy] pause (round 45): keep %s (enemy_pause_keep_s=%.0f; partner stopped %s%.1f s; keeps %u, capped %u, longest %.1f s, notices %u); this game "
+                    "stopped %d; camp alerts %s: sent %u, tests %u, no peer %u, received %u (bad %u), raised %u, skipped %u",
+                    g_pause_keep ? "ON" : "off", g_pause_keep_ms / 1000.0, fresh ? "now, " : "no, ", fresh && since > 0 ? (g_tnow - since) / 1000.0 : 0.0, g_ps.keeps,
+                    g_ps.capped, g_ps.longest_ms / 1000.0, g_ps.notices, sync::LocalStopped() ? 1 : 0, g_alert_want ? "on" : "off", g_as.sent, g_as.tests, g_as.no_peer,
+                    g_as.rx, g_as.bad, g_as.raised, g_as.skipped);
+                return std::snprintf(msg, cap, "pause keep %s, camp alerts sent %u received %u raised %u", g_pause_keep ? "on" : "off", g_as.sent + g_as.tests, g_as.rx,
+                                     g_as.raised), true;
+            }
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
+            if (g_role != 2) return std::snprintf(msg, cap, "the guest only"), false;
+            if (sub != 1) return std::snprintf(msg, cap, "enemy_sync 13 [0 | 1 [phase 3..5]]"), false;
+            if (!g_cp_ok) return std::snprintf(msg, cap, "no camp walk (its byte checks)"), false;
+            if (!scene::PeerTakesEnemyAlert()) return std::snprintf(msg, cap, "the host does not take camp alerts (no kCap2EnemyAlert)"), false;
+            const int ph = v[2] >= 3 && v[2] <= 5 ? static_cast<int>(v[2]) : 3;
+            CampWalk(g_tnow);
+            double sam[3] = {};
+            std::uintptr_t local = g_our_sam.load(std::memory_order_relaxed);
+            const bool have_sam = local && LocalPlace(reinterpret_cast<game::Entity*>(local), sam);
+            std::map<std::uint64_t, AlertCamp> camps;
+            AlertCamps(g_tnow, have_sam ? sam : nullptr, camps);
+            const AlertCamp* best = nullptr;
+            std::uint64_t bk = 0;
+            for (const auto& kv : camps) {
+                const erules::AlertCampIn& c = kv.second.in;
+                if (c.mirrors == 0 || c.hers != 0 || c.mirrors != c.members || c.her_dist_m < 0) continue;
+                if (!best || c.her_dist_m < best->in.her_dist_m) best = &kv.second, bk = kv.first;
+            }
+            if (!best) return std::snprintf(msg, cap, "enemy_sync 13 1: no camp of frozen mirrors here"), false;
+            if (!AlertSend(bk, *best, static_cast<std::uint8_t>(ph), true, g_tnow)) return std::snprintf(msg, cap, "the ALERT did not encode"), false;
+            return std::snprintf(msg, cap, "test ALERT %s phase %d sent (n=%zu)", CampName(bk), ph, best->ids.size()), true;
+        }
+        default: return std::snprintf(msg, cap, "unknown op %d (0 status, 1 on, 2 off, 3 table, 4 outcomes, 5 ownership, 6 variant, 7 cadence, 8 0/1 ownership, 9 1|2 0|1|2 a player down faked, 10 the id table, 11 corpses, 12 carried down MULEs, 13 the pause keep and camp alerts)", op), false;
     }
 }
 
@@ -5801,7 +7459,7 @@ bool Look(const double (&v)[3], char* msg, std::size_t cap) noexcept {
                                : picked ? PickedId()
                                : owned  ? owned_id
                                : front  ? g_look_id
-                               : outcome ? g_outcome_id
+                               : outcome ? (ecombat::TieNewest() ? ecombat::TieNewest() : g_outcome_id)  // round 45 (G91): the newest kept tie-up first
                                         : 0;
     if (picked && !want) return std::snprintf(msg, cap, "no probe pick (enemy_probe 0)"), false;
     if ((v[0] == -2 || behind || side) && !want) return std::snprintf(msg, cap, "no enemy shot replayed yet"), false;
@@ -6062,9 +7720,12 @@ bool Camp(const double (&v)[3], char* msg, std::size_t cap) noexcept {
                 c.host_loaded ? 1 : 0, c.phase, c.cp_phase, c.pending ? 1 : 0, (std::max)(0.0, (kv.second.hold_until - g_tnow) / 1000.0),
                 erules::OwnReasonText(kv.second.v.reason));
         }
+        unsigned own_changes = 0;
+        for (const auto& kv : g_camps) own_changes += kv.second.changes.total;
         Log("[enemy] camp rows n=%u (of %zu known; owned here n=%u; carried %u, carry failed %u, down already %u, followers hidden %u now %zu, stragglers %u, "
-            "no-take %zu)",
-            rows, g_camps.size(), OwnedHereCount(), g_carried, g_carry_failed, g_carry_down, g_guard_hidden, g_fhid.size(), g_stragglers, g_no_take.size());
+            "no-take %zu; her kills seen %u, kept %u, pending %zu; own changes %u, most in a minute %u)",
+            rows, g_camps.size(), OwnedHereCount(), g_carried, g_carry_failed, g_carry_down, g_guard_hidden, g_fhid.size(), g_stragglers, g_no_take.size(),
+            g_her_dead_seen, g_her_dead_kept, g_her_dead.size(), own_changes, g_camp_flip_max);
         return std::snprintf(msg, cap, "camp rows n=%u", rows), true;
     }
     if (op == 3) {

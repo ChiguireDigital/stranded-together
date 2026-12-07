@@ -30,7 +30,8 @@ param(
     [Parameter(Mandatory)][string[]]$Scenarios,
     [string]$SeedSaves,
     [ValidateSet('full', 'profile-only')][string]$GuestSeed = 'full',
-    [ValidateRange(30, 360)][int]$TimeoutSec = 360,
+    # Passed to Start-TestRun.ps1 only when given: by default every scenario's own 'timeout' line decides (360 s, up to 1200 s).
+    [ValidateRange(30, 1200)][int]$TimeoutSec = 360,
     [string]$BuildDir,
     [switch]$NoBuild,
     [switch]$BuildEach,
@@ -145,7 +146,8 @@ try {
             Post @{ Item = $key; ItemStatus = 'running'; Detail = 'starting'; Log = "run $($i + 1)/$($list.Count): $name"; Done = $i }
             $before = @{}
             if (Test-Path $runsRoot) { Get-ChildItem $runsRoot -Directory | ForEach-Object { $before[$_.Name] = $true } }
-            $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $startTestRun, '-Scenario', $list[$i], '-TimeoutSec', $TimeoutSec, '-BuildDir', $BuildDir)
+            $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $startTestRun, '-Scenario', $list[$i], '-BuildDir', $BuildDir)
+            if ($PSBoundParameters.ContainsKey('TimeoutSec')) { $a += @('-TimeoutSec', $TimeoutSec) }
             if ($SeedSaves) { $a += @('-SeedSaves', $SeedSaves) }
             if ($GuestSeed -ne 'full') { $a += @('-GuestSeed', $GuestSeed) }
             if ($built -and -not $BuildEach) { $a += '-NoBuild' }

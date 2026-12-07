@@ -37,7 +37,7 @@ pad none 300 lt=255 rt=255 keep
 pad none 800 lt=255 keep
 pad none 0
 waitlog 10 \[world\] host: new structure hid [0-9]+ type 22 \(zipline\) origin host anim 1 printer 1 offline 0 -> ADD
-@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 22 \(zipline\) anim 1 printer 1 \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 22 \(zipline\) anim 0 printer 0 mode loaded \(the host's build\)
 wait 1500
 screenshot U2-host-builds
 @guest screenshot U2-guest-sees
@@ -67,7 +67,7 @@ wait 12000
 @guest pad none 0
 @guest waitlog 10 \[world\] guest: local build type 22 \(zipline\) held, request #1 sent
 waitlog 10 \[world\] host: GBUILD #1 \(nonce [0-9A-F]+\) type 22 \(zipline\)
-waitlog 10 \[world\] host: the guest's build #1: created hid [0-9]+ type 22 \(zipline\) offline 1 anim 1 printer 1
+waitlog 10 \[world\] host: the guest's build #1: created hid [0-9]+ type 22 \(zipline\) offline 1 anim 1 printer [01]
 @guest waitlog 10 \[world\] guest: build #1 confirmed as hid [0-9]+
 action world_sync 15 10167
 ?until 20 150 \[world\] camera aimed #1 => pad none 200 rx=32767

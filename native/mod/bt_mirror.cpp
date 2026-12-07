@@ -148,6 +148,7 @@ struct Slot {
     std::atomic<uptr> r_actor{0}, r_comp{0}, r_ent{0};
     std::atomic<u32> r_id{0}, r_own7C{0};
     std::atomic<unsigned> r_own80{0};
+    std::atomic<unsigned> found{0};               // round 47 (M13 D3): FOUND actions dropped on this mirror since its start (bt_sense reads it)
 };
 Slot g_slot[M::kMax];
 std::atomic<unsigned> g_drop_found{0}, g_drop_catch{0}, g_drop_caught{0};
@@ -178,6 +179,7 @@ u64 ActionDetour(u64 comp, u64 msg, u64 c, u64 d) {
             if (I::Read(static_cast<uptr>(msg) + 0x10, hash) && M::DropAction(hash) && actor && back > 0xE8 && back - 0xE8 == actor &&
                 I::Read(actor + kActId, id) && id == s.d_id.load(std::memory_order_relaxed)) {
                 (hash == R::kGzActionFound ? g_drop_found : g_drop_catch).fetch_add(1, std::memory_order_relaxed);
+                if (hash == R::kGzActionFound) s.found.fetch_add(1, std::memory_order_relaxed);
                 return 0;  // dropped (a void handler)
             }
             break;
@@ -275,6 +277,7 @@ struct Rx {  // the latest GZST2 entry per field and locator
     bool used = false;
     R::Gz2Entry e;
     double ms = 0;
+    bool local = false;  // round 46 (G103): the entry is this game's own sensing of her body (bt_sense), not her GZST2
 };
 constexpr unsigned kRxCap = 16;
 Rx g_rx[kRxCap];
@@ -298,7 +301,7 @@ Sent g_sent[16];
 int g_role = 0, g_level = 0;  // config (Install): 1 host, 2 guest; bt_sync
 bool g_peer = false;
 R::LineBudget g_budget;  // every line of this module: at most 16 a second
-unsigned g_tx = 0, g_rx_n = 0, g_rx_bad = 0, g_started = 0, g_refused = 0;
+unsigned g_tx = 0, g_rx_n = 0, g_rx_bad = 0, g_started = 0, g_refused = 0, g_local_n = 0, g_started_local = 0;
 double g_gate_ms = -1e18, g_drop_line_ms = 0;
 unsigned g_drop_logged = 0;
 u32 g_last_loc = 0;
@@ -467,7 +470,8 @@ void ApplyWrites(unsigned i, int role, const R::Gz2Entry& e) {
     }
 }
 
-bool Start(const TickCtx& c, const I::GzInfo& z, const R::Gz2Entry& e, uptr ent, uptr comp, bool turn_only, const char* turn_why, double now) {
+bool Start(const TickCtx& c, const I::GzInfo& z, const R::Gz2Entry& e, uptr ent, uptr comp, bool turn_only, const char* turn_why, double now,
+           bool local = false) {
     const int at = FreeRec();
     if (at < 0) return false;
     const unsigned i = static_cast<unsigned>(at);
@@ -495,7 +499,7 @@ bool Start(const TickCtx& c, const I::GzInfo& z, const R::Gz2Entry& e, uptr ent,
     m.turn_only = turn_only, m.turn_why = turn_why, m.own80 = own80, m.own7C = own7C, m.trig = z.trig;
     m.start_ms = now, m.next_line_ms = now;
     Slot& s = g_slot[i];
-    s.actor.store(0), s.lost.store(0), s.writes.store(0), s.kind.store(-1), s.agit.store(false), s.r_due.store(false);
+    s.actor.store(0), s.lost.store(0), s.writes.store(0), s.kind.store(-1), s.agit.store(false), s.r_due.store(false), s.found.store(0);
     s.id.store(z.id), s.ent.store(ent), s.comp.store(comp);
     u32 bits7C = 0;
     std::memcpy(&bits7C, &own7C, sizeof(bits7C));
@@ -508,9 +512,14 @@ bool Start(const TickCtx& c, const I::GzInfo& z, const R::Gz2Entry& e, uptr ent,
     }
     ApplyWrites(i, c.role, e);
     ++g_started;
-    char tail[96] = "";
+    if (local) ++g_started_local;
+    char tail[160] = "";
     if (turn_only && !c.real_save && !g_force_turn) std::snprintf(tail, sizeof(tail), " (turn only: %s)", turn_why ? turn_why : "?");
     else if (turn_only) std::snprintf(tail, sizeof(tail), "%s", c.real_save ? " (real save: turn only)" : " (real save: turn only) (rehearsed: bt_sync 13 1)");
+    if (local) {  // round 46 (G103): no GZST2 behind it: this game's own gazer senses the partner's body
+        const std::size_t used = std::strlen(tail);
+        std::snprintf(tail + used, sizeof(tail) - used, " (source: this game's own gazer senses the partner's body)");
+    }
     Lg("[bt] mirror: on: loc %08X kind %u agit %.2f (field %08X %s), you %.1f m from it (trigger %.1f m), own +0x80 %u +0x7C %.2f%s", z.loc,
        static_cast<unsigned>(e.kind), e.agit / 255.0, z.field, R::FieldName(z.field), z.pdist, z.trig, static_cast<unsigned>(own80), own7C, tail);
     return true;
@@ -727,7 +736,7 @@ void GatePass(const TickCtx& c, double now) {
             bool turn = real;
             const char* why = c.real_save ? "real save" : g_force_turn ? "the bt_sync 13 rehearsal" : nullptr;
             if (!turn && !DropsReady()) turn = true, why = "the drop hooks are not in";
-            Start(c, *z, r.e, ent, comp, turn, why, now);
+            Start(c, *z, r.e, ent, comp, turn, why, now, r.local);
         } else if (o.held) {
             NoteHeld(r.e.loc, o.why, now);
         } else {
@@ -780,8 +789,29 @@ void OnMsg(std::uint8_t type, const std::uint8_t* msg, std::size_t n, double now
             for (Rx& x : g_rx)
                 if (FindRec(x.e.field, x.e.loc) < 0 && (!r || x.ms < r->ms)) r = &x;
         if (!r) continue;
-        r->used = true, r->e = e, r->ms = now_ms;
+        r->used = true, r->e = e, r->ms = now_ms, r->local = false;
     }
+}
+
+unsigned FoundDrops(std::uint32_t field, std::uint32_t loc) noexcept {
+    if (g_key < 1 || g_dead.load()) return 0;
+    for (unsigned i = 0; i < M::kMax; ++i)
+        if (g_m[i].used && g_m[i].on && g_m[i].loc == loc && g_m[i].field == field) return g_slot[i].found.load(std::memory_order_relaxed);
+    return 0;
+}
+
+void LocalSense(const btrules::Gz2Entry& e, double now_ms) noexcept {
+    if (g_key < 1 || g_dead.load() || !R::Gz2EntryValid(e)) return;
+    Rx* r = FindRx(e.field, e.loc);
+    if (r && !r->local && now_ms - r->ms <= 500.0) return;  // her own GZST2 for it is fresh: it carries her gazer's own kind and agitation
+    for (Rx& x : g_rx)
+        if (!r && !x.used) r = &x;
+    if (!r)
+        for (Rx& x : g_rx)
+            if (FindRec(x.e.field, x.e.loc) < 0 && (!r || x.ms < r->ms)) r = &x;
+    if (!r) return;
+    ++g_local_n;
+    r->used = true, r->e = e, r->ms = now_ms, r->local = true;
 }
 
 void Tick(const TickCtx& c) noexcept {
@@ -887,9 +917,9 @@ void Status(char* out, std::size_t cap) noexcept {
     if (g_key < 1) return void(std::snprintf(out, cap, "mirror: off (bt_gazer_mirror=0, or not a two-game session)"));
     unsigned on = 0, back = 0, turn = 0;
     for (const Mir& m : g_m) on += m.on ? 1u : 0u, back += m.back ? 1u : 0u, turn += (m.on && m.turn_only) ? 1u : 0u;
-    std::snprintf(out, cap, "mirror: %s%s; on %u (turn only %u) back %u; got %u bad %u, sent %u, started %u refused %u, drops %u/%u/%u; last %08X %s",
+    std::snprintf(out, cap, "mirror: %s%s; on %u (turn only %u) back %u; got %u bad %u, local %u, sent %u, started %u (local %u) refused %u, drops %u/%u/%u; last %08X %s",
                   g_off ? "OFF: " : "", g_off ? (g_off_why ? g_off_why : "?") : (g_drops_in ? "drops in" : "drops not in"), on, turn, back, g_rx_n,
-                  g_rx_bad, g_tx, g_started, g_refused, g_drop_found.load(), g_drop_catch.load(), g_drop_caught.load(), g_last_loc,
+                  g_rx_bad, g_local_n, g_tx, g_started, g_started_local, g_refused, g_drop_found.load(), g_drop_catch.load(), g_drop_caught.load(), g_last_loc,
                   g_last_why ? g_last_why : "-");
 }
 

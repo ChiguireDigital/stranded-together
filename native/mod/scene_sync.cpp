@@ -18,6 +18,32 @@
 #include "game_actions.hpp"
 #include "link.hpp"
 #include "log.hpp"
+#include "partner_tackle.hpp"
+#include "mission_watch.hpp"
+#include "mule_theft.hpp"
+#include "bot_share.hpp"
+#include "carrier_share.hpp"
+#include "vehicle_battery.hpp"
+#include "garage_share.hpp"
+#include "vehicle_share.hpp"
+#include "ping_relay.hpp"
+#include "hey_relay.hpp"
+#include "throw_sync.hpp"
+#include "war_gimmicks.hpp"
+#include "bt_catlink.hpp"
+#include "bt_sense.hpp"
+#include "bt_clock.hpp"
+#include "like_relay.hpp"
+#include "partner_look.hpp"
+#include "settings_match.hpp"
+#include "world_cargo.hpp"
+#include "world_share.hpp"
+#include "delivery.hpp"
+#include "vehicle_cargo.hpp"
+#include "handover.hpp"
+#include "res_ledger.hpp"
+#include "bb_state.hpp"
+#include "sub_relay.hpp"
 #include "overlay/overlay_input.hpp"
 #include "partner_source.hpp"
 #include "player_sync.hpp"
@@ -25,9 +51,12 @@
 #include "rescue_rules.hpp"
 #include "ride_together.hpp"
 #include "scene_rules.hpp"
+#include "notice_rules.hpp"
 #include "boss_puppet.hpp"
 #include "boss_sync.hpp"
 #include "shot_sync.hpp"
+#include "enemy_sync.hpp"
+#include "enemy_phit.hpp"
 #include "shot_wire.hpp"
 #include "story_catalogue.hpp"
 #include "story_jump.hpp"
@@ -39,6 +68,7 @@ namespace st::scene {
 namespace {
 namespace mem = partner::mem;
 namespace R = scenerules;
+namespace nrules = st::notice::rules;
 
 constexpr std::uintptr_t kImage = 0x140000000ull;  // ds.exe VAs at its preferred base
 std::uintptr_t A(std::uintptr_t va) noexcept { return mem::Base() + (va - kImage); }
@@ -168,7 +198,24 @@ struct Cfg {
     bool cut_follow = false;    // round 33 S3: cut_follow=1 for a host or guest of a host_save=1 session with cutscene_sync=1 (CUTPLAN)
     bool intro_link = false;    // round 34: section_intro_link=1 for a guest of a host_save=1 session with section follow on
     bool rescue = false;        // round 35 S0: section_rescue=1 for a guest of a host_save=1 session with section follow on
+    bool down_rejoin = false;   // round 38 (G31): down_rejoin=1 for a host or guest of a host_save=1 session with cutscene_sync=1
+    bool faint_regroup = false; // round 38 (G35): faint_regroup=1 for a host or guest with cutscene_sync=1 (the regroup: host_save=1)
+    bool orders = false;        // round 39 (G40): order_relay=1 for a host or guest with cutscene_sync=1 (kCapOrders in the HELLO)
+    bool mission = false;       // round 39 (G45): mission_watch=1 for a host or guest of a host_save=1 session with cutscene_sync=1 (NODE)
+    bool sub = false;           // round 39 (G48): sub_relay=1 for a host or guest with cutscene_sync=1 (kCapSub in the HELLO: SUB1)
+    bool ft_follow = false;     // round 41 (G57): ft_follow=1 for a host or guest with cutscene_sync=1 (FAST; the follow: host_save=1)
+    bool frange_follow = false; // round 41 (G58): frange_follow=1 (the guest: Frange followed; 0, the default: not followed, a banner only)
+    int hold_max_s = R::kHoldMaxDefaultS;  // round 38 (G33): session.ini cutscene_hold_max_s (0: only the 10 min cap)
 } g_cfg;
+// Round 38 (G33): the guest's 'Keep playing' (the F9 menu's button through coop_session, or scene 9): taken by Presence.
+std::atomic<bool> g_keep_req{false};
+std::atomic<const char*> g_keep_src{""};
+// Round 38 (G33), hidden runs only (scene 8): the host's AREA carries a fake moment (Game Over / Knot Space bits) until
+// fake_until (local clock). Nothing in the host's own game changes.
+struct FakeMoment {
+    std::uint64_t gs = 0;
+    double until = 0;
+} g_fake_mom;
 bool g_installed = false;
 bool g_detect_ok = false;  // the sequence reads
 bool g_hide_ok = false;
@@ -341,6 +388,9 @@ struct Link {
     const char* end_reason = nullptr;  // why the partner's cutscene ended, when not by its own CUT
     std::uint64_t tx_hello = 0, tx_cut = 0, rx_hello = 0, rx_cut = 0, rx_reserved = 0, rx_bad = 0, rx_stale = 0, unsent = 0;
     std::uint64_t tx_plan = 0, rx_plan = 0;  // round 33 S3 (this link session's)
+    std::uint32_t peer_caps2 = 0;  // round 42 (the Hey relay): the partner's CAPS (0 until one came: an older build sends none)
+    bool peer_caps = false;
+    std::uint64_t tx_caps = 0, rx_caps = 0;
 } g_ln;
 R::Episode g_ep;
 double g_link_ms = 0;  // round 33 S3: the episode linked since (local clock; 0 not linked)
@@ -404,6 +454,9 @@ struct PartnerArea {
     std::uint16_t since_area = R::kNoArea;
     double area_since = 0;
 } g_pa;
+// Round 38 review fix (G33): the guest's tracker of the host's down (DownWatchTick: his AREA's Knot Space / Game Over until he
+// is back) is on: his cutscenes meanwhile (his death's, his wake-up's) hold her only in a linear section (Presence).
+bool g_host_down = false;
 struct GuestSection {
     bool p_in = false;            // the host's last fresh AREA said: in a section
     std::uint32_t p_no = 0;
@@ -421,7 +474,109 @@ struct GuestSection {
     double synced_ms = 0;         // round 35: her last tick in a synced fight (the 2 s hold over feed gaps)
     R::SectionHoldOut out;
     char banner[200] = {};
+    char event[200] = {};         // round 40: its stable text for the info log (SectionEventText; "" none)
 } g_gx;
+// Round 38 (G31, docs/coop-session.md "The guest down in the open world"): her down state over SCN1 DOWN (down_rejoin=1).
+// The guest sends hers on a change and every 1 s while down (every 5 s while up); the host keeps the newest (stale after
+// kDownStaleMs) for its banner and hands her ask for its newest save to coop_session (GuestDownAsk, any thread).
+constexpr double kDownStaleMs = 6000;
+struct DownLink {
+    // the guest's
+    R::DownMsg sent;
+    bool sent_any = false;
+    double next_ms = 0;
+    std::uint32_t asks = 0;  // her asks this run (counting up: the DOWN request_no)
+    std::uint32_t ask = 0;   // this down episode's newest ask (0 none)
+    std::uint64_t tx = 0, rx = 0;
+    // the host's
+    bool have = false;
+    R::DownMsg peer;
+    double rx_ms = 0;
+    std::uint32_t seen_ask = 0;           // the newest ask number received this link session
+    std::uint8_t shown = R::kDownUp;      // the code logged last
+} g_dn;
+std::atomic<std::uint32_t> g_dn_ask{0};  // the host: her newest ask coop_session has not taken yet (0 none)
+// Round 38 (M4 G35, docs/coop-session.md "A faint"): each game's own faint (its gs bit 14, its Sam's position) and, the guest,
+// the host's (his AREA's kGsFaint, his newest pose); the regroup after one that moved a player more than 200 m (FaintTick).
+struct FaintState {
+    R::FaintTrack self, host;
+    R::RegroupOffer offer;
+    double back_at = 0;        // the teleport to the host is due (0 none); retried until back_until
+    double back_until = 0;
+    const char* back_what = "";
+    double back_from[3] = {};  // where she was (the check line)
+    double check_at = 0;       // the "within N m" line after the teleport
+    double banner_until = 0;   // her own faint's banner
+    char banner[200] = {};
+    char text[200] = {};       // the banner this tick ("" none)
+    char event[200] = {};      // round 40: its stable text for the info log (no seconds; "" none)
+    std::uint32_t regroups = 0;
+    bool told_no_pos = false;
+} g_ft;
+std::atomic<bool> g_faint_peer{false};  // the partner takes the faint codes (kCapFaint): enemy_sync's beacon reads it
+std::atomic<bool> g_nodes_peer{false};   // round 39 (G45): the partner takes NODE (kCapNode): mission_watch reads it
+std::atomic<bool> g_orders_peer{false};  // round 39 (G40): the partner takes ORD1 (kCapOrders): order_relay reads it
+std::atomic<bool> g_cargo_peer{false};   // round 40 (M6): the partner takes ORD1's cargo trailer (kCapCargo)
+std::atomic<bool> g_sub_peer{false};     // round 39 (G48): the partner takes SUB1 (kCapSub): sub_relay reads it
+std::atomic<bool> g_hey_peer{false};     // round 42 (the Hey relay): the partner takes HEY1 (CAPS kCap2Hey): hey_relay reads it
+std::atomic<bool> g_wcargo_peer{false};  // round 43 (G68): the partner takes BAG1 (CAPS kCap2WorldCargo): world_cargo reads it
+std::atomic<bool> g_dlv_peer{false};     // round 43 (G67): the partner takes the delivery (CAPS kCap2Delivery): delivery reads it
+std::atomic<bool> g_vcar_peer{false};    // round 43 (G71): the partner takes VCAR (CAPS kCap2VehicleCargo): vehicle_cargo reads it
+std::atomic<bool> g_mtheft_peer{false};  // round 43 (G73): the partner takes THEFT (CAPS kCap2MuleTheft): mule_theft reads it
+std::atomic<bool> g_carriers_peer{false};  // round 44 (G76): the partner takes CAR1 (CAPS kCap2Carriers)
+std::atomic<bool> g_vbat_peer{false};      // round 44 (G83): the partner takes VBT1 (CAPS kCap2VehicleBattery)
+std::atomic<bool> g_garage_peer{false};    // round 44 (G82): the partner takes PARK (CAPS kCap2Garage)
+std::atomic<bool> g_online_peer{false};    // round 44 (G85): the partner mirrors the host's online vehicles (CAPS kCap2OnlineVehicles)
+std::atomic<bool> g_pods_peer{false};      // round 44 (G77): the partner mirrors the host's landed cargo pods (CAPS kCap2WorldPods)
+std::atomic<bool> g_roads_peer{false};     // round 45 (G80 phase B): the partner takes road devotes (CAPS kCap2Roads)
+std::atomic<bool> g_idtab_peer{false};     // round 45 (M11 G87): the partner keys enemies by the per-GUID id table (CAPS kCap2EnemyIdtab)
+std::atomic<bool> g_corpse_peer{false};    // round 45 (M11 G90): the partner takes the host's corpses (CAPS kCap2EnemyCorpse)
+std::atomic<bool> g_carry_peer{false};     // round 45 (M11 G100): the partner takes the carried down MULEs (CAPS kCap2EnemyCarry)
+std::atomic<bool> g_melee_peer{false};     // round 45 (M11 G93): the partner takes the PHIT relay's more strikes (CAPS kCap2EnemyMelee)
+std::atomic<bool> g_alert_peer{false};     // round 45 (M11 G95): the partner takes her camp alerts (CAPS kCap2EnemyAlert)
+std::atomic<bool> g_ram_peer{false};       // round 45 (M11 G99): the partner takes STH1 truck rams (CAPS kCap2TruckRam)
+std::atomic<bool> g_throw_peer{false};     // round 46 (M12 G101): the partner takes THR1 throws (CAPS kCap2Throw): throw_sync reads it
+std::atomic<bool> g_catlink_peer{false};   // round 46 (M12 G105): the partner takes the catcher link (CAPS kCap2CatcherLink): bt_catlink reads it
+std::atomic<bool> g_titan_peer{false};     // round 47 (M13 G108): the partner takes the Titan link (CAPS kCap2TitanLink): bt_catlink reads it
+std::atomic<bool> g_warshell_peer{false};  // round 47 (M13 G111): the partner takes the war shells (CAPS kCap2WarShells): throw_sync reads it
+std::atomic<bool> g_lcensus_peer{false};   // round 47 (M13 G106): the partner takes the catcher census in BST1 (CAPS kCap2LinkCensus): boss_sync reads it
+std::atomic<bool> g_btsense_peer{false};   // round 46 (M12 G103 / G104): the partner takes HGZ (CAPS kCap2BtSense): bt_sense reads it
+std::atomic<bool> g_bthunt_peer{false};    // round 47 (M13 D3): the partner takes HGZ's kHfHunt (CAPS kCap2BtHunt): bt_sense reads it
+std::atomic<bool> g_like_peer{false};      // round 48 (M14 G123): the partner takes / sends LIKE (CAPS kCap2Like on the host): like_relay reads it
+std::atomic<bool> g_look_peer{false};      // round 48 (M14 G120 / G128): the partner takes LOOK (CAPS kCap2Look): partner_look reads it
+std::atomic<bool> g_sets_peer{false};      // round 48 (M14 G126): the partner takes SETS (CAPS kCap2Settings): settings_match reads it
+std::atomic<bool> g_time_peer{false};      // round 48 (M14 G115): the partner takes WXCLK (CAPS kCap2Time): bt_clock reads it
+std::atomic<bool> g_bots_peer{false};    // round 44 (G75): the partner takes BOT1 (CAPS kCap2Bots): bot_share reads it
+std::atomic<bool> g_hand_peer{false};    // round 43 (G69): the partner takes the hand-over (CAPS kCap2Handover): handover reads it
+std::atomic<bool> g_bb_peer{false};      // round 42 (G64): the partner takes BBS1 (kCapBb): bb_state reads it
+std::atomic<bool> g_ledger_peer{false};  // round 42 (G63): the partner takes LDG1 (kCapLedger): res_ledger reads it
+std::atomic<bool> g_hello_known{false};  // round 42 (G63): the partner's HELLO arrived on this link (its caps are known)
+std::atomic<bool> g_ping_peer{false};    // round 41 (G60): the partner takes PNG1 (kCapPing): ping_relay reads it
+std::atomic<bool> g_faint_accept{false};  // scene 10 (hidden runs): the guest's offer accepted as by the key
+// Round 41 (M7 G57, docs/coop-session.md "Fast travel"): each game's own fast travel (its gs bit 12, its Sam's position; FAST start /
+// end to a partner with kCapFast) and the partner's (its FAST: the travel hold, and on the guest the follow after the host's).
+struct FastState {
+    R::FaintTrack self;           // this game's own (R::FaintStep with kFastJumpM)
+    std::uint64_t tx = 0, rx = 0;
+    // the partner's
+    R::TravelHold hold;           // its FAST start .. end (enemy mirrors kept meanwhile)
+    std::uint32_t peer_no = 0;    // its newest FAST's number
+    bool follow = false;          // the guest: the host's FAST end (moved) waits to be followed
+    double follow_since = 0;
+    R::FastMsg peer;              // ... that FAST end
+    double follow_from[3] = {};   // where she was (the check line)
+    const char* wait_why = nullptr;  // the last wait reason logged
+    double next_try = 0;          // the teleport's retry (1 s)
+    double check_at = 0;          // the "within N m" line after the teleport
+    std::uint32_t follows = 0;
+    double banner_until = 0;      // the info log's line (the guest: "<host> fast-travelled ..."; the host: "<guest> ... away")
+    char banner[200] = {};
+    char text[200] = {};          // this tick's ("" none)
+} g_fast;
+std::atomic<bool> g_fast_local{false};    // this game's own gs bit 12 (vehicle_sync: the parked report kept meanwhile)
+std::atomic<bool> g_fast_partner{false};  // the partner's travel hold (enemy_sync: no "host far" release meanwhile)
+std::atomic<std::uint32_t> g_fast_partner_no{0};
+void OnPartnerFast(const R::FastMsg& m, double now);  // with FastTick below
 // Round 32 E: the guest's own area change into a flashback (no save there) and back out of it. Round 33 S2: into every area
 // the host is in (R::FollowDecide).
 struct AreaFollow {
@@ -429,7 +584,28 @@ struct AreaFollow {
     R::FollowStage stage = R::FollowStage::off;  // this tick's (SectionHold reads it)
     std::uint16_t target = R::kNoArea;           // ... and its target (round 34: the intro link's "following")
     char last[200] = {};          // the last wait reason logged
+    bool frange_told = false;     // round 41 (G58): "the host is in Frange: not followed" logged (until he leaves it)
+    double test_hold_until = 0;   // round 41 (G58), scene 11 (hidden runs): no follow until then (local clock)
+    bool test_stale = false;      // ... and the next follow takes the host's pose as not fresh (the facility path)
 } g_af;
+// Round 41 (G58): the arrival snap after a landing beside the host's vehicle, at a facility or at his last position
+// (R::ArrivalSnapDecide): to him when farther than 20 m, else onto the ground when a ray says she is off it; a check line 3 s after.
+struct Arrival {
+    bool pend = false;            // a follow of ArrivalSnapAfter's kinds was requested: armed once she is in `target`
+    R::FollowPose kind = R::FollowPose::none;
+    int target = -1;
+    double req_ms = 0;            // the follow's request (local clock)
+    bool armed = false;
+    double landed_ms = 0;
+    double next_try = 0;          // the placement's 1 s pace
+    double ray_next = 0;          // the ground ray's 0.5 s pace
+    bool ground_off = false, ground_fixed = false;
+    bool placed_host = false;     // one to_host per landing (a vehicle driving on would be chased every second otherwise)
+    double ground_z = 0;
+    int snaps = 0;
+    double check_at = 0;          // the "arrival check" line
+    char why[120] = {};           // the last wait logged
+} g_arr;
 // Round 34: the section intro link (the guest's; R::IntroTrack / IntroLinked / IntroSkipKeep / IntroSkipDue): the anchors, and
 // the host's SKIP kept for this game's copy of the host's section intro (game thread).
 struct Intro {
@@ -462,7 +638,12 @@ void SendHello(double now) {
     R::HelloMsg h;
     h.caps = static_cast<std::uint16_t>(R::kCapCut | (g_mirror_ok ? R::kCapPause : 0) | (g_skipctl_ok ? R::kCapSkip : 0) |
                                         (g_cfg.story_warn ? R::kCapStoryTag : 0) | (g_cfg.section ? R::kCapArea : 0) |
-                                        (g_cfg.cut_follow ? R::kCapCutPlan : 0));
+                                        (g_cfg.cut_follow ? R::kCapCutPlan : 0) | (g_cfg.down_rejoin ? R::kCapDown : 0) |
+                                        (g_cfg.faint_regroup ? R::kCapFaint : 0) | (g_cfg.orders ? R::kCapOrders | R::kCapCargo : 0) |
+                                        (g_cfg.mission && missionwatch::Active() ? R::kCapNode : 0) |
+                                        (g_cfg.sub && subrelay::Takes() ? R::kCapSub : 0) | (g_cfg.ft_follow ? R::kCapFast : 0) |
+                                        (ping::Takes() ? R::kCapPing : 0) | (ledger::Takes() ? R::kCapLedger : 0) |
+                                        (bbstate::Takes() ? R::kCapBb : 0));
     h.role = static_cast<std::uint8_t>(g_cfg.role);
     std::uint8_t b[R::kScnHelloSize];
     if (!Send(b, R::EncodeHello(g_ln.seq, h, b, sizeof(b)))) return;
@@ -471,6 +652,40 @@ void SendHello(double now) {
     g_ln.hello_sent = true;
     g_ln.hello_ms = now;
     if (g_ln.hellos == 1) Log("[scene] hello sent (role %s, caps 0x%X)", RoleText(g_cfg.role), h.caps);
+    // Round 42 (the Hey relay): the caps after the HELLO's full u16, right after it (an older build counts it as bad, nothing else).
+    const std::uint32_t caps2 = (hey::Takes() ? R::kCap2Hey : 0) | (wcargo::Takes() ? R::kCap2WorldCargo : 0) |  // round 43 (G68)
+                                (handover::Takes() ? R::kCap2Handover : 0) |                                    // round 43 (G69)
+                                (delivery::Takes() ? R::kCap2Delivery : 0) |                                    // round 43 (G67)
+                                (vcargo::Takes() ? R::kCap2VehicleCargo : 0) |                                  // round 43 (G71)
+                                (mtheft::Takes() ? R::kCap2MuleTheft : 0) |                                     // round 43 (G73)
+                                (botshare::Takes() ? R::kCap2Bots : 0) |                                        // round 44 (G75)
+                                (carshare::Takes() ? R::kCap2Carriers : 0) |                                    // round 44 (G76)
+                                (vbattery::Takes() ? R::kCap2VehicleBattery : 0) |                              // round 44 (G83)
+                                (garage::Takes() ? R::kCap2Garage : 0) |                                        // round 44 (G82)
+                                (vshare::TakesOnlineVehicles() ? R::kCap2OnlineVehicles : 0) |                  // round 44 (G85)
+                                (wshare::TakesPods() ? R::kCap2WorldPods : 0) |                                 // round 44 (G77)
+                                (ledger::TakesRoads() ? R::kCap2Roads : 0) |                                    // round 45 (G80 phase B)
+                                (esync::TakesIdtab() ? R::kCap2EnemyIdtab : 0) |                                // round 45 (M11 G87)
+                                (esync::TakesCorpses() ? R::kCap2EnemyCorpse : 0) |                             // round 45 (M11 G90)
+                                (esync::TakesCarry() ? R::kCap2EnemyCarry : 0) |                                // round 45 (M11 G100)
+                                (ephit::TakesMore() ? R::kCap2EnemyMelee : 0) |                                 // round 45 (M11 G93)
+                                (esync::TakesAlert() ? R::kCap2EnemyAlert : 0) |                                // round 45 (M11 G95)
+                                (vhit::TakesRams() ? R::kCap2TruckRam : 0) |                                    // round 45 (M11 G99)
+                                (throws::Takes() ? R::kCap2Throw : 0) |                                         // round 46 (M12 G101)
+                                (bt::sense::Takes() ? R::kCap2BtSense : 0) |                                    // round 46 (M12 G103 / G104)
+                                (bt::catlink::Takes() ? R::kCap2CatcherLink : 0) |                              // round 46 (M12 G105)
+                                (bosssync::TakesLinkCensus() ? R::kCap2LinkCensus : 0) |                        // round 47 (M13 G106)
+                                (bt::catlink::TakesTitan() ? R::kCap2TitanLink : 0) |                           // round 47 (M13 G108)
+                                (war::TakesShells() ? R::kCap2WarShells : 0) |                                  // round 47 (M13 G111)
+                                (bt::sense::TakesHunt() ? R::kCap2BtHunt : 0) |                                 // round 47 (M13 D3)
+                                (bt::clock::Takes() ? R::kCap2Time : 0) |                                       // round 48 (M14 G115)
+                                (likes::Takes() ? R::kCap2Like : 0) |                                           // round 48 (M14 G123)
+                                (plook::Takes() ? R::kCap2Look : 0) |                                           // round 48 (M14 G120 / G128)
+                                (setmatch::Takes() ? R::kCap2Settings : 0);                                     // round 48 (M14 G126)
+    std::uint8_t c[R::kScnCapsSize];
+    if (!Send(c, R::EncodeCaps(g_ln.seq, caps2, c, sizeof(c)))) return;
+    ++g_ln.tx_caps;
+    if (g_ln.tx_caps == 1) Log("[scene] caps sent (caps2 0x%X)", caps2);
 }
 
 R::CutMsg CurrentCut(double now) {
@@ -530,6 +745,55 @@ void NewGeneration(std::uint32_t gen) {
     g_intro.t = R::IntroTrack{};
     g_intro.kept = false;
     g_intro.wait_why = nullptr;
+    // round 38 (G31): the guest's DOWN again at once; the host takes the new link's asks afresh (her numbers may restart)
+    g_dn.sent_any = false;
+    g_dn.have = false;
+    g_dn.seen_ask = 0;
+    g_dn_ask.store(0);
+    if (g_dn.shown != R::kDownUp) Log("[scene] the guest's down state dropped (a new link session)");
+    g_dn.shown = R::kDownUp;
+    // round 41 (G57): the old partner's travel and the follow of it go
+    if (g_fast.follow) Log("[scene] fast travel follow: dropped (a new link session)");
+    g_fast.follow = false;
+    g_fast.hold = R::TravelHold{};
+    g_fast.peer_no = 0;
+}
+
+// Round 38 (G31), the host: the guest's DOWN (game thread, from Drain).
+void OnGuestDown(const R::DownMsg& m, double now) {
+    g_dn.have = true;
+    g_dn.peer = m;
+    g_dn.rx_ms = now;
+    if (m.code != g_dn.shown) {
+        if (m.code == R::kDownFaint)  // round 38 (G35): a notice only (no save ask)
+            Log("[scene] the guest fainted (%s, %.0f s): '%s' on your screen", m.area == R::kNoArea ? "area unknown" : R::AreaLabel(m.area),
+                m.down_ms / 1000.0, "<guest> fainted (knocked out)");
+        else if (m.code != R::kDownUp)
+            Log("[scene] the guest is down (%s, %s, %.0f s): '%s' on your screen", R::DownCodeName(m.code), m.area == R::kNoArea ? "area unknown" : R::AreaLabel(m.area),
+                m.down_ms / 1000.0, "<guest> is down");
+        else
+            Log("[scene] the guest is up again");
+        g_dn.shown = m.code;
+    }
+    if (m.code == R::kDownUp) {
+        g_dn_ask.store(0);
+        return;
+    }
+    if (m.request_no && m.request_no != g_dn.seen_ask) {
+        g_dn.seen_ask = m.request_no;
+        g_dn_ask.store(m.request_no);
+        Log("[scene] the guest asks for your newest save (ask #%u, down %.0f s, %s): coop offers it", m.request_no, m.down_ms / 1000.0,
+            m.area == R::kNoArea ? "area unknown" : R::AreaLabel(m.area));
+    }
+}
+
+// Round 38 (G31), the host: her DOWN goes stale (no DOWN for kDownStaleMs: the link or her game stopped sending).
+void DownHostTick(double now) {
+    if (!g_dn.have || now - g_dn.rx_ms <= kDownStaleMs) return;
+    g_dn.have = false;
+    g_dn_ask.store(0);
+    if (g_dn.shown != R::kDownUp) Log("[scene] the guest's down state went stale (no DOWN for %.0f s): the banner ends", kDownStaleMs / 1000.0);
+    g_dn.shown = R::kDownUp;
 }
 
 // Stage C, defined with the pause calls below: the partner's PAUSE / RESUME / SKIP (game thread, from Drain).
@@ -568,6 +832,7 @@ void Drain(double now) {
             const bool first = !g_ln.peer_hello;
             g_ln.peer_hello = true;
             g_ln.peer = m;
+            if (first) Log("[session] peer: scene hello caps 0x%X, role %s", m.caps, RoleText(m.role));  // round 49 (M15 G132)
             if (first && !g_cfg.sync) {
                 Log("[scene] partner hello (role %s, caps 0x%X): our cutscene_sync is 0, the presence stays off", RoleText(m.role), m.caps);
             } else if (first) {
@@ -648,6 +913,63 @@ void Drain(double now) {
             }
             ++g_ln.rx_plan;
             if (g_ln.peer_hello && g_cfg.role == 2) cutfollow::OnPlan(m, now);
+        } else if (h.type == R::kScnDown) {  // round 38 (G31): the guest's down state
+            R::DownMsg m;
+            if (!R::DecodeDown(b, n, m)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            ++g_dn.rx;
+            if (g_ln.peer_hello && g_cfg.role == 1 && g_cfg.down_rejoin) OnGuestDown(m, now);
+        } else if (h.type == R::kScnNode) {  // round 39 (G45): the host's mission graph steps
+            R::NodeMsg m;
+            if (!R::DecodeNode(b, n, m)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            if (g_ln.peer_hello && g_cfg.role == 2 && g_cfg.mission) missionwatch::OnHostNode(m, now);
+        } else if (h.type == R::kScnCaps) {  // round 42 (the Hey relay): the partner's caps2
+            std::uint32_t c2 = 0;
+            if (!R::DecodeCaps(b, n, c2)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            ++g_ln.rx_caps;
+            if (!g_ln.peer_caps || c2 != g_ln.peer_caps2) {
+                Log("[scene] partner caps (caps2 0x%X)", c2);
+                Log("[session] peer: caps2 0x%X", c2);  // round 49 (M15 G132): the session header
+            }
+            g_ln.peer_caps = true;
+            g_ln.peer_caps2 = c2;
+        } else if (h.type == R::kScnLike) {  // round 48 (M14 G123): the guest's likes, shown on the host
+            R::LikeMsg m;
+            if (!R::DecodeLike(b, n, m)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            if (g_ln.peer_hello && g_cfg.role == 1) likes::OnPartnerLike(m, gen, now);
+        } else if (h.type == R::kScnLook) {  // round 48 (M14 G120 / G128): the partner's look (its skeleton light, battery, wear, paint)
+            R::LookMsg m;
+            if (!R::DecodeLook(b, n, m)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            if (g_ln.peer_hello) plook::OnPartnerLook(m, gen, now);
+        } else if (h.type == R::kScnSets) {  // round 48 (M14 G126): the partner's difficulty
+            R::SetsMsg m;
+            if (!R::DecodeSets(b, n, m)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            if (g_ln.peer_hello) setmatch::OnPartnerSets(m, gen, now);
+        } else if (h.type == R::kScnFast) {  // round 41 (G57): the partner's fast travel
+            R::FastMsg m;
+            if (!R::DecodeFast(b, n, m)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            ++g_fast.rx;
+            if (g_ln.peer_hello && g_cfg.ft_follow) OnPartnerFast(m, now);
         } else {
             ++g_ln.rx_reserved;
         }
@@ -746,6 +1068,23 @@ void Presence(double now) {
     in.h.session = coop::Active() && coop::SessionRole() == 2;
     in.h.in_world = in.h.session && coop::WorldReady(nullptr);  // never held at the title screen or in a load
     in.h.link_up = g_ln.up;
+    in.h.release_ms = g_cfg.hold_max_s * 1000.0;  // round 38 (G33): 0 = only the 10 min cap
+    // Round 38 review fix (G33): the host down in the open world (no section of his, nor one this game is in): a banner only
+    {
+        const bool area_fresh = g_pa.have && now - g_pa.rx_ms <= R::kAreaStaleMs;
+        in.h.host_down = g_cfg.role == 2 && g_host_down;
+        in.h.linear = (area_fresh && g_pa.msg.phase != R::kSecOpen && g_pa.msg.section) || (g_lc.area != R::kNoArea && R::LinearArea(g_lc.area));
+    }
+    // Round 38 (G33): the player's 'Keep playing' for this cutscene (taken only while held: a stale press never counts later)
+    if (g_keep_req.exchange(false)) {
+        const char* src = g_keep_src.load();
+        if (g_ep.on && g_ep.held) {
+            g_ep.keep = true;
+            Log("[scene] Keep playing chosen (%s) after %.1f s held: the guest's input is free, the banner stays", src, (now - g_hold_since) / 1000.0);
+        } else {
+            Log("[scene] Keep playing (%s) ignored: not held behind the host's cutscene", src);
+        }
+    }
     const bool was_held = g_ep.held;
     const bool was_on = g_ep.on;
     const R::StepOut o = R::StepEpisode(g_ep, in);
@@ -791,25 +1130,64 @@ void Presence(double now) {
         PeerName(name, sizeof(name));
         const char* n = name[0] ? name : guest ? "The host" : "Your partner";
         const bool paused = g_mirror_ok && (g_pc.cut.flags & R::kFlagPaused) != 0;  // Stage C: the partner's pause is open
-        R::BannerText(n, (now - g_ep.since) / 1000.0, g_ep.held, v.banner, sizeof(v.banner), paused);
+        // round 38 (G33): held with cutscene_hold_max_s: the seconds until she goes on; released by Keep playing: "you keep playing"
+        const double secs = (now - g_ep.since) / 1000.0;
+        const double go_in = g_ep.held && g_cfg.hold_max_s > 0 ? (secs < g_cfg.hold_max_s ? g_cfg.hold_max_s - secs : 0.0) : -1.0;
+        R::BannerText(n, secs, g_ep.held, v.banner, sizeof(v.banner), paused, go_in, g_ep.kept);
+        // round 40: the info log's line (no seconds, no pause flag); a held one says when it is over
+        nrules::CutEventText(n, g_ep.held, g_ep.kept, g_cfg.hold_max_s, v.event, sizeof(v.event));
+        if (g_ep.held) nrules::CutEndText(n, v.event_end, sizeof(v.event_end));
         v.hold = g_ep.held;
+        v.keep_offer = g_ep.held;  // round 38: the F9 menu offers Keep playing
     }
     if (g_mx.by_partner && g_pause_open.load()) {  // Stage C: our pause, opened by the partner's
         char name[64];
         PeerName(name, sizeof(name));
         R::PausedByText(name[0] ? name : guest ? "the host" : "the guest", v.banner, sizeof(v.banner));
+        std::snprintf(v.event, sizeof(v.event), "%s", v.banner);
+        v.event_end[0] = 0;
     }
     std::snprintf(v.story, sizeof(v.story), "%s", g_stag.text);
     // Stage E: the host's linear section / moment, under a cutscene's banner; its hold adds to the cutscene's.
     if (g_gx.banner[0] && !v.banner[0]) {
         std::snprintf(v.banner, sizeof(v.banner), "%s", g_gx.banner);
+        std::snprintf(v.event, sizeof(v.event), "%s", g_gx.event);
         v.section = true;
     }
     if (g_gx.out.what == R::Hold::hold) v.hold = true;
+    // Round 38 (G31), the host: the guest is down (her fresh DOWN). It replaces "<guest> is in a cutscene": her death and the
+    // Seam play as one (run 20261204-003245); only a pause the guest opened (the pause mirror's text) stays.
+    if (!guest && g_cfg.down_rejoin && g_dn.have && g_dn.peer.code != R::kDownUp && !(g_mx.by_partner && g_pause_open.load())) {
+        char name[64];
+        PeerName(name, sizeof(name));
+        if (g_dn.peer.code == R::kDownFaint)  // round 38 (G35)
+            std::snprintf(v.banner, sizeof(v.banner), "%s fainted (knocked out)", name[0] ? name : "Your partner");
+        else
+            std::snprintf(v.banner, sizeof(v.banner), "%s is down (%s): %s", name[0] ? name : "Your partner", R::DownCodeName(g_dn.peer.code),
+                          (g_dn.peer.flags & R::kDownWantsSave) ? "she rejoins you at your newest save" : "she rejoins you soon");
+        std::snprintf(v.event, sizeof(v.event), "%s", v.banner);  // stable (round 40)
+        v.event_end[0] = 0;
+    }
+    // Round 38 (G35), the guest: the regroup offer after the host's faint, or her own faint's "you are taken back" (not over a
+    // cutscene hold's banner)
+    if (guest && g_ft.text[0] && !v.hold) {
+        std::snprintf(v.banner, sizeof(v.banner), "%s", g_ft.text);
+        std::snprintf(v.event, sizeof(v.event), "%s", g_ft.event);
+        v.event_end[0] = 0;
+        v.section = false;
+    }
+    // Round 41 (G57): the partner's fast travel (the guest: the host's, "you are taken to them"; the host: the guest's own), one
+    // stable line in the info log (the banner box is dev-only); not over a hold or the faint's line
+    if (g_fast.text[0] && !v.hold && !(guest && g_ft.text[0])) {
+        std::snprintf(v.banner, sizeof(v.banner), "%s", g_fast.text);
+        std::snprintf(v.event, sizeof(v.event), "%s", g_fast.text);
+        v.event_end[0] = 0;
+        v.section = false;
+    }
     bool changed = false;
     AcquireSRWLockExclusive(&g_view_lock);
     changed = (g_view.hold != v.hold) || ((g_view.banner[0] != 0) != (v.banner[0] != 0)) || std::strcmp(g_view.story, v.story) != 0 ||
-              g_view.section != v.section;
+              g_view.section != v.section || g_view.keep_offer != v.keep_offer || std::strcmp(g_view.event, v.event) != 0;
     g_view = v;
     ReleaseSRWLockExclusive(&g_view_lock);
     if (changed || was_held != g_ep.held || was_on != g_ep.on) coop::RefreshView();  // the hold's release at once
@@ -1805,7 +2183,13 @@ void HostSectionTick(double now, const Local& l) {
 // The host's AREA: on a change and every 2 s, to a guest that can read it.
 void AreaSendTick(double now) {
     if (g_cfg.role != 1 || !g_cfg.section || !g_hs.have || !PeerCan(R::kCapArea)) return;
-    const R::AreaMsg m = R::AreaOf(g_hs, g_pending_now, g_lc.gs);
+    // round 38 (G33): scene 8's fake moment (hidden runs) rides on the real state bits until it runs out
+    if (g_fake_mom.until > 0 && now >= g_fake_mom.until) {
+        Log("[scene] fake host moment over (gs 0x%llX): the AREA carries the real state again", static_cast<unsigned long long>(g_fake_mom.gs));
+        g_fake_mom = FakeMoment{};
+    }
+    R::AreaMsg m = R::AreaOf(g_hs, g_pending_now, g_lc.gs | g_fake_mom.gs);
+    m.gs = R::AreaGsFor(m.gs, PeerCan(R::kCapFaint));  // round 38 (G35): the Faint bit only to a guest that takes it
     if (g_al.sent_any && !R::AreaChanged(m, g_al.last) && now < g_al.next_ms) return;
     std::uint8_t b[R::kScnAreaSize];
     if (!Send(b, R::EncodeArea(g_ln.seq, m, b, sizeof(b)))) return;
@@ -1842,11 +2226,28 @@ void AreaFollowTick(double now, const Local& l, const R::AreaMsg& p, bool fresh,
     in.incoming = incoming != nullptr;
     in.local_loading = loading;  // round 34: landed when out of the load, not at the request
     in.now = now;
+    in.frange = g_cfg.frange_follow;  // round 41 (G58): 0 (the default): Frange is not followed
     const R::FollowOut o = R::FollowDecide(g_af.st, in);
     g_af.stage = o.stage;
     g_af.target = o.target;
-    if (o.landed)
+    if (o.landed) {
         Log("[scene] section follow: in area %d with the host after %.1f s", static_cast<int>(l.area), o.landed_after_ms / 1000.0);
+        if (g_arr.pend && g_arr.target == static_cast<int>(l.area)) {  // round 41 (G58): the arrival snap's window opens
+            g_arr.pend = false, g_arr.armed = true, g_arr.landed_ms = now;
+            g_arr.next_try = g_arr.ray_next = 0, g_arr.ground_off = g_arr.ground_fixed = false, g_arr.why[0] = 0;
+            Log("[scene] arrival: landed %s in %s (area %d), %.1f s after her request: the snap watches her for %.0f s (to the host past %.0f m, else "
+                "to the ground)",
+                R::FollowPoseText(g_arr.kind), R::AreaLabel(g_arr.target), g_arr.target, (now - g_arr.req_ms) / 1000.0, R::kArrivalSnapMs / 1000.0,
+                R::kArrivalNearM);
+        }
+    }
+    if (o.not_followed && !g_af.frange_told) {  // round 41 (G58): Frange (frange_follow=0): she stays, the banner says so
+        g_af.frange_told = true;
+        Log("[scene] section follow: the host is in %s (area %d): not followed (%s); she stays in area %d, a banner only (no hold)",
+            R::AreaLabel(o.target), static_cast<int>(o.target), o.why, static_cast<int>(l.area));
+    } else if (!o.not_followed && p.area != R::kFrangeArea) {
+        g_af.frange_told = false;
+    }
     if (o.stage == R::FollowStage::off && o.act == R::FollowAct::none) g_af.last[0] = 0;  // nothing to follow: a new wait logs again
     const int to = static_cast<int>(o.target), cur = static_cast<int>(l.area);
     auto wait = [&](const char* why) {
@@ -1856,6 +2257,10 @@ void AreaFollowTick(double now, const Local& l, const R::AreaMsg& p, bool fresh,
     };
     if (o.act == R::FollowAct::wait) return wait(incoming ? incoming : o.why);
     if (o.act != R::FollowAct::follow) return;
+    if (g_af.test_hold_until > now) {  // round 41 (G58), scene 11: hidden runs only; the stage stays settling (no hold)
+        g_af.stage = R::FollowStage::settling;
+        return wait("a test hold (scene 11, hidden runs)");
+    }
     // where it lands
     double hp[3] = {};
     float yaw = 0;
@@ -1866,23 +2271,72 @@ void AreaFollowTick(double now, const Local& l, const R::AreaMsg& p, bool fresh,
     R::FollowPoseIn pi;
     pi.host_ok = have;
     pi.host_age_ms = have ? now - rx : 1e18;
+    if (g_af.test_stale && pi.host_age_ms <= R::kFollowPoseMaxMs) pi.host_age_ms = R::kFollowPoseMaxMs + 1;  // scene 11 <s> 1
     pi.host_in_area = have && g_pa.since_area == o.target && R::HostPoseInArea(rx, g_pa.area_since);
     pi.host_riding = riding;
-    pi.arrival_ok = storyrules::ArrivalPoint(to, &ap);
+    const bool frange = to == R::kFrangeArea && g_cfg.frange_follow;
+    pi.arrival_ok = frange ? storyrules::FrangeArrival(&ap) : storyrules::ArrivalPoint(to, &ap);
     pi.origin_ok = storyjump::FollowOriginArea() == to;
+    // round 41 (G58): the facility nearest the host's last position in that region, else the region's default one
+    double fac_m = -1;
+    const storyrules::Facility* fac = pi.host_in_area ? storyrules::FacilityNear(to, hp[0], hp[1], &fac_m) : nullptr;
+    const storyrules::Facility* fac_def = storyrules::FacilityDefault(to);
+    pi.facility_ok = fac != nullptr;
+    pi.facility_default_ok = fac_def != nullptr;
+    pi.linear = R::LinearArea(to);
     const R::FollowPose pose = R::ChooseFollowPose(pi);
     if (pose == R::FollowPose::none) {
         R::FollowRefused(g_af.st, now);
         g_af.stage = R::FollowStage::waiting;
-        return wait(have && riding ? "the host rides (no floor to land on) and the area has no arrival point"
-                                   : "no fresh host position in that area and the area has no arrival point");
+        return wait(have && riding ? "the host rides (his pose is not fresh) and the area has no arrival point or facility"
+                                   : "no fresh host position in that area and the area has no arrival point or facility");
     }
     char m[200] = {};
+    char where[160] = {};
     bool ok = false;
+    double lp[3] = {};
+    float lr[9] = {};
     switch (pose) {
         case R::FollowPose::host: ok = storyjump::FollowAreaAt(to, hp, yaw, m, sizeof(m)); break;
-        case R::FollowPose::arrival: ok = storyjump::FollowArea(to, m, sizeof(m)); break;
+        case R::FollowPose::arrival:
+            ok = frange ? storyjump::FollowAreaAtPose(to, ap.pos, ap.rot, ap.locator, false, m, sizeof(m)) : storyjump::FollowArea(to, m, sizeof(m));
+            break;
         case R::FollowPose::origin: ok = storyjump::FollowArea(-1, m, sizeof(m)); break;
+        case R::FollowPose::vehicle: {
+            const double p3[3] = {hp[0], hp[1], hp[2]};
+            double vp[3];
+            float vr[9];
+            R::VehicleSideTransform(p3, yaw, vp, vr);
+            for (int i = 0; i < 3; ++i) lp[i] = vp[i];
+            for (int i = 0; i < 9; ++i) lr[i] = vr[i];
+            std::snprintf(where, sizeof(where), "%.0f m beside the host's vehicle at (%.1f, %.1f, %.1f)", R::kVehicleSideM, hp[0], hp[1], hp[2]);
+            ok = storyjump::FollowAreaAtPose(to, lp, lr, "beside the host's vehicle", false, m, sizeof(m));
+            break;
+        }
+        case R::FollowPose::host_last: {
+            const double p3[3] = {hp[0], hp[1], hp[2]};
+            double vp[3];
+            float vr[9];
+            R::FollowTransform(p3, yaw, vp, vr);
+            for (int i = 0; i < 3; ++i) lp[i] = vp[i];
+            for (int i = 0; i < 9; ++i) lr[i] = vr[i];
+            std::snprintf(where, sizeof(where), "his last position (%.1f, %.1f, %.1f), %.0f s old", hp[0], hp[1], hp[2], pi.host_age_ms / 1000.0);
+            ok = storyjump::FollowAreaAtPose(to, lp, lr, "the host's last position", false, m, sizeof(m));
+            break;
+        }
+        case R::FollowPose::facility:
+        case R::FollowPose::facility_default: {
+            const storyrules::Facility* f = pose == R::FollowPose::facility ? fac : fac_def;
+            storyrules::ArrivalPose fp{};
+            storyrules::FacilityArrival(*f, &fp);
+            if (pose == R::FollowPose::facility)
+                std::snprintf(where, sizeof(where), "%s (%.0f m from the host's last position (%.1f, %.1f), %s)", f->name, fac_m, hp[0], hp[1],
+                              f->game_arrival ? "the game's arrival" : "its delivery point");
+            else
+                std::snprintf(where, sizeof(where), "%s (no host position in that region)", f->name);
+            ok = storyjump::FollowAreaAtPose(to, fp.pos, fp.rot, f->name, false, m, sizeof(m));
+            break;
+        }
         case R::FollowPose::none: break;
     }
     if (!ok) {
@@ -1894,8 +2348,115 @@ void AreaFollowTick(double now, const Local& l, const R::AreaMsg& p, bool fresh,
     }
     R::FollowRequested(g_af.st, now, o.target);
     g_af.last[0] = 0;
-    Log("[scene] section follow: the host is in %s (area %d): this game follows by the same area change (area %d -> %d, %s): %s", R::AreaLabel(to), to,
-        cur, to, R::FollowPoseText(pose), m);
+    g_af.test_stale = false;
+    g_arr = Arrival{};  // a new follow: the old snap is over
+    if (R::ArrivalSnapAfter(pose)) g_arr.pend = true, g_arr.kind = pose, g_arr.target = to, g_arr.req_ms = now;
+    Log("[scene] section follow: the host is in %s (area %d): this game follows by the same area change (area %d -> %d, %s%s%s): %s", R::AreaLabel(to), to,
+        cur, to, R::FollowPoseText(pose), where[0] ? ": " : "", where, m);
+}
+
+bool SamPos(game::Entity* local, double (&p)[3]);  // with FaintTick below
+// Round 41 (G58): the arrival snap (R::ArrivalSnapDecide) after a follow landing beside the host's vehicle, at a facility or at
+// his last position: past 20 m from his fresh pose in her area she is placed beside him (game::TeleportLocalPlayer, place: its
+// own ground probe), else a ray under her (dev::GroundUnder) that says she is in the ground or hangs over it puts her on it once;
+// done within 20 m of him, or after 60 s. A line 3 s after each placement says how far from him she is. The guest only.
+void ArrivalTick(double now, const Local& l, game::Entity* local) {
+    if (g_cfg.role != 2) return;
+    double hp[3] = {};
+    float yaw = 0;
+    bool riding = false;
+    double rx = 0;
+    if (g_arr.check_at > 0 && now >= g_arr.check_at) {
+        g_arr.check_at = 0;
+        double pos[3] = {};
+        const bool have = sync::PartnerNewestPose(hp, &yaw, &riding, &rx);
+        if (SamPos(local, pos) && have && now - rx <= R::kFollowPoseMaxMs) {
+            const double dx = pos[0] - hp[0], dy = pos[1] - hp[1], dz = pos[2] - hp[2];
+            Log("[scene] arrival check (%s): she is %.1f m from the host (%.1f m flat, dz %.1f; he %s) in area %d", R::FollowPoseText(g_arr.kind),
+                std::sqrt(dx * dx + dy * dy + dz * dz), std::sqrt(dx * dx + dy * dy), dz, riding ? "rides" : "on foot", static_cast<int>(l.area));
+        } else {
+            Log("[scene] arrival check: no fresh host position (or hers): not measured");
+        }
+    }
+    if (!g_arr.armed) return;
+    double pos[3] = {};
+    const bool pos_ok = SamPos(local, pos);
+    const bool have = sync::PartnerNewestPose(hp, &yaw, &riding, &rx);
+    R::ArrivalSnapIn in;
+    in.armed = true;
+    in.landed_ms = g_arr.landed_ms;
+    in.now = now;
+    in.placed_host = g_arr.placed_host;
+    in.host_fresh = have && now - rx <= R::kFollowPoseMaxMs && l.area_ok && static_cast<int>(l.area) == g_arr.target && g_pa.since_area == g_arr.target &&
+                    R::HostPoseInArea(rx, g_pa.area_since);
+    if (in.host_fresh && pos_ok) {
+        const double dx = pos[0] - hp[0], dy = pos[1] - hp[1], dz = pos[2] - hp[2];
+        in.gap_m = std::sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    char gm[200] = {};
+    in.can = pos_ok && l.area_ok && static_cast<int>(l.area) == g_arr.target && !LocalLoading(l) && !ride::Carried() && coop::WorldReady(nullptr) &&
+             !storyjump::FollowBusy() && now >= g_arr.next_try;
+    if (in.can) in.can = game::PlacementGate(gm, sizeof(gm)) == 0;
+    if (pos_ok && now >= g_arr.ray_next && now - g_arr.landed_ms >= R::kArrivalSettleMs) {
+        g_arr.ray_next = now + 500.0;
+        double gz = 0;
+        if (dev::GroundUnder(pos[0], pos[1], pos[2] + R::kGroundRayUpM, pos[2] - R::kGroundRayDownM, &gz) != 0)
+            g_arr.ground_off = R::GroundOff(pos[2], gz), g_arr.ground_z = gz;
+        else
+            g_arr.ground_off = false;  // no ground found under her: nothing to put her on (the fall rescue owns a fall)
+    }
+    in.ground_off = g_arr.ground_off;
+    in.ground_fixed = g_arr.ground_fixed;
+    const char* why = "";
+    const R::ArrivalSnap a = R::ArrivalSnapDecide(in, &why);
+    const double after = (now - g_arr.landed_ms) / 1000.0;
+    if (a == R::ArrivalSnap::wait) {
+        if (std::strcmp(g_arr.why, why) != 0) {
+            std::snprintf(g_arr.why, sizeof(g_arr.why), "%s", why);
+            if (std::strcmp(why, "the spawn settles") != 0)
+                Log("[scene] arrival: waits %.1f s after the landing: %s%s%s", after, why, gm[0] ? ": " : "", gm);
+        }
+        return;
+    }
+    if (a == R::ArrivalSnap::done || a == R::ArrivalSnap::none) {
+        if (a == R::ArrivalSnap::done && in.gap_m >= 0)
+            Log("[scene] arrival: done (%s) %.1f s after the landing (%s: she is %.1f m from the host; %d snap%s)", R::FollowPoseText(g_arr.kind), after,
+                why, in.gap_m, g_arr.snaps, g_arr.snaps == 1 ? "" : "s");
+        else if (a == R::ArrivalSnap::done)
+            Log("[scene] arrival: done (%s) %.1f s after the landing (%s; %d snap%s)", R::FollowPoseText(g_arr.kind), after, why, g_arr.snaps,
+                g_arr.snaps == 1 ? "" : "s");
+        g_arr.armed = false;
+        if (g_arr.check_at <= 0 && a == R::ArrivalSnap::done && g_arr.snaps == 0) g_arr.check_at = now + 1000.0;  // the check line once
+        return;
+    }
+    char m[200] = {};
+    g_arr.next_try = now + 1000.0;
+    g_arr.why[0] = 0;
+    if (a == R::ArrivalSnap::to_host) {
+        const double p3[3] = {hp[0], hp[1], hp[2]};
+        double at[3];
+        R::BesideHost(p3, yaw, riding, at);
+        if (game::TeleportLocalPlayer(at[0], at[1], at[2] + 0.5, game::TeleportMode::place, m, sizeof(m))) {
+            ++g_arr.snaps;
+            g_arr.placed_host = true;   // once: the next decision is done
+            g_arr.ground_fixed = true;  // the placement's own ground probe
+            g_arr.check_at = now + R::kArrivalCheckMs;
+            Log("[scene] arrival: placed %s (%.2f, %.2f, %.2f), %.0f m from where she was, %.1f s after the landing (%s): %s",
+                riding ? "beside the host's vehicle" : "at the host's position", at[0], at[1], at[2], in.gap_m, after, why, m);
+        } else {
+            Log("[scene] arrival: the placement beside the host failed (%s); tried again in 1 s", m);
+        }
+    } else if (a == R::ArrivalSnap::ground) {
+        g_arr.ground_fixed = true;  // once, whatever the result
+        if (game::TeleportLocalPlayer(pos[0], pos[1], g_arr.ground_z + 0.3, game::TeleportMode::place, m, sizeof(m))) {
+            ++g_arr.snaps;
+            g_arr.check_at = now + R::kArrivalCheckMs;
+            Log("[scene] arrival: ground snap: she was at z %.2f, the ground under her at z %.2f: placed on it, %.1f s after the landing: %s", pos[2],
+                g_arr.ground_z, after, m);
+        } else {
+            Log("[scene] arrival: ground snap failed (%s): left as she is", m);
+        }
+    }
 }
 
 // Round 34: the section intro's anchors (R::StepIntroTrack): the host's section start seen live, then this game's arrival
@@ -1931,6 +2492,9 @@ void IntroTrackTick(double now, const Local& l, const R::AreaMsg& p, bool fresh,
 //                     byte-checked health setter hook; off when that hook is off). Combat outside a fall stays lethal.
 //   the down timeout  down (KnotSpace / bit 42) 20 s in a section: the host's story-follow save loads in the Seam (coop), else
 //                     her section follow is forced past its Sam gate when the host is in another area, else one wait line.
+//   the open world    round 38 (G31, down_rejoin=1, also with section_rescue=0): down 3 s in an open region: the host's save
+//                     waiting for her loads in the Seam, else she asks for his newest save (SCN1 DOWN); its story-follow load
+//                     ends with the teleport to the host (coop_session StoryFollowLoaded).
 namespace RR = rescue::rules;
 constexpr std::uint64_t kGsPlayerDiedBit = 1ull << 42;  // the player's death state (0x1428FD570 sets it; bossrules::kGsPlayerDied)
 constexpr double kRescueRayMs = 250;                    // the ground ray under her while she falls (4 Hz)
@@ -1944,6 +2508,7 @@ struct GuestRescue {
     char refused[160] = {};  // the newest refusal logged (each logged once)
     RR::DownTrack down;
     int section = -1;        // her linear section (kept while she is down: the Seam's area read is not hers)
+    int open = -1;           // round 38 (G31): her open region (kept while she is down, like the section)
     int guard = -3;          // the death guard's newest state (ride::SectionGuard; -3 never asked)
     bool down_force = false;
     double fall_x = 0, fall_y = 0;  // where the fall started (the log)
@@ -1969,8 +2534,20 @@ void RescueGuard(std::uintptr_t sam) {
     else if (st == -1 && sam) Log("[rescue] death guard unavailable: the health setter hook is off (ride_together=0 or its byte check)");
 }
 
+// Round 38 (G31): the guest's DOWN to a host whose HELLO has kCapDown (on a change, every 1 s while down, every 5 s up).
+void DownSend(double now, const R::DownMsg& m) {
+    if (!PeerCan(R::kCapDown)) return;
+    if (g_dn.sent_any && !R::DownChanged(m, g_dn.sent) && now < g_dn.next_ms) return;
+    std::uint8_t b[R::kScnDownSize];
+    if (!Send(b, R::EncodeDown(g_ln.seq, m, b, sizeof(b)))) return;
+    ++g_dn.tx;
+    g_dn.sent = m;
+    g_dn.sent_any = true;
+    g_dn.next_ms = now + (m.code != R::kDownUp ? 1000 : 5000);
+}
+
 void RescueTick(double now, const Local& l, game::Entity* local) {
-    if (!g_cfg.rescue) return;
+    if (!g_cfg.rescue && !g_cfg.down_rejoin) return;
     // Review fix: only as the guest of a live co-op session (GuestSectionTick's in.session); a dropped link or a leftover
     // role=guest ini plays alone: the guard and the down force off, nothing tracked.
     if (!(coop::Active() && coop::SessionRole() == 2)) {
@@ -1981,6 +2558,7 @@ void RescueTick(double now, const Local& l, game::Entity* local) {
             Log("[rescue] down: she is up again (or out of the section)");
         }
         g_rs.fall = RR::FallTrack{}, g_rs.down = RR::DownTrack{};
+        g_dn.ask = 0;
         g_rs.refused_ms = -1, g_rs.host_refusals = 0;
         return;
     }
@@ -1988,7 +2566,9 @@ void RescueTick(double now, const Local& l, game::Entity* local) {
     const bool down = l.gs_ok && ((l.cur | l.req) & (R::kGsKnotSpace | kGsPlayerDiedBit)) != 0;
     if (l.area_ok && R::LinearArea(l.area)) g_rs.section = l.area;
     else if (l.area_ok && !down) g_rs.section = -1;
-    const bool in_section = g_rs.section >= 0;
+    if (l.area_ok && R::OpenArea(l.area)) g_rs.open = l.area;  // round 38 (G31)
+    else if (l.area_ok && !down) g_rs.open = -1;
+    const bool in_section = g_cfg.rescue && g_rs.section >= 0;  // round 38: down_rejoin alone runs this tick for the open world
     // Review fix: a cutscene, her Sam bound to a sequence (a scripted move), a load or an area change: no fall is tracked, no
     // guard, no rescue (a scripted drop is the scene's); a goto placing her: its own tracker owns her falls.
     const bool scene = l.kind != 0 || (l.seq_ok && l.bound) || LocalLoading(l) || dev::GotoMoving();
@@ -2060,10 +2640,11 @@ void RescueTick(double now, const Local& l, game::Entity* local) {
             }
         }
     }
-    // ---- down in a section
+    // ---- down in a section (round 38: or in the open world)
     RR::DownIn di;
     di.on = g_cfg.host_save;
     di.in_section = in_section;
+    di.open = g_cfg.down_rejoin && g_rs.open >= 0;
     di.down = down;
     di.follow_busy = storyjump::FollowBusy();
     const bool fresh = g_pa.have && now - g_pa.rx_ms <= R::kAreaStaleMs;
@@ -2073,11 +2654,20 @@ void RescueTick(double now, const Local& l, game::Entity* local) {
     di.now = now;
     const RR::DownAct act = RR::DownStep(g_rs.down, di);
     const double down_ms = RR::DownFor(g_rs.down, now);
-    const bool force = down_ms >= RR::kDownForceMs;
+    const bool open_down = di.open && !in_section;
+    const std::uint8_t code = down ? R::DownCodeOf(l.cur | l.req) : R::kDownUp;
+    char where[64];
+    if (open_down) std::snprintf(where, sizeof(where), "the open world (%s)", R::AreaLabel(g_rs.open));
+    else std::snprintf(where, sizeof(where), "%s", R::AreaLabel(g_rs.section));
+    if (g_rs.down.since < 0) g_dn.ask = 0;  // up again (or neither a section nor an open region): the next episode asks afresh
+    const bool force = g_rs.down.since >= 0 && down_ms >= RR::DownForceAfter(open_down);
     if (force != g_rs.down_force) {
         g_rs.down_force = force;
-        coop::SetStoryDownForce(force);
-        if (force)
+        coop::SetStoryDownForce(force, open_down);
+        if (force && open_down)
+            Log("[rescue] down: she is down (%s) in %s for %.0f s: her game is moved on (the host's save here, else his newest save; then to him)",
+                R::DownCodeName(code), where, down_ms / 1000.0);
+        else if (force)
             Log("[rescue] down: she is down (KnotSpace|bit42) in %s for 20 s: her game is moved on (the host's save, else the forced follow)",
                 R::AreaLabel(g_rs.section));
         else
@@ -2097,14 +2687,33 @@ void RescueTick(double now, const Local& l, game::Entity* local) {
         Log("[rescue] down: she is down (KnotSpace|bit42) in %s for %.0f s: forcing the follow to %s (area %d, %s, try %d): %s%s", R::AreaLabel(g_rs.section),
             secs, R::AreaLabel(target), target, at_host ? "the host's position" : "the area's arrival point", g_rs.down.forces, ok ? "" : "REFUSED: ",
             m[0] ? m : "refused");
+    } else if (act == RR::DownAct::request) {
+        g_dn.ask = ++g_dn.asks;
+        const bool can = PeerCan(R::kCapDown);
+        Log("[rescue] down: she is down (%s) in %s for %.0f s: asking the host for his newest save (ask #%u, try %d)%s", R::DownCodeName(code), where, secs,
+            g_dn.ask, g_rs.down.requests, can ? "" : ": NOT sent: the host's game takes no DOWN (down_rejoin=0, cutscene_sync=0 or an older build)");
     } else if (act == RR::DownAct::load_save && !g_rs.down.told_wait) {
         g_rs.down.told_wait = true;
-        Log("[rescue] down: she is down in %s for %.0f s: the host's story-follow save loads in the Seam", R::AreaLabel(g_rs.section), secs);
+        Log("[rescue] down: she is down in %s for %.0f s: the host's story-follow save loads in the Seam", where, secs);
     } else if (act == RR::DownAct::wait_host && !g_rs.down.told_wait) {
         g_rs.down.told_wait = true;
         Log("[rescue] down: she is down in %s for %.0f s and the host is in her section: nothing to follow (she waits for his next save "
             "or her own input)",
             R::AreaLabel(g_rs.section), secs);
+    }
+    // Round 38 (G31): her down state to the host (its banner; her ask). Round 38 (G35): else her faint, to a host that takes it.
+    if (g_cfg.down_rejoin) {
+        R::DownMsg dm;
+        const bool fainted = g_cfg.faint_regroup && l.gs_ok && ((l.cur | l.req) & R::kGsFaint) != 0;
+        const std::uint8_t send = R::DownCodeFor(code, fainted, PeerCan(R::kCapFaint));
+        if (send != R::kDownUp) {
+            const double ms = send == R::kDownFaint ? (g_ft.self.on && g_ft.self.since >= 0 ? now - g_ft.self.since : 0.0) : down_ms;
+            dm.code = send;
+            dm.down_ms = ms <= 0 ? 0u : ms > 3600000.0 ? 3600000u : static_cast<std::uint32_t>(ms);
+            dm.area = static_cast<std::uint16_t>(in_section ? g_rs.section : g_rs.open >= 0 ? g_rs.open : R::kNoArea);
+            if (g_dn.ask && send != R::kDownFaint) dm.flags = R::kDownWantsSave, dm.request_no = g_dn.ask;
+        }
+        DownSend(now, dm);
     }
 }
 
@@ -2142,6 +2751,7 @@ void GuestSectionTick(double now, const Local& l) {
     in.held_at_end = g_gx.held_at_end;
     in.held_ms = prev.text != R::SecText::none && g_gx.hold_since > 0 ? now - g_gx.hold_since : 0;
     in.follow = g_af.stage;  // round 33 S2: the area follow runs / waits (AreaFollowTick above, this tick)
+    in.frange_stay = !g_cfg.frange_follow;  // round 41 (G58): Frange not followed: a banner only ("you stay here")
     const R::SectionHoldOut o = R::SectionHold(in);
     if (o.text == R::SecText::none) g_gx.hold_since = 0;
     else if (prev.text == R::SecText::none || !g_gx.hold_since) g_gx.hold_since = now;
@@ -2222,6 +2832,7 @@ void GuestSectionTick(double now, const Local& l) {
     char name[64];
     PeerName(name, sizeof(name));
     R::SectionText(name, o, g_gx.banner, sizeof(g_gx.banner));
+    R::SectionEventText(name, o, g_gx.event, sizeof(g_gx.event));  // round 40: the info log's (a life line below keeps it)
     // Round 35: the host's boss battle with her in the same synced fight (the shared Cliff, the puppet Higgs fed) shows no
     // banner: she is in it. The puppet's life line, when boss_puppet_life_line=1, takes the slot instead.
     // Held 2 s past the last synced tick (review fix: a short SBS1 gap would flash the banner and log a pair of lines).
@@ -2232,6 +2843,7 @@ void GuestSectionTick(double now, const Local& l) {
     const bool life = boss_moment && bpuppet::LifeText(now, g_gx.banner, sizeof(g_gx.banner));
     if (boss_moment && !life && !R::MomentBannerShows(o.moment, synced)) {
         g_gx.banner[0] = 0;
+        g_gx.event[0] = 0;
         quiet = true;
     }
     if (quiet != g_gx.boss_quiet) {
@@ -2244,6 +2856,516 @@ void GuestSectionTick(double now, const Local& l) {
     }
 }
 
+// ---- Round 38 (M4 G35, docs/coop-session.md "A faint"): each game logs its own Sam's faint (gs bit 14) and the jump the game's
+// Faint flow gave him (its wake point, often km away). The guest also tracks the host's faint (his AREA's kGsFaint, his newest
+// pose). A host_save=1 guest regroups after one that moved a player more than 200 m and left her more than 30 m from the
+// host: her own faint takes her back to him at once; his opens a one-time offer for 60 s (hold F or the pad's X 0.8 s;
+// scene 10 in hidden runs). The teleport goes through the placement gate (retried for 15 s) and is checked 3 s later.
+constexpr double kFaintPoseFreshMs = 3000, kRegroupRetryMs = 1000, kRegroupTryMs = 15000, kRegroupCheckMs = 3000, kFaintBannerMs = 8000;
+bool HostPose(double now, double (&hp)[3]) {
+    float yaw = 0;
+    bool riding = false;
+    double rx = 0;
+    return sync::PartnerNewestPose(hp, &yaw, &riding, &rx) && now - rx <= kFaintPoseFreshMs && std::isfinite(hp[0]) && std::isfinite(hp[1]);
+}
+bool SamPos(game::Entity* local, double (&p)[3]) {
+    const std::uintptr_t sam = reinterpret_cast<std::uintptr_t>(local);
+    return sam && mem::Read(sam + game::entity_off::kPosition, p, sizeof(p)) && std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
+}
+void RegroupBack(double now, const char* what, const double (&from)[3]) {
+    g_ft.back_at = now, g_ft.back_until = now + kRegroupTryMs, g_ft.back_what = what;
+    for (int i = 0; i < 3; ++i) g_ft.back_from[i] = from[i];
+}
+void FaintTick(double now, const Local& l, game::Entity* local) {
+    g_faint_peer.store(g_cfg.faint_regroup && PeerCan(R::kCapFaint));
+    g_ft.text[0] = 0;
+    g_ft.event[0] = 0;
+    if (!g_cfg.faint_regroup) return;
+    const bool guest = g_cfg.role == 2;
+    const char* me = guest ? "her Fragile" : g_cfg.role == 1 ? "his Sam" : "Sam";
+    double pos[3] = {};
+    const bool pos_ok = SamPos(local, pos);
+    // this game's own faint
+    R::FaintIn in;
+    in.faint = l.gs_ok && ((l.cur | l.req) & R::kGsFaint) != 0;
+    in.pos_ok = pos_ok && !in.faint;
+    for (int i = 0; i < 3; ++i) in.pos[i] = pos[i];
+    in.now = now;
+    const R::FaintOut o = R::FaintStep(g_ft.self, in);
+    double hp[3] = {};
+    const bool host_ok = guest && HostPose(now, hp);
+    const bool session = guest && g_cfg.host_save && coop::Active() && coop::SessionRole() == 2;
+    // review fix (G35): a regroup only within one open region (the host's fresh AREA, this game's area)
+    const bool fresh = g_pa.have && now - g_pa.rx_ms <= R::kAreaStaleMs;
+    const R::RegroupWhere where = R::RegroupPlace(fresh, g_pa.msg, l.area_ok, l.area);
+    if (o.edge == R::FaintEdge::start) {
+        if (g_ft.self.have_from)
+            Log("[scene] faint #%u: this game's Sam (%s) fainted (gs bit 14) at (%.1f, %.1f, %.1f)%s", g_ft.self.count, me, g_ft.self.from[0],
+                g_ft.self.from[1], g_ft.self.from[2], PeerCan(R::kCapFaint) ? ": the partner's banner says so" : "");
+        else
+            Log("[scene] faint #%u: this game's Sam (%s) fainted (gs bit 14), his position before it unknown", g_ft.self.count, me);
+    } else if (o.edge == R::FaintEdge::moved || o.edge == R::FaintEdge::stayed) {
+        const double gap = host_ok && pos_ok ? R::FlatDistM(pos, hp) : -1.0;
+        R::Regroup r = R::RegroupAfter(session, true, o.edge, gap);
+        // (her area unread: the teleport's retry checks it again)
+        const bool elsewhere = r == R::Regroup::teleport && where != R::RegroupWhere::ok && !(where == R::RegroupWhere::local_area && !l.area_ok);
+        if (elsewhere) r = R::Regroup::none;
+        char why[96];
+        if (!guest) std::snprintf(why, sizeof(why), "the host: the guest's offer follows on her game");
+        else if (elsewhere) std::snprintf(why, sizeof(why), "no regroup (%s)", R::RegroupWhereText(where));
+        else if (r == R::Regroup::teleport) std::snprintf(why, sizeof(why), "%.0f m from the host: she is taken back to him", gap);
+        else if (!session) std::snprintf(why, sizeof(why), "no regroup (not a host_save=1 guest in a live session)");
+        else if (o.edge == R::FaintEdge::stayed) std::snprintf(why, sizeof(why), "no regroup (a jump of %.0f m or less)", R::kFaintJumpM);
+        else if (gap < 0) std::snprintf(why, sizeof(why), "no regroup (no fresh host position)");
+        else std::snprintf(why, sizeof(why), "no regroup (%.0f m from the host)", gap);
+        Log("[scene] faint #%u over: this game's Sam woke %.0f m from where he fainted (%s; %.1f s fainted; now (%.1f, %.1f, %.1f)): %s", g_ft.self.count,
+            o.jump_m, R::FaintEdgeName(o.edge), o.faint_ms / 1000.0, pos[0], pos[1], pos[2], why);
+        if (r == R::Regroup::teleport) {
+            RegroupBack(now, "her faint", pos);
+            char name[64];
+            PeerName(name, sizeof(name));
+            R::FaintBackText(name, o.jump_m, g_ft.banner, sizeof(g_ft.banner));
+            g_ft.banner_until = now + kFaintBannerMs;
+            if (g_ft.offer.open) g_ft.offer.open = false;  // one regroup at a time
+        }
+    } else if (o.edge == R::FaintEdge::lost) {
+        Log("[scene] faint #%u over: no position of this game's Sam within %.0f s after it: no regroup", g_ft.self.count, R::kFaintEndWaitMs / 1000.0);
+    }
+    if (!guest) return;
+    // the host's faint (his AREA and his pose)
+    R::FaintIn hi;
+    hi.faint = fresh && (g_pa.msg.gs & R::kGsFaint) != 0;
+    hi.pos_ok = host_ok && !hi.faint;
+    for (int i = 0; i < 3; ++i) hi.pos[i] = hp[i];
+    hi.now = now;
+    const R::FaintOut ho = R::FaintStep(g_ft.host, hi);
+    if (ho.edge == R::FaintEdge::start) {
+        if (g_ft.host.have_from)
+            Log("[scene] faint: the host fainted (his AREA, gs bit 14) at (%.1f, %.1f, %.1f)", g_ft.host.from[0], g_ft.host.from[1], g_ft.host.from[2]);
+        else
+            Log("[scene] faint: the host fainted (his AREA, gs bit 14), his position before it unknown");
+    } else if (ho.edge == R::FaintEdge::moved || ho.edge == R::FaintEdge::stayed) {
+        const double gap = pos_ok ? R::FlatDistM(pos, hp) : -1.0;
+        const R::Regroup r = R::RegroupAfter(session, false, ho.edge, gap);
+        const bool busy = g_ft.back_at > 0;
+        Log("[scene] faint over: the host woke %.0f m from where he fainted (%s; %.1f s; now (%.1f, %.1f, %.1f), %.0f m from her): %s", ho.jump_m,
+            R::FaintEdgeName(ho.edge), ho.faint_ms / 1000.0, hp[0], hp[1], hp[2], gap,
+            r == R::Regroup::offer && !busy ? "the regroup offer opens"
+            : r == R::Regroup::offer        ? "no offer (her own regroup runs)"
+            : !session                      ? "no regroup (not a host_save=1 guest in a live session)"
+            : ho.edge == R::FaintEdge::stayed ? "no regroup (a short jump)"
+            : gap < 0                       ? "no regroup (her position unknown)"
+                                            : "no regroup (she is near him)");
+        if (r == R::Regroup::offer && !busy) {
+            R::OfferOpen(g_ft.offer, now, ho.jump_m);
+            g_faint_accept.store(false);
+            char name[64], t[200];
+            PeerName(name, sizeof(name));
+            R::RegroupText(name, ho.jump_m, R::kRegroupOfferMs, t, sizeof(t));
+            Log("[scene] regroup offer #%u: '%s' (%.0f s; F / the pad's X held %.1f s; scene 10)", g_ft.offer.no, t, R::kRegroupOfferMs / 1000.0,
+                R::kRegroupHoldMs / 1000.0);
+        }
+    } else if (ho.edge == R::FaintEdge::lost) {
+        Log("[scene] faint over: no position of the host within %.0f s after it: no regroup offer", R::kFaintEndWaitMs / 1000.0);
+    }
+    // the offer
+    if (g_ft.offer.open) {
+        const bool loading = LocalLoading(l);
+        R::OfferIn oi;
+        oi.gone = !g_ln.up || !session || (fresh && g_pa.msg.phase != R::kSecOpen);
+        oi.can = host_ok && pos_ok && !loading && l.area_ok && R::OpenArea(l.area) && !ride::Carried() && coop::WorldReady(nullptr) && g_ft.back_at <= 0;
+        oi.gap_m = host_ok && pos_ok ? R::FlatDistM(pos, hp) : -1.0;
+        oi.now = now;
+        const char* how = "";
+        static char hbuf[48];
+        if (g_faint_accept.exchange(false)) {
+            how = "scene 10";
+            g_ft.offer.held_since = now - R::kRegroupHoldMs;  // as held long enough
+            oi.pressed = true;
+        } else if (overlay::input::GetLocalMode() != overlay::input::LocalMode::host) {
+            int idx = -1;
+            if (overlay::input::RidePadButtons(500, &idx) & 0x4000u) {  // XINPUT_GAMEPAD_X
+                std::snprintf(hbuf, sizeof(hbuf), "the pad's X (XInput #%d)", idx);
+                how = hbuf, oi.pressed = true;
+            }
+        }
+        if (!oi.pressed && overlay::input::RideKeyDown()) how = "key F", oi.pressed = true;
+        const std::uint32_t no = g_ft.offer.no;
+        const double opened = g_ft.offer.since;
+        const R::OfferAct a = R::OfferStep(g_ft.offer, oi);
+        if (a == R::OfferAct::accept) {
+            Log("[scene] regroup offer #%u accepted (%s held, after %.1f s; %.0f m from the host): teleport to the host", no, how, (now - opened) / 1000.0, oi.gap_m);
+            RegroupBack(now, "the regroup offer", pos);
+        } else if (a != R::OfferAct::none) {
+            Log("[scene] regroup offer #%u %s (after %.1f s%s)", no, R::OfferActName(a), (now - opened) / 1000.0,
+                a == R::OfferAct::cancel ? (!g_ln.up ? ": no link" : !session ? ": the session is off" : ": the host is in a section") : "");
+        }
+    }
+    // the teleport to the host (her faint, or the accepted offer)
+    if (g_ft.back_at > 0 && now >= g_ft.back_at) {
+        char m[200] = {};
+        if (where == R::RegroupWhere::local_area && !l.area_ok) {
+            std::snprintf(m, sizeof(m), "her area unknown");  // a read gap (a load): tried again
+        } else if (where != R::RegroupWhere::ok) {
+            // review fix (G35): his position is another map's (a section, another region) or she left the open world meanwhile
+            Log("[scene] regroup (%s): no regroup (%s): not placed", g_ft.back_what, R::RegroupWhereText(where));
+            g_ft.back_at = 0;
+            g_ft.told_no_pos = false;
+        } else if (!host_ok) {
+            std::snprintf(m, sizeof(m), "no fresh host position");
+        } else if (game::PlacementGate(m, sizeof(m)) == 0 && !LocalLoading(l)) {
+            const bool ok = game::TeleportLocalPlayer(hp[0], hp[1], hp[2] + 0.5, game::TeleportMode::place, m, sizeof(m));
+            if (ok) {
+                ++g_ft.regroups;
+                Log("[scene] regroup #%u (%s): placed at the host's position (%.2f, %.2f, %.2f), %.0f m from where she was: %s", g_ft.regroups, g_ft.back_what,
+                    hp[0], hp[1], hp[2], R::FlatDistM(g_ft.back_from, hp), m);
+                g_ft.back_at = 0;
+                g_ft.check_at = now + kRegroupCheckMs;
+            }
+        } else if (!m[0]) {
+            std::snprintf(m, sizeof(m), "her game is loading");
+        }
+        if (g_ft.back_at > 0) {
+            if (now >= g_ft.back_until) {
+                Log("[scene] regroup (%s): NOT placed within %.0f s: %s", g_ft.back_what, kRegroupTryMs / 1000.0, m);
+                g_ft.back_at = 0;
+            } else {
+                if (!g_ft.told_no_pos) Log("[scene] regroup (%s): waiting (%s); tried again every %.0f s", g_ft.back_what, m, kRegroupRetryMs / 1000.0);
+                g_ft.told_no_pos = true;
+                g_ft.back_at = now + kRegroupRetryMs;
+            }
+        } else {
+            g_ft.told_no_pos = false;
+        }
+    }
+    if (g_ft.check_at > 0 && now >= g_ft.check_at) {
+        g_ft.check_at = 0;
+        if (host_ok && pos_ok) {
+            const double dz = pos[2] - hp[2];
+            Log("[scene] regroup #%u check: she is %.1f m from the host (%.1f m flat, dz %.1f)", g_ft.regroups,
+                std::sqrt(R::FlatDistM(pos, hp) * R::FlatDistM(pos, hp) + dz * dz), R::FlatDistM(pos, hp), dz);
+        } else {
+            Log("[scene] regroup #%u check: %s", g_ft.regroups, !host_ok ? "no fresh host position" : "her position unknown");
+        }
+    }
+    // the banner
+    char name[64];
+    PeerName(name, sizeof(name));
+    if (g_ft.offer.open) {
+        R::RegroupText(name, g_ft.offer.jump_m, R::OfferLeftMs(g_ft.offer, now), g_ft.text, sizeof(g_ft.text), g_ft.offer.repat, g_ft.offer.fast);
+        R::RegroupText(name, g_ft.offer.jump_m, -1, g_ft.event, sizeof(g_ft.event), g_ft.offer.repat, g_ft.offer.fast);  // round 40: no seconds
+    } else if (now < g_ft.banner_until) {
+        std::snprintf(g_ft.text, sizeof(g_ft.text), "%s", g_ft.banner);
+        std::snprintf(g_ft.event, sizeof(g_ft.event), "%s", g_ft.banner);
+    }
+}
+
+// ---- Round 41 (M7 G57, docs/coop-session.md "Fast travel"): each game tracks its own fast travel (gs bit 12, its Sam's
+// position: R::FaintStep with kFastJumpM) and sends FAST start / end to a partner with kCapFast. The guest follows the host's
+// (one that moved him more than 500 m): one info-log line, then she is placed at his position (the regroup's teleport, its
+// ground probe) once his pose is a live one from after the travel, he is on foot and both are in one open region; after 90 s
+// without that the hold-F / pad X offer (FaintTick's). Her own fast travel is never refused: the host's info log says so.
+constexpr double kFastRetryMs = 1000, kFastCheckMs = 3000, kFastBannerMs = 8000;
+const char* const kFastTeleportFailed = "the teleport failed";
+bool SendFast(std::uint8_t phase, std::uint8_t flags, const double* from, const double* to, double jump_m, const Local& l) {
+    R::FastMsg m;
+    m.phase = phase, m.flags = flags, m.no = g_fast.self.count;
+    m.area = l.area_ok ? l.area : R::kNoArea;
+    for (int i = 0; i < 3; ++i) {
+        m.from[i] = from ? static_cast<float>(from[i]) : 0.0f;
+        m.to[i] = to ? static_cast<float>(to[i]) : 0.0f;
+    }
+    m.jump_m = jump_m >= 0 ? static_cast<float>(jump_m) : -1.0f;
+    std::uint8_t b[R::kScnFastSize];
+    if (!Send(b, R::EncodeFast(g_ln.seq, m, b, sizeof(b)))) return false;
+    ++g_fast.tx;
+    return true;
+}
+void OnPartnerFast(const R::FastMsg& m, double now) {
+    const bool guest = g_cfg.role == 2;
+    const char* who = guest ? "host" : "guest";
+    g_fast.peer_no = m.no;
+    g_fast_partner_no.store(m.no);
+    if (m.phase == R::kFastStart) {
+        g_fast.hold.start_ms = now;
+        g_fast.hold.end_ms = -1;
+        Log("[scene] fast travel: the %s began a fast travel (FAST #%u, gs bit 12, from (%.1f, %.1f, %.1f)): the partner body hides meanwhile, enemy "
+            "mirrors are not released as 'host far' until it ends (60 s at most)", who, m.no, m.from[0], m.from[1], m.from[2]);
+        return;
+    }
+    g_fast.hold.end_ms = now;
+    const bool moved = (m.flags & R::kFastFlagMoved) != 0;
+    Log("[scene] fast travel: the %s's fast travel #%u over: %.0f m (%s; now (%.1f, %.1f, %.1f), %s)", who, m.no, m.jump_m,
+        moved ? "moved" : m.jump_m < 0 ? "position unknown" : "a short one", m.to[0], m.to[1], m.to[2], m.area == R::kNoArea ? "area unknown" : R::AreaLabel(m.area));
+    if (!moved) return;
+    char name[64];
+    PeerName(name, sizeof(name));
+    const bool session = guest && g_cfg.host_save && coop::Active() && coop::SessionRole() == 2;
+    if (guest && session) {
+        R::FastFollowText(name, m.jump_m, g_fast.banner, sizeof(g_fast.banner));
+        g_fast.follow = true;
+        g_fast.follow_since = now;
+        g_fast.peer = m;
+        g_fast.wait_why = nullptr;
+        g_fast.next_try = 0;
+        Log("[scene] fast travel follow: '%s' on her info log; she is placed at the host once his pose is fresh and he is on foot (%.0f s, then "
+            "the hold-F / pad X offer)", g_fast.banner, R::kFastAutoMs / 1000.0);
+    } else {
+        R::FastAwayText(name, m.jump_m, g_fast.banner, sizeof(g_fast.banner));
+        Log("[scene] fast travel: '%s' on your info log (%s)", g_fast.banner,
+            guest ? "no follow: not a host_save=1 guest in a live session"
+                  : "the guest's own fast travel: never refused (ft_follow); she rejoins you by walking, the late-join teleport or Teleport to partner");
+    }
+    g_fast.banner_until = now + kFastBannerMs;
+}
+void FastTick(double now, const Local& l, game::Entity* local) {
+    g_fast.text[0] = 0;
+    if (!g_cfg.ft_follow) {
+        g_fast_local.store(false);
+        g_fast_partner.store(false);
+        return;
+    }
+    const bool guest = g_cfg.role == 2;
+    const char* me = guest ? "her Fragile" : "his Sam";
+    double pos[3] = {};
+    const bool pos_ok = SamPos(local, pos);
+    const bool travel = l.gs_ok && ((l.cur | l.req) & R::kGsFastTravel) != 0;
+    g_fast_local.store(travel);
+    g_fast_partner.store(g_ln.up && R::TravelHeld(g_fast.hold, now));
+    // this game's own fast travel
+    R::FaintIn in;
+    in.faint = travel;
+    in.pos_ok = pos_ok && !travel;
+    for (int i = 0; i < 3; ++i) in.pos[i] = pos[i];
+    in.now = now;
+    const R::FaintOut o = R::FaintStep(g_fast.self, in, R::kFastJumpM);
+    const bool peer = PeerCan(R::kCapFast);
+    const std::uint8_t mine = guest ? R::kFastFlagGuest : 0;
+    if (o.edge == R::FaintEdge::start) {
+        const bool sent = peer && SendFast(R::kFastStart, mine, g_fast.self.have_from ? g_fast.self.from : nullptr, nullptr, -1, l);
+        if (g_fast.self.have_from)
+            Log("[scene] fast travel #%u: this game's Sam (%s) began a fast travel (gs bit 12) at (%.1f, %.1f, %.1f)%s", g_fast.self.count, me,
+                g_fast.self.from[0], g_fast.self.from[1], g_fast.self.from[2], sent ? ": FAST start sent" : peer ? ": FAST start NOT sent" : "");
+        else
+            Log("[scene] fast travel #%u: this game's Sam (%s) began a fast travel (gs bit 12), his position before it unknown%s", g_fast.self.count, me,
+                sent ? ": FAST start sent" : "");
+    } else if (o.edge == R::FaintEdge::moved || o.edge == R::FaintEdge::stayed || o.edge == R::FaintEdge::lost) {
+        const bool moved = o.edge == R::FaintEdge::moved;
+        const bool sent = peer && SendFast(R::kFastEnd, static_cast<std::uint8_t>(mine | (moved ? R::kFastFlagMoved : 0)),
+                                           g_fast.self.have_from ? g_fast.self.from : nullptr, o.edge == R::FaintEdge::lost ? nullptr : pos, o.jump_m, l);
+        const char* what = !moved           ? (o.edge == R::FaintEdge::lost ? "no position after it: not followed" : "a short one: not followed")
+                           : !peer          ? "no partner takes FAST (kCapFast)"
+                           : !sent          ? "FAST end NOT sent"
+                           : guest          ? "her own fast travel: never refused (ft_follow), the host's info log says so; she rejoins him by walking, "
+                                              "the late-join teleport or Teleport to partner"
+                                            : "FAST end sent: the guest is taken to him";
+        if (o.edge == R::FaintEdge::lost)
+            Log("[scene] fast travel #%u over: no position of this game's Sam within %.0f s after it: %s", g_fast.self.count, R::kFaintEndWaitMs / 1000.0, what);
+        else
+            Log("[scene] fast travel #%u over: this game's Sam moved %.0f m (%s; %.1f s travelling; now (%.1f, %.1f, %.1f)): %s", g_fast.self.count, o.jump_m,
+                moved ? "moved" : "stayed", o.faint_ms / 1000.0, pos[0], pos[1], pos[2], what);
+        // her own fast travel ends a follow of the host's she had not taken yet (she chose where to be)
+        if (guest && g_fast.follow) {
+            Log("[scene] fast travel follow: dropped (her own fast travel)");
+            g_fast.follow = false;
+        }
+    }
+    // the guest: the host's fast travel followed
+    if (guest && g_fast.follow) {
+        double hp[3] = {};
+        float yaw = 0;
+        bool riding = false;
+        double rx = 0;
+        const bool have = sync::PartnerNewestPose(hp, &yaw, &riding, &rx);
+        const bool host_fresh = have && now - rx <= kFaintPoseFreshMs && std::isfinite(hp[0]) && std::isfinite(hp[1]) && std::isfinite(hp[2]);
+        const bool session = g_cfg.host_save && coop::Active() && coop::SessionRole() == 2 && g_ln.up;
+        const bool fresh = g_pa.have && now - g_pa.rx_ms <= R::kAreaStaleMs;
+        const R::RegroupWhere where = R::RegroupPlace(fresh, g_pa.msg, l.area_ok, l.area);
+        R::FastFollowIn fi;
+        fi.on = session;
+        fi.where = where;
+        fi.where_known = !(where == R::RegroupWhere::local_area && !l.area_ok);
+        fi.host_fresh = host_fresh;
+        fi.host_riding = riding;
+        const double to[3] = {g_fast.peer.to[0], g_fast.peer.to[1], g_fast.peer.to[2]};
+        fi.host_to_dest_m = host_fresh ? R::FlatDistM(hp, to) : -1.0;
+        fi.gap_m = host_fresh && pos_ok ? R::FlatDistM(pos, hp) : -1.0;
+        fi.since_ms = now - g_fast.follow_since;
+        char gm[200] = {};
+        fi.can = pos_ok && !travel && !LocalLoading(l) && !ride::Carried() && coop::WorldReady(nullptr) && g_ft.back_at <= 0;
+        if (fi.can && now >= g_fast.next_try) fi.can = game::PlacementGate(gm, sizeof(gm)) == 0;
+        else if (fi.can) fi.can = false;  // the 1 s retry pace
+        const R::FastAct a = R::FastFollow(fi);
+        const double after = fi.since_ms / 1000.0;
+        if (a == R::FastAct::teleport) {
+            char m[200] = {};
+            g_fast.next_try = now + kFastRetryMs;
+            if (game::TeleportLocalPlayer(hp[0], hp[1], hp[2] + 0.5, game::TeleportMode::place, m, sizeof(m))) {
+                ++g_fast.follows;
+                for (int i = 0; i < 3; ++i) g_fast.follow_from[i] = pos[i];
+                Log("[scene] fast travel follow #%u: placed at the host's position (%.2f, %.2f, %.2f), %.0f m from where she was, %.1f s after his FAST: %s",
+                    g_fast.follows, hp[0], hp[1], hp[2], fi.gap_m, after, m);
+                g_fast.follow = false;
+                g_fast.check_at = now + kFastCheckMs;
+            } else if (g_fast.wait_why != kFastTeleportFailed) {
+                Log("[scene] fast travel follow: the teleport failed (%s); tried again every %.0f s", m, kFastRetryMs / 1000.0);
+                g_fast.wait_why = kFastTeleportFailed;
+            }
+        } else if (a == R::FastAct::nearby) {
+            Log("[scene] fast travel follow: not needed (she is %.0f m from the host, %.1f s after his FAST)", fi.gap_m, after);
+            g_fast.follow = false;
+        } else if (a == R::FastAct::elsewhere) {
+            Log("[scene] fast travel follow: not here (%s): the area follow takes her there", R::RegroupWhereText(where));
+            g_fast.follow = false;
+        } else if (a == R::FastAct::off) {
+            Log("[scene] fast travel follow: dropped (%s)", !g_ln.up ? "no link" : "the session is off");
+            g_fast.follow = false;
+        } else if (a == R::FastAct::offer) {
+            g_fast.follow = false;
+            if (!g_cfg.faint_regroup || g_ft.offer.open || g_ft.back_at > 0) {
+                Log("[scene] fast travel follow: not placed within %.0f s (%s): no offer (%s)", R::kFastAutoMs / 1000.0, R::FastWaitText(fi),
+                    !g_cfg.faint_regroup ? "faint_regroup=0" : "another regroup runs");
+            } else {
+                R::OfferOpen(g_ft.offer, now, g_fast.peer.jump_m, false, true);
+                g_faint_accept.store(false);
+                char name[64], t[200];
+                PeerName(name, sizeof(name));
+                R::RegroupText(name, g_fast.peer.jump_m, -1, t, sizeof(t), false, true);
+                Log("[scene] fast travel follow: not placed within %.0f s (%s): regroup offer #%u: '%s' (%.0f s; F / the pad's X held %.1f s; scene 10)",
+                    R::kFastAutoMs / 1000.0, R::FastWaitText(fi), g_ft.offer.no, t, R::kRegroupOfferMs / 1000.0, R::kRegroupHoldMs / 1000.0);
+            }
+        } else {
+            const char* why = R::FastWaitText(fi);
+            if (std::strcmp(why, "she cannot be placed now") == 0 && gm[0]) why = "the placement gate";
+            if (why != g_fast.wait_why) {
+                Log("[scene] fast travel follow: waiting (%s%s%s)", why, gm[0] ? ": " : "", gm[0] ? gm : "");
+                g_fast.wait_why = why;
+            }
+        }
+    }
+    if (g_fast.check_at > 0 && now >= g_fast.check_at) {
+        g_fast.check_at = 0;
+        double hp[3] = {};
+        if (HostPose(now, hp) && pos_ok) {
+            const double dz = pos[2] - hp[2], flat = R::FlatDistM(pos, hp);
+            Log("[scene] fast travel follow #%u check: she is %.1f m from the host (%.1f m flat, dz %.1f)", g_fast.follows, std::sqrt(flat * flat + dz * dz), flat, dz);
+        } else {
+            Log("[scene] fast travel follow #%u check: %s", g_fast.follows, pos_ok ? "no fresh host position" : "her position unknown");
+        }
+    }
+    if (now < g_fast.banner_until) std::snprintf(g_fast.text, sizeof(g_fast.text), "%s", g_fast.banner);
+}
+
+// ---------------------------------------------------------------- Round 38 (M4 G34): what a real death does (log only)
+// Each game's own down (gs bit 42 PlayerDied, KnotSpace bit 9, GameOver bit 13) and, on the guest, the host's (his AREA's
+// KnotSpace / GameOver bits, his newest pose), from where it began to where it ended (R::FaintStep's tracker: the last
+// position before it, the position 2 s after the bits clear), with whether this game loaded meanwhile (a load or setup, or a
+// new local player entity). The measurement of the host's death: a repatriation in place, a Retry (coop_session's
+// "repatriation" lines) or a Game Over. Nothing is changed in either game.
+struct DownWatch {
+    R::FaintTrack self, host;
+    std::uint64_t self_bits = 0, host_bits = 0;  // every down bit seen while it lasted
+    bool self_load = false, host_load = false;   // this game loaded meanwhile
+    std::uintptr_t self_player = 0, host_player = 0;  // the local player entity at its start
+} g_dw;
+constexpr std::uint64_t kDownWatchBits = R::kGsKnotSpace | R::kGsGameOver | kGsPlayerDiedBit;
+void DownBitsText(std::uint64_t bits, char* out, std::size_t cap) {
+    std::snprintf(out, cap, "%s%s%s%s", (bits & kGsPlayerDiedBit) ? "died (bit 42) " : "", (bits & R::kGsKnotSpace) ? "Knot Space (bit 9) " : "",
+                  (bits & R::kGsGameOver) ? "Game Over (bit 13) " : "", bits ? "" : "none ");
+    const std::size_t n = std::strlen(out);
+    if (n && out[n - 1] == ' ') out[n - 1] = 0;
+}
+void DownWatchTick(double now, const Local& l, game::Entity* local) {
+    if (g_cfg.role != 1 && g_cfg.role != 2) return;
+    const std::uintptr_t player = reinterpret_cast<std::uintptr_t>(local);
+    const bool loading = LocalLoading(l);
+    double pos[3] = {};
+    const bool pos_ok = SamPos(local, pos);
+    const std::uint64_t bits = l.gs_ok ? ((l.cur | l.req) & kDownWatchBits) : 0;
+    const char* me = g_cfg.role == 2 ? "her Fragile" : "his Sam";
+    char t[96];
+    {
+        R::FaintIn in;
+        in.faint = bits != 0;
+        in.pos_ok = pos_ok && !in.faint && !loading;
+        for (int i = 0; i < 3; ++i) in.pos[i] = pos[i];
+        in.now = now;
+        const R::FaintOut o = R::FaintStep(g_dw.self, in);
+        if (g_dw.self.on) {
+            g_dw.self_bits |= bits;
+            if (loading || (g_dw.self_player && player != g_dw.self_player)) g_dw.self_load = true;
+        }
+        if (o.edge == R::FaintEdge::start) {
+            g_dw.self_bits = bits, g_dw.self_load = false, g_dw.self_player = player;
+            DownBitsText(bits, t, sizeof(t));
+            if (g_dw.self.have_from)
+                Log("[scene] down #%u: this game's Sam (%s) is down (%s) at (%.1f, %.1f, %.1f)", g_dw.self.count, me, t, g_dw.self.from[0], g_dw.self.from[1],
+                    g_dw.self.from[2]);
+            else
+                Log("[scene] down #%u: this game's Sam (%s) is down (%s), his position before it unknown", g_dw.self.count, me, t);
+        } else if (o.edge == R::FaintEdge::moved || o.edge == R::FaintEdge::stayed) {
+            DownBitsText(g_dw.self_bits, t, sizeof(t));
+            Log("[scene] down #%u over after %.1f s: this game's Sam is back %.0f m from where he went down (%s; now (%.1f, %.1f, %.1f)); seen: %s; %s",
+                g_dw.self.count, o.faint_ms / 1000.0, o.jump_m, o.edge == R::FaintEdge::moved ? "moved" : "in place", pos[0], pos[1], pos[2], t,
+                g_dw.self_load ? "this game loaded meanwhile (a Retry or a load)" : "no load here (a repatriation in place)");
+        } else if (o.edge == R::FaintEdge::lost) {
+            Log("[scene] down #%u over: no position of this game's Sam within %.0f s after it", g_dw.self.count, R::kFaintEndWaitMs / 1000.0);
+        }
+    }
+    if (g_cfg.role != 2) return;
+    const bool fresh = g_pa.have && now - g_pa.rx_ms <= R::kAreaStaleMs;
+    double hp[3] = {};
+    const bool host_ok = HostPose(now, hp);
+    const std::uint64_t hb = fresh ? (g_pa.msg.gs & (R::kGsKnotSpace | R::kGsGameOver)) : 0;
+    R::FaintIn hi;
+    hi.faint = hb != 0;
+    hi.pos_ok = host_ok && !hi.faint;
+    for (int i = 0; i < 3; ++i) hi.pos[i] = hp[i];
+    hi.now = now;
+    const R::FaintOut ho = R::FaintStep(g_dw.host, hi);
+    g_host_down = g_dw.host.on;  // review fix (G33): Presence's banner-only rule for his cutscenes meanwhile
+    if (g_dw.host.on) {
+        g_dw.host_bits |= hb;
+        if (loading || (g_dw.host_player && player != g_dw.host_player)) g_dw.host_load = true;
+    }
+    if (ho.edge == R::FaintEdge::start) {
+        g_dw.host_bits = hb, g_dw.host_load = false, g_dw.host_player = player;
+        DownBitsText(hb, t, sizeof(t));
+        Log("[scene] down: the host is down (his AREA: %s)%s", t, g_dw.host.have_from ? "" : ", his position before it unknown");
+    } else if (ho.edge == R::FaintEdge::moved || ho.edge == R::FaintEdge::stayed) {
+        DownBitsText(g_dw.host_bits, t, sizeof(t));
+        const double gap = pos_ok ? R::FlatDistM(pos, hp) : -1.0;
+        // Round 38 (G34): a death without a checkpoint brings him back at his last save's place with no load request (run
+        // 20261204-025829: 3.0 km away, the same world): G35's one-time regroup offer, with its own text. Not after a load of
+        // hers (his Retry: the repatriation teleport) nor while her own regroup runs.
+        const bool session = g_cfg.host_save && coop::Active() && coop::SessionRole() == 2;
+        const R::Regroup r = R::RegroupAfter(g_cfg.faint_regroup && session, false, ho.edge, gap);
+        const bool offer = r == R::Regroup::offer && !g_dw.host_load && !g_ft.offer.open && g_ft.back_at <= 0;
+        Log("[scene] down over: the host is back after %.1f s, %.0f m from where he went down (%s; now (%.1f, %.1f, %.1f), %.0f m from her); seen: %s; %s; %s",
+            ho.faint_ms / 1000.0, ho.jump_m, ho.edge == R::FaintEdge::moved ? "moved" : "in place", hp[0], hp[1], hp[2], gap, t,
+            g_dw.host_load ? "her game loaded meanwhile" : "no load here",
+            offer                                   ? "the regroup offer opens (his repatriation)"
+            : r != R::Regroup::offer && !g_cfg.faint_regroup ? "no regroup (faint_regroup=0)"
+            : r != R::Regroup::offer && !session    ? "no regroup (not a host_save=1 guest in a live session)"
+            : r != R::Regroup::offer && ho.edge == R::FaintEdge::stayed ? "no regroup (a short jump)"
+            : r != R::Regroup::offer && gap < 0     ? "no regroup (her position unknown)"
+            : r != R::Regroup::offer                ? "no regroup (she is near him)"
+            : g_dw.host_load                        ? "no offer (her game loaded: the repatriation teleport's)"
+                                                    : "no offer (another regroup runs)");
+        if (offer) {
+            R::OfferOpen(g_ft.offer, now, ho.jump_m, true);
+            g_faint_accept.store(false);
+            char name[64], rt[200];
+            PeerName(name, sizeof(name));
+            R::RegroupText(name, ho.jump_m, R::kRegroupOfferMs, rt, sizeof(rt), true);
+            Log("[scene] regroup offer #%u: '%s' (%.0f s; F / the pad's X held %.1f s; scene 10)", g_ft.offer.no, rt, R::kRegroupOfferMs / 1000.0,
+                R::kRegroupHoldMs / 1000.0);
+        }
+    } else if (ho.edge == R::FaintEdge::lost) {
+        Log("[scene] down over: no position of the host within %.0f s after it", R::kFaintEndWaitMs / 1000.0);
+    }
+}
+
 }  // namespace
 
 void Install(const Config& cfg) noexcept {
@@ -2251,6 +3373,7 @@ void Install(const Config& cfg) noexcept {
     g_installed = true;
     g_cfg.sync = cfg.cutscene_sync;
     g_cfg.hold = cfg.cutscene_hold;
+    g_cfg.hold_max_s = cfg.cutscene_hold_max_s;
     g_cfg.host_save = cfg.host_save;
     g_cfg.role = cfg.role == Role::host ? 1 : cfg.role == Role::guest ? 2 : 0;
     g_cfg.probes = automation::Enabled() || cfg.dev_tools;
@@ -2264,10 +3387,26 @@ void Install(const Config& cfg) noexcept {
     g_cfg.cut_follow = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.host_save && g_cfg.sync && cfg.cut_follow;
     g_cfg.intro_link = g_cfg.role == 2 && g_cfg.host_save && g_cfg.section && cfg.section_intro_link;
     g_cfg.rescue = g_cfg.role == 2 && g_cfg.host_save && g_cfg.section && cfg.section_rescue;
+    g_cfg.down_rejoin = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.host_save && g_cfg.sync && cfg.down_rejoin;
+    g_cfg.faint_regroup = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.sync && cfg.faint_regroup;
+    g_cfg.orders = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.sync && cfg.order_relay;
+    g_cfg.mission = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.host_save && g_cfg.sync && cfg.mission_watch;
+    g_cfg.sub = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.sync && cfg.sub_relay;
+    g_cfg.ft_follow = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.sync && cfg.ft_follow;
+    g_cfg.frange_follow = cfg.frange_follow;
     InstallChecks();
     if (g_cfg.probes || g_cfg.stage_c) InstallHooks();
     Log("[scene] cutscene presence %s (role %s, cutscene_hold=%d, host_save=%d)", g_cfg.sync ? "on" : "off (cutscene_sync=0)", RoleText(g_cfg.role),
         g_cfg.hold ? 1 : 0, g_cfg.host_save ? 1 : 0);
+    if (g_cfg.role == 2 && g_cfg.host_save && g_cfg.sync && g_cfg.hold) {
+        if (g_cfg.hold_max_s > 0)
+            Log("[scene] cutscene hold: at most %d s behind a host cutscene this game cannot follow, then Keep playing (cutscene_hold_max_s; "
+                "the F9 menu's Keep playing earlier); the host's Game Over / Knot Space in the open world: a banner only",
+                g_cfg.hold_max_s);
+        else
+            Log("[scene] cutscene hold: until the host's cutscene ends (cutscene_hold_max_s=0: the 10 min cap only; the F9 menu's Keep "
+                "playing); the host's Game Over / Knot Space in the open world: a banner only");
+    }
     // Stage C (section 45): host_save=1 only.
     const char* off = g_cfg.role != 1 && g_cfg.role != 2 ? "solo"
                       : !g_cfg.host_save                 ? "host_save=0"
@@ -2312,6 +3451,41 @@ void Install(const Config& cfg) noexcept {
             : !g_cfg.section          ? "off: section follow is off"
                                       : "off",
             cfg.section_rescue ? 1 : 0);
+    // Round 38 (G31): the guest down in the open world (RescueTick, SCN1 DOWN, coop_session's offer of the host's newest save).
+    if (g_cfg.role == 1 || g_cfg.role == 2)
+        Log("[scene] down rejoin %s (down_rejoin=%d)",
+            g_cfg.down_rejoin ? (g_cfg.role == 2 ? "on: down 3 s in the open world she loads the host's save waiting for her, else asks for his newest "
+                                                   "save, then goes to him"
+                                                 : "on: the guest's DOWN shows '<guest> is down' and her ask offers your newest save")
+            : !g_cfg.host_save ? "off: host_save=0"
+            : !g_cfg.sync      ? "off: cutscene_sync=0"
+                               : "off",
+            cfg.down_rejoin ? 1 : 0);
+    // Round 38 (G35): the faint's banner and the regroup after it (FaintTick; the AREA's Faint bit, DOWN kDownFaint, the beacon).
+    if (g_cfg.role == 1 || g_cfg.role == 2)
+        Log("[scene] faint regroup %s (faint_regroup=%d)",
+            !g_cfg.faint_regroup ? (!g_cfg.sync ? "off: cutscene_sync=0" : "off")
+            : !g_cfg.host_save   ? "on: the faint's banner only (host_save=0: no regroup)"
+            : g_cfg.role == 2    ? "on: her faint that moves her over 200 m takes her back to the host; his opens a one-time offer (hold F or the pad's X)"
+                                 : "on: his faint is a banner and a regroup offer on the guest's screen; hers a banner here",
+            cfg.faint_regroup ? 1 : 0);
+    // Round 41 (G57): fast travel (FastTick; SCN1 FAST). The decision for the guest's own fast travel: never refused, announced.
+    if (g_cfg.role == 1 || g_cfg.role == 2)
+        Log("[scene] fast travel follow %s (ft_follow=%d)",
+            !g_cfg.ft_follow   ? (!g_cfg.sync ? "off: cutscene_sync=0" : "off")
+            : !g_cfg.host_save ? "on: a fast travel over 500 m is a line in the partner's info log only (host_save=0: no follow)"
+            : g_cfg.role == 2  ? "on: the host's fast travel over 500 m takes her to him once his pose is fresh and he is on foot (90 s, then "
+                                 "hold F or the pad's X); her own is never refused, the host's info log says so"
+                               : "on: his fast travel over 500 m takes the guest to him; hers is never refused, a line in his info log",
+            cfg.ft_follow ? 1 : 0);
+    // Round 41 (G58): the region follow's landing (AreaFollowTick, ArrivalTick) and Frange.
+    if (g_cfg.role == 2 && g_cfg.section && g_cfg.host_save && g_cfg.follow_area)
+        Log("[scene] arrival points on: no fresh on-foot host position: beside his vehicle (%.0f m, he drives), the facility nearest his last position "
+            "in that region (%d facilities), the region's default facility; then a %.0f m snap to him or to the ground for %.0f s. Frange follow %s "
+            "(frange_follow=%d)",
+            R::kVehicleSideM, storyrules::kFacilityCount, R::kArrivalNearM, R::kArrivalSnapMs / 1000.0,
+            g_cfg.frange_follow ? "on: at the game's firing_entrance_start (not proven stuck-free)" : "off, the safe default: a banner only, she stays",
+            g_cfg.frange_follow ? 1 : 0);
 }
 
 void Tick(double now_ms, game::Entity* local) noexcept {
@@ -2325,10 +3499,81 @@ void Tick(double now_ms, game::Entity* local) noexcept {
         HostSectionTick(now_ms, l);  // Stage E: the host's area tracker (section_follow=1 needs cutscene_sync=1)
     }
     LinkTick(now_ms);
+    g_orders_peer.store(g_cfg.orders && PeerCan(R::kCapOrders));  // round 39 (G40)
+    g_cargo_peer.store(g_cfg.orders && PeerCan(R::kCapOrders) && PeerCan(R::kCapCargo));  // round 40 (M6 G51-G53)
+    g_nodes_peer.store(g_cfg.mission && PeerCan(R::kCapNode));     // round 39 (G45)
+    g_sub_peer.store(g_cfg.sub && PeerCan(R::kCapSub));            // round 39 (G48)
+    g_ping_peer.store(ping::Takes() && PeerCan(R::kCapPing));     // round 41 (G60)
+    g_ledger_peer.store(ledger::Takes() && PeerCan(R::kCapLedger));  // round 42 (G63)
+    g_bb_peer.store(bbstate::Takes() && PeerCan(R::kCapBb));         // round 42 (G64)
+    g_hey_peer.store(hey::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                     (g_ln.peer_caps2 & R::kCap2Hey) != 0);  // round 42 (the Hey relay)
+    g_wcargo_peer.store(wcargo::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                        (g_ln.peer_caps2 & R::kCap2WorldCargo) != 0);  // round 43 (G68)
+    g_hand_peer.store(handover::Takes() && g_wcargo_peer.load() && (g_ln.peer_caps2 & R::kCap2Handover) != 0);  // round 43 (G69)
+    g_dlv_peer.store(delivery::Takes() && g_hand_peer.load() && (g_ln.peer_caps2 & R::kCap2Delivery) != 0);     // round 43 (G67)
+    g_vcar_peer.store(vcargo::Takes() && g_wcargo_peer.load() && (g_ln.peer_caps2 & R::kCap2VehicleCargo) != 0);  // round 43 (G71)
+    g_mtheft_peer.store(mtheft::Takes() && g_hand_peer.load() && (g_ln.peer_caps2 & R::kCap2MuleTheft) != 0);    // round 43 (G73)
+    g_bots_peer.store(botshare::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                      (g_ln.peer_caps2 & R::kCap2Bots) != 0);  // round 44 (G75)
+    g_carriers_peer.store(carshare::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                          (g_ln.peer_caps2 & R::kCap2Carriers) != 0);  // round 44 (G76)
+    g_vbat_peer.store(vbattery::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                      (g_ln.peer_caps2 & R::kCap2VehicleBattery) != 0);  // round 44 (G83)
+    g_garage_peer.store(garage::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                        (g_ln.peer_caps2 & R::kCap2Garage) != 0);  // round 44 (G82)
+    g_online_peer.store(g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps && (g_ln.peer_caps2 & R::kCap2OnlineVehicles) != 0);  // round 44 (G85)
+    g_pods_peer.store(g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps && (g_ln.peer_caps2 & R::kCap2WorldPods) != 0);  // round 44 (G77)
+    g_roads_peer.store(ledger::TakesRoads() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                       (g_ln.peer_caps2 & R::kCap2Roads) != 0);  // round 45 (G80 phase B)
+    g_idtab_peer.store(esync::TakesIdtab() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                       (g_ln.peer_caps2 & R::kCap2EnemyIdtab) != 0);  // round 45 (M11 G87)
+    g_corpse_peer.store(esync::TakesCorpses() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                        (g_ln.peer_caps2 & R::kCap2EnemyCorpse) != 0);  // round 45 (M11 G90)
+    g_carry_peer.store(esync::TakesCarry() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                       (g_ln.peer_caps2 & R::kCap2EnemyCarry) != 0);  // round 45 (M11 G100)
+    g_melee_peer.store(ephit::TakesMore() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                       (g_ln.peer_caps2 & R::kCap2EnemyMelee) != 0);  // round 45 (M11 G93)
+    g_alert_peer.store(esync::TakesAlert() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                       (g_ln.peer_caps2 & R::kCap2EnemyAlert) != 0);  // round 45 (M11 G95)
+    g_ram_peer.store(vhit::TakesRams() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                     (g_ln.peer_caps2 & R::kCap2TruckRam) != 0);  // round 45 (M11 G99)
+    g_throw_peer.store(throws::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                       (g_ln.peer_caps2 & R::kCap2Throw) != 0);  // round 46 (M12 G101)
+    g_btsense_peer.store(bt::sense::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                         (g_ln.peer_caps2 & R::kCap2BtSense) != 0);  // round 46 (M12 G103 / G104)
+    g_catlink_peer.store(bt::catlink::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                         (g_ln.peer_caps2 & R::kCap2CatcherLink) != 0);  // round 46 (M12 G105)
+    g_lcensus_peer.store(bosssync::TakesLinkCensus() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                         (g_ln.peer_caps2 & R::kCap2LinkCensus) != 0);  // round 47 (M13 G106)
+    g_titan_peer.store(bt::catlink::TakesTitan() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                       (g_ln.peer_caps2 & R::kCap2TitanLink) != 0);  // round 47 (M13 G108)
+    g_warshell_peer.store(war::TakesShells() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                          (g_ln.peer_caps2 & R::kCap2WarShells) != 0);  // round 47 (M13 G111)
+    g_bthunt_peer.store(bt::sense::TakesHunt() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                        (g_ln.peer_caps2 & R::kCap2BtHunt) != 0);  // round 47 (M13 D3)
+    g_time_peer.store(bt::clock::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                      (g_ln.peer_caps2 & R::kCap2Time) != 0);  // round 48 (M14 G115)
+    // round 48 (M14 G123): the host shows the guest's likes (it says kCap2Like); the guest sends them only to a host that says it. On
+    // the host: the guest is linked (her likes can come).
+    g_like_peer.store(likes::On() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                      (g_cfg.role != 2 || (g_ln.peer_caps2 & R::kCap2Like) != 0));
+    // round 48 (M14 G120 / G128): either game sends its look only to a partner that says kCap2Look
+    g_look_peer.store(plook::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                      (g_ln.peer_caps2 & R::kCap2Look) != 0);
+    // round 48 (M14 G126): either game sends its difficulty only to a partner that says kCap2Settings
+    g_sets_peer.store(setmatch::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
+                      (g_ln.peer_caps2 & R::kCap2Settings) != 0);
+    g_hello_known.store(g_ln.up && g_ln.peer_hello && g_ln.hello_sent);
+    if (g_cfg.role == 1 && g_cfg.down_rejoin) DownHostTick(now_ms);  // round 38 (G31): her DOWN goes stale
     if (want_local) {
         AreaSendTick(now_ms);
         GuestSectionTick(now_ms, l);
-        RescueTick(now_ms, l, local);  // round 35 S0: the guest's fall rescue and down timeout in a section
+        RescueTick(now_ms, l, local);  // round 35 S0: the guest's fall rescue and down timeout in a section; round 38: the open world
+        FaintTick(now_ms, l, local);   // round 38 (G35): the faint's log and the regroup after it
+        FastTick(now_ms, l, local);    // round 41 (G57): the fast travel's FAST and the guest's follow of the host's
+        ArrivalTick(now_ms, l, local); // round 41 (G58): the arrival snap after a vehicle / facility / last-position landing
+        DownWatchTick(now_ms, l, local);  // round 38 (G34): what a real death does (log only)
     }
     StoryTagTick(now_ms);  // Stage D: the story warning (host_save=0, story_warn=1)
     MirrorTick(now_ms);  // Stage C: the detours' events, the held guest's START, the skip mirror and its 3 s check
@@ -2395,13 +3640,95 @@ bool SendCutPlan(const scenerules::CutPlanMsg& m, const char** why) noexcept {
 }
 
 SectionEvents GetSectionEvents() noexcept { return g_sev; }
+std::uint32_t GuestDownAsk() noexcept { return g_dn_ask.load(); }
+void GuestDownAskTaken(std::uint32_t ask) noexcept {
+    std::uint32_t want = ask;
+    if (ask) g_dn_ask.compare_exchange_strong(want, 0);
+}
 const char* SectionLabel(std::uint16_t area) noexcept { return R::SectionName(area); }
+bool PeerTakesFaint() noexcept { return g_faint_peer.load(); }
+bool LocalFastTravel() noexcept { return g_fast_local.load(); }
+bool PartnerTravelling(std::uint32_t* no) noexcept {
+    if (no) *no = g_fast_partner_no.load();
+    return g_fast_partner.load();
+}
+// Round 41 (M7 G59, partner_map.cpp; game thread): the host's newest AREA as this guest holds it.
+bool HostArea(double now_ms, scenerules::AreaMsg* msg, double* area_since_ms) noexcept {
+    if (!g_pa.have || now_ms - g_pa.rx_ms > R::kAreaStaleMs) return false;
+    if (msg) *msg = g_pa.msg;
+    if (area_since_ms) *area_since_ms = g_pa.since_area == g_pa.msg.area ? g_pa.area_since : 0;
+    return true;
+}
+bool PeerTakesOrders() noexcept { return g_orders_peer.load(); }
+bool PeerTakesCargo() noexcept { return g_cargo_peer.load(); }
+bool PeerTakesNodes() noexcept { return g_nodes_peer.load(); }
+bool PeerTakesSub() noexcept { return g_sub_peer.load(); }
+bool PeerTakesPing() noexcept { return g_ping_peer.load(); }
+bool PeerTakesLedger() noexcept { return g_ledger_peer.load(); }
+bool PeerTakesBb() noexcept { return g_bb_peer.load(); }
+bool PeerTakesHey() noexcept { return g_hey_peer.load(); }
+bool PeerTakesWorldCargo() noexcept { return g_wcargo_peer.load(); }
+bool PeerTakesHandover() noexcept { return g_hand_peer.load(); }
+bool PeerTakesDelivery() noexcept { return g_dlv_peer.load(); }
+bool PeerTakesVehicleCargo() noexcept { return g_vcar_peer.load(); }
+bool PeerTakesMuleTheft() noexcept { return g_mtheft_peer.load(); }
+bool PeerTakesBots() noexcept { return g_bots_peer.load(); }
+bool PeerTakesCarriers() noexcept { return g_carriers_peer.load(); }
+bool PeerTakesVehicleBattery() noexcept { return g_vbat_peer.load(); }
+bool PeerTakesGarage() noexcept { return g_garage_peer.load(); }
+bool PeerTakesOnlineVehicles() noexcept { return g_online_peer.load(); }
+bool PeerTakesWorldPods() noexcept { return g_pods_peer.load(); }
+bool PeerTakesRoads() noexcept { return g_roads_peer.load(); }
+bool PeerTakesEnemyIdtab() noexcept { return g_idtab_peer.load(); }
+bool PeerTakesEnemyCorpses() noexcept { return g_corpse_peer.load(); }
+bool PeerTakesEnemyCarry() noexcept { return g_carry_peer.load(); }
+bool PeerTakesEnemyMelee() noexcept { return g_melee_peer.load(); }
+bool PeerTakesEnemyAlert() noexcept { return g_alert_peer.load(); }
+bool PeerTakesTruckRams() noexcept { return g_ram_peer.load(); }
+bool PeerTakesThrows() noexcept { return g_throw_peer.load(); }
+bool PeerTakesBtSense() noexcept { return g_btsense_peer.load(); }
+bool PeerTakesCatcherLink() noexcept { return g_catlink_peer.load(); }
+bool PeerTakesLinkCensus() noexcept { return g_lcensus_peer.load(); }
+bool PeerTakesTitanLink() noexcept { return g_titan_peer.load(); }
+bool PeerTakesWarShells() noexcept { return g_warshell_peer.load(); }
+bool PeerTakesBtHunt() noexcept { return g_bthunt_peer.load(); }
+bool PeerTakesTime() noexcept { return g_time_peer.load(); }
+bool PeerTakesLike() noexcept { return g_like_peer.load(); }
+bool SendLike(const scenerules::LikeMsg& m) noexcept {
+    if (!g_like_peer.load() || g_cfg.role != 2) return false;
+    std::uint8_t b[R::kScnLikeSize];
+    return Send(b, R::EncodeLike(g_ln.seq, m, b, sizeof(b)));
+}
+bool PeerTakesLook() noexcept { return g_look_peer.load(); }
+bool SendLook(const scenerules::LookMsg& m) noexcept {
+    if (!g_look_peer.load()) return false;
+    std::uint8_t b[R::kScnLookSize];
+    return Send(b, R::EncodeLook(g_ln.seq, m, b, sizeof(b)));
+}
+bool PeerTakesSettings() noexcept { return g_sets_peer.load(); }
+bool SendSettings(const scenerules::SetsMsg& m) noexcept {
+    if (!g_sets_peer.load()) return false;
+    std::uint8_t b[R::kScnSetsSize];
+    return Send(b, R::EncodeSets(g_ln.seq, m, b, sizeof(b)));
+}
+bool PeerCapsKnown() noexcept { return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps; }
+bool PeerHelloKnown() noexcept { return g_hello_known.load(); }
+bool SendNode(const scenerules::NodeMsg& m) noexcept {
+    if (!g_nodes_peer.load()) return false;
+    std::uint8_t b[R::kScnNodeSize];
+    return Send(b, R::EncodeNode(g_ln.seq, m, b, sizeof(b)));
+}
 
 View GetView() noexcept {
     AcquireSRWLockShared(&g_view_lock);
     View v = g_view;
     ReleaseSRWLockShared(&g_view_lock);
     return v;
+}
+
+void KeepPlaying(const char* src) noexcept {
+    g_keep_src.store(src ? src : "");
+    g_keep_req.store(true);
 }
 
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
@@ -2555,8 +3882,58 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
                           g_gx.out.what == R::Hold::hold ? "held" : g_gx.out.what == R::Hold::banner ? "banner" : "free");
             return true;
         }
+        case 8: {
+            // Round 38 (G33), hidden runs only: the host's AREA carries a fake moment for N s (1 Game Over, 2 Knot Space; 0 clears
+            // it). Only what the guest is told changes: the host's own game, saves and state are untouched.
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "scene 8: hidden runs only"), false;
+            if (g_cfg.role != 1 || !g_cfg.section) return std::snprintf(msg, cap, "scene 8: the host with section follow on only"), false;
+            const int kind = static_cast<int>(v[1]);
+            if (kind == 0) {
+                g_fake_mom.until = now;  // AreaSendTick ends it (logged) and sends the real state at once
+                return std::snprintf(msg, cap, "scene fake moment cleared"), true;
+            }
+            if (kind != 1 && kind != 2) return std::snprintf(msg, cap, "scene 8: moment %d is not 0 (clear), 1 (Game Over) or 2 (Knot Space)", kind), false;
+            const double secs = v[2] == 0 ? 20.0 : v[2];
+            if (secs < 1 || secs > 120) return std::snprintf(msg, cap, "scene 8: %.0f s is not 1..120", secs), false;
+            g_fake_mom.gs = kind == 1 ? R::kGsGameOver : R::kGsKnotSpace;
+            g_fake_mom.until = now + secs * 1000.0;
+            Log("[scene] fake host moment: %s for %.0f s (the AREA's state bits only; scene 8, hidden runs)", kind == 1 ? "Game Over" : "Knot Space", secs);
+            std::snprintf(msg, cap, "scene fake moment %s for %.0f s", kind == 1 ? "Game Over" : "Knot Space", secs);
+            return true;
+        }
+        case 9: {
+            // Round 38 (G33): the guest's Keep playing, as the F9 menu's button (any mode: it only frees her own input).
+            if (g_cfg.role != 2) return std::snprintf(msg, cap, "scene 9: the guest only"), false;
+            if (!g_ep.on || !g_ep.held) return std::snprintf(msg, cap, "scene 9: not held behind the host's cutscene"), false;
+            KeepPlaying("scene 9");
+            std::snprintf(msg, cap, "scene Keep playing requested");
+            return true;
+        }
+        case 10: {
+            // Round 38 (G35), hidden runs only: the guest accepts the open regroup offer as the key / pad would (FaintTick takes it).
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "scene 10: hidden runs only"), false;
+            if (g_cfg.role != 2) return std::snprintf(msg, cap, "scene 10: the guest only"), false;
+            if (!g_ft.offer.open) return std::snprintf(msg, cap, "scene 10: no regroup offer open"), false;
+            g_faint_accept.store(true);
+            std::snprintf(msg, cap, "scene regroup offer #%u accepted (taken by the next tick)", g_ft.offer.no);
+            return true;
+        }
+        case 11: {
+            // Round 41 (G58), hidden runs only, the guest: her area follow waits s seconds (0 releases it; the stage stays
+            // settling, no hold), so the host can change area and drive off first; a 1 after s: the next follow takes the host's
+            // pose as not fresh (the facility nearest his last position instead of his position).
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "scene 11: hidden runs only"), false;
+            if (g_cfg.role != 2 || !g_cfg.section) return std::snprintf(msg, cap, "scene 11: the guest with section follow on only"), false;
+            const double secs = v[1];
+            if (!std::isfinite(secs) || secs < 0 || secs > 600) return std::snprintf(msg, cap, "scene 11: %.0f s is not 0..600", secs), false;
+            g_af.test_hold_until = secs > 0 ? now + secs * 1000.0 : 0;
+            if (secs > 0) g_af.test_stale = v[2] != 0;
+            Log("[scene] test follow hold: %s%s (scene 11, hidden runs)", secs > 0 ? "on" : "released", secs > 0 && g_af.test_stale ? ", the next follow takes the host's pose as not fresh" : "");
+            std::snprintf(msg, cap, "scene follow hold %.0f s%s", secs, g_af.test_stale ? " (stale host pose)" : "");
+            return true;
+        }
     }
-    std::snprintf(msg, cap, "scene: op %d is not 0..7", op);
+    std::snprintf(msg, cap, "scene: op %d is not 0..11", op);
     return false;
 }
 

@@ -17,6 +17,8 @@
 #include "partner_holo.hpp"
 #include "partner_source.hpp"
 #include "real_body.hpp"
+#include "scene_sync.hpp"
+#include "vehicle_cargo.hpp"
 #include "vehicle_drive.hpp"
 #include "vehicle_share.hpp"
 
@@ -160,6 +162,7 @@ struct Ours {
     wire::VehicleCargo cargo[wire::kMaxVehicleCargo];
     std::uint32_t cargo_hash = 0, cargo_sent_hash = 0;
     unsigned cargo_blocks = 0;
+    bool ft_logged = false;  // round 41 (G57): "kept reported while ... mid fast travel" said once
 };
 Ours g_ours;
 // A parked vehicle is reported while we stay within this distance of it (section 22.13; no time limit). Beyond it the
@@ -1698,7 +1701,9 @@ void RealVehicleTick(const Rx* b, double now) {
         ClearCargo("the partner's vehicle is not here");
         return;
     }
-    DriveCargo(vt, b, true, now, e);
+    // round 43 (G71): the host's VCAR draws the cargo of his shared vehicles in her copy (vehicle_cargo.cpp): no second set
+    if (vcargo::DrawsOn(e)) ClearCargo("vehicle_cargo draws the host's cargo (G71)");
+    else DriveCargo(vt, b, true, now, e);
     if (!vdrive::NativeFx()) DriveRealLights(e, b->f, now);
     if (vshare::Role() == 2) DriveRealLook(e, b->f, now);
 }
@@ -2126,7 +2131,12 @@ bool TakeSend(Entity* local, const WorldTransform& local_wt, std::uint32_t sende
                 kParkedReportM);
         }
         g_ours.seated = false;
-        if (DistXyz(g_ours.last_pos, local_wt.pos.x, local_wt.pos.y, local_wt.pos.z) > kParkedReportM) {
+        // Round 41 (M7 G57): not while this game's own fast travel runs (gs bit 12: Sam's position jumps mid-flow); after it the
+        // distance decides (a vehicle left far behind is no longer reported)
+        if (scene::LocalFastTravel()) {
+            if (!g_ours.ft_logged) Log("[vehicle] our parked vehicle %p: kept reported while our Sam is mid fast travel (gs bit 12)", reinterpret_cast<void*>(g_ours.e));
+            g_ours.ft_logged = true;
+        } else if (DistXyz(g_ours.last_pos, local_wt.pos.x, local_wt.pos.y, local_wt.pos.z) > kParkedReportM) {
             Log("[vehicle] our last vehicle %p: no longer reported (we are beyond %.0f m, after %.0f s parked)", reinterpret_cast<void*>(g_ours.e),
                 kParkedReportM, (now - g_ours.left_ms) / 1000);
             g_ours = Ours{};

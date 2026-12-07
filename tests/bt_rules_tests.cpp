@@ -1319,6 +1319,33 @@ void TestR31RainSpot() {
     CHECK(RainSpotLife(false) == 10.0f && RainSpotLife(true) == 3.0f && RainSpotLife(true) > kSpotRefreshS);
     CHECK(kSpotRealMarginM == 110.0 && kSpotRealMarginM - kSpotRealSpeedMps * RainSpotLife(true) >= kSpotRealClearM);
     {
+        // round 40 (M6 G55): bt_rain_cargo=0: no spot reaches this game's Sam (his cargo would wear): held within r + 110 m or at
+        // an unknown distance, made beyond it with the short life; bt_rain_cargo=1 (default) is as before
+        RainSpotIn c = in;
+        c.cargo_wear = false;
+        for (const double d : {0.0, 50.0, 160.0, -1.0}) {
+            c.my_dist_m = d;
+            CHECK(RainSpotGate(c).call == SpotCall::hold && std::strcmp(RainSpotGate(c).why, kSpotCargoWhy) == 0);
+            c.carried = true;
+            CHECK(RainSpotGate(c).call == SpotCall::hold);
+            c.carried = false;
+        }
+        c.my_dist_m = 160.01;
+        CHECK(RainSpotGate(c).call == SpotCall::make);
+        c.my_dist_m = 10, c.radius = 400;
+        CHECK(RainSpotGate(c).call == SpotCall::hold);
+        c.my_dist_m = 510.01;
+        CHECK(RainSpotGate(c).call == SpotCall::make);
+        c.real_save = true;  // still dropped on a real save
+        CHECK(RainSpotGate(c).call == SpotCall::drop);
+        c = in, c.cargo_wear = false, c.my_dist_m = 0, c.not_playing = "a load";  // the not-playing hold says why first
+        CHECK(RainSpotGate(c).call == SpotCall::hold && std::strcmp(RainSpotGate(c).why, "a load") == 0);
+        c = in, c.my_dist_m = 0;
+        CHECK(RainSpotGate(c).call == SpotCall::make);  // default on
+        CHECK(SpotReachesUs(-1, 50) && SpotReachesUs(160, 50) && !SpotReachesUs(160.5, 50));
+        CHECK(RainSpotLifeFor(false, true) == 10.0f && RainSpotLifeFor(false, false) == 3.0f && RainSpotLifeFor(true, true) == 3.0f);
+    }
+    {
         // review (safety 1): the margin is a second lock only now: even just beyond it a real-save guest makes no spot
         RainSpotIn d = in;
         d.real_save = true, d.my_dist_m = 50.0 + kSpotRealMarginM + 0.01;

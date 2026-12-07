@@ -1,0 +1,69 @@
+# Round 44 M10 G80 + G81 (docs/coop-session.md "Roads and signs"): a road the host completes arms a normal story follow and
+# her world gets it with his follow save; both games log the road and sign censuses, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-road-follow -SeedSaves story-pack -GuestSeed profile-only -Id g80-road-follow
+# The launcher's Local test files (host_save=1, dev_tools=1, story_follow_quicksave=1; road_follow is the default 1). The
+# host loads story point 13; the guest gets it from the host. Both log the auto-pavers (world_sync 18 -1) and the signs
+# (world_sync 19 1). The host's road baseline is logged; the sandbox dev road completion (world_sync 20 0: the terminal
+# commit's AddOwn of what the nearest unfinished auto-paver still needs, then the game's QueueLevelUp) builds a road; the
+# host's road watch arms the story follow and the follow save; the guest's only sign is the native follow-wait info line;
+# she follows, and her census shows the road complete. No game-server write; the real saves unchanged.
+# covers: story-follow world-sync host-save
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 10 \[config\] road_follow=1
+waitlog 10 \[world\] byte checks: ok .*roads ok, signs ok\)
+@guest waitlog 10 \[world\] byte checks: ok .*roads ok, signs ok\)
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 30 \[coop\] host: story follow on:
+waitlog 30 \[coop\] host: roads \(world #[0-9]+\): [0-9]+ auto-pavers, [0-9]+ complete \(crc 0x[0-9A-F]{8}\); a newly completed one arms the story follow \(road_follow=1\)
+waitlog 10 \[orders\] host: the guest takes ORD1
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+wait 3000
+# ---- both worlds' roads and signs before (the guest loaded the host's save: the same)
+action world_sync 18 -1
+waitlog 10 \[world\] roads: [0-9]+ auto-pavers, [0-9]+ complete, [0-9]+ worn.*, crc 0x[0-9A-F]{8}; why asked, host
+@guest action world_sync 18 -1
+@guest waitlog 10 \[world\] roads: [0-9]+ auto-pavers, [0-9]+ complete, [0-9]+ worn.*, crc 0x[0-9A-F]{8}; why asked, guest
+action world_sync 19 1
+waitlog 10 \[world\] sign census: [0-9]+ signs? \(own [0-9]+, online [0-9]+, saved [0-9]+.*\), crc 0x[0-9A-F]{8}; why asked, host
+@guest action world_sync 19 1
+@guest waitlog 10 \[world\] sign census: [0-9]+ signs? \(own [0-9]+, online [0-9]+, saved [0-9]+.*\), crc 0x[0-9A-F]{8}; why asked, guest
+screenshot 01-host-before
+# ---- the host completes the nearest unfinished road (sandbox)
+log HOST: DEV ROAD
+action world_sync 20 0
+waitlog 10 \[world\] dev road: auto-paver id [0-9]+ road -?[0-9]+ level [0-9]+/[0-9]+: materials .* -> status 0, level-up requested
+waitlog 120 \[coop\] host: road completed \(auto-paver id [0-9]+, road -?[0-9]+, level [0-9]+\): story follow armed( already)?; follow save: the game is asked for its own autosave
+log HOST: ROAD COMPLETED, FOLLOW ARMED
+@guest waitlog 15 \[orders\] host: waiting for his save: the story follow comes then
+waitlog 90 \[coop\] host: story follow: your save autosave[0-9]+ has the new story
+waitlog 10 \[coop\] host: story follow offer \(autosave[0-9]+\): load #[0-9]+, world #1
+log HOST: OFFERED
+@guest waitlog 120 \[coop\] guest: story follow verified \(episode
+log GUEST: FOLLOWED
+@guest waitlog 60 \[coop\] guest: story follow: teleport to the host
+wait 5000
+action world_sync 18 -1
+waitnew 10 \[world\] roads: [0-9]+ auto-pavers, [0-9]+ complete, [0-9]+ worn.*, crc 0x[0-9A-F]{8}; why asked, host
+@guest action world_sync 18 -1
+@guest waitnew 10 \[world\] roads: [0-9]+ auto-pavers, [0-9]+ complete, [0-9]+ worn.*, crc 0x[0-9A-F]{8}; why asked, guest
+@both action world_sync 13
+screenshot 02-host-after
+@guest screenshot 02-guest-after
+nolog \[coop\] host: story follow: a new world
+nolog \[world\] FAULT
+@guest nolog \[world\] FAULT
+nolog \[world\] byte check FAILED
+@guest nolog \[world\] byte check FAILED
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[coop\] guest: story follow not verified
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

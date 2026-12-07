@@ -537,6 +537,15 @@ void TestReplaySetClear() {
     CHECK(s.Find(0x1000, 400.0, &kind) && kind == kReplayKindEnemy && !s.Find(0x2000, 400.0));
 }
 
+// Round 40 (M6 G55): a replayed shot never wears cargo: a replay's hit on a cargo-class receiver is dropped.
+void TestReplayCargo() {
+    CHECK(ReplayCargoDrop(true, HitClass::cargo));
+    CHECK(!ReplayCargoDrop(false, HitClass::cargo));
+    CHECK(!ReplayCargoDrop(true, HitClass::vehicle));
+    CHECK(!ReplayCargoDrop(true, ClassifyHit("DSVehicleMotorbike")));
+    CHECK(ReplayCargoDrop(true, ClassifyHit("DSBaggage2Entity")));
+}
+
 void TestHitClass() {
     CHECK(ClassifyHit("VehicleEntity") == HitClass::vehicle);
     CHECK(ClassifyHit("DSVehicleMotorbike") == HitClass::vehicle);
@@ -596,6 +605,7 @@ int main() {
     TestReplayHit();
     TestReplaySetClear();
     TestHitClass();
+    TestReplayCargo();
     TestAimed();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -438,6 +438,11 @@ constexpr std::size_t kBtsHeader = 12, kBtsHelloSize = 20, kBtsFieldBase = 36, k
 constexpr std::size_t kBtsWxRowBase = 36, kBtsWxRowEntry = 8, kBtsWxBeatSize = 40, kBtsHuntSize = 56, kBtsGzst2Base = 16,
                       kBtsGzst2Entry = 36, kBtsVoid2Size = 60, kBtsCatchBase = 16, kBtsCatchEntry = 32, kBtsRewardSize = 32,
                       kBtsRespawnSize = 24;
+// Round 46 (M12 G103 / G104, bt_sense_rules.hpp): HGZ, the host's live gazers near the guest's body (32 B + 24 B per gazer, at most 8).
+constexpr std::size_t kBtsHgzBase = 32, kBtsHgzEntry = 24;
+constexpr unsigned kBtsHgzMax = 8;
+// Round 48 (M14 G115, bt_clock_rules.hpp): WXCLK, the host's clock of day to a guest whose scene CAPS carry kCap2Time, 40 B.
+constexpr std::size_t kBtsClockSize = 40;
 constexpr unsigned kBtsFieldMax = 6, kBtsGzstMax = 8, kBtsWxRowMax = 25, kBtsGzst2Max = 6, kBtsCatchMax = 4;
 // The biggest BTS1 message: a full GZST, 240 B (a full FIELD is 132 B, a full WXROW 236 B, a full GZST2 232 B); link.cpp's BTS1
 // slot (kBtMax) is 256 B.
@@ -447,9 +452,17 @@ static_assert(kBtsWxRowBase + kBtsWxRowMax * kBtsWxRowEntry <= kBtsMaxSize && kB
                   kBtsCatchBase + kBtsCatchMax * kBtsCatchEntry <= kBtsMaxSize && kBtsWxBeatSize <= kBtsMaxSize && kBtsHuntSize <= kBtsMaxSize &&
                   kBtsVoid2Size <= kBtsMaxSize && kBtsRewardSize <= kBtsMaxSize && kBtsRespawnSize <= kBtsMaxSize,
               "round 31 BTS1 sizes");
+static_assert(kBtsHgzBase + kBtsHgzMax * kBtsHgzEntry <= kBtsMaxSize, "round 46 HGZ size");
+static_assert(kBtsClockSize <= kBtsMaxSize, "round 48 WXCLK size");
 enum BtsType : std::uint8_t {
     kBtsHello = 1, kBtsField = 2, kBtsReset = 3, kBtsNoticed = 4, kBtsVoid = 5, kBtsTrouble = 6, kBtsGzst = 7, kBtsKill = 8,
-    kBtsWxRow = 9, kBtsWxBeat = 10, kBtsHunt = 11, kBtsGzst2 = 12, kBtsVoid2 = 13, kBtsCatch = 14, kBtsReward = 15, kBtsRespawn = 16  // round 31
+    kBtsWxRow = 9, kBtsWxBeat = 10, kBtsHunt = 11, kBtsGzst2 = 12, kBtsVoid2 = 13, kBtsCatch = 14, kBtsReward = 15, kBtsRespawn = 16,  // round 31
+    // Round 46 (M12 G103 / G104, bt_sense.cpp): HGZ, the host -> a guest whose scene CAPS carry kCap2BtSense (the BTS1 hello's u16 is full:
+    // the cap rides on SCN1 type 11). An older guest's DecodeBtsHeader refuses the type, so nothing is sent to it.
+    kBtsHgz = 17,
+    // Round 48 (M14 G115, bt_clock.cpp): WXCLK, the host -> a guest whose scene CAPS carry kCap2Time, sent with the WX beat (every 5 s
+    // and at once on a jump of his clock). An older guest's DecodeBtsHeader refuses the type, so nothing is sent to it.
+    kBtsClock = 18
 };
 // Round 31 fills the u16: every bit is now taken. A later feature needs a HELLO v2 (DecodeHello refuses a non-zero pad, so the
 // caps cannot be widened in place).
@@ -583,6 +596,8 @@ inline bool DecodeBtsHeader(const std::uint8_t* d, std::size_t size, BtsHeader& 
         case kBtsCatch: return h.n <= kBtsCatchMax && size == kBtsCatchBase + h.n * kBtsCatchEntry;
         case kBtsReward: return h.n == 0 && size == kBtsRewardSize;
         case kBtsRespawn: return h.n == 0 && size == kBtsRespawnSize;
+        case kBtsHgz: return h.n <= kBtsHgzMax && size == kBtsHgzBase + h.n * kBtsHgzEntry;  // round 46
+        case kBtsClock: return h.n == 0 && size == kBtsClockSize;  // round 48
     }
     return false;
 }
@@ -1908,7 +1923,14 @@ struct RainSpotIn {
     bool gazer_near = false;           // a gazer streamed here within 150 m of the spot
     unsigned slots_used = 0;           // our spot slots in use (this one not counted when it has a slot)
     bool has_slot = false;
+    bool cargo_wear = true;            // round 40 (M6 G55): bt_rain_cargo (0: no spot may reach this game's Sam and his cargo)
 };
+// Round 40 (M6 G55): bt_rain_cargo=0: the spot must never reach this game's Sam (what he carries would wear: a spot is real
+// timefall). Held while he is within r + kSpotRealMarginM (the real-save margin: what he can travel in the short life) or his
+// distance is unknown; such spots get the short life (RainSpotLifeFor).
+constexpr const char* kSpotCargoWhy = "bt_rain_cargo=0: our Sam is within its radius + 110 m (his cargo would wear)";
+inline bool SpotReachesUs(double my_dist_m, float radius) { return my_dist_m < 0 || my_dist_m <= static_cast<double>(radius) + kSpotRealMarginM; }
+inline float RainSpotLifeFor(bool real_save, bool cargo_wear) { return RainSpotLife(real_save || !cargo_wear); }
 inline SpotVerdict RainSpotGate(const RainSpotIn& in) {
     auto drop = [](const char* w) { return SpotVerdict{SpotCall::drop, w}; };
     auto hold = [](const char* w) { return SpotVerdict{SpotCall::hold, w}; };
@@ -1920,6 +1942,7 @@ inline SpotVerdict RainSpotGate(const RainSpotIn& in) {
     if (!(in.radius > 0) || !(in.radius <= kSpotRadiusMaxM)) return drop("a bad radius");
     if (in.gazer_near) return drop("a gazer streamed here is within 150 m (this game makes its own rain there)");
     if (in.not_playing) return hold(in.not_playing);
+    if (!in.cargo_wear && SpotReachesUs(in.my_dist_m, in.radius)) return hold(kSpotCargoWhy);
     if (!in.has_slot && in.slots_used >= kSpotSlots) return hold("all 8 spot slots are in use");
     return SpotVerdict{SpotCall::make, nullptr};
 }

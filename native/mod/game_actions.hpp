@@ -57,6 +57,23 @@ bool HealLocalPlayer(float amount, char* msg, std::size_t cap) noexcept;
 bool SetTimeOfDay(float hours, char* msg, std::size_t cap) noexcept;
 // GameWorldTimeState.EnableDayNightCycle (false = time frozen).
 bool SetDayNightCycle(bool enabled, char* msg, std::size_t cap) noexcept;
+// Round 48 (M14 G115, bt_clock.cpp): the clock of day as read (reads only; false when the time byte checks failed, no
+// GameWorldTimeState (title screen, loading) or a read failed). +0x20 hours, +0x28 day, +0x2C EnableDayNightCycle, +0x2D the
+// script's own hold (the SetTimeOfDay event 0x1435720E0 reads both), +0x30 seconds left of a scripted transition (SetTimeOfDay's
+// transition path writes it; 0 none).
+struct TimeOfDay {
+    float hours = 0;
+    std::int32_t day = 0;
+    bool cycle = false, held = false;
+    float transition_s = 0;
+};
+bool ReadTimeOfDay(TimeOfDay* out) noexcept;
+// Round 48 (M14 G115): a step BACK of the clock (bt_clock's guest only, a sandboxed save): writes +0x20 = hours and, when
+// day_delta != 0, +0x28 += day_delta, then reads both back. SetTimeOfDay would take a step back as "forward to tomorrow" (it adds a
+// day); this is the same field write without that. hours in [0, 24); day_delta -1..0.
+bool StepTimeOfDayBack(float hours, int day_delta, char* msg, std::size_t cap) noexcept;
+// Round 48 (M14 G115): the day counter (+0x28) set to `day` (bt_clock's guest only, a sandboxed save), read back.
+bool SetDayCounter(int day, char* msg, std::size_t cap) noexcept;
 // DSEchoComponent::Play on the partner entity's echo component: one voice line
 // from the partner's position. `partner_entity` is the live partner (0 = none);
 // `index` < 0 picks the next line in turn.

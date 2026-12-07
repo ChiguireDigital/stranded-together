@@ -235,6 +235,7 @@ enum class Gate : std::uint8_t {
     drop_online, // flag 0x800 (D2-3), both games
     forward,     // guest: dropped and sent to the host as a REQ
     drop,        // guest: dropped, not forwarded (rate limit, no link, before the first snapshot)
+    admit_online,  // round 44 (G85) host: an online vehicle admitted as without the mod (garagerules::AdmitOnline); ADD announces it
 };
 struct GateIn {
     bool host = false;          // this game is the host
@@ -244,6 +245,7 @@ struct GateIn {
     bool host_real = true;      // guest: the host's game shares real vehicles (it answered with a snapshot in this world and
                                 // has not gone silent); false: the guest's own game spawns as without the sync (pass)
     std::uint32_t flags = 0;    // the request's +0x60
+    bool admit_online = false;  // round 44 (G85) host: online vehicles admitted (vehicle_online_share=1, the guest mirrors them)
 };
 Gate DecideGate(const GateIn& in) noexcept;
 
@@ -627,5 +629,91 @@ void QuatFromRows(const float (&rows)[9], float (&q)[4]) noexcept;
 void RowsFromQuat(const float (&q)[4], float (&rows)[9]) noexcept;
 // The angle between two rotations (deg).
 double AngleBetweenRows(const float (&a)[9], const float (&b)[9]) noexcept;
+
+// ---------------------------------------------------------------- round 45 (M10 G84): the long trip
+// One world's vehicles against a reference by id (`vehicle_share 10`): the guest's units against the host's table, or the
+// host's units now against the places he marked before his save. A reference entry matches our unit of the same kind and id,
+// else the unit `bind` maps its id to (reference id -> our id; nullptr none). Removed units are left out by the caller.
+struct PlaceRef {
+    std::uint32_t id = 0;
+    std::uint8_t kind = 0;
+    bool has_pos = false;
+    double pos[3] = {};
+};
+struct BindPair {
+    std::uint32_t ref_id = 0, our_id = 0;
+};
+struct IdCompare {
+    unsigned ref = 0, ours = 0;   // reference entries, our units
+    unsigned matched = 0;         // reference entries with exactly one unit of ours
+    unsigned within = 0;          // ... of them within the tolerance
+    unsigned farther = 0;          // ... of them farther (or without a place on one side)
+    unsigned missing = 0;         // reference entries with no unit of ours
+    unsigned dup_ours = 0;        // reference entries with two or more units of ours, plus our ids held twice
+    unsigned dup_ref = 0;         // ids held twice in the reference
+    unsigned extra = 0;           // our units no reference entry claims
+    double worst = 0;             // the largest distance of a matched pair (m)
+    std::uint32_t worst_id = 0;   // its reference id
+    bool Ok() const noexcept { return ref > 0 && matched == ref && farther == 0 && missing == 0 && dup_ours == 0 && dup_ref == 0 && extra == 0; }
+};
+IdCompare CompareById(const std::vector<PlaceRef>& ref, const std::vector<PlaceRef>& ours, const std::vector<BindPair>& bind, double tol_m) noexcept;
+
+// The long trip's next hop (`vehicle_drive 22 <x> <y>`, hidden runs): from (cx, cy) toward (tx, ty), at most hop_m. True when
+// this hop reaches the target (then nx, ny = the target). The heading (fx, fy) is the unit direction of travel (0, 1 at the target).
+bool TripHop(double cx, double cy, double tx, double ty, double hop_m, double* nx, double* ny, double* fx, double* fy) noexcept;
+// The long trip follows the terrain. Each hop tries kTripBearings bearings off the target's (0, +-15 .. +-75 deg) at
+// kTripDists lengths (60, 45, 30, 15, 8 m, at most the distance left), the topmost static ground under each (TripCand). Run
+// 20261205-205155 and run 20261205-213728: a hop that put the truck 38-45 m lower than it stood ruined it at once (the game's
+// fall damage reads the drop; 10-18 m drops survived): a candidate never drops more than max_drop. Run 20261205-213728 also
+// slid 20-55 m back down the slopes it was put on and swung +-40 deg around a steep waypoint for 281 s: the landing's own slope
+// (TripSlope, four rays around it) counts as well as the hop's grade. Run 20261205-213728 crossed bt209's 300 m keep-out on a
+// detour: a candidate deeper inside a keep-out circle than the vehicle stands now does not count (TripKeepout).
+inline constexpr int kTripBearings = 11;
+inline constexpr double kTripOffDeg[kTripBearings] = {0, 15, -15, 30, -30, 45, -45, 60, -60, 75, -75};
+inline constexpr int kTripDists = 5;
+inline constexpr double kTripDistM[kTripDists] = {60, 45, 30, 15, 8};  // 8 m: a steep descent within the drop limit
+struct TripCand {
+    bool hit = false;       // ground found under it
+    double dz = 0;          // its ground z - the vehicle's z now (m)
+    double dist = 0;        // the hop's length (m)
+    double progress = 0;    // the distance left now - the distance left from there (m)
+    double slope = 0;       // the landing's own slope (rise / run, TripSlope; NaN: unknown)
+    bool keepout = false;   // deeper inside a keep-out circle than the vehicle now (TripKeepout)
+};
+struct TripLimits {
+    double max_grade = 0.25;      // |dz| / dist of a gentle hop
+    double max_slope = 0.35;      // the landing's slope of a gentle hop
+    double max_drop = 8.0;        // never lower than this under the vehicle's z (m)
+    double min_progress = 0.2;    // a candidate brings the vehicle nearer by this share of its length
+};
+// The hop to take (an index into c), -1 none: of the candidates with ground, outside the keep-outs, within the drop limit and
+// with progress, the gentle one (grade and landing slope within the limits) with the most progress; none gentle: the most
+// progress over the square of its steepness (the larger of grade / max_grade and slope / max_slope; an unknown slope counts
+// as very steep), so a short gentle-ish hop beats a long steep one but a crawl does not beat a fair hop.
+int TripChoose(const TripCand* c, std::size_t n, const TripLimits& lim) noexcept;
+// Why TripChoose found nothing: the candidates with ground, and of them the ones refused by the keep-out, the drop limit and
+// the progress rule (a candidate counts once, in that order).
+struct TripRefusals {
+    unsigned hit = 0, keepout = 0, drop = 0, progress = 0;
+};
+TripRefusals TripCount(const TripCand* c, std::size_t n, const TripLimits& lim) noexcept;
+// The landing's slope from the ground probe m ahead / behind / left / right of it (NaN if any is missing).
+double TripSlope(double z_ahead, double z_behind, double z_left, double z_right, double probe_m) noexcept;
+// True when (x, y) is within r of one of the n centres and nearer it than (cx, cy) (the vehicle now): a hop out of a circle
+// the vehicle already stands in counts, one deeper in does not.
+bool TripKeepout(double x, double y, double cx, double cy, const double (*centres)[2], std::size_t n, double r) noexcept;
+// The trip stalls when the distance left has not shrunk by kTripStallM over kTripStallHops hops.
+inline constexpr double kTripStallM = 5.0;
+inline constexpr unsigned kTripStallHops = 15;
+struct TripStall {
+    double best = 1e300;
+    unsigned since = 0;
+    // After each hop: the distance left; true once stalled.
+    bool Note(double left) noexcept {
+        if (left < best - kTripStallM || best >= 1e299) best = left, since = 0;
+        else ++since;
+        return since >= kTripStallHops;
+    }
+};
 
 }  // namespace st::vwire

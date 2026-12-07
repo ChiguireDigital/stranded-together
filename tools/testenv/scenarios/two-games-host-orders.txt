@@ -1,0 +1,159 @@
+# Round 39 G40 phase 1 (docs/coop-session.md "The host's orders relayed to the guest"): the host's orders in progress relayed
+# to the guest's game (ORD1; her log, her follow and holds), hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-host-orders -SeedSaves story-pack -GuestSeed profile-only -Id g40-orders
+# The launcher's Local test files (host_save=1, dev_tools=1; order_relay=1 and cutscene_sync=1 by default). The host loads story
+# point 13 (Order 5 main id 60 and Order 6 sub id 65 in progress); the guest gets it from the host. Both HELLOs say kCapOrders,
+# so the host sends ORD1 (1 Hz and on a change); the guest logs "[orders] host: Order 5 (main, id 60), Order 6 (sub, id 65)"
+# within 3 s of being in the world. Nothing is drawn for it: the "Host's orders" panel was removed at the user's request
+# (native UI only; the partner's tag shows the name only), so her screenshots show the game's own HUD and the name tag, and
+# no "[orders] guest: panel" line may appear. Then the host alone starts the WW1 order (the sandbox story_order 1 39, as
+# two-games-boss-probe-ww1: a start only) and the guest's log takes Order 39 (main, id 320); since G42 that order start also
+# arms the host's follow save, so the guest then follows his autosave (her game's own order list holds Order 39) and is
+# teleported to him (the screenshots after it). No game-server write, the host's real saves unchanged.
+# Round 40 (native UI): the guest's game posts its own localized 'Order undertaken: "<name>."' line for Order 39 (screenshot
+# 02a/02b-guest-undertaken; Orders 5 and 6, running at her join, post nothing), and after the follow the host hides Order 6 (sub,
+# id 65) and shows it again through the game's own setter (the sandbox order_track 1): ORD1 carries the bit and her copy
+# follows it (order_track_mirror=1: '[orders] track: Order 6 host hidden=1 guest hidden=0 -> set', the destination marker
+# count logged; screenshots 03-*-order6-hidden).
+# Round 39 G46 (docs/coop-session.md "Order timers"): the order timers. Story point 13's Order 5 (id 60) has a 60 s mission
+# timer (#2) waiting in stand-by on both games (probe 20261204-103147-order-timers-probe: no listed timed order has a running
+# timer at the reachable points: Order 2 none, Order 4's two wait in stand-by after its start). The host starts his (the
+# hidden-run 'timers 3 60 2', the timer's own Start); ORD1 carries it; the guest starts hers 3 s later, so her native timer is
+# about 3 s behind: her timer sync (timer_sync=1) sets it to his (its own SetCurTime) and logs the match within 1 s, read from
+# her game ('timers 0': "compare id 60 #2: hers .. s left, his .. s left, diff .. (within 1 s)"; both games' 'timers 0' lines
+# also give each one's wall-clock end). Her copy put 20 s off by the test op is set back. Then with her sync off and her copy
+# put 5 s from its end, her end is HELD (timer_hold=1: Order 5 is the host's, his copy has time left) until his time is up.
+# covers: orders story
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 10 \[orders\] host's orders relay on: .*\(role host
+@guest waitlog 10 \[orders\] host's orders relay on: .*\(role guest
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitlog 3 \[orders\] host: Order 5 \(main, id 60\), Order 6 \(sub, id 65\)$
+waitlog 10 \[orders\] host: the guest takes ORD1
+waitlog 10 \[orders\] host: [0-9]+/[0-9]+ byte checks ok; the order pieces Sam carries are read
+waitlog 10 \[orders\] host: sent ORD1 #[0-9]+ \([0-9]+ bytes\): Order 5 \(main, id 60\), Order 6 \(sub, id 65\)
+@guest waitlog 10 \[orders\] host's pieces:
+@guest waitplayer 60
+@guest waitlog 10 \[story\] story tools: [0-9]+/[0-9]+ byte checks ok; probe on, load on, order names on
+?@guest waitlog 10 \[orders\] guest: the name of id 60:
+waitlog 60 \[vshare\] host: world ready
+wait 3000
+screenshot 01-host-point13
+@guest screenshot 01-guest-point13
+# ---- the host starts the WW1 order (sandbox: a start only); the guest's log takes it, then she follows his save
+action story_order 0 39
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 39: id 320 .* ep [0-9]+
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+log HOST: ORDER 39 START
+action story_order 1 39
+waitlog 10 \[story\] order 39 start requested
+waitlog 40 \[story\] order 39 started: attempt [0-9]+ after
+waitlog 10 \[orders\] host's own: .*Order 39 \(main, id 320\)
+@guest waitnew 10 \[orders\] host: .*Order 39 \(main, id 320\)
+@guest waitlog 5 \[orders\] guest: order notices on: the host's orders already running are not posted \(Order 5 \(main, id 60\), Order 6 \(sub, id 65\)\)
+@guest waitlog 10 \[orders\] guest: notice Order undertaken: ".+" \(the host's Order 39, id 320\) \(queued for the info log\)
+@guest waitlog 20 \[nativeui\] post: order undertaken 0x2E4BD2BB
+# the info log types its lines out one after another (the game's own "Connected to chiral network." may still be typing)
+@guest wait 2500
+@guest screenshot 02a-guest-undertaken
+@guest wait 2500
+@guest screenshot 02b-guest-undertaken
+?@guest waitlog 10 \[orders\] guest: the name of id 320:
+@guest waitlog 60 \[coop\] guest: story follow verified \(episode .*orders in progress here: .*Order 39 \(main, id 320\)
+@guest waitlog 30 \[coop\] guest: story follow: teleport to the host
+@guest waitplayer 60
+wait 3000
+screenshot 02-host-order39
+@guest screenshot 02-guest-order39
+# ---- round 40: the host hides / shows Order 6 (sub, id 65) with the game's own setter; her copy follows his bit
+@guest waitlog 10 \[orders\] guest: order list show / hide: [0-9]+/[0-9]+ byte checks ok; the hidden bit read, the setter on \(her orders follow his\)
+waitlog 10 \[orders\] host: order list show / hide: [0-9]+/[0-9]+ byte checks ok; the hidden bit read, the setter on
+action order_track 0
+@guest action order_track 0
+action order_track 1 65 1
+waitlog 10 \[orders\] track test: id 65: hidden 0 -> 1
+waitlog 10 \[orders\] host's own: .*Order 6 \(sub, id 65, hidden\)
+@guest waitlog 15 \[orders\] track: Order 6 host hidden=1 guest hidden=0 -> set \(id 65\); now hidden=1
+@guest waitnew 10 \[orders\] track: destination markers \(type 9\) 2 s after the set of id 65
+@guest action order_track 0
+wait 1000
+screenshot 03-host-order6-hidden
+@guest screenshot 03-guest-order6-hidden
+action order_track 1 65 0
+waitlog 10 \[orders\] track test: id 65: hidden 1 -> 0
+@guest waitlog 15 \[orders\] track: Order 6 host hidden=0 guest hidden=1 -> set \(id 65\); now hidden=0
+@guest waitnew 10 \[orders\] track: destination markers \(type 9\) 2 s after the set of id 65
+@guest action order_track 0
+wait 1000
+screenshot 04-host-order6-shown
+@guest screenshot 04-guest-order6-shown
+# ---- round 39 G46: Order 5's 60 s timer on both games; her native timer follows his (timer_sync), her end waits for his (timer_hold)
+# (waitnew only right after the step that makes its line: it reads the lines written since the previous step started)
+@guest waitlog 5 \[timers\] order timers on \(guest\): .*timer_hold=1
+@guest waitlog 5 \[timers\] guest: timer_sync=1:
+waitlog 5 \[timers\] order timers on \(host\): .*sent in ORD1
+action timers 0
+waitnew 10 \[timers\] host: at .*: own id 60 #2 stand-by
+@guest action timers 0
+@guest waitnew 10 \[timers\] guest: at .*: own id 60 #2 stand-by
+log HOST: START ORDER 5's TIMER (id 60 #2)
+action timers 3 60 2
+waitlog 10 \[timers\] host: TEST: own timer id 60 #2 started \(its Start, from stand-by; limit 60 s\)
+waitlog 10 \[orders\] host's own timers: .*id 60 timer #2 [0-9.]+ s of 60 s left \(running
+@guest waitlog 10 \[orders\] host's timers: .*id 60 timer #2 [0-9.]+ s of 60 s left \(running
+@guest waitlog 10 \[timers\] guest: her timer id 60 #2 vs the host's: another state: .*\(stand-by\), his .*\(running\)
+@guest wait 2000
+log GUEST: START HER COPY (about 3 s behind his)
+@guest action timers 3 60 2
+@guest waitlog 10 \[timers\] guest: TEST: own timer id 60 #2 started
+@guest waitlog 10 \[timers\] guest: her timer id 60 #2 set to the host's: [0-9.]+ s left -> [0-9.]+ s left of 60 s \(diff -[0-9.]+ s; its SetCurTime; set #1
+@guest waitlog 10 \[timers\] guest: her timer id 60 #2 vs the host's: match: hers [0-9.]+ s left \(running\), his [0-9.]+ s left \(running\), diff [-+]0\.[0-9]+ s \(within 1 s\)
+action timers 0
+waitnew 10 \[timers\] host: at .*: own id 60 #2 running, [0-9.]+ s left of 60 s \(ends
+@guest action timers 0
+@guest waitnew 10 \[timers\] guest: at .*: own id 60 #2 running, [0-9.]+ s left of 60 s \(ends
+@guest waitlog 10 \[timers\] guest: at .*: compare id 60 #2: hers [0-9.]+ s left \(running\), his [0-9.]+ s left \(running\), diff [-+]0\.[0-9]+ s \(within 1 s\): match
+screenshot 05-host-timer60
+@guest screenshot 05-guest-timer60
+log GUEST: HER COPY PUT 20 s OFF (test op): THE SYNC SETS IT BACK
+@guest action timers 1 20 60
+@guest waitlog 10 \[timers\] guest: TEST: own timer id 60 #2 set to 20.0 s left
+@guest waitlog 10 \[timers\] guest: her timer id 60 #2 set to the host's: [0-9.]+ s left -> [0-9.]+ s left of 60 s \(diff \+[0-9.]+ s; its SetCurTime; set #2
+@guest wait 1500
+@guest action timers 0
+@guest waitnew 10 \[timers\] guest: at .*: compare id 60 #2: .*\(within 1 s\): match
+log GUEST: SYNC OFF, HER COPY 5 s FROM ITS END: HELD UNTIL HIS TIME IS UP
+@guest action timers 4 0
+@guest waitlog 5 \[timers\] guest: the timer sync off \(timers 4\)
+@guest action timers 1 5 60
+@guest waitlog 15 \[timers\] guest: her timer \(id 60 #2, limit 60 s\) reached its end: HELD #1 \(timer_hold=1; Order 5 is the host's, his copy running, [0-9.]+ s left\)
+@guest wait 2000
+@guest screenshot 06-guest-timer60-held
+@guest waitlog 60 \[timers\] guest: her timer \(id 60 #2\) released: his copy('s time is up| ended)
+?waitlog 10 \[orders\] host's own timers: .*id 60 timer #2 .*\((ended|stand-by)
+@guest action timers 0
+@guest action timers 4 1
+wait 3000
+@guest nolog \[timers\] guest: her timer id .* NOT set
+@guest nolog \[timers\] order timers OFF
+nolog \[timers\] order timers OFF
+@guest nolog \[orders\] the hidden setter faulted
+@guest nolog \[orders\] track: .*FAILED
+@guest nolog \[orders\] track: .*given up
+@guest nolog \[orders\] guest: a bad ORD1
+@guest nolog \[orders\] guest: panel
+@guest nolog \[overlay\] the host's orders panel
+nolog \[orders\] host: ORD1 not sent
+nolog \[orders\] byte check FAILED
+nolog \[story\] byte check FAILED
+@guest nolog \[story\] byte check FAILED
+@guest quit
+wait 3000
+quit

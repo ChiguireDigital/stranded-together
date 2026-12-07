@@ -381,11 +381,12 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "enemy_partner_melee", "enemy_melee_face", "odradek_probe", "odradek_gear", "odradek_pose",
                                            "odradek_scan_sync", "bt_sync", "bt_trouble", "bt_markers", "bt_kill",
                                            "bt_weather", "bt_rain", "bt_tar", "bt_gazer_mirror", "bt_void", "bt_void_flash_m",
-                                           "bt_catcher", "bt_crystals", "bt_respawn", "bt_sky", "bt_kill_look", "bt_test_real_save", "vehicle_mule_v3", "vehicle_mule_seat",
-                                           "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link", "section_rescue",
+                                           "bt_catcher", "bt_crystals", "bt_respawn", "bt_sky", "bt_kill_look", "bt_test_real_save", "bt_sense", "bt_sense_marker", "bt_sense_hunt", "bt_sense_hunt_hold", "time_sync", "like_relay", "look_sync", "settings_match", "difficulty_follow", "catcher_link", "catcher_link_types", "catcher_puppet", "boss_link_census", "vehicle_mule_v3", "vehicle_mule_seat",
+                                           "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link", "section_rescue", "down_rejoin", "faint_regroup", "order_relay", "order_track_mirror", "strip_order_cargo", "guest_kit", "resource_ledger", "bb_state", "hey_relay", "throw_sync", "war_gimmicks", "section_content", "postgame_follow", "section_follow", "sub_relay", "mission_watch", "mission_hold", "timer_hold", "timer_sync", "mule_theft", "mule_guard",
                                            "boss_shared_classes", "boss_share", "boss_hits_lethal",
                                            "boss_probe_zero_amount", "boss_puppet_classes", "boss_puppet_hits", "boss_puppet_life_line",
-                                           "gate_test_late"};  // round 35 S1: the shared Cliff's switches; round 35 puppet probe 1 / phase 2 / phase 3
+                                           "gate_test_late", "partner_room_hide", "partner_activity_notice", "npc_double_guard", "notice_language", "native_notices", "overlay_banners", "startup_hint",
+                                           "test_net_latency_ms", "test_net_jitter_ms", "test_net_loss_permille", "test_net_burst"};  // round 49 (M15 G131/G08): the UDP lab impairment on the launcher's files (-net scenarios); round 48 (M14): the presence keys; round 35 S1: the shared Cliff's switches; round 35 puppet probe 1 / phase 2 / phase 3
     for (const char* k : kAllowed)
         if (key == k) return true;
     return false;
@@ -401,7 +402,7 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "boots_sync", "vehicle_sync", "vehicle_overlap_hide", "vehicle_look",
                                            "vehicle_packs", "vehicle_sound", "vehicle_real_native", "host_save", "guest_save_refuse", "coop_test_build", "coop_test_title_off",
                                            "guest_skip_logos", "ride_together", "ride_pose", "ride_camera", "ride_hide_pack", "fragile_suit_colour",
-                                           "world_sync", "world_anim", "world_contrib", "world_ladders", "world_ziplines", "world_test_fail", "gate_test_late",
+                                           "world_sync", "world_anim", "world_mirror_loaded", "world_contrib", "world_ladders", "world_ziplines", "world_test_fail", "gate_test_late",
                                            "partner_vehicle_damage", "dev_tools", "dev_give", "dev_give_max_kg", "dev_give_per_frame",
                                            "dev_give_slot", "test_net_latency_ms", "test_net_jitter_ms",
                                            "test_net_loss_permille", "test_net_burst", "fragile_textures", "textures_send",
@@ -417,17 +418,19 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "enemy_take_role", "enemy_take_face", "enemy_partner_stim",
                                            "enemy_partner_vis", "enemy_partner_stim_radius", "enemy_target_pick",
                                            "enemy_target_redirect", "enemy_target_fresh_ms", "enemy_phit_probe",
-                                           "vehicle_truck_probe", "odradek_probe", "bt_probe", "cutscene_sync", "cutscene_hold",
+                                           "vehicle_truck_probe", "odradek_probe", "bt_probe", "cutscene_sync", "cutscene_hold", "cutscene_hold_max_s",
                                            "cutscene_pause_sync", "cutscene_guest_skip",
-                                           "story_follow", "story_follow_wait_s", "story_guest_lock", "story_warn", "section_follow", "section_hold", "section_follow_area", "cut_follow",
+                                           "story_follow", "story_follow_wait_s", "story_follow_quicksave", "story_guest_lock", "story_warn", "section_follow", "section_hold", "section_follow_area", "cut_follow", "cut_diff", "cut_diff_lock_s",
                                            "enemy_partner_melee", "enemy_melee_face", "odradek_gear", "odradek_pose", "odradek_scan_sync",
                                            "bt_sync", "bt_trouble", "bt_markers", "bt_kill",
                                            "bt_weather", "bt_rain", "bt_tar", "bt_gazer_mirror", "bt_void", "bt_void_flash_m",
-                                           "bt_catcher", "bt_crystals", "bt_respawn", "bt_sky", "bt_kill_look", "bt_test_real_save", "vehicle_mule_v3", "vehicle_mule_seat",
-                                           "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link", "section_rescue",
+                                           "bt_catcher", "bt_crystals", "bt_respawn", "bt_sky", "bt_kill_look", "bt_test_real_save", "bt_sense", "bt_sense_marker", "bt_sense_hunt", "bt_sense_hunt_hold", "time_sync", "like_relay", "look_sync", "settings_match", "difficulty_follow", "catcher_link", "catcher_link_types", "catcher_puppet", "boss_link_census", "vehicle_mule_v3", "vehicle_mule_seat",
+                                           "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link", "section_rescue", "down_rejoin", "faint_regroup", "order_relay", "order_track_mirror", "strip_order_cargo", "guest_kit", "resource_ledger", "bb_state", "hey_relay", "throw_sync", "war_gimmicks", "section_content", "postgame_follow", "sub_relay", "mission_watch", "mission_hold", "timer_hold", "timer_sync", "mule_theft", "mule_guard",
                                            "boss_sync", "boss_shared_classes", "boss_status_banner", "boss_buff", "boss_health_mult",
                                            "boss_buff_classes", "boss_buff_when", "boss_buff_test_partner", "boss_share", "boss_hits_lethal",
-                                           "boss_probe_zero_amount", "boss_puppet_classes", "boss_puppet_hits", "boss_puppet_life_line"};
+                                           "boss_probe_zero_amount", "boss_puppet_classes", "boss_puppet_hits", "boss_puppet_life_line",
+                                           "partner_room_hide", "partner_activity_notice", "npc_double_guard", "notice_language", 
+                                           "native_notices", "overlay_banners", "startup_hint"};
 
     for (const char* k : kAllowed)
         if (key == k) return true;
@@ -694,7 +697,7 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
         }
         if (verb == "timeout") {
             std::uint32_t s = 0;
-            if (words.size() != 2 || !ParseU(words[1], 30, 360, &s)) return fail("timeout <30..360 s>");
+            if (words.size() != 2 || !ParseU(words[1], 30, kMaxRunSeconds, &s)) return fail("timeout <30..1200 s>");
             out->timeout_s = s;
             continue;
         }

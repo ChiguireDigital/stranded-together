@@ -1,0 +1,116 @@
+# Round 40 (M6 G51-G53, docs/real-partner-body.md section 39.12, docs/coop-session.md "Story cargo"): the story cargo between
+# two games, hidden, on the launcher's own Local test files: what is provable before the story seeds exist (G26). The body bag
+# (case 6), living cargo (case 16) and the bomb (contents byte 3) are DSBaggage2 pieces with a list item, not entities
+# (the catalogue: 10 body bags -> model 31 'DeadBodyBag', 7 living cargo -> 3 NormalLarge, 2 bombs of case 1 volume 3 -> 22
+# 'BombBarrel'). The host is given one of each from the game's own baggage list with dev_cargo 8 (sandboxed saves only; the
+# n-th of that kind by NameCode); the guest's log names the model she makes for his Sam, `gear 36 2` lists them and her
+# screenshots show his back. ORD1 carries his story cargo (kFlagCargo, both HELLOs say kCapCargo): she logs it carried;
+# dev_cargo 9 deletes the newest given piece with the game's own DeleteBaggage (how the test makes a "disposal" without the
+# incinerator or a tar belt), his track calls it gone, and her game's info log says "<host> disposed of the bomb" / "... of
+# the body bag" (living cargo: log only). Living cargo first (28 kg: lands on Sam like any case); the bomb (80 kg) and the
+# body bag sections are optional (their actions too: `?action`, review): run 20261204-145322 gave a 55 kg body bag that the game left 1262 m from Sam on no holder
+# (a 0.3 s Loading|SystemPause flash and a partner-body respawn with it), so here the bag is then asked onto Sam by its id
+# (dev_cargo 3 1: any distance) and the run records what the game does.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-story -Id g51-story -SeedSaves complete-100 -GuestSeed profile-only
+# covers: hip-cargo order-cargo orders dev-tools
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 10 \[world\] world sync ON \(host\)
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+@both goto -1153.4 338.0
+wait 4000
+waitlog 30 \[gear\] the game's baggage model chooser verified
+@guest waitlog 30 \[gear\] the game's baggage model chooser verified
+waitlog 10 \[orders\] host: the guest takes ORD1
+@guest waitlog 30 \[gear\] baggage models: the body bag \(DeadBodyBagModelResources\[0\], config \+0x258\): ok
+# ---- the catalogue: the story cargo of each kind (the model each is drawn with) and the chooser's NameCode overrides
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+action dev_cargo 5
+waitlog 5 \[dev\] cargo catalogue:   story cargo body bag: [1-9][0-9]* item\(s\), e\.g\. [0-9]+ \(case 6 .*-> 31 'DeadBodyBag'
+waitlog 5 \[dev\] cargo catalogue:   story cargo bomb: [1-9][0-9]* item\(s\), e\.g\. [0-9]+ \(case [0-9]+ vol 3 contents 3, .*-> 22 'BombBarrel'
+waitlog 5 \[dev\] cargo catalogue:   story cargo living cargo: [1-9][0-9]* item\(s\), e\.g\. [0-9]+ \(case 16 .*-> 3 'NormalLarge'
+waitlog 5 \[dev\] cargo catalogue:   model overrides by NameCode \(the chooser's wrapper\): [0-9]+ entr
+# ---- A: living cargo (case 16) on the host's Sam: NormalLarge on his partner body; ORD1: carried
+action dev_cargo 8 3
+waitlog 5 \[dev\] cargo story: living cargo 1 of [0-9]+ \(code [0-9]+, [0-9.]+ kg\) picked from the game's list
+waitlog 15 \[dev\] cargo living cargo 1 of .*: 1/1 arrived
+waitlog 15 \[orders\] host's own story cargo: living cargo [0-9]+ \(#[0-9]+, order 0\) carried
+@guest waitlog 15 \[orders\] host's story cargo: living cargo [0-9]+ \(#[0-9]+, order 0\) carried
+wait 3000
+screenshot A0-host-own-living
+@guest action gear 36 2
+@guest waitnew 5 \[gear\]   cargo_exact 1 .*the partner's [1-9][0-9]* cargo piece\(s\)
+action collision 3 6
+@guest action collision 6 2.6
+wait 2000
+@guest pad none 200 rx=-32767
+wait 400
+@guest screenshot A1-guest-sees-host-living-rear-left
+@guest pad none 500 rx=32767
+wait 400
+@guest screenshot A2-guest-sees-host-living-rear-right
+# ---- B: the living cargo deleted (the game's DeleteBaggage): his track calls it gone; hers logs it (no notice for living cargo)
+action dev_cargo 9
+waitlog 5 \[dev\] cargo dispose: piece #[0-9]+ \(living cargo 1 of .*\) deleted with the game's DeleteBaggage
+waitlog 10 \[orders\] host: 1 story cargo piece\(s\) gone from the baggage array
+@guest waitlog 10 \[orders\] host's story cargo: living cargo [0-9]+ \(#[0-9]+, order 0\) gone
+# ---- C: a bomb (80 kg, case 1 volume 3 contents 3): 22 BombBarrel; disposed: her notice (optional: the weight)
+action dev_cargo 8 2
+waitlog 5 \[dev\] cargo story: bomb 1 of [0-9]+ .* picked from the game's list
+?waitlog 15 \[dev\] cargo bomb 1 of .*: 1/1 arrived
+?waitlog 15 \[orders\] host's own story cargo: bomb [0-9]+ \(#[0-9]+, order 0\) carried
+?@guest waitlog 15 \[orders\] host's story cargo: bomb [0-9]+ \(#[0-9]+, order 0\) carried
+?@guest waitlog 20 \[gear\] baggage model .* of the config's model 22 \('BombBarrel'\)
+wait 3000
+@guest action gear 36 2
+@guest screenshot C1-guest-sees-host-bomb
+?action dev_cargo 9
+?waitlog 5 \[dev\] cargo dispose: piece #[0-9]+ \(bomb 1 of .*\) deleted with the game's DeleteBaggage
+?@guest waitlog 10 \[orders\] guest: notice: ".* disposed of the bomb" \(the host's bomb [0-9]+ is gone\)
+wait 1500
+@guest screenshot C2-guest-bomb-notice
+# ---- D: a body bag (55 kg): given, then asked onto Sam by its id at any distance (dev_cargo 3 1); drawn as 31 'DeadBodyBag'
+action dev_cargo 8 1
+waitlog 5 \[dev\] cargo story: body bag 1 of [0-9]+ .* picked from the game's list
+?waitlog 15 \[dev\] cargo body bag 1 of .*: 1/1 arrived
+wait 3000
+action dev_cargo 4
+?action dev_cargo 3 1
+?waitlog 25 \[orders\] host's own story cargo: body bag [0-9]+ \(#[0-9]+, order 0\) carried
+?@guest waitlog 15 \[orders\] host's story cargo: body bag [0-9]+ \(#[0-9]+, order 0\) carried
+?@guest waitlog 20 \[gear\] baggage model .* of the config's model 31 \('DeadBodyBag'\)
+?@guest waitlog 5 \[gear\] baggage models: the chooser's body bag branch \(0x142C5AE80: config \+0x258, its first entry\) verified
+wait 3000
+action dev_cargo 4
+action gear 0
+@guest action gear 36 2
+screenshot D0-host-own-body-bag
+action collision 3 6
+@guest action collision 6 2.6
+wait 2000
+@guest pad none 200 rx=-32767
+wait 400
+@guest screenshot D1-guest-sees-host-body-bag-rear-left
+@guest pad none 900 rx=32767
+wait 400
+@guest screenshot D2-guest-sees-host-body-bag-side
+?action dev_cargo 9
+?waitlog 5 \[dev\] cargo dispose: piece #[0-9]+ \(body bag 1 of .*\) deleted with the game's DeleteBaggage
+?@guest waitlog 10 \[orders\] guest: notice: ".* disposed of the body bag" \(the host's body bag [0-9]+ is gone\)
+wait 1500
+@guest screenshot D3-guest-body-bag-notice
+action dev_cargo 4
+@guest action gear 0
+action log_status
+@guest action log_status
+nolog \[gear\] (baggage models off|creating a baggage model .*FAULTED|a baggage model is a)
+@guest nolog \[gear\] (baggage models off|creating a baggage model .*FAULTED|a baggage model is a)
+@guest nolog \[gear\] the game's baggage model chooser does not match
+@guest nolog \[orders\] guest: a bad ORD1 dropped
+nolog \[cargo\] .*FAULTED
+@guest quit
+wait 3000
+quit

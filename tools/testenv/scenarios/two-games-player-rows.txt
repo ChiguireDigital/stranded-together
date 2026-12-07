@@ -1,0 +1,66 @@
+# Round 42 (M8 G66; docs/debug-actions.md "The Player tab in a co-op session"): the F9 Player tab's Heal and time rows in a
+# host-held save session, on the launcher's own Local test files:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-player-rows -SeedSaves complete-100 -GuestSeed profile-only -Id round42-g66
+# A. The host acts as on his real save (dev_status 1 1, the hidden-run override): Heal is off with its reason (the status,
+#    Log status's row line, the refused action: the game is not called), the time rows keep the real-save refusal, Teleport
+#    to partner still runs; the Player tab drawn with the reason (shot h01). Back on the sandboxed save: Heal runs again.
+# B. The guest on her sandbox copy with weather sync (bt_weather=2, bt_sync 2: the defaults): Heal runs, the time rows are
+#    off with the weather reason (the refused action), Teleport to partner runs; the Player tab (shot g01).
+# A refused action fails a plain step, so each refusal is read with untilnew (a refused command that writes the awaited
+# line passes it). Note: waitnew sees only lines since the previous step started, so a second line of one action is read with waitlog (each
+# such line is unique in the run).
+# Saves unchanged and 0 game-server writes as every run.
+# covers: overlay dev-tools
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+@guest waitlog 90 \[coop\] guest: in the world after
+@guest waitlog 5 \[config\] bt_weather=2
+@guest waitlog 5 \[config\] bt_sync=2
+until 60 1000 \[debug\] status: partner=[0-9A-F]*[1-9A-F][0-9A-F]* state=visible => action log_status
+wait 3000
+log A. THE HOST ACTS AS ON HIS REAL SAVE
+action dev_status 1 1
+action dev_status 0
+waitnew 5 \[dev\] status: time of day: refused: this game plays on its real save
+waitlog 5 \[dev\] status: heal: off on the host's real save \(a host_save session\)
+action log_status
+waitnew 5 \[debug\] status: health row \(Heal\): off on the host's real save
+waitlog 5 \[debug\] status: time rows \(time of day, Freeze time\): refused: this game plays on its real save
+untilnew 5 500 \[debug\] action #\d+ Heal: FAILED: heal off on the host's real save => action heal
+untilnew 5 500 \[debug\] action #\d+ Set time of day: FAILED: time of day refused: this game plays on its real save => action set_time_of_day 12
+action teleport_to_partner
+waitnew 5 \[debug\] action #\d+ Teleport to partner: to the partner
+menu open
+action dev_status 2 2
+wait 1500
+screenshot h01-host-player-tab-real
+menu close
+action dev_status 1 0
+action dev_status 0
+waitnew 5 \[dev\] status: heal: allowed
+action heal
+waitnew 5 \[debug\] action #\d+ Heal: (?!FAILED)
+log B. THE GUEST ON HER SANDBOX WITH WEATHER SYNC
+@guest action dev_status 0
+@guest waitnew 5 \[dev\] status: time of day: off on the guest while weather sync applies the host's sky \(bt_weather=2\)
+@guest waitlog 5 \[dev\] status: heal: allowed
+@guest action log_status
+@guest waitnew 5 \[debug\] status: health row \(Heal\): allowed
+@guest waitlog 5 \[debug\] status: time rows \(time of day, Freeze time\): off on the guest while weather sync
+@guest action heal
+@guest waitnew 5 \[debug\] action #\d+ Heal: (?!FAILED)
+@guest untilnew 5 500 \[debug\] action #\d+ Set time of day: FAILED: time of day off on the guest while weather sync => action set_time_of_day 6
+@guest untilnew 5 500 \[debug\] action #\d+ Freeze time: FAILED: day/night cycle off on the guest while weather sync => action freeze_time 0
+@guest action teleport_to_partner
+@guest waitnew 5 \[debug\] action #\d+ Teleport to partner: to the partner
+@guest menu open
+@guest action dev_status 2 2
+wait 1500
+@guest screenshot g01-guest-player-tab-weather
+@guest menu close
+@guest quit
+wait 3000
+quit

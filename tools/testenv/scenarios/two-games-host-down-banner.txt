@@ -1,0 +1,69 @@
+# Round 38 (M4 G33, docs/coop-session.md "Section follow" / "The hold"): the host's Game Over / Knot Space in the open world is a
+# banner only for the guest: no hold, no input block, her own world keeps running and she keeps walking. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-host-down-banner -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed), the defaults section_follow=1,
+# section_hold=1, cutscene_hold_max_s=60. Both on the highway west of Mountain Knot City (the guest 4 m beside the host).
+# 1. scene 8 2 40 on the host (hidden runs only): its AREA carries a fake Knot Space for 40 s (the host's own game untouched).
+#    The guest: "[scene] host Knot Space: banner only (the host is in the open world ...)", the banner "<host> is in Knot
+#    Space" (scene 7, screenshot), and her pad walks move her (two separate 1 s pushes of >= 1 m each while it lasts).
+# 2. scene 8 1 15: the same for a fake Game Over.
+# Pass: every step, and no "guest held" / "section hold on" line on the guest.
+# Round 40 (native UI): no banner box (overlay_banners=0): each moment is one line in the game's own info log on the guest
+# ("[notice] scene started: <host> is in Knot Space" / "<host>'s game is over" and their "[nativeui] post: ..."; screenshots
+# 01 / 03a: the line at the side of the screen, nothing at the top centre).
+# covers: section-follow cutscene
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[config\] cutscene_hold_max_s=60
+@guest waitlog 5 \[scene\] cutscene hold: at most 60 s behind a host cutscene this game cannot follow
+waitlog 5 \[scene\] section follow on \(role host, section_hold=1, host_save=1
+goto road-holo
+@guest goto -1444.20 403.10 0
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+wait 2000
+@guest until 40 500 ly=32760 -> ok: .*player moved ([1-9]|[1-9][0-9]+)\.[0-9]+ m => pad none 1000 ly=32760
+@both action scene 7
+# ---- 1. the host's (fake) Knot Space: a banner only
+log HOST: FAKE KNOT SPACE FOR 40 S (scene 8 2 40)
+action scene 8 2 40
+waitlog 5 \[scene\] fake host moment: Knot Space for 40 s
+@guest waitlog 10 \[scene\] host Knot Space: banner only \(the host is in the open world \(a banner only: the input stays free\)\)
+@guest action scene 7
+@guest waitlog 5 \[scene\] section state: .*guest banner \(the host is in the open world.* is in Knot Space
+@guest waitlog 5 \[notice\] scene started: ".* is in Knot Space" \(queued for the info log\)
+@guest waitlog 10 \[nativeui\] post: text 0x3F549218 ".* is in Knot Space": ring count
+@guest screenshot 01-guest-banner-knot-space
+@guest untilnew 25 500 ly=32761 -> ok: .*player moved ([1-9]|[1-9][0-9]+)\.[0-9]+ m => pad none 1000 ly=32761
+@guest untilnew 25 500 ly=32762 -> ok: .*player moved ([1-9]|[1-9][0-9]+)\.[0-9]+ m => pad none 1000 ly=32762
+@guest action scene 7
+@guest waitnew 5 \[scene\] section state: .*guest banner \(the host is in the open world.* is in Knot Space
+@guest screenshot 02-guest-walked-knot-space
+@guest nolog \[scene\] host Knot Space: guest held
+@guest waitlog 45 \[scene\] host Knot Space over
+waitlog 5 \[scene\] fake host moment over
+# ---- 2. the host's (fake) Game Over: a banner only
+log HOST: FAKE GAME OVER FOR 15 S (scene 8 1 15)
+action scene 8 1 15
+@guest waitlog 10 \[scene\] host Game Over: banner only \(the host is in the open world
+@guest waitlog 5 \[notice\] scene started: ".*'s game is over" \(queued for the info log\)
+@guest waitlog 10 \[nativeui\] post: text 0x3F549218 ".*'s game is over": ring count
+wait 2500
+@guest screenshot 03a-guest-infolog-game-over
+@guest untilnew 12 500 ly=32763 -> ok: .*player moved ([1-9]|[1-9][0-9]+)\.[0-9]+ m => pad none 1000 ly=32763
+@guest action scene 7
+@guest waitnew 5 \[scene\] section state: .*guest banner \(the host is in the open world.*'s game is over
+@guest screenshot 03-guest-banner-game-over
+@guest waitlog 25 \[scene\] host Game Over over
+@guest nolog \[scene\].*guest held
+@guest nolog \[scene\] section hold on
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest nolog \[nativeui\] notices OFF
+@guest quit
+wait 3000
+quit

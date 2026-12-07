@@ -53,6 +53,8 @@ public:
 
     // Special folders.
     virtual std::wstring DesktopDir() = 0;
+    // Round 49 (M15 G132): Collect logs' fallback when there is no Desktop folder. Default: none (test fakes).
+    virtual std::wstring DocumentsDir() { return {}; }
     virtual std::wstring TempDir() = 0;
     virtual std::string OsVersion() = 0;
 

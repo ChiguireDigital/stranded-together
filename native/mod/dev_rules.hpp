@@ -5,7 +5,8 @@
 // The real-save rule: a tool that changes what a save keeps (a vehicle, an enemy, the weather, the inventory) runs only in a
 // game whose saves are sandboxed (the launcher's Local test with a test save, a hidden run: automation::SavesRedirected()).
 // Never in a session that plays on a real save. Player-state tools (refill, god mode, infinite ammo, teleports) run in any
-// session once the dev tools are on, like the debug menu's existing Heal and Teleport.
+// session once the dev tools are on, like the debug menu's existing Teleport (its Heal and time rows: player_tab_rules.hpp,
+// round 42 G66: Heal off on the host's real save in a host_save session, the time rows never on a real save).
 #pragma once
 #include <cmath>
 #include <cstddef>

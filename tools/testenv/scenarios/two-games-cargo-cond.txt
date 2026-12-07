@@ -1,0 +1,53 @@
+# Round 40 (M6 G55) the cargo condition between two games (docs/real-partner-body.md section 39.11), hidden, on the launcher's
+# own Local test files. Both builds announce STC1 kGearCargoCondCap (cargo_cond=1, the game's two rate getters checked), so each
+# sends its carried cargo's contents life (+0x34 over ContentsDurability) and coating (+0x30 over CaseDurability) in the
+# frame's condition trailer. The host is given a real delivery case with dev_cargo (sandboxed saves only), then wears it to
+# 60 % with dev_cargo 7 60 (the piece's +0x34 / +0x30 written, as a fall would): the guest's log shows that piece's life
+# falling, 100 % -> 60 %, and `gear 36 2` lists each partner piece's life and coating.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-cond -Id g55-cond -SeedSaves complete-100 -GuestSeed profile-only
+# covers: hip-cargo
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+waitlog 10 \[world\] world sync ON \(host\)
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+waitlog 5 \[gear\] cargo_cond=1
+@guest waitlog 5 \[gear\] cargo_cond=1
+@both goto -1153.4 338.0
+wait 4000
+# ---- both frames carry the flag and the trailer; the getters check out on both games
+waitlog 30 \[gear\] the game's cargo condition getters verified
+@guest waitlog 30 \[gear\] the game's cargo condition getters verified
+waitlog 30 \[gear\] the partner's frames carry the cargo condition flag and carry its cargo's condition
+@guest waitlog 30 \[gear\] the partner's frames carry the cargo condition flag and carry its cargo's condition
+@guest waitlog 30 \[gear\] partner cargo condition: [0-9]+ piece\(s\) in this layout
+# ---- the host's real delivery case, then worn to 60 %
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+action dev_cargo 1 1
+waitlog 15 \[dev\] cargo Order 1 cargo .*: 1/1 arrived
+wait 3000
+action gear 0
+waitlog 10 \[gear\] our carried cargo: the condition of [1-9][0-9]* piece\(s\) read
+@guest waitlog 30 \[gear\] partner cargo condition: [6-9] piece\(s\) in this layout
+wait 2000
+action dev_cargo 7 60
+waitlog 10 \[dev\] cargo wear: piece #[0-9]+ .* to 60%: contents life .* -> [0-9.]+ of [0-9]+
+waitlog 15 \[gear\] our carried cargo: the condition of [1-9][0-9]* piece\(s\) read \([1-9][0-9]* worn
+@guest waitnew 30 \[gear\] partner cargo condition: piece #[0-9]+ \(NormalMiddle\): life (100|9[0-9])\.[0-9]% -> 60\.0%
+@guest action gear 36 2
+@guest waitnew 5 \[gear\]   cargo_exact 1 .*NormalMiddle \(own model\) joint [0-9]+ [a-z ]+ life 60% coat
+# ---- worn further (past the 5 % step)
+action dev_cargo 7 25
+waitlog 10 \[dev\] cargo wear: piece #[0-9]+ .* to 25%
+@guest waitnew 30 \[gear\] partner cargo condition: piece #[0-9]+ \(NormalMiddle\): life 60\.0% -> 25\.0%
+action log_status
+@guest action log_status
+nolog \[gear\] the game's cargo condition getters do not match
+@guest nolog \[gear\] the game's cargo condition getters do not match
+nolog \[dev\] cargo wear: .*a write FAILED
+@guest nolog STC1 .*(refused|rejected)
+@guest quit
+wait 3000
+quit

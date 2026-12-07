@@ -53,6 +53,12 @@ bool FollowAreaAt(int area, const double pos[3], float yaw, char* msg, std::size
 // FollowAreaAt (pos nullptr: FollowArea) with the world gate's Sam step skipped; every other gate (a load, busy, the area
 // manager mid-change, a cutscene) and byte check stays. Game thread.
 bool FollowAreaForced(int area, const double pos[3], float yaw, char* msg, std::size_t cap) noexcept;
+// Round 41 (M7 G58, scene_sync.cpp AreaFollowTick): the same area change as FollowAreaAt, landing at an exact arrival
+// transform (`pos` Z up, `rot` Col0 Col1 Col2: beside the host's vehicle, a facility, Frange's start) named `label` in the
+// log; `forced` as FollowAreaForced (the world gate without its Sam step). The pose is checked (finite, |pos| < 1e6, |rot| <=
+// 1). Game thread.
+bool FollowAreaAtPose(int area, const double pos[3], const float rot[9], const char* label, bool forced, char* msg,
+                      std::size_t cap) noexcept;
 // Every tick (scene_sync, cut_follow; game thread): the jump's own steps (the loading screen's Accept, the arrival) and a
 // followed cutscene's watch (its play fact back, its end) when the dev tools' Tick does not run them this frame. Once a frame.
 void FollowTick(double now_ms) noexcept;
@@ -118,5 +124,11 @@ struct View {
     bool cut_restore = false;        // Sam moved > 30 m in our play: story_cut 3 offered
 };
 View GetView() noexcept;
+
+// Round 38 (G35), the dev faint's loading screen (dev_tools.cpp; the dev faint is a sandbox / hidden-run test switch): when the
+// world waits on the loading screen's Accept (gs WaitCloseLoadingScreen bit 41, no load, the screen shown, the session's load
+// done, LoadBusy 0), the menu's OnPressAccept, as story_area's jump presses it. 1 pressed, 0 not ready, -1 off (the Accept's
+// byte checks failed, or a call faulted: then off for the run). Game thread.
+int PressLoadingAccept() noexcept;
 
 }  // namespace st::storyjump

@@ -51,6 +51,10 @@ void Install(const Config& config) noexcept;
 // The hits are on (checks, the shared vehicles with remote driving, partner_vehicle_damage=1).
 bool Active() noexcept;
 const char* OffReason() noexcept;
+// Round 45 (M11 G99): this game takes STH1 truck-ram reports (crash 2, tackle_rules.hpp kHitRam): its handler is registered
+// (scene CAPS kCap2TruckRam). On the guest, a truck the host's MULE drives (her V3 follower) hits her Sam through the direct
+// path (VehicleTackle 0x157, amount 100; session.ini enemy_truck_rams, default 1), and each hit is reported to the host.
+bool TakesRams() noexcept;
 
 struct TickIn {
     game::Entity* local = nullptr;
@@ -71,7 +75,9 @@ const char* CapsuleVehicleBlock(const double (&body)[3], bool enabling) noexcept
 // direct path; tests); 8 <m ahead> [m right] our Sam that far in front of the vehicle the partner drives here, facing it
 // (hidden tests); 9 the vehicles the partner capsule rule sees; 10 <kind> <m> a free vehicle of that kind put m in front of the
 // vehicle the partner drives here, facing it (negative m: broadside; hidden tests, the owner's game); 11 the life of every
-// shared vehicle within 300 m.
+// shared vehicle within 300 m. Round 45 (M11 G99): 3 (hidden tests, the guest) one ram on our Sam now from the nearest truck the
+// host's MULE drives (followed here; the crash sphere, the direct path, 0x157); 13 [m ahead] [m right] (hidden tests) our Sam
+// that far (default 25 m) in front of that truck, facing it.
 bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
 // Enemy sync P2's method M2 (enemy_combat.cpp, enemy_hit_path=query; docs/enemy-sync.md 9): the game's attack sphere query with

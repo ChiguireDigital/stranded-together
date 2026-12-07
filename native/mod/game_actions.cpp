@@ -72,6 +72,8 @@ constexpr std::uintptr_t kAreaCurrent = 0x48;
 constexpr std::uintptr_t kTodHours = 0x20;
 constexpr std::uintptr_t kTodDay = 0x28;
 constexpr std::uintptr_t kTodCycle = 0x2C;
+constexpr std::uintptr_t kTodHeld = 0x2D;        // round 48: the script's own hold (the SetTimeOfDay event's check, byte-checked there)
+constexpr std::uintptr_t kTodTransition = 0x30;  // round 48: seconds left of a transition (SetTimeOfDay's own write, byte-checked)
 constexpr std::uintptr_t kPcHealthObject = 0x2E0;
 constexpr std::uintptr_t kHealth = 0xC0;
 constexpr std::uintptr_t kHealthMax = 0xC4;
@@ -808,6 +810,74 @@ bool SetDayNightCycle(bool enabled, char* msg, std::size_t cap) noexcept {
     }
     Put(msg, cap, "day/night cycle %s -> %s%s", before ? "on" : "off", after ? "on" : "off",
         after ? "" : " (time frozen)");
+    return after == v;
+}
+
+bool ReadTimeOfDay(TimeOfDay* out) noexcept {
+    if (!out) return false;
+    *out = TimeOfDay{};
+    EnsureResolved();
+    if (!(g_features & kFeatTime)) return false;
+    const std::uintptr_t tod = TimeState();
+    if (!tod) return false;
+    std::uint8_t cycle = 0, held = 0;
+    if (!Rd(tod + kTodHours, out->hours) || !Rd(tod + kTodDay, out->day) || !Rd(tod + kTodCycle, cycle) || !Rd(tod + kTodHeld, held) ||
+        !Rd(tod + kTodTransition, out->transition_s))
+        return false;
+    if (!(out->hours == out->hours) || !(out->transition_s == out->transition_s)) return false;
+    out->cycle = cycle != 0, out->held = held != 0;
+    return true;
+}
+
+bool StepTimeOfDayBack(float hours, int day_delta, char* msg, std::size_t cap) noexcept {
+    if (!Has(kFeatTime, msg, cap)) return false;
+    if (!(hours >= 0.0f && hours < 24.0f) || day_delta < -1 || day_delta > 0) {
+        Put(msg, cap, "step back to %.3f h (day %+d) is out of range", static_cast<double>(hours), day_delta);
+        return false;
+    }
+    const std::uintptr_t tod = TimeState();
+    if (!tod) {
+        Put(msg, cap, "no GameWorldTimeState (title screen or loading)");
+        return false;
+    }
+    float before = 0, after = 0;
+    std::int32_t day0 = 0, day1 = 0;
+    if (!Rd(tod + kTodHours, before) || !Rd(tod + kTodDay, day0)) {
+        Put(msg, cap, "the clock is unreadable");
+        return false;
+    }
+    const std::int32_t day = day0 + day_delta;
+    if (!Write(tod + kTodHours, &hours, sizeof(hours)) || (day_delta && day >= 0 && !Write(tod + kTodDay, &day, sizeof(day))) ||
+        !Rd(tod + kTodHours, after) || !Rd(tod + kTodDay, day1)) {
+        Put(msg, cap, "could not write the clock back");
+        return false;
+    }
+    char a[8], b[8];
+    FormatClock(before, a, sizeof(a));
+    FormatClock(after, b, sizeof(b));
+    const bool ok = std::fabs(after - hours) < 0.01f;
+    Put(msg, cap, "time of day %s -> %s (back; day %d -> %d)%s", a, b, day0, day1, ok ? "" : " (did not take)");
+    return ok;
+}
+
+bool SetDayCounter(int day, char* msg, std::size_t cap) noexcept {
+    if (!Has(kFeatTime, msg, cap)) return false;
+    if (day < 0) {
+        Put(msg, cap, "day %d is out of range", day);
+        return false;
+    }
+    const std::uintptr_t tod = TimeState();
+    if (!tod) {
+        Put(msg, cap, "no GameWorldTimeState (title screen or loading)");
+        return false;
+    }
+    std::int32_t before = 0, after = 0;
+    const std::int32_t v = day;
+    if (!Rd(tod + kTodDay, before) || !Write(tod + kTodDay, &v, sizeof(v)) || !Rd(tod + kTodDay, after)) {
+        Put(msg, cap, "could not write the day counter");
+        return false;
+    }
+    Put(msg, cap, "day %d -> %d%s", before, after, after == v ? "" : " (did not take)");
     return after == v;
 }
 

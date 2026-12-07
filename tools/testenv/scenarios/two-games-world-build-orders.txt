@@ -1,0 +1,78 @@
+# Round 39 G49 (docs/world-sync.md "Build orders"): world_anim 645 stays on the host (its builds and the guest's GBUILDs post
+# the game's 'structure created' message 0x62136E62, the event a "build X" order waits for: they complete HIS orders); the
+# guest creates every mirror 'loaded' (+0x644, world_mirror_loaded=1 by default): no 'structure created' in her world, no
+# build stats, no build-up on her screen; her mirrors' 'level-up started' / 'level reached' (a loaded mirror of a structure
+# still building on the host runs its build timer too, run 20261204-121905) are dropped at the game's message post.
+# Hidden, the launcher's own Local test files:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-world-build-orders -SeedSaves complete-100 -GuestSeed profile-only -Id g49-build
+# 1. Join: the guest's snapshot binds the host's shared structures; both games' message watch is in.
+# 2. The host builds a postbox (dev_build: the PCC commit's steps, 645): his game posts 'structure created' for it; the guest
+#    mirrors it 'loaded' (mode loaded, anim 0 printer 0) and her game posts no 'structure created' for her mirror.
+# 3. The guest builds a generator (dev_build: held, GBUILD): the host creates it with 645 ('structure created' in HIS world);
+#    she mirrors it 'loaded' (no message in hers).
+# 4. 20 s later (the host's build-ups are over): the postbox is level 1 in both worlds (her drop does not stop her structure),
+#    her mirrors' 'level reached' was DROPPED, and the G49 counters on both games: the guest's 'structure created' count is 0.
+# Pass: the lines below, no FAULT, no byte check failure, no OTGC WRITE on either game, both exit 0.
+# covers: world-sync gate
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+waitlog 10 \[world\] world sync ON \(host\)
+@guest waitlog 90 \[world\] world sync ON \(guest\)
+waitlog 5 \[world\] hook game message post 0x1433BACF0: ok
+@guest waitlog 5 \[world\] hook game message post 0x1433BACF0: ok
+@guest waitlog 5 \[world\] guest: mirrors are created 'loaded' \(\+0x644\) \(world_mirror_loaded=1\).*'level reached' are dropped
+@guest waitlog 120 \[world\] guest: snapshot #1 complete: bound [0-9]+, created 0, removed 0, replaced 0
+waitlog 30 \[world\] host: SNAP_REQ \(reason 0\): SUM sent
+@both goto mknot-road
+wait 5000
+# ---- 2. the host builds a postbox 10 m in front of his Sam (645)
+action dev_build 6 1 10
+waitnew 5 \[world\] dev build: id [0-9]+ type 6 \(postbox\) anim 1 .* offline 1
+waitlog 5 \[world\] host: game message 0x62136E62 \(structure created\) for id [0-9]+ \(postbox\), arg [0-9]+: the build orders' event
+waitlog 5 \[world\] host: new structure hid [0-9]+ type 6 \(postbox\) origin host anim 1 printer 1 offline 1 -> ADD
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 6 \(postbox\) anim 0 printer 0 mode loaded \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ ok: gid [0-9]+ state [0-9] level [0-9] offline 1 server id empty
+wait 1500
+screenshot H1-host-builds
+@guest screenshot H1-guest-mirror-loaded
+# ---- 3. the guest builds a generator 14 m in front of her Sam (held, GBUILD; the host creates it with 645)
+@guest pad none 1400 lx=32767
+@guest pad none 450 ly=32767
+@guest wait 2000
+@guest action dev_build 15 1 14
+@guest waitlog 10 \[world\] guest: local build type 15 \(generator\) held, request #1 sent
+waitlog 10 \[world\] host: the guest's build #1: created hid [0-9]+ type 15 \(generator\) offline 1 anim 1 printer [01] \(dev\)
+waitlog 5 \[world\] host: game message 0x62136E62 \(structure created\) for id [0-9]+ \(generator\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 15 \(generator\) anim 0 printer 0 mode loaded \(our build\)
+@guest waitlog 10 \[world\] guest: build #1 confirmed as hid [0-9]+
+# ---- 4. after the host's build-ups (about 17 s): the counters, the structures in both worlds
+wait 20000
+screenshot G1-host-built
+@guest screenshot G1-guest-mirrors
+@guest waitlog 5 \[world\] guest: game message 0x61A2D4C3 \(level reached\) for id [0-9]+ \(postbox\), arg 1: DROPPED
+waitlog 5 \[world\] host: game message 0x61A2D4C3 \(level reached\) for id [0-9]+ \(postbox\), arg 1 \(at
+action world_sync 10 6 60
+waitnew 3 \[world\] check: type 6 within 60 m: 1 \(ids [0-9]+\) offline 1 level 1
+@guest action world_sync 10 6 60
+@guest waitnew 3 \[world\] check: type 6 within 60 m: 1 \(ids [0-9]+\) offline 1 level 1
+action world_sync 3
+waitnew 5 \[world\] counters G49: created loaded 0, 645 [1-9][0-9]*, off 0; game messages for them \(watch on\): structure created [1-9][0-9]*, .*; dropped 0$
+@guest action world_sync 3
+@guest waitnew 5 \[world\] counters G49: created loaded [2-9][0-9]*, 645 0, off 0; game messages for them \(watch on\): structure created 0, .*; dropped [2-9][0-9]*$
+@guest nolog \[world\] guest: game message 0x62136E62
+@guest nolog \[world\] guest: game message 0x(0EF9630C|61A2D4C3) .*arg [0-9]+ \(at
+nolog \[world\].*FAULT
+@guest nolog \[world\].*FAULT
+nolog \[world\] byte check FAILED
+@guest nolog \[world\] byte check FAILED
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest nolog \[world\] guest: mirror FAIL
+@guest quit
+wait 3000
+quit

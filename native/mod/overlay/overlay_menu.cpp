@@ -135,21 +135,43 @@ void Send(debug::Action a) {
     Send(r);
 }
 
-// A registry button with tooltip and result chip.
-void ActionButton(const debug::ActionInfo& a) {
+// Round 42 (M8 G66): why a Player-tab row is off in this session (the snapshot's copy of debug::PlayerRowOff), nullptr: on.
+const char* RowOff(const debug::Snapshot* s, debug::Action a) {
+    if (!s) return nullptr;
+    if (a == debug::Action::heal) return s->heal_off;
+    if (a == debug::Action::set_time_of_day || a == debug::Action::set_day_night_cycle) return s->time_off;
+    return nullptr;
+}
+
+// The reason a row is off, as the row's own text (amber, wrapped).
+void OffLine(const char* why) {
+    if (!why) return;
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(kAmber, "%s", why);
+    ImGui::PopTextWrapPos();
+}
+
+// A registry button with tooltip and result chip; off: drawn disabled with the reason as the row's text.
+void ActionButton(const debug::ActionInfo& a, const char* off = nullptr) {
     ImGui::PushID(static_cast<int>(a.id));
+    ImGui::BeginDisabled(off != nullptr);
     if (ImGui::Button(a.label)) Send(a.id);
+    ImGui::EndDisabled();
     Tooltip(a.help);
+    if (off) {
+        ImGui::SameLine();
+        OffLine(off);
+    }
     Chip(a.id);
     ImGui::PopID();
 }
 
-// Every button row of a tab, in registry order.
-void ActionButtons(debug::Tab tab) {
+// Every button row of a tab, in registry order (s: the rows' availability, the Player tab's Heal).
+void ActionButtons(debug::Tab tab, const debug::Snapshot* s = nullptr) {
     std::size_t n = 0;
     const debug::ActionInfo* all = debug::Actions(&n);
     for (std::size_t i = 0; i < n; ++i)
-        if (all[i].tab == tab && all[i].button) ActionButton(all[i]);
+        if (all[i].tab == tab && all[i].button) ActionButton(all[i], RowOff(s, all[i].id));
 }
 
 void SavePositionsFile() {
@@ -539,7 +561,7 @@ void PlayerTab(const Context& c) {
         g_tod_hours = d.time_of_day;
         g_tod_init = true;
     }
-    ImGui::BeginDisabled(!d.tod_valid);
+    ImGui::BeginDisabled(!d.tod_valid || s.time_off);  // round 42 G66: off on a real save, and on the guest under weather sync
     char clock[8];
     game::FormatClock(g_tod_hours, clock, sizeof(clock));
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
@@ -551,7 +573,8 @@ void PlayerTab(const Context& c) {
         r.f[0] = g_tod_hours;
         Send(r);
     }
-    Tooltip("GameWorldTimeState::SetTimeOfDay, instant. Refused when this game plays on its real save (world state a save keeps).");
+    Tooltip("GameWorldTimeState::SetTimeOfDay, instant. Off on a real save (world state a save keeps) and on the guest while weather "
+            "sync applies the host's sky (bt_weather=2).");
     ImGui::SameLine();
     bool frozen = d.tod_valid && !d.day_night_cycle;
     if (ImGui::Checkbox("Freeze time", &frozen)) {
@@ -560,8 +583,9 @@ void PlayerTab(const Context& c) {
         r.flag = !frozen;
         Send(r);
     }
-    Tooltip("EnableDayNightCycle off/on. Refused when this game plays on its real save.");
+    Tooltip("EnableDayNightCycle off/on. Off as the time of day is.");
     ImGui::EndDisabled();
+    OffLine(s.time_off);
     if (d.tod_valid) {
         game::FormatClock(d.time_of_day, clock, sizeof(clock));
         Text(&kDim, "Now %s, day %d, cycle %s", clock, d.day, d.day_night_cycle ? "on" : "frozen");
@@ -573,7 +597,7 @@ void PlayerTab(const Context& c) {
 
     ImGui::SeparatorText("More");
     if (d.health_valid) Text(&kDim, "Health %.1f / %.1f", static_cast<double>(d.health), static_cast<double>(d.health_max));
-    ActionButtons(debug::Tab::player);
+    ActionButtons(debug::Tab::player, &s);
 }
 
 // ---------------------------------------------------------------- Dev tools (dev_tools.hpp; docs/debug-actions.md "Dev tools")
@@ -911,7 +935,8 @@ void DevTab(const Context& c) {
         float hours;
     } kTimes[] = {{"Dawn 6:00", 6.0f}, {"Noon 12:00", 12.0f}, {"Dusk 18:00", 18.0f}, {"Night 0:00", 0.0f}};
     // the world time is world state a save may keep: the same gate as the weather (the action refuses on a real save too)
-    ImGui::BeginDisabled(!world);
+    // round 42 G66: and the Player tab's time rule (the guest under weather sync too), the reason as the row's text
+    ImGui::BeginDisabled(!world || s.time_off);
     for (int i = 0; i < 4; ++i) {
         if (i) ImGui::SameLine();
         if (ImGui::Button(kTimes[i].label)) {
@@ -922,6 +947,9 @@ void DevTab(const Context& c) {
         }
     }
     Chip(debug::Action::set_time_of_day);
+    ImGui::EndDisabled();
+    if (world) OffLine(s.time_off);
+    ImGui::BeginDisabled(!world);
     const char* weather[4] = {"Clear", "Timefall", "Heavy timefall", "Game's mix"};
     for (int i = 0; i < 4; ++i) {
         if (i) ImGui::SameLine();
@@ -1174,9 +1202,16 @@ void Draw(Context& c) {
         Header(c);
         if (c.coop) {  // the host-held save session (docs/coop-session.md)
             Text(c.coop->banner_warn ? &kAmber : &kDim, "Co-op save: %s", c.coop->status[0] ? c.coop->status : "-");
+            // round 40: the notice the banner box would show (overlay_banners=1); players see it as an info-log line
+            if (c.coop->banner[0]) Text(&kDim, "Notice: %s", c.coop->banner);
             if (c.coop->teleport_offer) {
                 if (ImGui::Button("Teleport to host")) c.coop_teleport = true;
                 Tooltip("You joined while the host was playing: go to where the host is now (once).");
+            }
+            if (c.coop->keep_offer) {  // round 38 (M4 G33)
+                if (ImGui::Button("Keep playing")) c.coop_keep = true;
+                Tooltip("The host is in a cutscene your game cannot play: stop waiting for it and play on (the banner stays; the host's "
+                        "next save still brings his story).");
             }
         }
         if (ImGui::BeginTabBar("tabs")) {

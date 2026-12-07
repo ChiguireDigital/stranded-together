@@ -1,0 +1,65 @@
+# Round 39 G41 (docs/coop-session.md "The guest lock"): the guest's own copy never completes a main or sub order, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-lock -SeedSaves story-pack -GuestSeed profile-only -Id g41-lock
+# The launcher's Local test files (host_save=1, dev_tools=1): the launcher writes story_guest_lock=3 (main and sub) into the
+# guest's file. The host loads story point 13 (Order 5 main id 60 and Order 6 sub id 65 in progress); the guest gets it.
+# Her deliveries: the lab complete (story_order 2 N; on the guest only in a hidden run and only with the lock on, as the
+# stand-in for a terminal delivery: the same success call 0x1433B82D0 the terminal's delivery queue makes) of her main Order 5,
+# then of her sub Order 6. Each: the lock's refusal line, story_order's "refused by the guest lock", the relay line (the order,
+# the pieces her Sam carries for it, her done crc), the banner "Deliveries count on <host>'s game; relay comes later" (log and
+# screenshot), 5 s later her done crc unchanged and the order still in progress; then her pad walk moves her (nothing hangs).
+# Round 40 (native UI): the banner box is gone (overlay_banners=0); the refusal is one line in the game's own info log
+# ("[notice] session started: ..." and its "[nativeui] post: ..."; screenshot 02: the line at the side, no box at the top).
+# Read only on the host: no game-server write, the host's saves unchanged.
+# covers: story-follow orders
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 30 \[config\] story_follow=1 story_follow_wait_s=[0-9]+ story_guest_lock=3
+@guest waitlog 30 \[story\] guest lock on \(story_guest_lock=3: main and sub orders\)
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 10 \[orders\] host: Order 5 \(main, id 60\), Order 6 \(sub, id 65\)$
+wait 3000
+@guest screenshot 01-guest-point13
+# ---- A: her main delivery (Order 5, id 60)
+@guest action story_order 0 5
+@guest waitnew 10 \[story\] order 5: id 60 main .*attempt 0x2C=4
+log GUEST: MAIN ORDER 5 COMPLETE (lab stand-in)
+@guest until 60 5000 \[story\] order 5 complete: refused by the guest lock \(id 60, attempt 4\) => action story_order 2 5
+@guest waitlog 5 \[story\] guest lock: the game's completion of main Order 5 \(id 60\) refused: it counts on the host's game \(story_guest_lock=3\)
+@guest waitlog 10 \[story\] guest lock: would relay to the host \(not built: M9 G67\): the delivery of Order 5 \(main, id 60\); the order pieces her Sam carries for it: [0-9]+.*; her done crc 0x[0-9A-F]{8}, [0-9]+ completed
+@guest waitlog 5 \[coop\] guest: lock banner "Deliveries count on .*'s game; relay comes later"
+@guest waitlog 5 \[notice\] session started: "Deliveries count on .*'s game; relay comes later" \(queued for the info log\)
+@guest waitlog 10 \[nativeui\] post: text 0x3F549218 "Deliveries count on .*'s game; relay comes later": ring count
+wait 1000
+@guest screenshot 02-guest-main-refused
+@guest waitlog 15 \[story\] guest lock: 5 s after the refusal of Order 5 \(id 60\): still in progress here, done crc 0x[0-9A-F]{8} unchanged
+@guest untilnew 12 500 ly=32763 -> ok: .*player moved ([1-9][0-9]*\.[0-9]+|0\.[3-9][0-9]*) m => pad none 1000 ly=32763
+@guest screenshot 03-guest-walked
+# ---- B: her sub delivery (Order 6, id 65)
+wait 4000
+log GUEST: SUB ORDER 6 COMPLETE (lab stand-in)
+@guest until 60 5000 \[story\] order 6 complete: refused by the guest lock \(id 65, attempt 4\) => action story_order 2 6
+@guest waitlog 5 \[story\] guest lock: the game's completion of sub Order 6 \(id 65\) refused: it counts on the host's game \(story_guest_lock=3\)
+@guest waitlog 10 \[story\] guest lock: would relay to the host \(not built: M9 G67\): the delivery of Order 6 \(sub, id 65\)
+wait 1000
+@guest screenshot 04-guest-sub-refused
+@guest waitlog 15 \[story\] guest lock: 5 s after the refusal of Order 6 \(id 65\): still in progress here, done crc 0x[0-9A-F]{8} unchanged
+@guest action story_order 0 5
+@guest waitnew 10 \[story\] order 5: id 60 main .*attempt 0x2C=4
+@guest untilnew 12 500 ly=-32763 -> ok: .*player moved ([1-9][0-9]*\.[0-9]+|0\.[3-9][0-9]*) m => pad none 1000 ly=-32763
+@guest screenshot 05-guest-walked-back
+@guest nolog \[story\] guest lock: .*CHANGED
+@guest nolog \[story\] guest lock OFF
+@guest nolog \[story\] byte check FAILED
+nolog \[story\] guest lock on
+@guest nolog \[nativeui\] notices OFF
+@guest nolog \[config\] native_notices=1 overlay_banners=1
+@guest quit
+wait 3000
+quit

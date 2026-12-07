@@ -1,19 +1,42 @@
-// Story guest lock (round 32 D, docs/coop-session.md "Story follow"): with story_guest_lock=1 (default 0) the guest of a
-// host_save=1 session cannot start or complete a MAIN order in its own game: the host leads the story and the guest follows
-// it (story follow). Two MinHook detours on the game's order producers, the start 0x1433B80A0 and the success 0x1433B82D0
-// (both u8 (DSMissionSystem*, u64 MissionId, u8, u8); callers: the order terminal, the delivery and the story graph's
-// StartMission / CompleteMission wrappers 0x1433C9C30 / 0x1433C9C80). A main order (resource +0x44 category 0, +0x46 kind
-// 0 or 1) is refused by returning 0, the game's own "not now" answer; sub orders and standard orders run unchanged.
+// Story guest lock (round 32 D; round 39 M5 G41, docs/coop-session.md "Story follow" / "The guest lock"): with
+// story_guest_lock (default 3: bits 1 main, 2 sub; the launcher writes it for a guest) the guest of a host_save=1 session
+// cannot complete a main or sub order in her own game (her delivery counts on the host's game; the relay to the host is M9
+// G67), nor start a main order (the host leads the story and the guest follows it: story follow). Two MinHook detours on the
+// game's order producers, the start 0x1433B80A0 and the success 0x1433B82D0 (both u8 (DSMissionSystem*, u64 MissionId, u8,
+// u8); callers: the order terminal, the mission system's delivery queue 0x1433B1410 (fed by the terminal's delivery
+// evaluation 0x1433B28E0), the story graph's StartMission / CompleteMission wrappers 0x1433C9C30 / 0x1433C9C80). A refused
+// call returns 0, the game's own "not queued" answer; every direct caller of the success ignores its result (round 39 RE:
+// 0x142DD25C6, 0x142DDDC27, 0x1433B1558 / 160E / 167A, 0x1433C9CBF), so no caller waits on it. The kinds:
+// storyrules::LockKindOf / LockRefusesSuccess / LockRefusesStart; standard orders (kind 2+) and sub starts run unchanged.
+//
+// A refusal is logged at once ("[story] guest lock: the game's completion of main Order 5 (id 60) refused: ..."); Tick (the
+// game thread) then logs what would be relayed (the order, her order pieces of it, her done crc) and, 5 s later, whether her
+// story moved. The guest's banner (coop_session.cpp: storyrules::LockBanner) for 8 s after a refusal and when she opens a
+// terminal while her deliveries are locked.
 //
 // Byte checks at Install (mem::CodeMatches, call displacements wildcarded); a mismatch or a hook failure turns the lock off
 // with one log line. Every read in the detour is mem::Rd (SEH-safe); the detour runs on the game's thread that called it.
 #pragma once
 #include "config.hpp"
+#include "story_rules.hpp"
 
 namespace st::storylock {
 
 void Install(const Config& cfg) noexcept;
-bool Active() noexcept;            // the detours are in (guest, host_save=1, story_guest_lock=1)
-unsigned RefusedCount() noexcept;  // main order starts / completions refused so far (any thread)
+bool Active() noexcept;            // the detours are in (guest, host_save=1, story_guest_lock != 0)
+int Bits() noexcept;               // story_guest_lock's bits while Active (0 otherwise)
+unsigned RefusedCount() noexcept;  // order starts / completions refused so far (any thread)
+// The guest's lock banner now (8 s after a refusal or her terminal's opening), none otherwise (any thread).
+storyrules::LockNote CurrentNote() noexcept;
+// Game thread, every tick (player_sync.cpp, after orders::Tick): the refusals' relay lines and checks, the terminal note.
+void Tick(double now_ms) noexcept;
+// Round 39 (M5 G47, cut_diff.cpp; any thread): the wide lock after a followed cutscene: until `until_tick` (GetTickCount64; 0
+// ends it) every order's start and success is refused (storyrules::LockRefusesSuccessIn / LockRefusesStartIn), whatever the
+// bits, named in the refusal line by `why` (a static string). Only while Active (the detours are in).
+void SetWide(unsigned long long until_tick, const char* why) noexcept;
+bool WideNow() noexcept;
+// Refusals made because of the wide lock alone (the bits would have let them run), and all refusals in a wide window (any thread).
+unsigned WideOnlyCount() noexcept;
+unsigned WideRefusedCount() noexcept;
 
 }  // namespace st::storylock

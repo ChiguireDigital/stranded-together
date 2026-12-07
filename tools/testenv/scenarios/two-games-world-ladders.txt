@@ -30,7 +30,7 @@ wait 4000
 action dev_ladder 0 0 4
 waitnew 5 \[world\] dev build: id [0-9]+ type 25 \(ladder\) anim 1 .* offline 1 \(ladder\)
 waitlog 5 \[world\] host: new structure hid [0-9]+ type 25 \(ladder\) origin host anim 1 printer 0 offline 1 -> ADD
-@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 25 \(ladder\) anim 1 printer 0 \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 25 \(ladder\) anim 0 printer 0 mode loaded \(the host's build\)
 @guest pad none 1400 lx=32767
 @guest pad none 450 ly=32767
 @guest wait 1500
@@ -88,7 +88,7 @@ wait 3000
 action dev_rope 10 0 3
 waitnew 5 \[world\] dev rope: the game's placement check accepts
 waitlog 5 \[world\] host: new structure hid [0-9]+ type 28 \(climbing rope\) origin host anim 1 printer 0 offline 1 -> ADD
-@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 28 \(climbing rope\) anim 1 printer 0 \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 28 \(climbing rope\) anim 0 printer 0 mode loaded \(the host's build\)
 @guest waitlog 10 \[world\] guest: mirror hid [0-9]+ ok: gid [0-9]+ state 2
 wait 1500
 action world_sync 4 0
@@ -115,7 +115,7 @@ screenshot R3-host-after-her-pickup
 # 4b. the host places another; she grabs it ("Grab Rope", X) and climbs down on it in her world
 action dev_rope 10 0 3
 waitnew 5 \[world\] dev rope: the game's placement check accepts
-@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 28 \(climbing rope\) anim 1 printer 0 \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 28 \(climbing rope\) anim 0 printer 0 mode loaded \(the host's build\)
 @guest waitlog 10 \[world\] guest: mirror hid [0-9]+ ok: gid [0-9]+ state 2
 @guest goto -1153.4 338.0
 @guest wait 1500

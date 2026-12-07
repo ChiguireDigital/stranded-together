@@ -7,6 +7,7 @@ $prune = Join-Path $PSScriptRoot 'Prune-TestRuns.ps1'
 $root = Join-Path ([IO.Path]::GetTempPath()) ("st-prune-test-{0}" -f [guid]::NewGuid().ToString('N'))
 $runs = Join-Path $root 'runs'
 $outside = Join-Path $root 'outside'
+$noList = Join-Path $root 'no-such-list.txt'     # the real tools\testenv\protected-runs.txt never applies here
 $now = [datetime]'2026-11-22T12:00:00'
 $script:failures = 0
 function Check([bool]$ok, [string]$what) {
@@ -51,15 +52,15 @@ try {
     Set-Content (Join-Path $outside 'precious.txt') 'outside the runs folder'
     New-Item -ItemType Junction -Path (Join-Path $runs '20261101-100000-junction') -Target $outside | Out-Null
 
-    & $prune -IgnoreSupervisor -RunsDir $runs -Now $now -DryRun -KeepNewest 1 | Out-Null
+    & $prune -IgnoreSupervisor -ProtectList $noList -RunsDir $runs -Now $now -DryRun -KeepNewest 1 | Out-Null
     Check ((Exists '20261110-100000-old-plain') -and (Exists '20261110-130000-old-restored')) 'dry run deletes nothing'
 
     $env:ST_TESTENV_KEEP_ALL = '1'
-    & $prune -IgnoreSupervisor -RunsDir $runs -Now $now -KeepNewest 1 | Out-Null
+    & $prune -IgnoreSupervisor -ProtectList $noList -RunsDir $runs -Now $now -KeepNewest 1 | Out-Null
     Remove-Item Env:\ST_TESTENV_KEEP_ALL
     Check (Exists '20261110-100000-old-plain') 'ST_TESTENV_KEEP_ALL=1 deletes nothing'
 
-    & $prune -IgnoreSupervisor -RunsDir $runs -Now $now -KeepNewest 1 | Out-Null
+    & $prune -IgnoreSupervisor -ProtectList $noList -RunsDir $runs -Now $now -KeepNewest 1 | Out-Null
     Check (Exists '20261122-110000-recent') 'newest run kept'
     Check (Exists '20261121-130000-yesterday') 'a run from the last 24 h kept'
     Check (Exists '20261120-100000-two-days') 'a run inside KeepDays kept'
@@ -92,7 +93,7 @@ try {
     $fs = [IO.File]::Create((Join-Path $outside 'big.bin')); $fs.SetLength(50MB); $fs.Dispose()
     # cap 2010 KB: 2800 KB (+ the marker files' bytes) in all, the link's 50 MB target not counted -> a (oldest unprotected)
     # then b go, about 2000 KB stay
-    & $prune -IgnoreSupervisor -RunsDir $runs -Now $now -KeepNewest 1 -MaxGB (2010KB / 1GB) | Out-Null
+    & $prune -IgnoreSupervisor -ProtectList $noList -RunsDir $runs -Now $now -KeepNewest 1 -MaxGB (2010KB / 1GB) | Out-Null
     Check ((-not (Exists '20261120-080000-a')) -and (-not (Exists '20261120-090000-b'))) 'over the size cap: the oldest unprotected runs go first'
     Check ((Exists '20261121-090000-c') -and (Exists '20261122-110000-newest')) 'under the size cap again: the rest stay'
     Check ((Exists '20261119-080000-pinned') -and (Exists '20261119-070000-unrestored')) 'the size cap skips a pinned run and an unfinished restore'
@@ -104,8 +105,59 @@ try {
     New-Run '20261122-110000-newest' | Out-Null
     New-Run '20261121-160000-twenty-hours' | Out-Null
     New-Run '20261121-080000-twenty-eight-hours' | Out-Null
-    & $prune -IgnoreSupervisor -RunsDir $runs -Now $now -KeepNewest 1 -KeepDays 1 | Out-Null
+    & $prune -IgnoreSupervisor -ProtectList $noList -RunsDir $runs -Now $now -KeepNewest 1 -KeepDays 1 | Out-Null
     Check ((Exists '20261121-160000-twenty-hours') -and -not (Exists '20261121-080000-twenty-eight-hours')) 'KeepDays 1: 20 h kept (last 24 h), 28 h deleted'
+
+    # ---- protected runs: protect.txt, or named in the protected-run list (docs-cited evidence)
+    Reset-Runs
+    $list = Join-Path $root 'protected-runs.txt'
+    Set-Content -LiteralPath $list -Value @(
+        '# runs cited in docs',
+        '',
+        '20261110-110000-old-listed   # docs/coop-roadmap.md M1',
+        '20261110-120000-OLD-LISTED-CASE',
+        '20261110-130000-old-listed-slash\',
+        '  # 20261110-140000-old-commented-out')
+    New-Run '20261122-110000-newest' | Out-Null
+    New-Run '20261110-100000-old-protect-txt' -files @{ 'protect.txt' = 'docs/coop-roadmap.md G30' } | Out-Null
+    New-Run '20261110-110000-old-listed' | Out-Null
+    New-Run '20261110-120000-old-listed-case' | Out-Null
+    New-Run '20261110-130000-old-listed-slash' | Out-Null
+    New-Run '20261110-140000-old-commented-out' | Out-Null
+    New-Run '20261110-150000-old-plain' | Out-Null
+    $out = & $prune -IgnoreSupervisor -ProtectList $list -RunsDir $runs -Now $now -KeepNewest 1 -DryRun 6>&1 | Out-String
+    Check ($out -notmatch 'old-protect-txt|old-listed' -and $out -match 'would delete 20261110-150000-old-plain') 'dry run: protected runs are not listed to delete'
+    & $prune -IgnoreSupervisor -ProtectList $list -RunsDir $runs -Now $now -KeepNewest 1 | Out-Null
+    Check (Exists '20261110-100000-old-protect-txt') 'an old run with protect.txt kept'
+    Check (Exists '20261110-110000-old-listed') 'an old run named in the protected-run list kept (a trailing comment allowed)'
+    Check (Exists '20261110-120000-old-listed-case') 'the protected-run list matches names case-insensitively'
+    Check (Exists '20261110-130000-old-listed-slash') 'a protected-run list entry with a trailing backslash still matches'
+    Check (-not (Exists '20261110-140000-old-commented-out')) 'a commented-out list entry protects nothing'
+    Check (-not (Exists '20261110-150000-old-plain')) 'an old run not protected is still deleted'
+    # the size cap never takes a protected run, and they still count toward it
+    Reset-Runs
+    Set-Content -LiteralPath $list -Value '20261119-080000-listed'
+    New-Run '20261122-110000-newest' -kb 400 | Out-Null
+    New-Run '20261121-090000-b' -kb 400 | Out-Null
+    New-Run '20261120-090000-a' -kb 400 | Out-Null
+    New-Run '20261119-080000-listed' -kb 400 | Out-Null
+    New-Run '20261119-070000-protect-txt' -kb 400 -files @{ 'protect.txt' = 'cited' } | Out-Null
+    # cap 1210 KB: 2000 KB in all -> a then b go (oldest unprotected), the two protected 800 KB + newest stay over the cap
+    & $prune -IgnoreSupervisor -ProtectList $list -RunsDir $runs -Now $now -KeepNewest 1 -KeepDays 30 -MaxGB (1210KB / 1GB) | Out-Null
+    Check ((-not (Exists '20261120-090000-a')) -and (-not (Exists '20261121-090000-b'))) 'over the size cap: unprotected runs go, protected ones count'
+    Check ((Exists '20261119-080000-listed') -and (Exists '20261119-070000-protect-txt')) 'the size cap skips listed and protect.txt runs'
+    # a list that exists but cannot be read (here a folder): nothing is deleted
+    Reset-Runs
+    New-Item -ItemType Directory -Force $list | Out-Null
+    New-Run '20261122-110000-newest' | Out-Null
+    New-Run '20261110-100000-old-plain' | Out-Null
+    & $prune -IgnoreSupervisor -ProtectList $list -RunsDir $runs -Now $now -KeepNewest 1 | Out-Null
+    Check (Exists '20261110-100000-old-plain') 'an unreadable protected-run list: nothing deleted'
+    # the real list: every entry is named like a run
+    $real = Join-Path $PSScriptRoot 'protected-runs.txt'
+    $bad = @(Get-Content -LiteralPath $real | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ } |
+        Where-Object { ($_ -split '\s+')[0] -notmatch '^\d{8}-\d{6}-\S+$' })
+    Check ((Test-Path -LiteralPath $real) -and -not $bad) 'tools\testenv\protected-runs.txt names only run folders'
 
     # ---- refuses a folder not named runs
     Set-Content (Join-Path $outside 'precious.txt') 'outside the runs folder'

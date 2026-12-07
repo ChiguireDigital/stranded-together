@@ -142,7 +142,13 @@ inline constexpr bool IsMuleId(std::uint32_t id) noexcept { return id != kNoActo
 
 inline const char* AttackName(std::uint16_t a) noexcept {
     switch (a) {
+        case 0x104: return "BaggageAttack";
+        case 0x105: return "BaggageAttackBig";
+        case 0x106: return "BaggageThrow";
         case 0x10B: return "PlayerTackle";
+        case 0x117: return "PlayerComboA_0";
+        case 0x118: return "PlayerComboA_1";
+        case 0x119: return "PlayerComboA_2";
         case 0x11D: return "PlayerSliding";
         case 0x11E: return "PlayerLowKick";
         case 0x157: return "VehicleTackle";
@@ -347,6 +353,14 @@ inline double WatchSecs(double v) noexcept { return !(v >= 1) ? 60.0 : v > 300 ?
 // 0x170, tackle 0x171. Not her push 0x15E (the counter-push answer to her own push), not ElectricZone 0x17B (an area shock on the
 // main thread: a stated limit), not the paired grab (none seen in the P1 runs: logged only).
 inline constexpr bool PhitAttackOk(std::uint16_t a) noexcept { return a >= 0x16D && a <= 0x171; }
+// Round 45 (M11 G93; docs/enemy-sync.md 37): more of a MULE's strikes reach her, only to a guest whose scene CAPS say
+// kCap2EnemyMelee (an older decoder refuses these attacks and the grab's kind: the whole message): a MULE's own push 0x15E (its
+// attacker id a MULE: never her own push, which carries her player id), its ElectricZone 0x17B (the electric rod's area shock;
+// only with a MULE attacker id), and a paired grab engaged at her partner body, relayed as a 'held' escape (kPhitGrab: her game
+// applies the MULE's push 0x170 to her Sam: held, then thrown off).
+inline constexpr std::uint16_t kGrabEscapeAttack = 0x170;  // MulePush: what a relayed grab does to her Sam
+inline constexpr bool PhitAttackMore(std::uint16_t a) noexcept { return a == 0x15E || a == 0x17B; }
+inline constexpr bool PhitAttackOkEx(std::uint16_t a, bool more) noexcept { return PhitAttackOk(a) || (more && PhitAttackMore(a)); }
 inline constexpr double kPhitDedupeMs = 300.0;   // one strike is several queries (a kick ~5 calls): one PHIT per MULE + attack
                                                  // (a sliding window: a repeat within it moves it on)
 inline constexpr unsigned kPhitPerMuleSec = 3;   // PHITs per MULE in any 1 s
@@ -381,6 +395,15 @@ inline void StrikeDir(const V3& attacker, const V3& contact, float* dx, float* d
 // The host's detection test (a worker thread, per query): a MULE's melee attack, not the mod's own call, reaching her body.
 inline bool PhitCandidate(bool mod_call, std::uint32_t attacker, std::uint16_t attack, double gap_pbody) noexcept {
     return !mod_call && IsMuleId(attacker) && PhitAttackOk(attack) && Overlaps(gap_pbody);
+}
+// Round 45 (M11 G93): the host's test with the more attacks (more: its key on; whether this guest takes them is decided at the send).
+inline bool PhitCandidateEx(bool mod_call, std::uint32_t attacker, std::uint16_t attack, double gap_pbody, bool more) noexcept {
+    return !mod_call && IsMuleId(attacker) && PhitAttackOkEx(attack, more) && Overlaps(gap_pbody);
+}
+// Round 45 (M11 G93): the host's send gate for one strike: a basic attack always; a more attack or a grab only to a guest that takes
+// them (kCap2EnemyMelee) with this game's key on. 0 send, 1 not sent: the key is off here, 2 not sent: the guest does not take it.
+inline constexpr int PhitMoreGate(std::uint16_t attack, bool grab, bool key, bool peer) noexcept {
+    return !grab && PhitAttackOk(attack) ? 0 : !key ? 1 : !peer ? 2 : 0;
 }
 
 // One PHIT per MULE + attack until kPhitDedupeMs pass with no query of it (the game thread; a fixed table, an empty or the oldest
@@ -502,6 +525,13 @@ inline PhitVerdict PhitDecide(const PhitIn& x) noexcept {
 inline bool PhitValid(std::uint32_t id, std::uint16_t attack, const V3& point, const V3& her_at) noexcept {
     return IsMuleId(id) && PhitAttackOk(attack) && Finite(point) && Finite(her_at) && Len(Sub(point, her_at)) <= kPhitPointMaxM;
 }
+// Round 45 (M11 G93): the same with the more attacks (0x15E, 0x17B; a grab arrives as kGrabEscapeAttack) her build takes.
+inline bool PhitValidEx(std::uint32_t id, std::uint16_t attack, const V3& point, const V3& her_at, bool more) noexcept {
+    return IsMuleId(id) && PhitAttackOkEx(attack, more) && Finite(point) && Finite(her_at) && Len(Sub(point, her_at)) <= kPhitPointMaxM;
+}
+// Round 45 (M11 G93): the mode-1 strike's message amount is -1 (the game takes the attack entry's own amount when it resolves the
+// hit), so the observer read 0.0 while her health dropped (run 20261127-033043: 1000.0 -> 988.1). What it dealt is the drop.
+inline float PhitDealt(float h0, float h1) noexcept { return h0 >= 0 && h1 >= 0 && h1 < h0 ? h0 - h1 : 0.0f; }
 // Mode 2's explicit amount: the attack entry's +0x28 (10 for the MULE melee ids in the registry dump), read as f32 when that is
 // a sane amount, else as i32, else 10; capped at 100 (never an instant kill).
 inline float PhitAmount(std::uint32_t bits28) noexcept {

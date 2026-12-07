@@ -1,9 +1,10 @@
 # host_save=0 is never silent (v0.19; docs/coop-session.md "When the features are off"), hidden:
 #   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario two-games-features-off -SeedSaves complete-100
 # No host_save in either session.ini (the old mode, what v0.18.0's Local test wrote): the host-held save session, the
-# shared vehicles, riding together and vehicle hits are off. Each game logs it and shows the amber overlay notice "Co-op
-# features OFF: host_save=0 ..." at the title (F1) and for the first minute in the world (F2); link-status.json carries
-# "features_off" for the launcher. Pass: both notices logged, the screenshots show the banner, no fault.
+# shared vehicles, riding together and vehicle hits are off. Each game logs "Co-op features OFF: host_save=0 ..." at the
+# title (F1) and for the first minute in the world (F2); link-status.json carries "features_off" for the launcher. Round
+# 40: no banner now (nor an info-log line: the text is in the log and the F9 menu header only); the F1 / F2 screenshots
+# show no box, the log waits still apply. Pass: both notices logged, no fault.
 # Round 33: the mod reads a guest file without host_save as host_save=1; the supervisor writes host_save=0 on this guest
 # (testenv_core GuestNeedsHostSaveDefault), so it stays the old mode (on its redirected scratch copy).
 # covers: host-save

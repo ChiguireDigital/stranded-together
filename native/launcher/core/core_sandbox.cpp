@@ -8,6 +8,7 @@
 #include "core_sandbox.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <functional>
 #include <map>
 
@@ -398,7 +399,7 @@ std::vector<OurBackup> ListOurBackups(const std::wstring& base) {
 }  // namespace
 
 bool BackupHostSaves(const InstancePaths& paths, const std::wstring& real_root, std::uint32_t account, const std::string& stamp, int keep,
-                     HostBackupReport& report, std::string& error) {
+                     HostBackupReport& report, std::string& error, const char* reason, const std::wstring& restored_from) {
     report = HostBackupReport{};
     const std::wstring base = HostBackupsDir(paths);
     const std::wstring stamp_w = Wide(stamp);
@@ -465,9 +466,12 @@ bool BackupHostSaves(const InstancePaths& paths, const std::wstring& real_root, 
     for (const OurBackup& b : ListOurBackups(base))
         if (b.seq >= seq) seq = b.seq + 1;
     std::string werr;
+    // round 49 (M15 G133): why it was made ("co-op" / "restore") and, for "restore", the backup put back then
+    const std::string why = reason && *reason ? reason : "co-op";
+    const std::string from = IsBackupStampName(restored_from) ? ",\"from\":\"" + Utf8(restored_from) + "\"" : std::string();
     const std::string marker = "{\"v\":1,\"product\":\"stranded-together-backup\",\"stamp\":\"" + Utf8(name) + "\",\"seq\":" +
                                std::to_string(seq) + ",\"slots\":" + std::to_string(report.slots) + ",\"files\":" + std::to_string(report.files) +
-                               "}\n";
+                               ",\"reason\":\"" + why + "\"" + from + "}\n";
     if (!WriteAtomic(JoinPath2(partial, L"backup.json"), marker, true, werr)) return fail(werr);
     if (!MovePath(partial, final_dir, werr)) return fail(werr);
     report.dir = final_dir;
@@ -483,14 +487,233 @@ bool BackupHostSaves(const InstancePaths& paths, const std::wstring& real_root, 
         return a.seq != b.seq ? a.seq < b.seq : a.name < b.name;
     });
     const std::size_t kept = keep < 1 ? 1u : static_cast<std::size_t>(keep);
-    const std::size_t prune = complete.size() > kept ? complete.size() - kept : 0;
+    std::size_t prune = complete.size() > kept ? complete.size() - kept : 0;
     for (std::size_t i = 0; i < complete.size(); ++i) {
         if (IEquals(complete[i].name, name)) continue;   // the backup of this session is never pruned
-        if (i < prune) {
+        // nor the one being restored (round 49: the next oldest goes in its place)
+        if (!restored_from.empty() && IEquals(complete[i].name, restored_from)) continue;
+        if (prune > 0) {
+            --prune;
             if (RemoveTree(JoinPath2(base, complete[i].name))) ++report.pruned;
         } else if (complete[i].name.compare(0, 15, name, 0, 15) > 0) {
             ++report.newer_named;   // kept, with a later time stamp than this backup's
         }
+    }
+    return true;
+}
+
+// ---- Round 49 (M15 G133 = M2 G23): Tools > Save backups --------------------------------------------------------
+namespace {
+
+// The value of "key":"..." in a small JSON text ("" when missing; no escapes in our own values).
+std::string JsonStringField(const std::string& text, const char* key) {
+    const std::string k = std::string("\"") + key + "\":\"";
+    const std::size_t at = text.find(k);
+    if (at == std::string::npos) return {};
+    const std::size_t end = text.find('"', at + k.size());
+    return end == std::string::npos ? std::string() : text.substr(at + k.size(), end - at - k.size());
+}
+
+// A link (junction, symbolic link) at `dir` or anywhere below it.
+bool TreeHasLink(const std::wstring& dir) {
+    if (IsReparsePoint(dir)) return true;
+    for (const DirEntry& e : ListDirectory(dir)) {
+        if (e.reparse) return true;
+        if (e.directory && TreeHasLink(JoinPath2(dir, e.name))) return true;
+    }
+    return false;
+}
+
+void CountTree(const std::wstring& dir, int& files, std::uint64_t& bytes) {
+    for (const DirEntry& e : ListDirectory(dir)) {
+        if (e.reparse) continue;
+        if (e.directory) CountTree(JoinPath2(dir, e.name), files, bytes);
+        else ++files, bytes += e.size;
+    }
+}
+
+// A manifest without Steam's own file at the top (steam_autocloud.vdf is kept, never restored).
+std::string WithoutAutocloud(const std::string& manifest) {
+    std::string out;
+    for (const std::string& line : SplitLines(manifest)) {
+        if (line.empty()) continue;
+        const std::size_t tab = line.find('\t');
+        if (IEquals(Wide(tab == std::string::npos ? line : line.substr(0, tab)), L"steam_autocloud.vdf")) continue;
+        out += line + "\n";
+    }
+    return out;
+}
+
+}  // namespace
+
+std::vector<HostBackupInfo> ListHostBackups(const InstancePaths& paths) {
+    std::vector<HostBackupInfo> out;
+    const std::wstring base = HostBackupsDir(paths);
+    if (!IsDir(base) || HasReparsePoint(base, paths.game)) return out;
+    for (const OurBackup& b : ListOurBackups(base)) {
+        HostBackupInfo info;
+        info.name = b.name;
+        info.dir = JoinPath2(base, b.name);
+        info.seq = b.seq;
+        std::string text;
+        ReadTextShared(JoinPath2(info.dir, L"backup.json"), text, 1u << 16);
+        const std::string reason = JsonStringField(text, "reason");
+        if (reason == "restore") info.reason = reason;
+        const std::wstring from = Wide(JsonStringField(text, "from"));
+        if (IsBackupStampName(from)) info.restored_from = from;
+        const std::wstring dc = JoinPath2(info.dir, L"DeathStrandingDC");
+        for (const std::wstring& a : DigitDirs(dc)) {
+            if (a.size() > 10) continue;
+            const unsigned long long v = std::wcstoull(a.c_str(), nullptr, 10);
+            if (!v || v > 0xFFFFFFFFull) continue;
+            info.accounts.push_back(static_cast<std::uint32_t>(v));
+            info.slots += CountSlots(JoinPath2(dc, a));
+            CountTree(JoinPath2(dc, a), info.files, info.bytes);
+        }
+        out.push_back(info);
+    }
+    std::sort(out.begin(), out.end(), [](const HostBackupInfo& a, const HostBackupInfo& b) {
+        return a.seq != b.seq ? a.seq > b.seq : a.name > b.name;
+    });
+    return out;
+}
+
+std::string BackupWhen(const std::wstring& name) {
+    if (!IsBackupStampName(name)) return Utf8(name);
+    const std::string s = Utf8(name);
+    std::string out = s.substr(0, 4) + "-" + s.substr(4, 2) + "-" + s.substr(6, 2) + " " + s.substr(9, 2) + ":" + s.substr(11, 2) + ":" +
+                      s.substr(13, 2);
+    if (s.size() > 16) out += " (" + s.substr(16) + ")";
+    return out;
+}
+
+bool RestoreHostBackup(const InstancePaths& paths, const std::wstring& real_root, std::uint32_t account, const std::wstring& name,
+                       const std::string& stamp, int keep, HostRestoreReport& report, std::string& error) {
+    report = HostRestoreReport{};
+    const std::wstring base = HostBackupsDir(paths);
+    if (!IsBackupStampName(name)) {
+        error = "That is not one of the launcher's save backups.";
+        return false;
+    }
+    if (!account) {
+        error = "Your Steam account is not known (start Steam and log in): a backup goes back into your account's save folder.";
+        return false;
+    }
+    if (real_root.empty()) {
+        error = "Your save folder is not known (LOCALAPPDATA is not set), so nothing was restored.";
+        return false;
+    }
+    const std::wstring dir = JoinPath2(base, name);
+    if (!IsDir(dir) || HasReparsePoint(dir, paths.game) || !IsOurBackup(dir)) {
+        error = "That backup is gone or is not one of the launcher's backups (stranded_together\\backups). Nothing was restored.";
+        return false;
+    }
+    const std::wstring real = FullPath(real_root), full_base = FullPath(base);
+    if (PathInside(full_base, real) || PathInside(real, full_base)) {
+        error = "The backup folder and your save folder overlap: nothing was restored.";
+        return false;
+    }
+    const std::wstring me = std::to_wstring(account);
+    const std::wstring src = JoinPath2(JoinPath2(dir, L"DeathStrandingDC"), me);
+    if (!IsDir(src)) {
+        error = DigitDirs(JoinPath2(dir, L"DeathStrandingDC")).empty()
+                    ? "That backup holds no saves. Nothing was restored."
+                    : "That backup holds the saves of another Steam account on this PC, not the one logged in now. Log in to that "
+                      "account in Steam to restore it. Nothing was restored.";
+        return false;
+    }
+    if (TreeHasLink(src)) {
+        error = "That backup has a link (junction or symbolic link) in it. Nothing was restored.";
+        return false;
+    }
+    if (ListDirectory(src).empty()) {
+        error = "That backup is empty. Nothing was restored.";
+        return false;
+    }
+    const std::wstring dc = JoinPath2(real_root, L"DeathStrandingDC");
+    const std::wstring target = JoinPath2(dc, me);
+    if (HasReparsePoint(IsDir(dc) ? dc : real_root, real_root) || (PathExists(target) && TreeHasLink(target))) {
+        error = "Your save folder has a link (junction or symbolic link) in it. The launcher does not restore through links: nothing "
+                "was restored.";
+        return false;
+    }
+    if (PathExists(target) && !IsDir(target)) {
+        error = "Your account's save folder is a file, not a folder. Nothing was restored.";
+        return false;
+    }
+    const std::wstring staging = target + L".st-restore";
+    const std::wstring aside = target + L".st-old";
+    // An earlier restore stopped between its two renames (the PC went off): its old folder goes back first.
+    if (!PathExists(target) && IsDir(aside) && !IsReparsePoint(aside)) {
+        std::string werr;
+        if (!MovePath(aside, target, werr)) {
+            error = "An earlier restore was interrupted and its folder could not be put back: " + werr + ". Nothing was restored.";
+            return false;
+        }
+    }
+    if (PathExists(staging) && (IsReparsePoint(staging) || !RemoveTree(staging))) {
+        error = "A half-done restore copy (" + Utf8(LeafOf(staging)) + ") could not be deleted. Nothing was restored.";
+        return false;
+    }
+    // Your current saves first: a restore can be undone by restoring this one. The restored backup is never pruned here.
+    if (IsDir(target)) {
+        HostBackupReport br;
+        std::string berr;
+        if (!BackupHostSaves(paths, real_root, account, stamp, keep, br, berr, "restore", name)) {
+            error = berr + " Nothing was restored.";
+            return false;
+        }
+        report.undo_dir = br.dir;
+    }
+    if (!CreateDirectories(dc)) {
+        error = "Could not create your DeathStrandingDC save folder. Nothing was restored.";
+        return false;
+    }
+    std::string why;
+    if (!CopyTree(src, staging, why)) {
+        RemoveTree(staging);
+        error = "The backup could not be copied into your save folder (" + why + "). Nothing was restored.";
+        return false;
+    }
+    // Steam's own file stays exactly as it is (a backup never holds one).
+    const std::wstring autocloud = JoinPath2(target, L"steam_autocloud.vdf");
+    if (IsFile(autocloud)) {
+        if (!CopyFileChecked(autocloud, JoinPath2(staging, L"steam_autocloud.vdf"), true, why)) {
+            RemoveTree(staging);
+            error = "Steam's steam_autocloud.vdf could not be kept (" + why + "). Nothing was restored.";
+            return false;
+        }
+        report.kept_autocloud = true;
+    }
+    // The swap: the current folder aside, the copy in (a failed second rename puts the old folder back).
+    std::wstring old;
+    if (IsDir(target)) {
+        old = UniquePath(aside, L"");
+        if (!MovePath(target, old, why)) {
+            RemoveTree(staging);
+            error = "Your save folder is in use (Steam syncing, an antivirus, an Explorer window in it?): " + why +
+                    ". Nothing was restored; try again in a moment.";
+            return false;
+        }
+    }
+    if (!MovePath(staging, target, why)) {
+        std::string back;
+        const bool put_back = old.empty() || MovePath(old, target, back);
+        RemoveTree(staging);
+        error = put_back ? "The restored folder could not be moved in (" + why + "). Your saves were put back as they were."
+                         : "The restored folder could not be moved in (" + why + ") and your old folder could not be put back (" + back +
+                               "): it is " + Utf8(LeafOf(old)) + " next to it, and the backup of it is in stranded_together\\backups.";
+        return false;
+    }
+    report.slots = CountSlots(target);
+    for (const std::string& line : SplitLines(SaveTreeManifest(src)))
+        if (!line.empty() && line.find("\\\t-\t-") == std::string::npos) ++report.files;
+    report.verified = WithoutAutocloud(SaveTreeManifest(target)) == WithoutAutocloud(SaveTreeManifest(src));
+    if (!old.empty() && !RemoveTree(old)) report.old_left = true;
+    if (!report.verified) {
+        error = "The restored files do not match the backup (a file changed while it was copied?). Your saves from before the "
+                "restore are in the newest backup.";
+        return false;
     }
     return true;
 }

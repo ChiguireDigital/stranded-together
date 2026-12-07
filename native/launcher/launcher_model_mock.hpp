@@ -59,6 +59,8 @@ public:
 
     bool host(std::string& code_out, std::string& error_out) override;
     CodeCheck check_code(const std::string& code) const override;
+    bool has_saved_code() const override { return !saved_secret_.empty(); }
+    bool new_code(std::string& error_out) override;
     bool join(const std::string& code, std::string& error_out) override;
     bool solo_test(std::string& error_out) override;
     bool debug_solo(std::string& error_out) override;
@@ -73,13 +75,27 @@ public:
 
     std::string mod_dir() const override;
     std::string mod_log_path() const override;
-    bool collect_logs(std::string& path_out, std::string& error_out) override;
+    bool collect_logs(bool include_dumps, std::string& path_out, std::string& error_out) override;
 
     DebugOptions debug_options() const override { return debug_; }
     void set_debug_options(const DebugOptions& options) override { debug_ = options; }
     std::string mod_log_tail(std::size_t max_bytes) const override;
     bool has_crash_report() const override { return crash_report_; }
     bool crash_report(std::string& text_out) const override;
+    std::string crash_notice() const override { return crash_notice_; }
+    void dismiss_crash_notice() override { crash_notice_.clear(); }
+    // Round 49 (M15 G133): Tools > Save backups: two made before co-op; a restore succeeds (nothing on disk changes).
+    std::vector<SaveBackupRow> save_backups() const override {
+        if (phase_ == Phase::not_in_game_folder) return {};
+        return {SaveBackupRow{"20261206-201500", "2026-12-06 20:15:00", "Before co-op", "14 save slots, 38 MB", true, ""},
+                SaveBackupRow{"20261205-191204", "2026-12-05 19:12:04", "Before co-op", "13 save slots, 36 MB", true, ""}};
+    }
+    std::string save_backups_dir() const override { return mod_dir() + "\\backups"; }
+    bool restore_save_backup(const std::string& name, std::string& message_out, std::string& error_out) override {
+        error_out.clear();
+        message_out = "Your saves are back as they were on " + name + ". To undo this, restore the newest backup (Before a restore).";
+        return true;
+    }
     bool set_mod_enabled(bool enabled, std::string& error_out) override;
     bool clear_session(std::string& error_out) override;
     // Updates: Check for updates finds MockRelease() after 1.5 s; Update now downloads for
@@ -160,6 +176,7 @@ public:
     enum class LinkOverride { none, not_responding, lost };
     void set_link_override(LinkOverride o) { link_override_ = o; }
     void set_crash_report(bool present) { crash_report_ = present; }
+    void set_crash_notice(const std::string& text) { crash_notice_ = text; }   // round 49: the screenshot scene
     static UpdateInfo MockRelease();                          // "v0.2.0" with notes, status available
     void set_update_info(const UpdateInfo& info) { update_ = info; update_started_ = -1.0; }
 
@@ -179,6 +196,8 @@ private:
     double epoch_ = 0.0;
 
     Phase phase_ = Phase::ready;
+
+    std::string saved_secret_;   // round 49 (G09)
     Session session_;
     Transport transport_ = Transport::steam;
     LanSettings lan_;
@@ -188,6 +207,7 @@ private:
     LinkOverride link_override_ = LinkOverride::none;
     DebugOptions debug_;
     bool crash_report_ = false;
+    std::string crash_notice_;
     UpdateInfo update_;
     double update_started_ = -1.0;   // when Check / Update now was pressed (mock clock)
     TestSaveView test_ = [] {

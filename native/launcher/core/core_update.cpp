@@ -497,6 +497,8 @@ bool RuntimeFile(const std::string& lower_name) {
     const std::string leaf = lower_name.substr(sizeof(kModPrefix) - 1);
     for (const char* r : kRuntime)
         if (leaf == r) return true;
+    // round 49 (M15 G132): the mod's rotated logs and its minidump folder
+    if (StartsWith(leaf, "stranded_together.prev") || StartsWith(leaf, "crash/") || StartsWith(leaf, "instances/")) return true;
     return EndsWith(lower_name, ".st-new") || EndsWith(lower_name, ".st-old") || EndsWith(lower_name, ".old");
 }
 

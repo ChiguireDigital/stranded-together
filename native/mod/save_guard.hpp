@@ -96,6 +96,14 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
 // Game thread. true when the game took it (pending in the holder); `msg` says why not ("refused: <reasons, cooldown,
 // queue> / pending / ...").
 bool StorySave(int type, char* msg, std::size_t cap) noexcept;
+// Round 39 (M5 G42, docs/coop-session.md "Order changes and the host's follow save"): the host's follow save, in play (the
+// caller's switch story_follow_quicksave and its safe point decide when): the game's OWN autosave request, DSCreateSaveGame
+// type 4 (what the mission scripts post at their checkpoints), only after the game's own refusal reasons (its query
+// 0x1433FEA20, as its autosave poster asks them) allow an autosave now; the game's processor issues it and writes the slot
+// as for any autosave of its own. The mod writes no save file. The same byte checks as StorySave plus the result reads
+// (off: nothing is ever posted). Game thread. `msg` says what happened.
+enum class FollowSaveResult : std::uint8_t { posted, busy, refused, off, fault };
+FollowSaveResult FollowSave(char* msg, std::size_t cap) noexcept;
 // A save finished since *seen (the watch's count; start with FinishedCount()): its slot type (1 manual, 4 auto, -1
 // unknown), index and the save system's result; *seen moves on. Game thread.
 bool TakeFinished(unsigned* seen, int* type, int* index, bool* ok) noexcept;

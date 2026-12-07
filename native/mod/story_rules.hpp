@@ -7,6 +7,7 @@
 // test save, a hidden run), never in a session that plays on a real save, and never on a host-held save session's guest
 // (the host's game holds the world: the host loads, M1 brings the guest along).
 #pragma once
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -190,9 +191,15 @@ inline constexpr const char* kJumpGuestReason =
 inline constexpr const char* kJumpLabReason =
     "refused: lab tool, it fakes an order result the game may report online (hidden runs, or story_lab=1 in session.ini)";
 
-inline devrules::Verdict DecideJump(const devrules::Session& s, JumpTier t, bool lab_ok) noexcept {
+// Round 39 (M5 G41): guest_lock_test lets the lab tier (story_order 2, a complete) through on the guest of a host-held save as a
+// stand-in for her terminal delivery, so a hidden run can prove the guest lock: the caller passes it only in a hidden run
+// (automation, never story_lab=1) with the lock on (storylock::Active: the lock refuses the success, nothing completes), and
+// only on her sandboxed copy. Every other tier and session keeps its refusal.
+inline devrules::Verdict DecideJump(const devrules::Session& s, JumpTier t, bool lab_ok, bool guest_lock_test = false) noexcept {
     devrules::Verdict v = DecideLoad(s);
     if (!v.ok()) {
+        if (v.why == kLoadGuestReason && t == JumpTier::lab && guest_lock_test && s.saves_redirected)
+            return devrules::Verdict{devrules::Route::local_only, ""};
         if (v.why == kLoadRealReason) v.why = kJumpRealReason;
         if (v.why == kLoadGuestReason) v.why = kJumpGuestReason;
         return v;
@@ -286,6 +293,105 @@ inline bool ArrivalPresetPoint(int area, int preset, ArrivalPose* out, const cha
 }
 // After the 3 s stand: Sam fell (no ground at the pose) when he is more than 3 m under it.
 inline bool ArrivalFell(double target_z, double z) noexcept { return z < target_z - 3.0; }
+
+// Round 41 (M7 G58, docs/coop-session.md "Arrival points"): where the guest's area follow lands in an open region when it
+// cannot use the host's fresh pose (scenerules::ChooseFollowPose: FollowPose::facility / facility_default): the facility
+// (delivery base, prepper shelter, safe house) of that region nearest the host's last pose there. The game's own data: the
+// delivery points dev_places reads (DSConstructionPointManager, types 0..2; run 20261204-162244-probe-region-places: Central,
+// the West and the East of the complete-100 save) and, where the game has its own area-change arrival within 15 m of one,
+// that arrival (ds/resident/area_change_locators: ch_area_locator_<to>_from_<from>, m00020_area_change_start; flagged
+// `game_arrival`), as the place's own point is its terminal. Left out: the Ruined Factory terminal (inside MULE camps), the
+// chiral relay points (no shelter). Area 0 (area00): its one area-change arrival. The first row of an area is its default (no
+// pose of the host's in that area): the region's gateway from its neighbour (Port Knot City for the East, Lake Knot City for
+// Central, Edge Knot City for the West). Linear areas use ArrivalPoint; Frange 700 has FrangeArrival (frange_follow); the
+// nightmares 1100 / 1200 / 1400 have no arrival in the game's data (area_change_locators names none for nm01 / nm02 / nm04):
+// the follow there uses the host's own pose (fresh, else his last one in it on foot).
+struct Facility {
+    std::int16_t area;
+    double pos[3];       // Z up (the game's), the place's point or the game's arrival
+    const char* name;
+    bool game_arrival;   // pos is the game's own area-change arrival next to the place
+};
+inline constexpr Facility kFacilities[] = {
+    // ---- the East (100)
+    {100, {-1984.41, -479.86, 138.63}, "Port Knot City", true},  // ch_area_locator_01_from_vw_00630 (3.8 m from the terminal)
+    {100, {1443.41, 699.63, 136.48}, "Capital Knot City", true},  // m00020_area_change_start (11.6 m)
+    {100, {-441.22, 264.47, 136.53}, "Distribution Center West of Capital Knot City", false},
+    {100, {102.92, 538.83, 206.22}, "Ludens Fan", false},
+    {100, {525.71, 329.02, 237.49}, "Incinerator West of Capital Knot City", false},
+    {100, {304.45, 1157.09, 162.09}, "Waystation West of Capital Knot City", false},
+    {100, {-982.11, -121.17, 183.67}, "Musician", false},
+    {100, {-1492.67, 667.10, 204.76}, "Wind Farm", false},
+    // ---- Central (200)
+    {200, {2584.62, 2013.46, 208.63}, "Lake Knot City", true},  // ch_area_locator_02_from_b01_m00140 (2.7 m)
+    {200, {-1103.35, 282.16, 352.51}, "Mountain Knot City", true},  // ch_area_locator_02_from_w2_m00500 (12.0 m)
+    {200, {1378.90, -1284.69, 138.43}, "South Knot City", false},
+    {200, {-1741.90, 2037.95, 226.17}, "Distribution Center North of Mountain Knot City", false},
+    {200, {1054.34, 409.51, 143.63}, "Distribution Center South of Lake Knot City", false},
+    {200, {-1427.25, 56.98, 359.71}, "Doctor", false},
+    {200, {-1213.11, -221.44, 531.95}, "Heartman's Lab", false},
+    {200, {-647.17, -146.53, 535.68}, "Roboticist", false},
+    {200, {-920.12, 1063.61, 598.98}, "Mountaineer", false},
+    {200, {-221.06, 726.37, 787.66}, "First Prepper", false},
+    {200, {-898.98, -790.65, 624.68}, "Geologist", false},
+    {200, {-2169.54, 602.02, 265.26}, "Photographer", false},
+    {200, {-318.60, 990.34, 736.29}, "Spiritualist", false},
+    {200, {36.47, -73.98, 310.49}, "Weather Station", false},
+    {200, {-1831.92, -704.12, 466.11}, "Evo-devo Biologist", false},
+    {200, {-1243.72, -1247.38, 411.33}, "Paleontologist", false},
+    {200, {-421.59, -1164.98, 250.07}, "Veteran Porter", false},
+    {200, {-2443.74, 1291.08, 250.19}, "Novelist's Son", false},
+    {200, {186.75, 1641.40, 260.55}, "Waystation North of Mountain Knot City", false},
+    {200, {717.90, -663.17, 100.86}, "Cosplayer", false},
+    {200, {-341.64, 2226.21, 218.15}, "Incinerator West of Lake Knot City", false},
+    {200, {91.08, -1619.15, 108.85}, "Timefall Farm", false},
+    {200, {1140.46, 29.07, 134.39}, "Collector", false},
+    {200, {1015.40, -974.61, 161.94}, "Mama's Lab", true},  // ch_area_locator_02_from_pvr_nightmare_m00430 (12.0 m)
+    {200, {1226.28, 1318.63, 183.88}, "Craftsman", false},
+    {200, {1620.10, -275.70, 135.50}, "Junk Dealer", false},
+    {200, {-2631.38, -2038.59, 84.80}, "Aaron Hill's Safe House", true},  // ch_area_locator_02_from_b01_m00615 (its own point)
+    {200, {1695.03, 702.07, 244.36}, "Elder", false},
+    {200, {1328.19, 1789.56, 199.29}, "Ruined Shelter", false},
+    {200, {2002.74, -24.41, 152.48}, "Film Director", false},
+    {200, {1751.89, 1971.61, 210.60}, "Peter Englert", false},
+    {200, {2193.54, 1189.78, 177.65}, "Engineer", false},
+    {200, {2153.55, -910.83, 155.56}, "Chiral Artist's Studio", false},
+    // ---- the West (400)
+    {400, {-626.31, 157.33, 98.72}, "Edge Knot City", false},
+    {400, {-189.65, 955.41, 98.43}, "Distribution Center North of Edge Knot City", false},
+    // ---- area00 (0)
+    {0, {271.32, 99.02, 194.50}, "the area's start", true},  // ch_area_locator_00_from_start
+};
+inline constexpr int kFacilityCount = static_cast<int>(sizeof(kFacilities) / sizeof(kFacilities[0]));
+// The facility of `area` nearest (x, y) (flat), its distance in *dist_m; nullptr when the area has none.
+inline const Facility* FacilityNear(int area, double x, double y, double* dist_m = nullptr) noexcept {
+    const Facility* best = nullptr;
+    double bd = 0;
+    for (const Facility& f : kFacilities) {
+        if (f.area != area) continue;
+        const double dx = f.pos[0] - x, dy = f.pos[1] - y, d = dx * dx + dy * dy;
+        if (!best || d < bd) best = &f, bd = d;
+    }
+    if (dist_m) *dist_m = best ? std::sqrt(bd) : -1;
+    return best;
+}
+// The area's default facility (its first row), nullptr when it has none.
+inline const Facility* FacilityDefault(int area) noexcept {
+    for (const Facility& f : kFacilities)
+        if (f.area == area) return &f;
+    return nullptr;
+}
+// A facility as an arrival transform: its point +1 m on Z (as ArrivalPoint's), turned to the area's identity.
+inline void FacilityArrival(const Facility& f, ArrivalPose* out) noexcept {
+    *out = {{f.pos[0], f.pos[1], f.pos[2] + 1.0}, {1, 0, 0, 0, 1, 0, 0, 0, 1}, f.name};
+}
+// Frange (700, the firing range): the game's own start locators (ds/mission/frange_mission/frange_mission_locator):
+// firing_entrance_start (1455.38, 1638.94, 182.00), Col0 (0, 1): turned +90 degrees. Used by the follow only with
+// session.ini frange_follow=1 (default 0, the safe default: Frange is not followed, no stuck-free entry is proven).
+inline bool FrangeArrival(ArrivalPose* out) noexcept {
+    *out = {{1455.38, 1638.94, 182.00 + 1.0}, {0, 1, 0, -1, 0, 0, 0, 0, 1}, "firing_entrance_start"};
+    return true;
+}
 inline const char* AreaName(int area) noexcept {
     switch (area) {
         case 0: return "area00";
@@ -343,6 +449,31 @@ inline bool OrderStartCheck(const OrderStartIn& in, char* why, std::size_t cap) 
     if (in.start_area >= 0 && in.current_area >= 0 && in.start_area != in.current_area && !OrderSkipsArea(in.id))
         return say("Order %d starts in area %d; story_area %d first", in.order_no, in.start_area);
     return true;
+}
+
+// ---------------------------------------------------------------- orders: which record is "Order N"? (G29, round 37)
+// The main / sub list (DSMissionSystem +0x618B0, list 0 of the three the by-id lookup 0x14333B5F0 walks) holds more than
+// one record per Order No. (DisplayNo, resource +0x40): the Director's Cut nightmare boss rematches (ids 20xxx / 25xxx,
+// ds/mission/nightmare_mission/<id>; 25130, 25320, 25500, 25610 ...) carry small Order Nos and sit before the story orders,
+// so the old first-match lookup read them (Order 2 -> 25320 while 20 runs). The pick: a running record (attempt 4 /
+// 0x800, the one the 'story 0' summary lists) first, then a story id over a nightmare id, then a story order record
+// (DSExMissionResourceBase: main / sub, with an order point), then one with mission info; a tie keeps the list's order.
+inline constexpr bool NightmareMissionId(std::uint64_t id) noexcept { return id >= 20000 && id < 30000; }
+struct OrderCandidate {
+    std::uint64_t id = 0;
+    bool order_record = false;  // DSExMissionResourceBase (DSMainMissionResource / DSSubMissionResource)
+    bool has_info = false;      // the mission info lookup found it
+    std::uint16_t attempt = 0;  // info +0x2C
+};
+inline int OrderRecordScore(const OrderCandidate& c) noexcept {
+    return (c.has_info && AttemptRunning(c.attempt) ? 8 : 0) + (NightmareMissionId(c.id) ? 0 : 4) + (c.order_record ? 2 : 0) + (c.has_info ? 1 : 0);
+}
+// The index of the record "Order N" means, -1 for none.
+inline int PickOrderRecord(const OrderCandidate* c, int n) noexcept {
+    int best = -1;
+    for (int i = 0; i < n; ++i)
+        if (best < 0 || OrderRecordScore(c[i]) > OrderRecordScore(c[best])) best = i;
+    return best;
 }
 // Round 35 S2, story_order_id <op> <id> (route C: a mission by its id, 0x14333B210): ops 0 log, 5 go to its order point, 1 start
 // only (never 2 complete or 4 fail: those fake a result the game may report online); the id a whole number 1 .. 2^32 - 1.
@@ -469,6 +600,351 @@ inline bool ParseSlotText(const std::uint8_t* data, std::size_t size, SlotText* 
         i = e + 1;
     }
     return out->title[0] != 0;
+}
+
+// ---------------------------------------------------------------- the guest lock (round 39, M5 G41)
+// story_guest_lock (session.ini; default 3, the launcher writes it for a guest): bits 1 main, 2 sub. On the guest of a host-held
+// save the game's order success 0x1433B82D0 of a locked kind is refused (her delivery counts on the host's game; the relay to
+// the host is M9 G67), and a main order's start 0x1433B80A0 with bit 1 (sub starts run: she may take a sub order, not finish it).
+// The list resource: +0x46 kind (0..1 main / sub orders; 2+ standard orders, never locked), +0x44 category (0 main), +0x40
+// Order No. (> 0; the game's internal missions without one are never locked). Pure: tests/story_rules_tests.cpp.
+inline constexpr int kLockMain = 1, kLockSub = 2, kLockAll = kLockMain | kLockSub, kLockDefault = kLockAll;
+enum class LockKind : std::uint8_t { none, main, sub };
+inline LockKind LockKindOf(std::uint8_t kind, std::uint16_t category, std::int32_t order_no) noexcept {
+    if (kind > 1 || order_no <= 0) return LockKind::none;
+    return category == 0 ? LockKind::main : LockKind::sub;
+}
+inline const char* LockKindName(LockKind k) noexcept { return k == LockKind::main ? "main" : k == LockKind::sub ? "sub" : "none"; }
+// The success (a delivery) of a locked kind is refused; a start only for a main order with bit 1.
+inline bool LockRefusesSuccess(int bits, LockKind k) noexcept {
+    return (k == LockKind::main && (bits & kLockMain)) || (k == LockKind::sub && (bits & kLockSub));
+}
+inline bool LockRefusesStart(int bits, LockKind k) noexcept { return k == LockKind::main && (bits & kLockMain) != 0; }
+// session.ini's value: "0".."3" (bits), the usual words for all / none ("1" is main only, as before round 39). -1: malformed.
+inline int ParseLockBits(const char* v) noexcept {
+    if (!v) return -1;
+    if (v[0] >= '0' && v[0] <= '3' && v[1] == 0) return v[0] - '0';
+    static const char* const kOn[] = {"true", "on", "yes"};
+    static const char* const kOff[] = {"false", "off", "no"};
+    for (const char* w : kOn)
+        if (std::strcmp(v, w) == 0) return kLockAll;
+    for (const char* w : kOff)
+        if (std::strcmp(v, w) == 0) return 0;
+    return -1;
+}
+// "main and sub orders" / "main orders" / "sub orders" / "nothing".
+inline const char* LockBitsText(int bits) noexcept {
+    switch (bits & kLockAll) {
+        case kLockAll: return "main and sub orders";
+        case kLockMain: return "main orders";
+        case kLockSub: return "sub orders";
+        default: return "nothing";
+    }
+}
+// The guest's banner after a refusal, and when she opens a terminal while her deliveries are locked (8 s each).
+enum class LockNote : std::uint8_t { none, start, delivery, terminal };
+inline std::size_t LockBanner(LockNote n, const char* host, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    const char* h = host && *host ? host : "the host";
+    switch (n) {
+        case LockNote::start: std::snprintf(out, cap, "Orders start in %s's game: %s leads the story", h, h); break;
+        case LockNote::delivery: std::snprintf(out, cap, "Deliveries count on %s's game; relay comes later", h); break;
+        case LockNote::terminal: std::snprintf(out, cap, "Your deliveries here count on %s's game; relay comes later", h); break;
+        default: break;
+    }
+    return std::strlen(out);
+}
+// The banner a refusal brings: a success is a delivery, a start an order start.
+inline LockNote LockNoteOf(bool success) noexcept { return success ? LockNote::delivery : LockNote::start; }
+// Round 39 (M5 G47, cut_diff.cpp): after a followed cutscene the lock is "wide" for cut_diff_lock_s: every order's start and
+// success is refused (main and sub whatever the bits, a sub start, a standard order, a mission without an Order No.): her
+// copy of the mission graph must not go on past the host's scene alone.
+inline bool LockRefusesSuccessIn(int bits, LockKind k, bool wide) noexcept { return wide || LockRefusesSuccess(bits, k); }
+inline bool LockRefusesStartIn(int bits, LockKind k, bool wide) noexcept { return wide || LockRefusesStart(bits, k); }
+// The kind's name in a refusal line: "main" / "sub" / "other" (not in the main / sub list, or no Order No.).
+inline const char* LockKindLabel(LockKind k) noexcept { return k == LockKind::none ? "other" : LockKindName(k); }
+
+// ---------------------------------------------------------------- the followed cutscene's diff (round 39, M5 G47)
+// docs/coop-session.md "After a followed cutscene". cut_diff.cpp takes a snapshot of the guest's own game right before her
+// followed cutscene starts, when it ends, and kSceneDiffAfterMs after that end: her story (Summary), the baggage her Sam holds
+// (an order-free CRC of (NameCode, order) per piece) and her chiral crystals. The diff says what her own copy of the mission
+// graph did around the host's scene. Pure: tests/story_rules_tests.cpp.
+inline constexpr double kSceneDiffAfterMs = 30000;
+inline constexpr int kSceneLockDefaultS = 30, kSceneLockMaxS = 300;
+struct SceneSnap {
+    bool valid = false;           // her story was read
+    std::uint32_t world = 0;      // coop::LocalWorldSerial (a load of the host's save in between: not compared)
+    int episode = -1;
+    std::uint32_t done_crc = 0, state_crc = 0;
+    int completed = 0, main_started = 0, available = 0;
+    int progress_count = 0;
+    std::uint64_t progress_id[Summary::kMaxProgress] = {};
+    int progress_order[Summary::kMaxProgress] = {};
+    bool progress_main[Summary::kMaxProgress] = {};
+    bool held_read = false;       // the baggage array was read
+    int held = 0, order_pieces = 0;
+    std::uint32_t held_crc = 0;
+    bool crystals_read = false;
+    int crystals = 0;
+};
+inline void SnapStory(SceneSnap& n, const Summary& s) noexcept {
+    n.valid = s.valid;
+    if (!s.valid) return;
+    n.episode = s.episode;
+    n.done_crc = s.done_crc;
+    n.state_crc = s.crc;
+    n.completed = s.completed_count;
+    n.main_started = s.main_started;
+    n.available = s.available;
+    n.progress_count = s.progress_count < Summary::kMaxProgress ? s.progress_count : Summary::kMaxProgress;
+    for (int i = 0; i < n.progress_count; ++i) {
+        n.progress_id[i] = s.progress_id[i];
+        n.progress_order[i] = s.progress_order[i];
+        n.progress_main[i] = s.progress_main[i];
+    }
+}
+// One held piece's part of the baggage CRC: summed, so the array's slot order does not count (0 never: an empty Sam is 0).
+inline std::uint32_t HeldPieceHash(std::uint32_t name_code, std::uint32_t mission) noexcept {
+    const std::uint32_t h = Crc32cU64(0x5A17u, (static_cast<std::uint64_t>(mission) << 32) | name_code);
+    return h ? h : 1u;
+}
+// What moved (bits): the story's part decides "the story moved" (the follow's business: a done crc, an order in progress, the
+// episode); state is an attempt's state inside the list; available, held, crystals the rest.
+enum SceneMove : unsigned {
+    kMoveEpisode = 1u, kMoveDone = 2u, kMoveProgress = 4u, kMoveState = 8u, kMoveAvailable = 16u, kMoveHeld = 32u, kMoveCrystals = 64u,
+};
+inline constexpr unsigned kMoveStory = kMoveEpisode | kMoveDone | kMoveProgress;
+inline bool HasProgressId(const SceneSnap& s, std::uint64_t id) noexcept {
+    for (int i = 0; i < s.progress_count; ++i)
+        if (s.progress_id[i] == id) return true;
+    return false;
+}
+struct SceneDiff {
+    bool compared = false;
+    const char* why = "";         // not compared: why
+    unsigned moved = 0;           // SceneMove bits
+    int started_n = 0, ended_n = 0;  // orders newly in progress / no longer in progress
+    std::uint64_t started[Summary::kMaxProgress] = {}, ended[Summary::kMaxProgress] = {};
+};
+inline SceneDiff DiffScenes(const SceneSnap& a, const SceneSnap& b) noexcept {
+    SceneDiff d;
+    if (!a.valid || !b.valid) {
+        d.why = !a.valid ? "her story was not read before" : "her story is not read now";
+        return d;
+    }
+    if (a.world != b.world) {
+        d.why = "a save of the host's loaded in between (her world was rebuilt)";
+        return d;
+    }
+    d.compared = true;
+    if (a.episode != b.episode) d.moved |= kMoveEpisode;
+    if (a.done_crc != b.done_crc || a.completed != b.completed) d.moved |= kMoveDone;
+    for (int i = 0; i < b.progress_count; ++i)
+        if (!HasProgressId(a, b.progress_id[i])) d.started[d.started_n++] = b.progress_id[i];
+    for (int i = 0; i < a.progress_count; ++i)
+        if (!HasProgressId(b, a.progress_id[i])) d.ended[d.ended_n++] = a.progress_id[i];
+    if (d.started_n || d.ended_n || a.main_started != b.main_started) d.moved |= kMoveProgress;
+    if (a.state_crc != b.state_crc) d.moved |= kMoveState;
+    if (a.available != b.available) d.moved |= kMoveAvailable;
+    if (a.held_read && b.held_read && (a.held != b.held || a.held_crc != b.held_crc)) d.moved |= kMoveHeld;
+    if (a.crystals_read && b.crystals_read && a.crystals != b.crystals) d.moved |= kMoveCrystals;
+    return d;
+}
+// The wide lock after a followed scene: until its end + lock_s; when the diff kSceneDiffAfterMs after the end shows anything
+// moved, once more lock_s from then (lock_s 0: no wide lock).
+inline double SceneLockUntil(double end_ms, int lock_s) noexcept { return lock_s > 0 ? end_ms + 1000.0 * lock_s : 0; }
+inline bool SceneLockExtends(const SceneDiff& d, bool extended_already) noexcept { return d.compared && d.moved != 0 && !extended_already; }
+// "Episode 2, done crc 0x... (12 completed), in progress: Order 5 (main, id 60), 1 main started, 3 available, state crc 0x...;
+// Sam holds 14 (2 order pieces, crc 0x...); chiral crystals 120"
+inline std::size_t FormatSceneSnap(const SceneSnap& s, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    if (!s.valid) {
+        std::snprintf(out, cap, "story not read");
+        return std::strlen(out);
+    }
+    char ep[24];
+    EpisodeLabel(s.episode, ep, sizeof(ep));
+    char prog[200] = {};
+    std::size_t p = 0;
+    for (int i = 0; i < s.progress_count && p + 1 < sizeof(prog); ++i) {
+        const int k = std::snprintf(prog + p, sizeof(prog) - p, "%sOrder %d (%s, id %llu)", i ? ", " : "", s.progress_order[i],
+                                    s.progress_main[i] ? "main" : "sub", static_cast<unsigned long long>(s.progress_id[i]));
+        if (k < 0) break;
+        p += static_cast<std::size_t>(k) < sizeof(prog) - p ? static_cast<std::size_t>(k) : sizeof(prog) - p - 1;
+    }
+    char held[80] = "Sam's baggage not read", cr[40] = "chiral crystals not read";
+    if (s.held_read) std::snprintf(held, sizeof(held), "Sam holds %d (%d order pieces, crc 0x%08X)", s.held, s.order_pieces, s.held_crc);
+    if (s.crystals_read) std::snprintf(cr, sizeof(cr), "chiral crystals %d", s.crystals);
+    std::snprintf(out, cap, "%s, done crc 0x%08X (%d completed), in progress: %s, %d main started, %d available, state crc 0x%08X; %s; %s", ep,
+                  s.done_crc, s.completed, s.progress_count ? prog : "none", s.main_started, s.available, s.state_crc, held, cr);
+    return std::strlen(out);
+}
+// "unchanged (story, baggage, crystals)" / "MOVED: done crc 0x.. -> 0x..; orders in progress: + id 61, - id 60; ..." /
+// "not compared: <why>". The story's part first; "progress and done crc unchanged" is what a hidden run checks.
+inline std::size_t FormatSceneDiff(const SceneDiff& d, const SceneSnap& a, const SceneSnap& b, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    if (!d.compared) {
+        std::snprintf(out, cap, "not compared: %s", d.why);
+        return std::strlen(out);
+    }
+    std::size_t p = 0;
+    auto put = [&](const char* fmt, auto... args) {
+        if (p + 1 >= cap) return;
+        const int k = std::snprintf(out + p, cap - p, fmt, args...);
+        if (k > 0) p += static_cast<std::size_t>(k) < cap - p ? static_cast<std::size_t>(k) : cap - p - 1;
+    };
+    if (!d.moved) {
+        put("unchanged (progress and done crc unchanged; state, available, baggage%s, crystals%s too)", a.held_read && b.held_read ? "" : " not read",
+            a.crystals_read && b.crystals_read ? "" : " not read");
+        return p;
+    }
+    put("MOVED (%s):", (d.moved & kMoveStory) ? "her story" : "not her story: progress and done crc unchanged");
+    if (d.moved & kMoveEpisode) put(" episode %d -> %d;", a.episode, b.episode);
+    if (d.moved & kMoveDone) put(" done crc 0x%08X -> 0x%08X (%d -> %d completed);", a.done_crc, b.done_crc, a.completed, b.completed);
+    if (d.moved & kMoveProgress) {
+        put(" orders in progress (%d -> %d, main started %d -> %d):", a.progress_count, b.progress_count, a.main_started, b.main_started);
+        for (int i = 0; i < d.started_n; ++i) put(" + id %llu", static_cast<unsigned long long>(d.started[i]));
+        for (int i = 0; i < d.ended_n; ++i) put(" - id %llu", static_cast<unsigned long long>(d.ended[i]));
+        put(";");
+    }
+    if (d.moved & kMoveState) put(" state crc 0x%08X -> 0x%08X;", a.state_crc, b.state_crc);
+    if (d.moved & kMoveAvailable) put(" available %d -> %d;", a.available, b.available);
+    if (d.moved & kMoveHeld) put(" Sam holds %d -> %d (order pieces %d -> %d, crc 0x%08X -> 0x%08X);", a.held, b.held, a.order_pieces, b.order_pieces, a.held_crc, b.held_crc);
+    if (d.moved & kMoveCrystals) put(" chiral crystals %d -> %d;", a.crystals, b.crystals);
+    if (p > 0 && out[p - 1] == ';') out[--p] = 0;
+    return p;
+}
+
+// ---------------------------------------------------------------- world progress (round 39, M5 G44)
+// docs/coop-session.md "World progress". What the host's world gains beyond the main and sub orders (done_crc): the
+// connection level ("stars", 0..5) and points of each place's household (the residents manager's friendship table; a
+// standard order's delivery adds points, a level up a star; the "already delivered" flag) and the state of each Q-pid unit
+// (the chiral network: 0 undiscovered, 1 unconnected, 2 joined Bridges, 3 joined UCA: a prepper joining, a new network area)
+// with its bandwidth level. story_state.cpp reads both tables (the game's own hash maps, byte-checked); this part folds them
+// into one CRC that does not depend on the tables' slot order, and the lines. Pure: tests/story_rules_tests.cpp.
+enum class ProgressKind : std::uint8_t { household = 1, qpid = 2 };
+struct ProgressItem {
+    ProgressKind kind = ProgressKind::household;
+    std::int32_t id = 0;   // the household id (DSHouseholdInfoResource +0x40) / the Q-pid id (the map's key)
+    std::int32_t a = 0;    // household: points; Q-pid: state
+    std::int32_t b = 0;    // household: level; Q-pid: bandwidth level
+    std::uint8_t c = 0;    // household: the "already delivered" flag; Q-pid: 0
+};
+inline constexpr int kMaxProgressItems = 2048;
+inline constexpr std::uint8_t kQpidJoinedBridges = 2, kQpidJoinedUca = 3;
+struct Progress {
+    bool valid = false;           // at least one table read
+    bool friends_read = false, qpid_read = false;
+    int places = 0;               // households in the friendship table
+    int connected = 0;            // ... at level 1 or more
+    int stars = 0;                // the sum of their levels
+    long long points = 0;         // the sum of their points
+    int units = 0;                // Q-pid units
+    int joined = 0;               // ... joined (Bridges or UCA)
+    int uca = 0;                  // ... joined UCA
+    bool cut = false;             // more than kMaxProgressItems: the rest is not folded
+    std::uint32_t crc = 0;        // ProgressCrc (0: nothing read)
+};
+inline bool ProgressItemBefore(const ProgressItem& x, const ProgressItem& y) noexcept {
+    if (x.kind != y.kind) return x.kind < y.kind;
+    if (x.id != y.id) return x.id < y.id;
+    if (x.a != y.a) return x.a < y.a;
+    if (x.b != y.b) return x.b < y.b;
+    return x.c < y.c;
+}
+// Sorted in place (kind, id, ...), then CRC-32C over every field: the same tables give the same CRC whatever their slot order.
+inline std::uint32_t ProgressCrc(ProgressItem* items, int n) noexcept {
+    if (!items || n <= 0) return 0;
+    for (int i = 1; i < n; ++i) {   // insertion sort: a few hundred items, mostly in order already after the first read
+        const ProgressItem v = items[i];
+        int j = i - 1;
+        while (j >= 0 && ProgressItemBefore(v, items[j])) {
+            items[j + 1] = items[j];
+            --j;
+        }
+        items[j + 1] = v;
+    }
+    std::uint32_t crc = 0;
+    for (int i = 0; i < n; ++i) {
+        const ProgressItem& it = items[i];
+        const std::uint64_t head = (static_cast<std::uint64_t>(static_cast<std::uint8_t>(it.kind)) << 40) |
+                                   (static_cast<std::uint64_t>(it.c) << 32) | static_cast<std::uint32_t>(it.id);
+        crc = Crc32cU64(Crc32cU64(crc, head), (static_cast<std::uint64_t>(static_cast<std::uint32_t>(it.b)) << 32) | static_cast<std::uint32_t>(it.a));
+    }
+    return crc ? crc : 1u;
+}
+// The counts and the CRC of what was read (items: both tables; sorted by ProgressCrc).
+inline void SummarizeProgress(ProgressItem* items, int n, bool friends_read, bool qpid_read, bool cut, Progress& p) noexcept {
+    p = Progress{};
+    p.friends_read = friends_read;
+    p.qpid_read = qpid_read;
+    p.valid = friends_read || qpid_read;
+    p.cut = cut;
+    if (!p.valid) return;
+    for (int i = 0; items && i < n; ++i) {
+        const ProgressItem& it = items[i];
+        if (it.kind == ProgressKind::household) {
+            ++p.places;
+            if (it.b >= 1) ++p.connected;
+            p.stars += it.b > 0 ? it.b : 0;
+            p.points += it.a > 0 ? it.a : 0;
+        } else {
+            ++p.units;
+            if (it.a >= kQpidJoinedBridges) ++p.joined;
+            if (it.a == kQpidJoinedUca) ++p.uca;
+        }
+    }
+    p.crc = ProgressCrc(items, n);
+}
+inline bool SameProgress(const Progress& a, const Progress& b) noexcept { return a.valid == b.valid && a.crc == b.crc; }
+// "stars 31 at 14 places (12 connected), points 52310; Q-pid 64 units, 20 joined (9 UCA); crc 0x1A2B3C4D" / "not read".
+inline std::size_t FormatProgress(const Progress& p, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    if (!p.valid) {
+        std::snprintf(out, cap, "not read");
+        return std::strlen(out);
+    }
+    char f[96] = "connection levels not read", q[80] = "Q-pid not read";
+    if (p.friends_read)
+        std::snprintf(f, sizeof(f), "stars %d at %d places (%d connected), points %lld", p.stars, p.places, p.connected, p.points);
+    if (p.qpid_read) std::snprintf(q, sizeof(q), "Q-pid %d units, %d joined (%d UCA)", p.units, p.joined, p.uca);
+    std::snprintf(out, cap, "%s; %s; crc 0x%08X%s", f, q, p.crc, p.cut ? " (cut)" : "");
+    return std::strlen(out);
+}
+// The story follow's key (coop_session.cpp StoryKeyOf) mixes the progress CRC in only through this: 0 (nothing read) stays 0.
+inline std::uint32_t ProgressMix(std::uint32_t crc) noexcept {
+    if (!crc) return 0;
+    std::uint32_t h = crc * 0x85EBCA6Bu;
+    h ^= h >> 13;
+    h *= 0xC2B2AE35u;
+    return (h ^ (h >> 16)) | 0x10000u;
+}
+// The sandbox op `story 5 n` (raise one place's connection level by one, the game's own SetForceFirendshipOfHouseholdByGGUUID):
+// n >= 1 the n-th household of the residents' list (the `story 4` dump's numbering), n 0 the first one at level 1..4. The
+// level of each listed household (-1: no friendship entry). Returns the list index, or -1 (none fits: why says so).
+inline constexpr int kMaxConnectionLevel = 5;
+inline int PickRaise(const int* levels, int n, int want, const char** why) noexcept {
+    const char* w = "";
+    int pick = -1;
+    if (!levels || n <= 0) {
+        w = "no household in the residents' list";
+    } else if (want >= 1) {
+        const int l = want <= n ? levels[want - 1] : -2;
+        if (l == -2) w = "no such household (see story 4)";
+        else if (l < 0) w = "that household has no friendship entry";
+        else if (l >= kMaxConnectionLevel) w = "that household is at level 5 already";
+        else pick = want - 1;
+    } else {
+        for (int i = 0; i < n && pick < 0; ++i)
+            if (levels[i] >= 1 && levels[i] < kMaxConnectionLevel) pick = i;
+        if (pick < 0) w = "no connected household below level 5";
+    }
+    if (why) *why = w;
+    return pick;
 }
 
 }  // namespace st::storyrules

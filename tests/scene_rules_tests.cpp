@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 #include "scene_rules.hpp"
 
@@ -63,6 +64,78 @@ void TestHello() {
     m.role = 1;
     CHECK(EncodeHello(1, m, b, kScnHelloSize - 1) == 0);
     CHECK(!LooksLikeScn(reinterpret_cast<const std::uint8_t*>("BTS1xxxx"), 8));
+}
+
+// Round 42 (the Hey relay): CAPS, the caps after the full u16 of the HELLO.
+void TestCaps() {
+    std::uint8_t b[kScnMax];
+    const std::size_t n = EncodeCaps(9, kCap2Hey | 0x80000000u, b, sizeof(b));
+    CHECK(n == kScnCapsSize && n == 16);
+    CHECK(std::memcmp(b, "SCN1", 4) == 0 && b[4] == 1 && b[5] == kScnCaps && b[6] == 9);
+    ScnHeader h;
+    CHECK(DecodeScnHeader(b, n, h) && h.type == kScnCaps && h.seq == 9);
+    std::uint32_t c = 0;
+    CHECK(DecodeCaps(b, n, c) && c == (kCap2Hey | 0x80000000u));  // a newer partner's bits are kept
+    CHECK(!DecodeCaps(b, n - 1, c));
+    b[12] = 1;  // the reserved u32
+    CHECK(!DecodeCaps(b, n, c));
+    b[12] = 0;
+    CHECK(EncodeCaps(1, kCap2Hey, b, kScnCapsSize - 1) == 0);
+    CHECK(EncodeCaps(1, 0, b, sizeof(b)) == kScnCapsSize && DecodeCaps(b, kScnCapsSize, c) && c == 0);
+    // a HELLO is not CAPS and CAPS is not a HELLO
+    HelloMsg hm;
+    hm.caps = kCapBb;
+    hm.role = 1;
+    const std::size_t hn = EncodeHello(2, hm, b, sizeof(b));
+    CHECK(!DecodeCaps(b, hn, c));
+    EncodeCaps(3, kCap2Hey, b, sizeof(b));
+    HelloMsg hr;
+    CHECK(!DecodeHello(b, kScnCapsSize, hr));
+    CHECK(ScnSizeOf(kScnCaps) == kScnCapsSize && ScnSizeOf(kScnLike) == kScnLikeSize && ScnSizeOf(kScnLook) == kScnLookSize && ScnSizeOf(kScnSets) == kScnSetsSize && ScnSizeOf(15) == 0);
+    static_assert(kCap2Known == (kCap2Hey | kCap2WorldCargo | kCap2Handover | kCap2Delivery | kCap2VehicleCargo | kCap2MuleTheft | kCap2Bots |
+                                 kCap2Carriers | kCap2VehicleBattery | kCap2Garage | kCap2OnlineVehicles | kCap2WorldPods | kCap2Roads | kCap2EnemyIdtab |
+                                 kCap2EnemyCorpse | kCap2EnemyCarry | kCap2EnemyMelee | kCap2EnemyAlert | kCap2TruckRam | kCap2Throw | kCap2BtSense |
+                                 kCap2CatcherLink | kCap2LinkCensus | kCap2TitanLink | kCap2WarShells | kCap2BtHunt | kCap2Time | kCap2Like | kCap2Look |
+                                 kCap2Settings),
+                  "the caps2 this build knows");
+    static_assert(kCap2Bots == 64 && (kCap2Bots & (kCap2Hey | kCap2WorldCargo | kCap2Handover | kCap2Delivery | kCap2VehicleCargo | kCap2MuleTheft)) == 0,
+                  "round 44 (G75): the bots' bit");
+    static_assert(kCap2MuleTheft == 32 && (kCap2MuleTheft & (kCap2Hey | kCap2WorldCargo | kCap2Handover | kCap2Delivery | kCap2VehicleCargo)) == 0,
+                  "round 43 (G73): the MULE theft's bit");
+    static_assert((kCap2Hey & kCap2WorldCargo) == 0 && (kCap2Handover & (kCap2Hey | kCap2WorldCargo)) == 0, "distinct caps2 bits");
+    static_assert(kCap2Handover == 4, "round 43 (G69): the hand-over's bit");
+    static_assert(kCap2Delivery == 8 && (kCap2Delivery & (kCap2Hey | kCap2WorldCargo | kCap2Handover)) == 0, "round 43 (G67): the delivery's bit");
+    static_assert(kCap2VehicleCargo == 16 && (kCap2VehicleCargo & (kCap2Hey | kCap2WorldCargo | kCap2Handover | kCap2Delivery)) == 0,
+                  "round 43 (G71): the vehicle cargo's bit");
+    static_assert(kCap2Carriers == 128 && kCap2VehicleBattery == 256, "round 44 (G76 / G83): the carriers' and the battery's bits");
+    static_assert(kCap2Garage == 512 && kCap2OnlineVehicles == 1024, "round 44 (G82 / G85): the garage's and the online vehicles' bits");
+    static_assert(kCap2WorldPods == 2048, "round 44 (G77): the landed cargo pods' bit");
+    static_assert(kCap2Roads == 4096, "round 45 (G80 phase B): the road devotes' bit");
+    static_assert(kCap2EnemyIdtab == 8192, "round 45 (M11 G87): the enemy id table's bit");
+    static_assert(kCap2EnemyCorpse == 16384, "round 45 (M11 G90): the corpses' bit");
+    static_assert(kCap2EnemyCarry == 32768, "round 45 (M11 G100): the carried down MULEs' bit");
+    static_assert(kCap2EnemyMelee == 0x10000, "round 45 (M11 G93): the PHIT relay's more strikes' bit (the first above the u16)");
+    static_assert(kCap2EnemyAlert == 0x20000, "round 45 (M11 G95): the camp alert relay's bit");
+    static_assert(kCap2TruckRam == 0x40000, "round 45 (M11 G99): the MULE truck rams' bit");
+    static_assert(kCap2Throw == 0x80000, "round 46 (M12 G101): the throws' bit");
+    static_assert(kCap2BtSense == 0x100000, "round 46 (M12 G103 / G104): the host's gazers near her (HGZ)");
+    static_assert(kCap2CatcherLink == 0x200000, "round 46 (M12 G105): the catcher link (BHT1 catcher / quad, measured)");
+    static_assert(kCap2LinkCensus == 0x400000, "round 47 (M13 G106): the catcher census in BST1");
+    static_assert(kCap2TitanLink == 0x800000, "round 47 (M13 G108): the Titan link");
+    static_assert(kCap2WarShells == 0x1000000, "round 47 (M13 G111): the war sections' shells (THR1 Kind::war_shell)");
+    static_assert(kCap2BtHunt == 0x2000000, "round 47 (M13 D3): HGZ's kHfHunt (a hunt the host's world started from her body)");
+    static_assert(kCap2Time == 0x4000000, "round 48 (M14 G115): the host's clock of day (WXCLK)");
+    static_assert(kCap2Like == 0x8000000, "round 48 (M14 G123): the guest's likes (LIKE, SCN1 type 12)");
+    static_assert(kCap2Look == 0x10000000, "round 48 (M14 G120 / G128): the partner's look (LOOK, SCN1 type 13)");
+    static_assert(kCap2Settings == 0x20000000, "round 48 (M14 G126): the partner's settings (SETS, SCN1 type 14)");
+    static_assert(kCap2Known == 0x3FFFFFFF, "caps2 0x3FFFFFFF since M14 G126");
+    {
+        // an older peer's decoder takes the new bit (unknown bits are carried, never a refusal)
+        std::uint32_t got = 0;
+        const std::size_t cn = EncodeCaps(4, kCap2Known, b, sizeof(b));
+        CHECK(cn == kScnCapsSize && DecodeCaps(b, cn, got) && got == 0x3FFFFFFFu && (got & kCap2Settings) && (got & kCap2Look) && (got & kCap2Like) && (got & kCap2Time) && (got & kCap2BtHunt) && (got & kCap2WarShells) && (got & kCap2TitanLink) && (got & kCap2LinkCensus) && (got & kCap2CatcherLink) && (got & kCap2BtSense) && (got & kCap2Throw) && (got & kCap2TruckRam) && (got & kCap2EnemyCorpse) && (got & kCap2EnemyCarry) && (got & kCap2EnemyMelee) &&
+              (got & kCap2EnemyAlert));
+    }
 }
 
 void TestCut() {
@@ -205,10 +278,107 @@ void TestReserved() {
         CHECK(!DecodeStoryTag(b, n, r));
     }
     // an unknown type
-    std::uint8_t u[12] = {'S', 'C', 'N', '1', 1, 9, 0, 0, 0, 0, 0, 0};
+    std::uint8_t u[12] = {'S', 'C', 'N', '1', 1, 15, 0, 0, 0, 0, 0, 0};
     ScnHeader h;
-    CHECK(!DecodeScnHeader(u, sizeof(u), h));
-    for (std::uint8_t t = 0; t <= kScnCutPlan; ++t) CHECK(ScnSizeOf(t) >= kScnHeader && ScnSizeOf(t) <= kScnMax);
+    CHECK(!DecodeScnHeader(u, sizeof(u), h) && ScnSizeOf(15) == 0);
+    // type 13 is LOOK since round 48: a 12-byte one is not a LOOK
+    u[5] = kScnLook;
+    CHECK(!DecodeScnHeader(u, sizeof(u), h) && ScnSizeOf(kScnLook) == kScnLookSize);
+    // type 14 is SETS since round 48 (M14 G126): a 12-byte one is not a SETS
+    u[5] = kScnSets;
+    CHECK(!DecodeScnHeader(u, sizeof(u), h) && ScnSizeOf(kScnSets) == kScnSetsSize);
+    for (std::uint8_t t = 0; t <= kScnSets; ++t) CHECK(ScnSizeOf(t) >= kScnHeader && ScnSizeOf(t) <= kScnMax);
+}
+
+// Round 39 G45: NODE (type 9, 28 B), one of the host's mission graph steps; strict.
+void TestNodeMsg() {
+    std::uint8_t b[kScnMax] = {};
+    static_assert(kScnNodeSize == 28 && kScnNodeSize <= kScnMax, "28 B");
+    CHECK(ScnSizeOf(kScnNode) == kScnNodeSize);
+    NodeMsg m;
+    m.mission = 60, m.msg = 0xA1B2C3D4u, m.count = 3, m.world = 7, m.order_no = 5, m.flags = kNodeMain, m.total = 12;
+    std::size_t n = EncodeNode(4, m, b, sizeof(b));
+    CHECK(n == kScnNodeSize && b[5] == kScnNode && b[8] == 60 && b[12] == 0xD4 && b[15] == 0xA1);
+    NodeMsg r;
+    CHECK(DecodeNode(b, n, r) && r.mission == 60 && r.msg == 0xA1B2C3D4u && r.count == 3 && r.world == 7 && r.order_no == 5 &&
+          r.flags == kNodeMain && r.total == 12);
+    DownMsg other;
+    CHECK(!DecodeNode(b, n - 1, r) && !DecodeDown(b, n, other));  // a short one; another type's decoder refuses it
+    b[25] = 1;                                                     // the pad
+    CHECK(!DecodeNode(b, n, r));
+    b[25] = 0;
+    b[24] = 4;  // an unknown flag
+    CHECK(!DecodeNode(b, n, r));
+    // a reset: a world's announcement, no step
+    NodeMsg reset;
+    reset.flags = kNodeReset, reset.world = 8, reset.total = 0;
+    n = EncodeNode(5, reset, b, sizeof(b));
+    CHECK(n == kScnNodeSize && DecodeNode(b, n, r) && r.flags == kNodeReset && r.world == 8 && !r.mission);
+    NodeMsg bad = reset;
+    bad.mission = 60;
+    CHECK(!NodeMsgOk(bad) && EncodeNode(1, bad, b, sizeof(b)) == 0);
+    bad = reset, bad.flags = kNodeReset | kNodeMain;
+    CHECK(!NodeMsgOk(bad));
+    bad = m, bad.mission = 0;
+    CHECK(!NodeMsgOk(bad));
+    bad = m, bad.count = 0;
+    CHECK(!NodeMsgOk(bad));
+    CHECK(EncodeNode(1, m, b, kScnNodeSize - 1) == 0);
+}
+
+// Round 38 G31: DOWN (type 8, 20 B), the guest's down state and her ask for the host's newest save; strict.
+void TestDownMsg() {
+    std::uint8_t b[kScnMax] = {};
+    static_assert(kScnDownSize == 20 && kScnDownSize <= kScnMax, "20 B");
+    CHECK(ScnSizeOf(kScnDown) == kScnDownSize);
+    DownMsg m;
+    m.code = kDownSeam, m.flags = kDownWantsSave, m.area = 100, m.down_ms = 6500, m.request_no = 2;
+    std::size_t n = EncodeDown(9, m, b, sizeof(b));
+    CHECK(n == kScnDownSize && b[5] == kScnDown && b[8] == kDownSeam && b[9] == 1 && b[10] == 100 && b[11] == 0);
+    DownMsg r;
+    CHECK(DecodeDown(b, n, r) && r.code == kDownSeam && r.flags == kDownWantsSave && r.area == 100 && r.down_ms == 6500 && r.request_no == 2);
+    CutPlanMsg other;
+    CHECK(!DecodeDown(b, n - 1, r) && !DecodeCutPlan(b, n, other));  // a short one; another type's decoder refuses it
+    b[9] = 2;  // an unknown flag
+    CHECK(!DecodeDown(b, n, r));
+    b[9] = 1, b[8] = 5;  // an unknown code
+    CHECK(!DecodeDown(b, n, r));
+    // an ask without its number, a number without the ask, an "up" with anything else: refused both ways
+    DownMsg bad = m;
+    bad.request_no = 0;
+    CHECK(!DownMsgOk(bad) && EncodeDown(1, bad, b, sizeof(b)) == 0);
+    bad = m, bad.flags = 0;
+    CHECK(!DownMsgOk(bad));
+    bad = DownMsg{}, bad.down_ms = 5;
+    CHECK(!DownMsgOk(bad));
+    CHECK(DownMsgOk(DownMsg{}));
+    DownMsg plain;
+    plain.code = kDownDied, plain.down_ms = 100;
+    CHECK(DownMsgOk(plain));
+    CHECK(EncodeDown(1, m, b, kScnDownSize - 1) == 0);
+    // the code from the game state bits: the Seam first, then Game Over, then the death
+    CHECK(DownCodeOf(0) == kDownUp && DownCodeOf(1ull << 42) == kDownDied && DownCodeOf((1ull << 42) | (1ull << 9)) == kDownSeam);
+    CHECK(DownCodeOf((1ull << 13) | (1ull << 42)) == kDownGameOver && DownCodeOf(1ull << 8) == kDownUp);
+    CHECK(std::strcmp(DownCodeName(kDownSeam), "in the Seam") == 0 && std::strcmp(DownCodeName(9), "?") == 0);
+    // round 38 (G35): the faint code: no ask with it; only to a host that takes it; a down's own code first
+    DownMsg fm;
+    fm.code = kDownFaint, fm.down_ms = 1500, fm.area = 200;
+    CHECK(DownMsgOk(fm));
+    std::uint8_t fb[kScnDownSize];
+    DownMsg fr;
+    CHECK(EncodeDown(3, fm, fb, sizeof(fb)) == kScnDownSize && DecodeDown(fb, kScnDownSize, fr) && fr.code == kDownFaint && fr.down_ms == 1500);
+    fm.flags = kDownWantsSave, fm.request_no = 1;
+    CHECK(!DownMsgOk(fm));
+    CHECK(DownCodeFor(kDownUp, true, true) == kDownFaint && DownCodeFor(kDownUp, true, false) == kDownUp && DownCodeFor(kDownUp, false, true) == kDownUp);
+    CHECK(DownCodeFor(kDownDied, true, true) == kDownDied && DownCodeFor(kDownSeam, false, false) == kDownSeam);
+    CHECK(DownCodeOf(1ull << 14) == kDownUp);  // a faint is no down for the rescue rules
+    CHECK(std::strcmp(DownCodeName(kDownFaint), "fainted") == 0);
+    // worth sending at once: the code, the ask, the area; not the time alone
+    DownMsg a = m, c = m;
+    c.down_ms += 1000;
+    CHECK(!DownChanged(a, c));
+    c.request_no = 3;
+    CHECK(DownChanged(a, c));
 }
 
 // Round 33 S3: CUTPLAN (type 7, 60 B), strict like the others; an older build's decoder refuses the type (rx_bad).
@@ -505,6 +675,118 @@ void TestHold() {
     CHECK(HoldGuest(h).what == Hold::none);
 }
 
+// Round 38 (M4 G33): 'Keep playing' on a cutscene hold the guest cannot follow: the player's choice, or cutscene_hold_max_s.
+void TestHoldKeep() {
+    HoldIn h = GuestIn();
+    h.release_ms = 60000;
+    h.partner_ms = 59999;
+    HoldOut d = HoldGuest(h);
+    CHECK(d.what == Hold::hold && !d.keep);
+    h.partner_ms = 60000;
+    d = HoldGuest(h);
+    CHECK(d.what == Hold::banner && d.keep && std::strcmp(d.why, "Keep playing (cutscene_hold_max_s)") == 0);
+    h.release_ms = 0;  // cutscene_hold_max_s=0: only the 10 min cap
+    CHECK(HoldGuest(h).what == Hold::hold);
+    h.partner_ms = kHoldCapMs;
+    CHECK(HoldGuest(h).what == Hold::banner && !HoldGuest(h).keep);
+    h = GuestIn();
+    h.keep = true;  // the F9 menu's Keep playing
+    d = HoldGuest(h);
+    CHECK(d.what == Hold::banner && d.keep && std::strcmp(d.why, "Keep playing (the player's choice)") == 0);
+    h.linked = true;  // a linked scene holds nobody anyway
+    CHECK(HoldGuest(h).what == Hold::none && !HoldGuest(h).keep);
+    h = GuestIn();
+    h.keep = true;
+    h.in_world = false;  // the earlier reasons keep their own why
+    CHECK(HoldGuest(h).what == Hold::banner && !HoldGuest(h).keep);
+    // the episode: the choice lasts this cutscene only
+    Episode e;
+    StepIn in;
+    in.h = GuestIn();
+    in.h.release_ms = 60000;
+    in.now = 1000;
+    in.partner_cut = true;
+    in.kind = kCutscene;
+    in.partner_since = 1000;
+    StepOut o = StepEpisode(e, in);
+    CHECK(o.begin && o.hold_on && e.held && !e.kept);
+    e.keep = true;  // the caller's Keep playing
+    in.now = 5000;
+    o = StepEpisode(e, in);
+    CHECK(o.hold_off && !o.end && !e.held && e.kept && e.ever_held && o.decision.keep);
+    in.now = 6000;
+    o = StepEpisode(e, in);
+    CHECK(!o.hold_on && !e.held && e.kept);
+    in.partner_cut = false;  // over
+    in.now = 7000;
+    o = StepEpisode(e, in);
+    CHECK(o.end && !o.hold_off && !e.keep && !e.kept);
+    in.partner_cut = true;  // the next cutscene holds again
+    in.now = 8000;
+    in.partner_since = 8000;
+    o = StepEpisode(e, in);
+    CHECK(o.begin && o.hold_on && e.held && !e.kept);
+    in.now = 8000 + 60000;  // ... until cutscene_hold_max_s
+    o = StepEpisode(e, in);
+    CHECK(o.hold_off && !e.held && e.kept && std::strcmp(o.decision.why, "Keep playing (cutscene_hold_max_s)") == 0);
+    // session.ini cutscene_hold_max_s
+    CHECK(ParseHoldMaxS("60") == 60 && ParseHoldMaxS("0") == 0 && ParseHoldMaxS("10") == 10 && ParseHoldMaxS("600") == 600);
+    CHECK(ParseHoldMaxS("9") == -1 && ParseHoldMaxS("601") == -1 && ParseHoldMaxS("-5") == -1 && ParseHoldMaxS("x") == -1);
+    CHECK(ParseHoldMaxS("60s") == -1 && ParseHoldMaxS("") == -1 && ParseHoldMaxS(nullptr) == -1);
+    static_assert(kHoldMaxDefaultS == 60, "cutscene_hold_max_s default");
+}
+
+// Round 38 review fix (G33): the host's death in the open world: his cutscenes meanwhile (kind 1, the GUID zero at first; run
+// 20261204-025829 held her 13 s for his death's and again for his wake-up's) are a banner only; in a linear section they hold.
+void TestHoldHostDown() {
+    HoldIn h = GuestIn();
+    h.host_down = true;
+    HoldOut d = HoldGuest(h);
+    CHECK(d.what == Hold::banner && !d.keep && std::strcmp(d.why, "the host is down in the open world") == 0);
+    h.linear = true;  // his section, or hers: the section's rules (held)
+    CHECK(HoldGuest(h).what == Hold::hold);
+    h.linear = false;
+    h.in_world = false;  // the earlier reasons keep their own why
+    CHECK(std::strcmp(HoldGuest(h).why, "not in the world") == 0);
+    h = GuestIn();
+    h.host_down = true;
+    h.linked = true;
+    CHECK(HoldGuest(h).what == Hold::none);
+    // the episode: his down latches for the cutscene (his wake-up's goes on after his down tracker ends)
+    Episode e;
+    StepIn in;
+    in.h = GuestIn();
+    in.h.host_down = true;
+    in.now = 1000;
+    in.partner_cut = true;
+    in.kind = kCutscene;
+    in.partner_since = 1000;
+    StepOut o = StepEpisode(e, in);
+    CHECK(o.begin && !o.hold_on && !e.held && e.down && e.what == Hold::banner);
+    in.h.host_down = false;  // he is back: the same cutscene goes on, a new GUID
+    in.guid[0] = 0x19;
+    in.now = 3000;
+    o = StepEpisode(e, in);
+    CHECK(o.guid_changed && !o.hold_on && !e.held && e.down);
+    in.partner_cut = false;
+    in.now = 4000;
+    o = StepEpisode(e, in);
+    CHECK(o.end && !o.hold_off && !e.down);
+    in.partner_cut = true;  // the next cutscene, his down over: held as before
+    in.now = 5000;
+    in.partner_since = 5000;
+    o = StepEpisode(e, in);
+    CHECK(o.begin && o.hold_on && e.held && !e.down);
+    in.h.host_down = true;  // a down in the middle of a held cutscene releases it (a banner only)
+    in.now = 6000;
+    o = StepEpisode(e, in);
+    CHECK(o.hold_off && !e.held && e.down);
+    in.h.linear = true;  // ... unless in a section
+    in.now = 7000;
+    o = StepEpisode(e, in);
+    CHECK(o.hold_on && e.held);
+}
+
 void TestEpisode() {
     Episode e;
     StepIn in;
@@ -726,6 +1008,15 @@ void TestText() {
     CHECK(std::strcmp(b, "Your partner is in a cutscene (0 s)") == 0);
     BannerText("Sam", 8, true, b, sizeof(b), true);
     CHECK(std::strcmp(b, "Sam is in a cutscene (paused): you wait until it ends (8 s)") == 0);
+    // round 38 (G33): the hold's time left, and Keep playing
+    BannerText("Sam", 12, true, b, sizeof(b), false, 48);
+    CHECK(std::strcmp(b, "Sam is in a cutscene: you wait until it ends (12 s; you go on in 48 s)") == 0);
+    BannerText("Sam", 12, true, b, sizeof(b), false, 47.2);
+    CHECK(std::strcmp(b, "Sam is in a cutscene: you wait until it ends (12 s; you go on in 48 s)") == 0);
+    BannerText("Sam", 75, false, b, sizeof(b), false, -1, true);
+    CHECK(std::strcmp(b, "Sam is in a cutscene: you keep playing (75 s)") == 0);
+    BannerText("Sam", 75, false, b, sizeof(b), false, 30, false);  // not held: no time left shown
+    CHECK(std::strcmp(b, "Sam is in a cutscene (75 s)") == 0);
     BannerText("Sam", 8, false, b, sizeof(b), true);
     CHECK(std::strcmp(b, "Sam is in a cutscene (paused) (8 s)") == 0);
     PausedByText("Fragile", b, sizeof(b));
@@ -960,15 +1251,21 @@ void TestSectionHold() {
     in.now = 46000;
     in.held_at_end = false;
     CHECK(SectionHold(in).what == Hold::none);
-    // the moments: Game Over, Knot Space, the staff roll hold; Subspace and a boss battle are a banner
+    // the moments: round 38 (G33): in the open world Game Over and Knot Space are a banner only; the staff roll holds;
+    // Subspace and a boss battle are a banner
     in = HoldBase();
     in.partner.phase = kSecOpen;
     in.partner.section = 0;
     in.partner.gs = kGsGameOver;
     o = SectionHold(in);
-    CHECK(o.what == Hold::hold && o.text == SecText::moment && o.moment == kMomGameOver);
+    CHECK(o.what == Hold::banner && o.text == SecText::moment && o.moment == kMomGameOver && o.section == 0);
+    CHECK(std::strcmp(o.why, "the host is in the open world (a banner only: the input stays free)") == 0);
     in.partner.gs = kGsKnotSpace;
-    CHECK(SectionHold(in).what == Hold::hold && SectionHold(in).moment == kMomKnotSpace);
+    o = SectionHold(in);
+    CHECK(o.what == Hold::banner && o.text == SecText::moment && o.moment == kMomKnotSpace);
+    in.local_ok = false;  // this game's area unread (a load): still the open world's banner
+    CHECK(SectionHold(in).what == Hold::banner && SectionHold(in).moment == kMomKnotSpace);
+    in.local_ok = true;
     in.partner.gs = kGsStaffRoll;
     CHECK(SectionHold(in).what == Hold::hold && SectionHold(in).moment == kMomStaffRoll);
     in.partner.gs = kGsSubspace;
@@ -980,8 +1277,45 @@ void TestSectionHold() {
     in.partner.gs = kGsGameOver;
     CHECK(SectionHold(in).what == Hold::banner && SectionHold(in).moment == kMomGameOver);
     in = HoldBase();
-    in.partner.gs = kGsKnotSpace;  // a moment over a section
+    in.partner.gs = kGsKnotSpace;  // a moment over a section: held (the section's rules decide where she goes)
     CHECK(SectionHold(in).text == SecText::moment && SectionHold(in).what == Hold::hold);
+    in.partner.gs = kGsGameOver;
+    CHECK(SectionHold(in).text == SecText::moment && SectionHold(in).what == Hold::hold && SectionHold(in).moment == kMomGameOver);
+    in.local_area = 500;  // the guest in the same section: the host's Game Over there still holds her
+    CHECK(SectionHold(in).text == SecText::moment && SectionHold(in).what == Hold::hold);
+    in.partner.phase = kSecEntering;  // the host entering a section
+    in.local_area = 100;
+    CHECK(SectionHold(in).what == Hold::hold && SectionHold(in).text == SecText::moment);
+    // round 38: the host in the open world, this game still in a linear area (left): the moment holds as before
+    in = HoldBase();
+    in.partner.phase = kSecOpen;
+    in.partner.section = 0;
+    in.partner.gs = kGsKnotSpace;
+    in.local_area = 600;
+    o = SectionHold(in);
+    CHECK(o.what == Hold::hold && o.text == SecText::moment && o.moment == kMomKnotSpace);
+    in.held_ms = kHoldCapMs;  // the cap still applies
+    CHECK(SectionHold(in).what == Hold::banner && std::strcmp(SectionHold(in).why, "the 10 min cap") == 0);
+    // round 38: the open world's moment never shortens the countdown hold after a section held through
+    in = HoldBase();
+    in.partner.phase = kSecOpen;
+    in.partner.section = 0;
+    in.partner.gs = kGsKnotSpace;
+    in.held_at_end = true;
+    in.end_ms = 45000;
+    o = SectionHold(in);
+    CHECK(o.what == Hold::hold && o.text == SecText::countdown);
+    // round 38: another open region with the follow on: the region's banner, never held
+    in = HoldBase();
+    in.partner.phase = kSecOpen;
+    in.partner.section = 0;
+    in.partner.area = 200;
+    in.partner.gs = kGsGameOver;
+    in.follow = FollowStage::running;
+    o = SectionHold(in);
+    CHECK(o.what == Hold::banner && o.text == SecText::region);
+    CHECK(!MomentHoldsIn(kMomGameOver, false) && !MomentHoldsIn(kMomKnotSpace, false) && MomentHoldsIn(kMomStaffRoll, false));
+    CHECK(MomentHoldsIn(kMomGameOver, true) && MomentHoldsIn(kMomKnotSpace, true) && !MomentHoldsIn(kMomBoss, true) && !MomentHoldsIn(kMomNone, true));
     // review fix: a moment that does not hold never releases a section, left or countdown hold
     in = HoldBase();
     in.partner.gs = kGsBossBattle;  // Cliff inside WW1, the guest not there yet
@@ -1451,7 +1785,9 @@ void TestFollowPose() {
     in.host_in_area = false;  // the old area's pose
     CHECK(ChooseFollowPose(in) == FollowPose::arrival);
     in.host_in_area = true;
-    in.host_riding = true;  // a seat is no floor
+    in.host_riding = true;  // a seat is no floor: round 41 (G58) beside his vehicle instead of waiting
+    CHECK(ChooseFollowPose(in) == FollowPose::vehicle);
+    in.host_age_ms = kFollowPoseMaxMs + 1;  // a stale riding pose: the arrival point
     CHECK(ChooseFollowPose(in) == FollowPose::arrival);
     in.arrival_ok = false;
     CHECK(ChooseFollowPose(in) == FollowPose::none);
@@ -1475,6 +1811,135 @@ void TestFollowPose() {
     CHECK(std::fabs(out[0] - (10 + 0.587785)) < 1e-5 && std::fabs(out[1] - (20 - 0.809017)) < 1e-5);
     const float rows[3][3] = {{rot[0], rot[1], rot[2]}, {rot[3], rot[4], rot[5]}, {rot[6], rot[7], rot[8]}};
     CHECK(std::fabs(YawOfRows(rows) - yaw36) < 1e-5f);
+}
+
+// Round 41 (M7 G58): the vehicle landing, the facility / host_last / default poses, the arrival snap, Frange not followed.
+void TestArrivalPoints() {
+    // the order: host, vehicle, facility, arrival, host_last, origin, facility_default, none
+    FollowPoseIn in;
+    in.host_ok = true, in.host_in_area = true, in.host_age_ms = 300;
+    in.facility_ok = in.facility_default_ok = in.origin_ok = true;
+    CHECK(ChooseFollowPose(in) == FollowPose::host);
+    in.host_riding = true;
+    CHECK(ChooseFollowPose(in) == FollowPose::vehicle);
+    in.host_age_ms = 5000;  // stale, riding or not: the facility nearest his last pose
+    CHECK(ChooseFollowPose(in) == FollowPose::facility);
+    in.host_riding = false;
+    CHECK(ChooseFollowPose(in) == FollowPose::facility);
+    in.host_in_area = false;  // his pose is the old area's: no facility near it; the way back, then the default
+    CHECK(ChooseFollowPose(in) == FollowPose::origin);
+    in.origin_ok = false;
+    CHECK(ChooseFollowPose(in) == FollowPose::facility_default);
+    in.facility_default_ok = false;
+    CHECK(ChooseFollowPose(in) == FollowPose::none);
+    // a linear area (a nightmare: no arrival point, no facility): his last on-foot pose there, under 5 min
+    in = FollowPoseIn{};
+    in.host_ok = true, in.host_in_area = true, in.host_age_ms = 20000, in.linear = true;
+    CHECK(ChooseFollowPose(in) == FollowPose::host_last);
+    in.host_age_ms = kFollowLastMaxMs + 1;
+    CHECK(ChooseFollowPose(in) == FollowPose::none);
+    in.host_age_ms = 20000, in.host_riding = true;  // a stale seat: no floor
+    CHECK(ChooseFollowPose(in) == FollowPose::none);
+    in.host_riding = false, in.host_in_area = false;
+    CHECK(ChooseFollowPose(in) == FollowPose::none);
+    in.host_in_area = true, in.arrival_ok = true;  // an arrival point wins over his stale pose
+    CHECK(ChooseFollowPose(in) == FollowPose::arrival);
+    in.host_age_ms = 200;  // fresh: his own position
+    CHECK(ChooseFollowPose(in) == FollowPose::host);
+    in.linear = false, in.arrival_ok = false, in.host_age_ms = 20000;  // an open region without a facility: never host_last
+    CHECK(ChooseFollowPose(in) == FollowPose::none);
+    CHECK(std::strcmp(FollowPoseText(FollowPose::vehicle), "beside the host's vehicle") == 0 &&
+          std::strcmp(FollowPoseText(FollowPose::facility), "at the facility nearest the host") == 0 &&
+          std::strcmp(FollowPoseText(FollowPose::host_last), "at the host's last position") == 0 &&
+          std::strcmp(FollowPoseText(FollowPose::facility_default), "at the region's default facility") == 0);
+    CHECK(ArrivalSnapAfter(FollowPose::vehicle) && ArrivalSnapAfter(FollowPose::facility) && ArrivalSnapAfter(FollowPose::facility_default) &&
+          ArrivalSnapAfter(FollowPose::host_last) && !ArrivalSnapAfter(FollowPose::host) && !ArrivalSnapAfter(FollowPose::arrival) &&
+          !ArrivalSnapAfter(FollowPose::origin) && !ArrivalSnapAfter(FollowPose::none));
+    // beside the vehicle: 3 m to his left (the right row's negative), 1 m up, his yaw
+    const double pos[3] = {10, 20, 30};
+    double out[3];
+    float rot[9];
+    VehicleSideTransform(pos, 0.0f, out, rot);
+    CHECK(std::fabs(out[0] - 7) < 1e-9 && std::fabs(out[1] - 20) < 1e-9 && std::fabs(out[2] - 31) < 1e-9);
+    CHECK(rot[0] == 1.0f && rot[4] == 1.0f && rot[8] == 1.0f);
+    VehicleSideTransform(pos, 1.5707963f, out, rot);  // facing -x (right row +y): his left is -y
+    CHECK(std::fabs(out[0] - 10) < 1e-5 && std::fabs(out[1] - 17) < 1e-5);
+    const double d = std::sqrt((out[0] - pos[0]) * (out[0] - pos[0]) + (out[1] - pos[1]) * (out[1] - pos[1]));
+    CHECK(std::fabs(d - kVehicleSideM) < 1e-6);
+    BesideHost(pos, 0.0f, true, out);  // the snap: no lift
+    CHECK(std::fabs(out[0] - 7) < 1e-9 && std::fabs(out[2] - 30) < 1e-9);
+    BesideHost(pos, 0.0f, false, out);  // on foot: 1 m behind
+    CHECK(std::fabs(out[0] - 10) < 1e-9 && std::fabs(out[1] - 19) < 1e-9 && std::fabs(out[2] - 30) < 1e-9);
+    // the ground: under it by more than 0.5 m, or hanging more than 3 m over it
+    CHECK(!GroundOff(100, 100) && !GroundOff(100, 100.5) && GroundOff(100, 100.6) && !GroundOff(100, 97) && GroundOff(100, 96.9));
+    // the arrival snap
+    ArrivalSnapIn a;
+    const char* why = nullptr;
+    CHECK(ArrivalSnapDecide(a, &why) == ArrivalSnap::none);
+    a.armed = true, a.landed_ms = 10000, a.now = 11000, a.can = true;
+    CHECK(ArrivalSnapDecide(a, &why) == ArrivalSnap::wait && std::strcmp(why, "the spawn settles") == 0);
+    a.now = 11500;
+    CHECK(ArrivalSnapDecide(a, &why) == ArrivalSnap::wait && std::strcmp(why, "no fresh host position in her area yet") == 0);
+    a.can = false, a.host_fresh = true, a.gap_m = 45;
+    CHECK(ArrivalSnapDecide(a, &why) == ArrivalSnap::wait && std::strcmp(why, "she cannot be placed now") == 0);
+    a.can = true;  // he drove on: beside him again
+    CHECK(ArrivalSnapDecide(a, &why) == ArrivalSnap::to_host);
+    a.ground_off = true;  // the host first when he is far (his pose has its own ground)
+    CHECK(ArrivalSnapDecide(a, &why) == ArrivalSnap::to_host);
+    a.gap_m = 20;  // within 20 m: the ground once
+    CHECK(ArrivalSnapDecide(a, &why) == ArrivalSnap::ground);
+    a.ground_fixed = true;
+    CHECK(ArrivalSnapDecide(a, &why) == ArrivalSnap::done && std::strcmp(why, "within 20 m of the host") == 0);
+    {  // after one to_host placement: done, even when he drove on more than 20 m again (no chase every second)
+        ArrivalSnapIn b = a;
+        b.gap_m = 80, b.placed_host = true;
+        CHECK(ArrivalSnapDecide(b, &why) == ArrivalSnap::done && std::strcmp(why, "placed beside the host once already") == 0);
+        b.can = false;  // also while she cannot be placed
+        CHECK(ArrivalSnapDecide(b, &why) == ArrivalSnap::done);
+    }
+    a.host_fresh = false, a.gap_m = -1;  // the facility: no fresh pose of his: wait, until the window is over
+    CHECK(ArrivalSnapDecide(a, &why) == ArrivalSnap::wait);
+    a.now = 10000 + kArrivalSnapMs + 1;
+    CHECK(ArrivalSnapDecide(a, &why) == ArrivalSnap::done && std::strstr(why, "60 s"));
+    CHECK(std::strcmp(ArrivalSnapName(ArrivalSnap::to_host), "to the host") == 0 && std::strcmp(ArrivalSnapName(ArrivalSnap::ground), "to the ground") == 0);
+    // Frange (frange_follow=0, the default): never followed, never settling, a banner only ("you stay here")
+    FollowState s;
+    FollowIn fi = FollowBase(700, 200, 100000);
+    FollowOut o = FollowDecide(s, fi);
+    CHECK(o.act == FollowAct::none && o.stage == FollowStage::off && o.not_followed && o.target == 700 && std::strstr(o.why, "frange_follow=0"));
+    fi.now = 200000;
+    o = FollowDecide(s, fi);
+    CHECK(o.act == FollowAct::none && o.not_followed);
+    fi.host.area = 200, fi.host.pending = 700, fi.host.gs = kGsAreaChanging, fi.host.phase = kSecEntering, fi.host.section = 700;  // his change under way
+    o = FollowDecide(s, fi);
+    CHECK(o.stage != FollowStage::settling && o.act == FollowAct::none);
+    fi = FollowBase(700, 200, 300000);
+    fi.frange = true;  // frange_follow=1: followed as any section
+    FollowState s2;
+    CHECK(FollowDecide(s2, fi).stage == FollowStage::settling);
+    fi.now = 302000;
+    CHECK(FollowDecide(s2, fi).act == FollowAct::follow && !FollowDecide(s2, fi).not_followed);
+    // the nightmares and the open regions are not touched by frange_follow
+    FollowState s3;
+    fi = FollowBase(1100, 200, 400000);
+    CHECK(FollowDecide(s3, fi).stage == FollowStage::settling && !FollowDecide(s3, fi).not_followed);
+    // the hold: Frange not followed is a banner only, "you stay here"
+    SectionHoldIn h = HoldBase();
+    h.partner.area = 700, h.partner.section = 700, h.local_area = 200;
+    SectionHoldOut ho = SectionHold(h);
+    CHECK(ho.what == Hold::hold);  // without frange_stay: the round 32 hold
+    h.frange_stay = true;
+    ho = SectionHold(h);
+    CHECK(ho.what == Hold::banner && ho.text == SecText::in_section && ho.stay && !ho.follow && ho.section == 700);
+    char t[200];
+    SectionText("Sam", ho, t, sizeof(t));
+    CHECK(std::strcmp(t, "Sam is in Frange (the firing range): you stay here") == 0);
+    h.local_area = 700;  // she is there anyway (his save): free
+    CHECK(SectionHold(h).what == Hold::none);
+    h.local_area = 200, h.partner.area = 600, h.partner.section = 600;  // another section: unchanged
+    CHECK(!SectionHold(h).stay && SectionHold(h).what == Hold::hold);
+    h.partner.gs = kGsGameOver, h.partner.area = 700, h.partner.section = 700;  // his Game Over in Frange still holds (a linear section)
+    CHECK(SectionHold(h).text == SecText::moment);
 }
 
 void TestSectionHoldFollow() {
@@ -1544,16 +2009,300 @@ void TestSectionHoldFollow() {
     CHECK(SectionHold(in).what == Hold::none && SectionHold(in).text == SecText::none);
 }
 
+// Round 38 (M4 G35): the faint moment, the AREA bit, the faint tracker, the regroup and its offer
+void TestFaint() {
+    // the moment: after Game Over / Knot Space / the staff roll, before Subspace and a boss battle; never holds
+    CHECK(MomentOf(kGsFaint) == kMomFaint && MomentOf(kGsFaint | kGsBossBattle) == kMomFaint && MomentOf(kGsFaint | kGsSubspace) == kMomFaint);
+    CHECK(MomentOf(kGsFaint | kGsGameOver) == kMomGameOver && MomentOf(kGsFaint | kGsKnotSpace) == kMomKnotSpace);
+    CHECK(!MomentHolds(kMomFaint) && !MomentHoldsIn(kMomFaint, true) && !MomentHoldsIn(kMomFaint, false));
+    CHECK(MomentBannerShows(kMomFaint, true) && std::strcmp(MomentName(kMomFaint), "faint") == 0);
+    // AREA: the bit is in the mask, sent only to a guest that takes it
+    static_assert((kAreaGsMask & kGsFaint) != 0 && kGsFaint == (1ull << 14), "the Faint bit in AREA");
+    CHECK(AreaGsFor(kGsFaint | kGsNight | (1ull << 3), true) == (kGsFaint | kGsNight));
+    CHECK(AreaGsFor(kGsFaint | kGsNight, false) == kGsNight);
+    AreaMsg am;
+    am.gs = kGsFaint;
+    std::uint8_t ab[kScnAreaSize];
+    AreaMsg ar;
+    CHECK(EncodeArea(1, am, ab, sizeof(ab)) == kScnAreaSize && DecodeArea(ab, kScnAreaSize, ar) && ar.gs == kGsFaint);
+    static_assert((kCapFaint & (kCapCut | kCapPause | kCapSkip | kCapArea | kCapStoryTag | kCapCutPlan | kCapDown)) == 0, "a new cap bit");
+    // the guest's section hold: the host's faint is a banner only, in the open world and in a section the section rules win
+    SectionHoldIn in = HoldBase();
+    in.partner.phase = kSecOpen, in.partner.section = 0, in.partner.area = 100;
+    in.partner.gs = kGsFaint;
+    SectionHoldOut o = SectionHold(in);
+    CHECK(o.what == Hold::banner && o.text == SecText::moment && o.moment == kMomFaint && std::strcmp(o.why, "a banner only") == 0);
+    char b[200];
+    SectionText("Alice", o, b, sizeof(b));
+    CHECK(std::strcmp(b, "Alice fainted (knocked out)") == 0);
+    in = HoldBase();
+    in.partner.gs = kGsFaint;
+    o = SectionHold(in);
+    CHECK(o.what == Hold::hold && o.text == SecText::in_section && o.moment == kMomFaint);
+    // the tracker: the last position before the faint, the jump 2 s after the bit's end
+    FaintTrack t;
+    FaintIn fi;
+    fi.pos_ok = true, fi.pos[0] = 100, fi.pos[1] = 200, fi.pos[2] = 50, fi.now = 1000;
+    CHECK(FaintStep(t, fi).edge == FaintEdge::none && t.have_last);
+    fi.faint = true, fi.now = 2000, fi.pos[0] = 101;  // the start: its own position not taken as "before"
+    FaintOut fo = FaintStep(t, fi);
+    CHECK(fo.edge == FaintEdge::start && t.on && t.count == 1 && t.have_from && t.from[0] == 100);
+    fi.now = 6000, fi.pos[0] = 2100;  // the teleport, still fainted
+    CHECK(FaintStep(t, fi).edge == FaintEdge::none);
+    fi.faint = false, fi.now = 9000;  // the bit's end
+    fo = FaintStep(t, fi);
+    CHECK(fo.edge == FaintEdge::none && t.on && t.end_ms == 9000 && fo.faint_ms == 7000);
+    fi.faint = true, fi.now = 9500;  // a flicker: one faint
+    CHECK(FaintStep(t, fi).edge == FaintEdge::none && t.end_ms < 0 && t.count == 1);
+    fi.faint = false, fi.now = 10000;
+    CHECK(FaintStep(t, fi).edge == FaintEdge::none);
+    fi.now = 11999;
+    CHECK(FaintStep(t, fi).edge == FaintEdge::none);
+    fi.now = 12000;
+    fo = FaintStep(t, fi);
+    CHECK(fo.edge == FaintEdge::moved && !t.on && fo.jump_m > 1999 && fo.jump_m < 2001 && fo.faint_ms == 8000);
+    // a small move: stayed (z ignored)
+    fi.now = 13000, fi.pos[2] = 500;
+    FaintStep(t, fi);
+    fi.faint = true, fi.now = 14000;
+    CHECK(FaintStep(t, fi).edge == FaintEdge::start && t.count == 2);
+    fi.faint = false, fi.now = 15000, fi.pos[0] = 2150, fi.pos[2] = 0;
+    FaintStep(t, fi);
+    fi.now = 17000;
+    fo = FaintStep(t, fi);
+    CHECK(fo.edge == FaintEdge::stayed && fo.jump_m > 49 && fo.jump_m < 51);
+    // no position after the end: lost after 20 s; none before the faint: the jump unknown (stayed)
+    FaintTrack u;
+    FaintIn ui;
+    ui.faint = true, ui.now = 0;
+    CHECK(FaintStep(u, ui).edge == FaintEdge::start && !u.have_from);
+    ui.faint = false, ui.now = 1000;
+    FaintStep(u, ui);
+    ui.now = 20999;
+    CHECK(FaintStep(u, ui).edge == FaintEdge::none);
+    ui.now = 21000;
+    CHECK(FaintStep(u, ui).edge == FaintEdge::lost && !u.on);
+    ui.faint = true, ui.now = 22000;
+    FaintStep(u, ui);
+    ui.faint = false, ui.now = 23000, ui.pos_ok = true;
+    FaintStep(u, ui);
+    ui.now = 25000;
+    fo = FaintStep(u, ui);
+    CHECK(fo.edge == FaintEdge::stayed && fo.jump_m < 0);
+    CHECK(std::strcmp(FaintEdgeName(FaintEdge::moved), "moved") == 0 && std::strcmp(FaintEdgeName(FaintEdge::lost), "lost") == 0);
+    // the regroup after it
+    CHECK(RegroupAfter(true, true, FaintEdge::moved, 2000) == Regroup::teleport);
+    CHECK(RegroupAfter(true, false, FaintEdge::moved, 2000) == Regroup::offer);
+    CHECK(RegroupAfter(false, false, FaintEdge::moved, 2000) == Regroup::none);
+    CHECK(RegroupAfter(true, false, FaintEdge::stayed, 2000) == Regroup::none && RegroupAfter(true, true, FaintEdge::lost, 2000) == Regroup::none);
+    CHECK(RegroupAfter(true, false, FaintEdge::moved, kRegroupNearM) == Regroup::none && RegroupAfter(true, true, FaintEdge::moved, -1) == Regroup::none);
+    CHECK(std::strcmp(RegroupName(Regroup::offer), "offer") == 0);
+    // review fix: a regroup only within one open region (his coordinates in a section or another region are another map's)
+    {
+        AreaMsg ha;
+        ha.area = 200;
+        CHECK(RegroupPlace(true, ha, true, 200) == RegroupWhere::ok);
+        CHECK(RegroupPlace(false, ha, true, 200) == RegroupWhere::ok);
+        AreaMsg sec = ha;
+        sec.phase = kSecIn, sec.section = 500, sec.area = 500;
+        CHECK(RegroupPlace(true, sec, true, 200) == RegroupWhere::host_section);
+        sec.phase = kSecEntering, sec.area = 200;  // entering: still the old area, the section named
+        CHECK(RegroupPlace(true, sec, true, 200) == RegroupWhere::host_section);
+        CHECK(RegroupPlace(false, sec, true, 200) == RegroupWhere::ok);  // a stale AREA says nothing about him
+        CHECK(RegroupPlace(true, ha, true, 600) == RegroupWhere::local_area);  // she is in a section of her own
+        CHECK(RegroupPlace(true, ha, false, kNoArea) == RegroupWhere::local_area);
+        AreaMsg other = ha;
+        other.area = 400;
+        CHECK(RegroupPlace(true, other, true, 200) == RegroupWhere::host_region);
+        AreaMsg moving = ha;
+        moving.pending = 400;  // his area change under way
+        CHECK(RegroupPlace(true, moving, true, 200) == RegroupWhere::host_region);
+        AreaMsg unread;  // his area not read: only the phase counts
+        CHECK(RegroupPlace(true, unread, true, 200) == RegroupWhere::ok);
+        CHECK(std::strcmp(RegroupWhereText(RegroupWhere::host_section), "the host is in a section") == 0);
+    }
+    // the offer: held 800 ms while it may run accepts; a release restarts the hold
+    RegroupOffer of;
+    OfferIn oi;
+    CHECK(OfferStep(of, oi) == OfferAct::none);
+    OfferOpen(of, 1000, 2100);
+    CHECK(of.open && of.no == 1 && OfferLeftMs(of, 1000) == kRegroupOfferMs && OfferLeftMs(of, 31000) == 30000);
+    oi.can = true, oi.gap_m = 2100, oi.pressed = true, oi.now = 2000;
+    CHECK(OfferStep(of, oi) == OfferAct::none && of.held_since == 2000);
+    oi.pressed = false, oi.now = 2500;
+    CHECK(OfferStep(of, oi) == OfferAct::none && of.held_since < 0);
+    oi.pressed = true, oi.now = 3000;
+    CHECK(OfferStep(of, oi) == OfferAct::none);
+    oi.now = 3799;
+    CHECK(OfferStep(of, oi) == OfferAct::none);
+    oi.now = 3800;
+    CHECK(OfferStep(of, oi) == OfferAct::accept && !of.open);
+    CHECK(OfferStep(of, oi) == OfferAct::none);  // once
+    // pressed while it cannot run: nothing
+    OfferOpen(of, 10000, 2100);
+    oi.can = false, oi.now = 10000;
+    OfferStep(of, oi);
+    oi.now = 11000;
+    CHECK(OfferStep(of, oi) == OfferAct::none && of.open && of.held_since < 0);
+    // near the host, gone, expired
+    oi.gap_m = 20;
+    CHECK(OfferStep(of, oi) == OfferAct::nearby && !of.open);
+    OfferOpen(of, 20000, 2100);
+    oi.gap_m = 2000, oi.gone = true;
+    CHECK(OfferStep(of, oi) == OfferAct::cancel);
+    OfferOpen(of, 20000, 2100);
+    oi.gone = false, oi.pressed = false, oi.now = 79999;
+    CHECK(OfferStep(of, oi) == OfferAct::none && OfferLeftMs(of, 79999) > 0);
+    oi.now = 80000;
+    CHECK(OfferStep(of, oi) == OfferAct::expire && OfferLeftMs(of, 80000) == 0 && of.no == 4);
+    // the texts
+    RegroupText("Alice", 2140, 51200, b, sizeof(b));
+    CHECK(std::strcmp(b, "Alice fainted and woke up 2.1 km away: hold F or the pad's X to join them (52 s)") == 0);
+    RegroupText(nullptr, 450, 0, b, sizeof(b));
+    CHECK(std::strcmp(b, "The host fainted and woke up 450 m away: hold F or the pad's X to join them (0 s)") == 0);
+    // round 38 (G34): the host's death, back at his last save's place: the same offer, its own text
+    RegroupText("Alice", 3024, 51200, b, sizeof(b), true);
+    CHECK(std::strcmp(b, "Alice died and was repatriated 3.0 km away: hold F or the pad's X to join them (52 s)") == 0);
+    {
+        RegroupOffer ro;
+        OfferOpen(ro, 0, 3024, true);
+        CHECK(ro.open && ro.repat && ro.jump_m == 3024);
+        OfferOpen(ro, 100, 500);
+        CHECK(ro.open && !ro.repat);
+        CHECK(RegroupAfter(true, false, FaintEdge::moved, 3028) == Regroup::offer);   // the run's numbers: her 3028 m from him
+        CHECK(RegroupAfter(true, false, FaintEdge::stayed, 3028) == Regroup::none);   // back in place (a jump of 200 m or less)
+    }
+    FaintBackText("Bo", 1830, b, sizeof(b));
+    CHECK(std::strcmp(b, "You fainted and woke up 1.8 km away: you are taken back to Bo") == 0);
+    CHECK(FlatDistM(fi.pos, fi.pos) == 0);
+}
+
+// Round 41 (M7 G57): FAST (type 10, 44 B), a fast travel's start / end; the follow's decision, the travel hold, the texts.
+void TestFastTravel() {
+    static_assert(kScnFastSize == 44 && kScnFastSize <= kScnMax, "44 B");
+    static_assert((kCapFast & (kCapCut | kCapPause | kCapSkip | kCapArea | kCapStoryTag | kCapCutPlan | kCapDown | kCapFaint | kCapOrders | kCapNode |
+                               kCapSub | kCapCargo)) == 0,
+                  "a new cap bit");
+    static_assert(kGsFastTravel == 0x1000 && (kAreaGsMask & kGsFastTravel) == 0, "bit 12 is not in AREA (an old decoder refuses it)");
+    CHECK(ScnSizeOf(kScnFast) == kScnFastSize);
+    std::uint8_t b[kScnMax] = {};
+    FastMsg m;
+    m.phase = kFastEnd, m.flags = kFastFlagMoved, m.area = 200, m.no = 3;
+    m.from[0] = -1448.2f, m.from[1] = 403.1f, m.from[2] = 334.7f;
+    m.to[0] = -1741.9f, m.to[1] = 2037.95f, m.to[2] = 226.17f;
+    m.jump_m = 1660.5f;
+    std::size_t n = EncodeFast(7, m, b, sizeof(b));
+    CHECK(n == kScnFastSize && b[5] == kScnFast && b[8] == kFastEnd && b[9] == kFastFlagMoved && b[10] == 200 && b[12] == 3);
+    FastMsg r;
+    CHECK(DecodeFast(b, n, r) && r.phase == kFastEnd && r.flags == kFastFlagMoved && r.area == 200 && r.no == 3 && r.from[1] == 403.1f &&
+          r.to[0] == -1741.9f && r.jump_m == 1660.5f);
+    NodeMsg other;
+    CHECK(!DecodeFast(b, n - 1, r) && !DecodeNode(b, n, other));  // a short one; another type's decoder refuses it
+    b[9] = 4;  // an unknown flag
+    CHECK(!DecodeFast(b, n, r));
+    b[9] = kFastFlagMoved;
+    b[8] = 3;  // an unknown phase
+    CHECK(!DecodeFast(b, n, r));
+    FastMsg bad = m;
+    bad.phase = kFastStart;  // a start never says "moved"
+    CHECK(!FastMsgOk(bad) && EncodeFast(1, bad, b, sizeof(b)) == 0);
+    bad = m, bad.no = 0;
+    CHECK(!FastMsgOk(bad));
+    bad = m, bad.to[2] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(!FastMsgOk(bad));
+    bad = m, bad.jump_m = -2;
+    CHECK(!FastMsgOk(bad));
+    CHECK(EncodeFast(1, m, b, kScnFastSize - 1) == 0);
+    FastMsg start;
+    start.phase = kFastStart, start.flags = kFastFlagGuest, start.no = 1;
+    n = EncodeFast(8, start, b, sizeof(b));
+    CHECK(n == kScnFastSize && DecodeFast(b, n, r) && r.phase == kFastStart && r.flags == kFastFlagGuest && r.jump_m == -1 && r.area == 0xFFFF);
+    // the tracker with the fast travel's threshold: 400 m stays, 600 m moves (a faint's 200 m would call both moved)
+    const double jumps[] = {400.0, 600.0};
+    for (double jump : jumps) {
+        FaintTrack t;
+        FaintIn fi;
+        fi.pos_ok = true, fi.pos[0] = 0, fi.pos[1] = 0, fi.now = 1000;
+        FaintStep(t, fi, kFastJumpM);
+        fi.pos_ok = false, fi.now = 1100;
+        fi.faint = true;
+        CHECK(FaintStep(t, fi, kFastJumpM).edge == FaintEdge::start && t.have_from);
+        fi.faint = false, fi.now = 6000;
+        CHECK(FaintStep(t, fi, kFastJumpM).edge == FaintEdge::none);
+        fi.pos_ok = true, fi.pos[0] = jump, fi.now = 8100;
+        const FaintOut fo = FaintStep(t, fi, kFastJumpM);
+        CHECK(fo.edge == (jump > 500 ? FaintEdge::moved : FaintEdge::stayed) && std::fabs(fo.jump_m - jump) < 0.01);
+    }
+    // the follow: teleport once his pose is a live one from after the travel, he is on foot, she can be placed
+    FastFollowIn in;
+    in.on = true, in.host_fresh = true, in.host_to_dest_m = 3, in.can = true, in.gap_m = 1650, in.since_ms = 4000;
+    CHECK(FastFollow(in) == FastAct::teleport && std::strcmp(FastWaitText(in), "ready") == 0);
+    FastFollowIn w = in;
+    w.on = false;
+    CHECK(FastFollow(w) == FastAct::off);
+    w = in, w.host_fresh = false;
+    CHECK(FastFollow(w) == FastAct::wait && std::strcmp(FastWaitText(w), "no live pose of the host yet") == 0);
+    w = in, w.host_riding = true;
+    CHECK(FastFollow(w) == FastAct::wait && std::strcmp(FastWaitText(w), "the host is in a vehicle") == 0);
+    w = in, w.host_to_dest_m = 1600;  // his last pose from before the travel
+    CHECK(FastFollow(w) == FastAct::wait);
+    w = in, w.host_to_dest_m = -1;
+    CHECK(FastFollow(w) == FastAct::wait);
+    w = in, w.can = false;
+    CHECK(FastFollow(w) == FastAct::wait && std::strcmp(FastWaitText(w), "she cannot be placed now") == 0);
+    w = in, w.where_known = false;
+    CHECK(FastFollow(w) == FastAct::wait && std::strcmp(FastWaitText(w), "her area unknown") == 0);
+    w = in, w.where = RegroupWhere::host_region;
+    CHECK(FastFollow(w) == FastAct::elsewhere);
+    w = in, w.where = RegroupWhere::host_section;
+    CHECK(FastFollow(w) == FastAct::elsewhere);
+    w = in, w.gap_m = 20;  // he travelled to her
+    CHECK(FastFollow(w) == FastAct::nearby);
+    w = in, w.host_fresh = false, w.since_ms = kFastAutoMs;  // 90 s without the conditions: the offer
+    CHECK(FastFollow(w) == FastAct::offer && std::strcmp(FastActName(FastAct::offer), "offer") == 0);
+    // the travel hold: start to end, at most 60 s
+    TravelHold th;
+    CHECK(!TravelHeld(th, 1000));
+    th.start_ms = 1000;
+    CHECK(TravelHeld(th, 1000) && TravelHeld(th, 30000) && !TravelHeld(th, 1000 + kFastHoldMaxMs + 1) && !TravelHeld(th, 500));
+    th.end_ms = 9000;
+    CHECK(!TravelHeld(th, 9500));
+    th.start_ms = 20000;  // a second travel after the first's end
+    CHECK(TravelHeld(th, 21000));
+    // the texts (the info log's lines; the offer's)
+    char t[200];
+    FastFollowText("Alice", 2140, t, sizeof(t));
+    CHECK(std::strcmp(t, "Alice fast-travelled 2.1 km: you are taken to them") == 0);
+    FastFollowText(nullptr, 650, t, sizeof(t));
+    CHECK(std::strcmp(t, "The host fast-travelled 650 m: you are taken to them") == 0);
+    FastAwayText("Bob", 1700, t, sizeof(t));
+    CHECK(std::strcmp(t, "Bob fast-travelled 1.7 km away") == 0);
+    RegroupText("Alice", 2140, -1, t, sizeof(t), false, true);
+    CHECK(std::strcmp(t, "Alice fast-travelled 2.1 km away: hold F or the pad's X to join them") == 0);
+    RegroupText("Alice", 2140, 51200, t, sizeof(t), false, true);
+    CHECK(std::strcmp(t, "Alice fast-travelled 2.1 km away: hold F or the pad's X to join them (52 s)") == 0);
+    RegroupOffer o;
+    OfferOpen(o, 0, 2140, false, true);
+    CHECK(o.open && o.fast && !o.repat);
+    OfferOpen(o, 0, 2140, true, true);  // a repatriation wins
+    CHECK(o.repat && !o.fast);
+}
+
 int main() {
     TestKind();
     TestHello();
+    TestCaps();
     TestCut();
     TestReserved();
     TestCutPlan();
+    TestDownMsg();
+    TestNodeMsg();
     TestLinked();
     TestCutFollow();
     TestBossFightCut();
     TestHold();
+    TestHoldKeep();
+    TestHoldHostDown();
     TestEpisode();
     TestSkip();
     TestPauseMirror();
@@ -1564,7 +2313,10 @@ int main() {
     TestFollowDecide();
     TestSectionIntro();
     TestFollowPose();
+    TestArrivalPoints();
     TestSectionHoldFollow();
+    TestFaint();
+    TestFastTravel();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

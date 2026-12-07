@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace st {
 
@@ -72,6 +73,9 @@ struct DebugOptions {
     // Partner voice: you hear your partner's voice from their body, and they hear yours (session.ini voice_sync=1;
     // off writes nothing, the mod's default is off). docs/audio-research.md section 15, Phase 2.
     bool partner_voice_sync = true;
+    // Round 48 (M14 G124): your partner's lines as subtitles with their name ("<name>: ..."), in the game's own subtitles
+    // (session.ini voice_subtitles=1 with voice_sync; off writes nothing, the mod's default is off).
+    bool partner_subtitles = true;
     // Partner sounds: you hear your partner's footsteps, foley and gun from their body, and they hear yours (session.ini
     // sound_sync=1; off writes nothing, the mod's default is off). docs/audio-research.md section 16, Phase 3.
     bool partner_sound_sync = true;
@@ -106,9 +110,40 @@ struct DebugOptions {
     // With host_save: structures, ladders and climbing ropes either player builds are shared (docs/world-sync.md; session.ini
     // world_sync, on by default in the mod with host_save=1). Off writes world_sync=0.
     bool share_world = true;
+    // Round 39 (M5 G41): as a guest (Join, the Local test's guest), your own copy of the world never completes a main or sub order
+    // nor starts a main order: your deliveries count on the host's game (their relay to the host comes later). session.ini
+    // story_guest_lock=3 (on) / 0 (off), written for every host_save guest.
+    bool guest_orders_lock = true;
+    // Round 40 (M6 G50): as a guest, after each load of the host's save your copy of the order cargo his Sam carries is removed
+    // from your Sam (the host carries it; your equipment, materials and other cargo stay). session.ini strip_order_cargo=1 (on) /
+    // 0 (off: the duplicate stays), written for every host_save guest.
+    bool strip_order_cargo = true;
+    // Round 42 (M8 G62): as a guest, your own gear (weapons, grenades, tools, equipment, boots, blood bags) is kept across each
+    // load of the host's save: what you lack after the load is given back, surplus consumables are removed (never the host's
+    // order cargo). session.ini guest_kit=1 (on) / 0 (off: your Sam is the host's copy after each load), written for every
+    // host_save guest.
+    bool guest_kit = true;
+    // Round 42 (M8 G63): in a host_save session, what the guest pays at a structure (chiral crystals, materials) is taken once
+    // from the host's stock, so it does not refill at her next load. session.ini resource_ledger=1 (on) / 0 (off), written for
+    // every host_save host and guest.
+    bool resource_ledger = true;
+    // Round 39 (M5 G42): as the host of a host_save session, right after one of your orders starts, completes or fails, your
+    // game is asked for its own autosave at your next safe point, so your partner follows your story within seconds.
+    // session.ini story_follow_quicksave=1 (on) / 0 (off), written for every host_save host.
+    bool follow_quicksave = true;
 };
 
 // The Advanced / LAN section (transport udp).
+// Round 49 (M15 G133 = M2 G23): Tools > Save backups, one row per backup of the host's saves (newest first).
+struct SaveBackupRow {
+    std::string name;     // the backup's folder (yyyyMMdd-HHmmss[-N]): restore_save_backup's argument
+    std::string when;     // "2026-12-06 18:02:03" (local time it was made)
+    std::string kind;     // "Before co-op" / "Before a restore (undo)"
+    std::string detail;   // "12 save slots, 31 MB"
+    bool restorable = true;   // it holds the logged-in Steam account's saves
+    std::string note;     // why not ("Another Steam account's saves")
+};
+
 struct LanSettings {
     std::string peer_ip;           // the partner's IPv4
     int port_local = 27555;
@@ -130,6 +165,7 @@ struct LinkView {
     // The co-op features the running game has off, with the reason (link-status.json "features_off", written by the
     // mod: the waiting screen, shared vehicles, riding together, vehicle hits). "" = all on (or an older mod).
     std::string features_off;
+    std::string quality;           // round 49 (M2 G15): "Loss 0.2 %, jitter 3 ms, up 12.0 KB/s, down 2.1 KB/s" ("" = unknown)
 };
 
 // The launcher's update from GitHub Releases (core/core_update.hpp).
@@ -254,6 +290,13 @@ public:
     // Sessions: each writes session.ini and starts the game through Steam.
     virtual bool host(std::string& code_out, std::string& error_out) = 0;
     virtual CodeCheck check_code(const std::string& code) const = 0;
+    // Round 49 (M2 G09): the host's code is kept across Host presses (the same secret). has_saved_code: one is kept;
+    // new_code drops it for a fresh one (refused while a game runs: it uses the current code).
+    virtual bool has_saved_code() const { return false; }
+    virtual bool new_code(std::string& error_out) {
+        error_out.clear();
+        return true;
+    }
     virtual bool join(const std::string& code, std::string& error_out) = 0;
     virtual bool solo_test(std::string& error_out) = 0;
     // Debug > Debug tools only: role=solo (the in-game debug menu and logging, no partner, no network).
@@ -267,13 +310,32 @@ public:
     virtual Role session_role() const = 0;
     virtual Transport session_transport() const = 0;
     virtual std::string join_code() const = 0;     // the host's code ("" otherwise). Never logged.
+    // Round 48 (M14 G25): a code Steam's Join Game handed over (the mod's join-request.txt, docs/launcher.md "Steam Join
+    // Game"): "+stranded_join <code>", returned once, then "". The Play page puts it into the Join tab. Never logged.
+    virtual std::string take_join_request() { return std::string(); }
     virtual LinkView link() const = 0;
     virtual bool session_pending() const = 0;      // a session record or session.ini exists (End session can do something)
 
     // Tools.
     virtual std::string mod_dir() const = 0;       // <game>\stranded_together
     virtual std::string mod_log_path() const = 0;  // <game>\stranded_together\stranded_together.log
-    virtual bool collect_logs(std::string& path_out, std::string& error_out) = 0;
+    // Round 49 (M15 G132): include_dumps packs the minidumps themselves (the player's tick, default off); path_out is the zip.
+    virtual bool collect_logs(bool include_dumps, std::string& path_out, std::string& error_out) = 0;
+    // Round 49 (M15 G132): after the game crashed (error.txt) or the mod wrote a minidump since the launcher last said so: the
+    // sentence for the once-per-crash notice that offers Collect logs ("" = nothing to say). Collect logs or Dismiss ends it.
+    virtual std::string crash_notice() const { return std::string(); }
+    virtual void dismiss_crash_notice() {}
+    // Round 49 (M15 G133 = M2 G23): the backups of your saves (stranded_together\backups) and putting one back. The restore is
+    // refused while a game runs, a session or the local test is on, or an update runs; your current saves are backed up first
+    // (a row "Before a restore (undo)"), so a restore can be undone. message_out: what happened, for the result line.
+    virtual std::vector<SaveBackupRow> save_backups() const { return {}; }
+    virtual std::string save_backups_dir() const { return std::string(); }
+    virtual bool restore_save_backup(const std::string& name, std::string& message_out, std::string& error_out) {
+        (void)name;
+        message_out.clear();
+        error_out = "Not available.";
+        return false;
+    }
 
     // Debug page.
     virtual DebugOptions debug_options() const = 0;

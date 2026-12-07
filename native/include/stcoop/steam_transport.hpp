@@ -203,7 +203,48 @@ struct SteamTransportConfig {
     // 205 session failed); 0 = no function pointer (section 20).
     std::uint8_t dispatch = 0;
     SteamLogFn log = nullptr;    // steam= lines (transport thread, no lock held)
+    // Round 49 (M15 G131, M2 G07): Steam's send clamps and buffer, set once at Global scope when the messages leg is ready
+    // (Utils004 SetConfigValue 10 / 11 / 9, int32; bytes per second and bytes). 0 = Steam's own default (not set).
+    std::int32_t send_rate_min = 0, send_rate_max = 0, send_buffer = 0;
+    // Round 49: the channels (messages leg). The play link uses kLinkChannel both ways; the in-game Steam self-test runs
+    // two transports of one account on two channels (steam_selftest.cpp).
+    std::int32_t channel_rx = steam_net::kLinkChannel, channel_tx = steam_net::kLinkChannel;
 };
+
+// ---- Round 49 (M15 G131; M2 G07 / G10): pure rules around the transport.
+// The send clamps as applied: negatives become 0 (not set), a max below the min is raised to the min, the buffer is at
+// least 64 KB when set (one save burst).
+struct SteamSendConfig { std::int32_t rate_min, rate_max, buffer; };
+inline SteamSendConfig SanitizeSendConfig(std::int32_t rate_min, std::int32_t rate_max, std::int32_t buffer) noexcept {
+    SteamSendConfig c{rate_min > 0 ? rate_min : 0, rate_max > 0 ? rate_max : 0, buffer > 0 ? buffer : 0};
+    if (c.rate_min && c.rate_max && c.rate_max < c.rate_min) c.rate_max = c.rate_min;
+    if (c.buffer && c.buffer < 64 * 1024) c.buffer = 64 * 1024;
+    return c;
+}
+// Reliable link packets per idle tick (the save burst's 16, else 4) paced by what Steam has not sent yet: at or above
+// kPaceSoftBytes at most 4, at or above kPaceHardBytes 1 (never 0: the RELACKs ride in these packets). A full Steam send
+// buffer returns LimitExceeded (25) and drops the datagram, which the reliable layer then retransmits into the same
+// queue; pacing keeps the queue below the buffer.
+inline constexpr std::uint32_t kPaceSoftBytes = 48u * 1024u;
+inline constexpr std::uint32_t kPaceHardBytes = 128u * 1024u;
+inline unsigned PacedReliablePackets(unsigned cap, std::uint32_t pending_bytes) noexcept {
+    if (pending_bytes >= kPaceHardBytes) return cap ? 1u : 0u;
+    if (pending_bytes >= kPaceSoftBytes) return cap < 4u ? cap : 4u;
+    return cap;
+}
+// G10: a failed transport (resolve timeout, Steam not ready, a fault inside steamclient) is stopped and started again by
+// its owner after RestartDelayMs(attempt) (5 s, 10 s, 20 s, 40 s, then every 60 s). A fault restarts at most
+// kMaxFaultRestarts times per run (each attempt latches its own fault; the second fault stays off).
+inline constexpr unsigned kMaxFaultRestarts = 1;
+inline std::uint32_t RestartDelayMs(unsigned attempt) noexcept {
+    std::uint32_t ms = 5000;
+    for (unsigned i = 0; i < attempt && ms < 60000; ++i) ms *= 2;
+    return ms < 60000 ? ms : 60000;
+}
+inline bool RestartAllowed(bool fault, unsigned fault_restarts_done) noexcept { return !fault || fault_restarts_done < kMaxFaultRestarts; }
+// The send-config state the transport reports.
+enum class SendConfigState : std::uint8_t { off, ok, refused, no_utils, fault };
+const char* SendConfigStateName(SendConfigState state) noexcept;
 
 struct SteamSink {
     void (*on_datagram)(void* ctx, const std::uint8_t* data, std::size_t size, const Endpoint& from) noexcept = nullptr;
@@ -223,6 +264,14 @@ struct SteamTransportStats {
     // within kDupWindowMs), and the dispatch state.
     std::uint64_t accept_dup, pumps;
     std::uint8_t dispatch;        // DispatchState
+    // Round 49 (M15 G131, M2 G07): sends refused with LimitExceeded (25, Steam's send buffer full; also in send_fail),
+    // the quick-status polls, the newest quick status of the peer's session (pending bytes, Steam's send-rate estimate,
+    // ping, quality x1000, bytes per second) and the send-config state.
+    std::uint64_t send_limit, quick_polls;
+    bool quick_valid;
+    std::int32_t pending_unreliable, pending_reliable, send_rate, ping_ms, quality_local, quality_remote;
+    std::uint32_t out_bps, in_bps;
+    std::uint8_t send_config;     // SendConfigState
 };
 // The function-pointer dispatch as the transport reports it.
 enum class DispatchState : std::uint8_t { off, on, refused };
@@ -233,7 +282,7 @@ public:
     static constexpr std::int32_t kReceiveBatch = 32;
     static constexpr unsigned kReceivePasses = 4;
     static constexpr std::uint32_t kWaitMs = 2;
-    static constexpr std::uint64_t kRouteMs = 1000;
+    static constexpr std::uint64_t kRouteMs = 250;  // round 49: the route and quick status at 4 Hz (pacing reads the pending bytes)
     static constexpr std::uint64_t kStatsMs = 10000;
     static constexpr std::uint64_t kSendFailLogMs = 10000;
     static constexpr std::uint32_t kResolvePollMs = 50;
@@ -274,6 +323,10 @@ public:
     std::int32_t steam_state() const noexcept { return steam_state_; }
     std::uint64_t peer_id() const noexcept { return static_cast<std::uint64_t>(peer_id_); }
     DispatchState dispatch_state() const noexcept { return static_cast<DispatchState>(dispatch_state_); }
+    // Round 49 (M15 G131, M2 G07): bytes Steam has not sent to the peer yet (its newest quick status: unreliable + reliable)
+    // plus the datagrams still in our send ring (1200 each at most). 0 without a valid quick status and an empty ring.
+    std::uint32_t pending_bytes() const noexcept;
+    SendConfigState send_config_state() const noexcept { return static_cast<SendConfigState>(send_config_); }
     const char* dispatch_reason() const noexcept { return dispatch_reason_; }
 
 private:
@@ -291,6 +344,7 @@ private:
     void pump_dispatch(std::uint64_t now) noexcept;
     void uninstall_dispatch() noexcept;
     void park() noexcept;
+    void apply_send_config() noexcept;
     void wait_idle() noexcept;
     void fault(const char* where) noexcept;
     void log_line(const char* text) noexcept;
@@ -334,13 +388,20 @@ private:
     // Counters: written by the transport thread (ring_full also by producers).
     volatile long long tx_ = 0, rx_ = 0, ring_full_ = 0, send_fail_ = 0, send_invalid_ = 0, too_large_ = 0, foreign_ = 0,
                        bad_identity_ = 0, bad_size_ = 0, denied_ = 0, accepted_ = 0, accept_refused_ = 0, closed_idle_ = 0,
-                       closed_foreign_ = 0, release_ = 0, received_ = 0, faults_ = 0, accept_dup_ = 0, pumps_ = 0;
+                       closed_foreign_ = 0, release_ = 0, received_ = 0, faults_ = 0, accept_dup_ = 0, pumps_ = 0, send_limit_ = 0,
+                       quick_polls_ = 0;
+    // Round 49: the newest quick status (transport thread writes, any thread reads; each value on its own).
+    volatile long quick_valid_ = 0, pending_unrel_ = 0, pending_rel_ = 0, send_rate_ = 0, ping_ms_ = 0, quality_local_ = -1,
+                  quality_remote_ = -1, out_bps_ = 0, in_bps_ = 0, send_config_ = 0;
+    bool quick_off_ = false;  // the guard bytes after the 0x78-byte quick status were touched: no quick buffer again
     std::uint64_t next_idle_ms_ = 0, next_route_ms_ = 0, next_stats_ms_ = 0, send_fail_log_ms_ = 0;
     std::uint64_t logged_[8]{};
     bool stats_logged_ = false;
     std::int32_t logged_state_ = -1;
     std::uint8_t logged_route_ = 0;
     std::uint8_t info_[steam_net::kConnInfoSize]{};
+    static constexpr std::size_t kQuickBuffer = 0x100;  // 0x78 used, the rest guard bytes
+    std::uint8_t quick_[kQuickBuffer]{};
 };
 
 }  // namespace stcoop::lab

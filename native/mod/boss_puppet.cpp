@@ -19,6 +19,7 @@
 #include "boss_rules.hpp"
 #include "boss_sync.hpp"
 #include "boss_watch.hpp"
+#include "bt_tar.hpp"
 #include "coop_session.hpp"
 #include "dev_tools.hpp"
 #include "enemy_census.hpp"
@@ -33,6 +34,8 @@
 #include "game_api.hpp"
 #include "link.hpp"
 #include "log.hpp"
+#include "native_ui.hpp"
+#include "notice_rules.hpp"
 #include "partner_holo.hpp"
 #include "partner_source.hpp"
 #include "pose_wire.hpp"
@@ -230,8 +233,10 @@ struct Link {
     R::ShowCap show;
     std::uint8_t mask = 0;         // BST1 byte 18 (ShowMask)
     R::LifeLine life;
+    st::notice::rules::HealthSteps steps;  // round 40: the info log's 75 / 50 / 25 % and defeated (boss_puppet_life_line=1)
     std::uint32_t fed = 0, filtered = 0, lines = 0;
     char life_text[160] = {};      // the newest life line (LifeText: the section banner shows it in a boss battle)
+    bool fight = false;            // round 47 (M13 G109): the host's fistfight (bpup::FightOn, or boss_puppet 5's stand-in)
 } g_k;
 constexpr std::uint8_t kHiggsBit = 1u << 2;  // boss::Bit(boss::Class::higgs)
 bool LinkRole() { return g_role == 2 && g_classes != 0; }
@@ -249,6 +254,21 @@ struct Hits {
     std::uint16_t test_attack = 0;
     double test_next = 0;
 } g_hk;
+// Round 47 (M13 G109): the story fight. His phase as read (no phase hides the puppet), the fistfight pair, the tar mirror (bt_tar's
+// boss source: bt::tar::BossTar) and boss_puppet 5's test override (hidden runs only: what the puppet reads as his phase / fight).
+struct Story {
+    bool tar_key = false;           // boss_puppet_tar
+    float tar_m = R::kTarRadiusDefM;  // boss_puppet_tar_m
+    bool fight_hits = false;        // boss_puppet_fight_hits
+    R::PhaseTrack phase;
+    bool tar_up = false, tar_refused_logged = false;
+    const char* tar_why = "not started";
+    double tar_next = 0;
+    std::uint32_t tar_ons = 0, fight_ons = 0;
+    R::TestOverride ov;
+} g_st;
+std::uint8_t PhaseNow() { return g_st.ov.phase >= 0 ? static_cast<std::uint8_t>(g_st.ov.phase) : g_f.last.phase; }
+
 // The link still feeds the puppet: puppet mode now, or within kModeGoneMs of it (one late BST1 does not remove it).
 bool LinkFeedOn(double now) { return LinkRole() && now - g_k.last_puppet_ms < R::kModeGoneMs; }
 bool CensusHasHiggs() { return bosssync::AnyBoss(2, nullptr, nullptr); }
@@ -303,10 +323,23 @@ void LoopStop() {
     g_l.on = false;
 }
 
+// Round 47 F0 (review lesson 11): the tar mirror's CLEAR when this module stops feeding it while it is up (TarTick no longer runs
+// once g_off is set): bt_tar takes a partner's HUNT again at once (its own expiry would end it 3 s later otherwise). Game thread;
+// bt_tar's BossTar is its own state only (no game call).
+void TarDrop(const char* why) {
+    if (!g_st.tar_up) return;
+    const double c[3] = {g_f.last.pos[0], g_f.last.pos[1], g_f.last.pos[2]};
+    const bool ok = bt::tar::BossTar(false, c, g_st.tar_m, g_now);
+    g_st.tar_up = false;
+    g_st.tar_why = why;
+    Log("[bpup] tar mirror off (#%u): %s%s", g_st.tar_ons, why, ok ? "" : " (bt_tar did not take the CLEAR: its view ends by itself in 3 s)");
+}
+
 // Section 8: any fault in a puppet path stops every puppet call for the session; the entity is left as it is (leaked: no
 // removal on an entity a faulted call may have left locked).
 void Off(const char* why) {
     ++g_c.faults;
+    TarDrop("the puppet is off");
     ReleaseSlotAndWatch();
     LoopStop();
     if (g_orphan.on) {  // no call on it either: left to the world
@@ -621,7 +654,7 @@ void LiveTick(double now, game::Entity* local, bool local_active, const double (
     const char* place_why = have_place ? R::PlaceWhy(pos, extrap, sam, sam_ok) : "no place yet";
     R::HideIn h;
     h.sbs_age_ms = g_f.last_rx >= 0 ? now - g_f.last_rx : 1e18;
-    h.flags = g_f.last.flags, h.phase = g_f.last.phase, h.state = g_f.last.state;
+    h.flags = g_f.last.flags, h.phase = PhaseNow(), h.state = g_f.last.state;
     h.cutscene = esync::CutsceneNow();
     h.local_active = local_active;
     h.jump_held = g_f.jump.held;
@@ -634,6 +667,7 @@ void LiveTick(double now, game::Entity* local, bool local_active, const double (
         g.same_area = g_k.same_area;
         g.not_held = !HeldBehindHost();
         g.census_clear = !CensusHasHiggs();
+        g.fight = g_k.fight;  // round 47 (G109): the fistfight pair
         h.host_down = esync::PeerDownNow();
     }
     h.gate_why = R::GateWhy(g);
@@ -680,6 +714,16 @@ void LiveTick(double now, game::Entity* local, bool local_active, const double (
         LogHidden(hide, now, true);
     } else if (!g_p.visible && hide) {
         LogHidden(hide, now, false);
+    }
+    // round 47 (M13 G109): his phase as read, logged at each change with what the puppet does (no phase hides it any more)
+    {
+        const std::uint8_t prev = g_st.phase.last, ph = PhaseNow();
+        if (const int pn = g_st.phase.Note(ph)) {
+            char was[16] = "";
+            if (pn == 2) std::snprintf(was, sizeof(was), "%u -> ", static_cast<unsigned>(prev));
+            Log("[bpup] his phase %s%s (%s #%u%s): the puppet %s%s", was, R::PhaseName(ph), pn == 2 ? "change" : "first frame, change", g_st.phase.changes,
+                g_st.ov.phase >= 0 ? ", boss_puppet 5" : "", g_p.visible ? "stays shown" : "hidden: ", g_p.visible ? "" : hide ? hide : "not shown yet");
+        }
     }
     // drive: the forced model update only when the game stalled 100 ms, shown, Sam up
     if (g_p.slot >= 0 && R::ForceDue(g_p.visible, local_active, now - g_p.last_game_ms)) {
@@ -752,6 +796,7 @@ void PuppetTick(double now, game::Entity* local, bool local_active) {
             g.same_area = g_k.same_area;
             g.not_held = !HeldBehindHost();
             g.census_clear = !CensusHasHiggs();
+            g.fight = g_k.fight;  // round 47 (G109): the fistfight pair
         }
         const char* why = R::GateWhy(g);
         if (!why && link_on && !g_k.puppet) why = "the mode is not puppet";
@@ -846,6 +891,10 @@ bool StatusOp(char* msg, std::size_t cap) {
     if (LinkRole())
         Log("[bpup]   link: mode %s (host's Higgs %05X, same area %d), can show %s, %u SBS1 fed, %u filtered, %u life lines", g_k.puppet ? "puppet" : "not puppet",
             g_k.peer_id, g_k.same_area ? 1 : 0, g_k.mask ? "higgs" : "none", g_k.fed, g_k.filtered, g_k.lines);
+    if (LinkRole())
+        Log("[bpup]   story fight: his phase %s (%u changes), fistfight %s (%u), tar mirror %s (%u on; %s), boss_puppet 5 %s", R::PhaseName(PhaseNow()),
+            g_st.phase.changes, g_k.fight ? "on" : "off", g_st.fight_ons, g_st.tar_up ? "UP" : "down", g_st.tar_ons, g_st.tar_up ? "his tar phase" : g_st.tar_why,
+            g_st.ov.On() ? "on" : "off");
     if (LinkRole() && g_hk.key) {
         std::uint32_t tested = 0, lost = 0;
         ephit::PuppetCounts(&tested, &lost);
@@ -868,6 +917,7 @@ void LinkTick(double now) {
         // review fix: a new puppet session starts its own feed (no stale track, sender clock or jump guard from an earlier host or
         // link generation; FeedLinkSbs takes frames only in puppet mode, so none is lost)
         if (g_p.st == R::PupState::idle) g_f.Reset();
+        g_st.phase.Reset();  // round 47 (G109): his phases counted per puppet session
         Log("[bpup] link: puppet mode on for the host's Higgs %05X (his SBS1 feed the puppet here; %s)", v.peer_id & 0x1FFFFFu,
             g_hk.key ? "her hits on it go to him" : "show only");
     } else if (!puppet && g_k.puppet)
@@ -881,9 +931,22 @@ void LinkTick(double now) {
     } else {
         g_k.same_area = false;
         g_k.life.Reset();
+        g_k.steps.Reset();
         g_k.life_text[0] = 0;
     }
     g_k.puppet = puppet;
+    // round 47 (M13 G109): the fistfight, his HiggsFight bit (gs 34) in his BST1 entry for the view's Higgs (boss_puppet 5 can stand in)
+    const bool fight = g_st.ov.fight >= 0 ? (puppet && g_st.ov.fight == 1) : R::FightOn(puppet, got && v.peer_gs_ok, v.peer_gs);
+    if (fight && !g_k.fight) {
+        ++g_st.fight_ons;
+        Log("[bpup] fistfight on (#%u): the host's HiggsFight%s: the puppet stays shown beside his body (the pair; her hold behind his cutscene does "
+            "not hide it); her hits %s; the partner body %s",
+            g_st.fight_ons, g_st.ov.fight >= 0 ? " (boss_puppet 5's stand-in)" : " (gs bit 34 in his BST1)",
+            g_st.fight_hits ? "armed as before (boss_puppet_fight_hits=1)" : "not armed (show only: boss_puppet_fight_hits=0)", realbody::PhaseName());
+    } else if (!fight && g_k.fight) {
+        Log("[bpup] fistfight over (#%u)%s", g_st.fight_ons, puppet ? "" : ": the mode is not puppet");
+    }
+    g_k.fight = fight;
     // the show capability: configured, the spawner and the pose functions usable, body 12 not refused in this area; 2 s stable,
     // held while a puppet exists
     std::uint16_t a = 0;
@@ -912,6 +975,14 @@ void LinkTick(double now) {
     std::uint32_t gen = 0;
     bool from_host = false;
     if (!link::PeerName(name, sizeof(name), &gen, &from_host) || !name[0]) std::snprintf(name, sizeof(name), "Host");
+    // Round 40 (native UI): with the life line asked for, the player's lines are the game's info log at the health steps only
+    // (75 / 50 / 25 % and defeated); the banner's every-change line is the developer view (overlay_banners=1).
+    if (const int step = g_life_show ? g_k.steps.Step(pct) : -1; step >= 0) {
+        char line[160];
+        st::notice::rules::HealthStepText(name, "Higgs", step, line, sizeof(line));
+        const bool queued = nativeui::Post(line);
+        Log("[bpup] life line step %d%%: \"%s\"%s", step, line, queued ? " (to the info log)" : " (log only: the native notices are off)");
+    }
     char text[160];
     R::LifeLineText(name, pct, down, text, sizeof(text), hit);
     // boss_puppet_life_line=0 (the default): logs only; the banner keeps "<host> is in a boss battle"
@@ -958,6 +1029,7 @@ void HitsTick(double now, game::Entity* local) {
     a.puppet_mode = FeedLive(now);
     a.live = g_p.st == R::PupState::live;
     a.visible = g_p.visible && g_p.have_set;
+    a.fight = g_k.fight, a.fight_hits = g_st.fight_hits;  // round 47 (G109): show only in his fistfight unless boss_puppet_fight_hits=1
     game::WorldTransform sx{};
     a.sam_ok = local && game::TryGetTransform(local, &sx);
     if (a.sam_ok) {
@@ -1017,6 +1089,67 @@ void HitsTick(double now, game::Entity* local) {
     }
 }
 
+// ---------------------------------------------------------------- round 47 (M13 G109): the tar mirror (the guest)
+// Every tick on the guest: while his Higgs is in his tar phase (bpup::TarWhy), bt_tar's boss source is fed his newest place every
+// 250 ms (a tar disc of boss_puppet_tar_m at his place: her Sam wades in it as his does); its CLEAR when that ends. bt_tar's own
+// gate decides the record (never on her own real save). Nothing else is written.
+void TarTick(double now) {
+    R::TarIn t;
+    t.key = g_st.tar_key;
+    t.linked = FeedLive(now);
+    t.sbs_age_ms = g_f.last_rx >= 0 ? now - g_f.last_rx : 1e18;
+    t.phase = PhaseNow();
+    t.flags = g_f.last.flags, t.state = g_f.last.state;
+    t.fight = g_k.fight;
+    const double c[3] = {g_f.last.pos[0], g_f.last.pos[1], g_f.last.pos[2]};
+    t.place_ok = g_f.have && std::isfinite(c[0]) && std::isfinite(c[1]) && std::isfinite(c[2]) && std::fabs(c[0]) < R::kCoordMax &&
+                 std::fabs(c[1]) < R::kCoordMax;
+    t.was_up = g_st.tar_up;
+    const char* why = R::TarWhy(t);
+    if (why) {
+        g_st.tar_refused_logged = false;
+        if (g_st.tar_up) {
+            bt::tar::BossTar(false, c, g_st.tar_m, now);
+            g_st.tar_up = false;
+            Log("[bpup] tar mirror off (#%u): %s", g_st.tar_ons, why);
+        }
+        g_st.tar_why = why;
+        return;
+    }
+    if (now < g_st.tar_next) return;
+    g_st.tar_next = now + R::kTarFeedMs;
+    const bool took = bt::tar::BossTar(true, c, g_st.tar_m, now);
+    if (took && !g_st.tar_up) {
+        ++g_st.tar_ons;
+        Log("[bpup] tar mirror on (#%u): his phase %s%s: a tar disc r %.0f m at his place (%.1f, %.1f, %.1f) in her world (bt_tar's record, its gate)",
+            g_st.tar_ons, R::PhaseName(t.phase), g_st.ov.phase >= 0 ? " (boss_puppet 5)" : "", static_cast<double>(g_st.tar_m), c[0], c[1], c[2]);
+    } else if (!took && g_st.tar_up) {
+        Log("[bpup] tar mirror dropped (#%u): bt_tar no longer takes it (stopped, or another hunt holds its view)", g_st.tar_ons);
+    } else if (!took && !g_st.tar_refused_logged) {
+        g_st.tar_refused_logged = true;
+        Log("[bpup] tar mirror not taken by bt_tar (bt_tar=0, stopped, or a partner's hunt or the bt_sync 12 test holds its view)");
+    }
+    g_st.tar_up = took;
+    g_st.tar_why = took ? "his tar phase" : "bt_tar did not take it";
+}
+
+// boss_puppet 5 <phase> <fight> (the guest, hidden runs only): what her puppet reads as his phase and his HiggsFight bit. A test of
+// the story-fight rules with his real frames; 9 9 ends it.
+bool OverrideOp(double p, double f, char* msg, std::size_t cap) {
+    if (g_role != 2) return Refuse(msg, cap, "the guest only (what her puppet reads)", 5);
+    if (!automation::Enabled()) return Refuse(msg, cap, "hidden runs only", 5);
+    if (!LinkRole()) return Refuse(msg, cap, "the puppet is off here (boss_puppet_classes)", 5);
+    R::TestOverride o;
+    if (!R::OverrideArgs(p, f, &o)) return Refuse(msg, cap, "boss_puppet 5 <phase 0..3 | 9 his own> <fight 0 | 1 | 9 his own>", 5);
+    g_st.ov = o;
+    char ph[16] = "his own", fi[16] = "his own";
+    if (o.phase >= 0) std::snprintf(ph, sizeof(ph), "%d", o.phase);
+    if (o.fight >= 0) std::snprintf(fi, sizeof(fi), "%d", o.fight);
+    Log("[bpup] boss_puppet 5: the puppet reads his phase %s and his fistfight %s (a test: his real frames otherwise)", ph, fi);
+    std::snprintf(msg, cap, "phase %s, fistfight %s", ph, fi);
+    return true;
+}
+
 bool HitTestOp(double attack_v, double n_v, char* msg, std::size_t cap) {
     if (!std::isfinite(attack_v) || attack_v < 1 || attack_v > 0xFFFF) return Refuse(msg, cap, "the attack must be 0x1..0xFFFF", 2);
     const auto attack = static_cast<std::uint16_t>(attack_v);
@@ -1036,10 +1169,18 @@ void Install(const Config& cfg) noexcept {
     g_tools = automation::Enabled() || cfg.dev_tools;
     g_classes = cfg.role == Role::guest ? (cfg.boss_puppet_classes & kHiggsBit) : 0u;
     g_life_show = cfg.boss_puppet_life_line;
+    g_st.tar_key = cfg.boss_puppet_tar && cfg.bt_tar >= 1;
+    g_st.tar_m = R::TarRadius(cfg.boss_puppet_tar_m);
+    g_st.fight_hits = cfg.boss_puppet_fight_hits;
     g_hk.key = g_classes && !R::HitsKeyRefusal(g_role, cfg.boss_puppet_classes, cfg.boss_puppet_hits, cfg.boss_share && cfg.boss_sync);
     if (g_classes)
         Log("[bpup] phase 2 on (the guest): higgs is in boss_puppet_classes; the host's Higgs is shown as a puppet here in puppet mode (%s)",
             g_hk.key ? "phase 3: her hits on it go to him, boss_puppet_hits=1" : "show only");
+    if (g_classes)
+        Log("[bpup] story fight (round 47): no phase hides the puppet; tar mirror %s (r %.0f m, his tar phase 2); in his fistfight the puppet stays "
+            "shown beside his body, her hits %s",
+            g_st.tar_key ? "on" : cfg.boss_puppet_tar ? "off (bt_tar=0)" : "off (boss_puppet_tar=0)", static_cast<double>(g_st.tar_m),
+            g_st.fight_hits ? "armed (boss_puppet_fight_hits=1)" : "not armed (show only)");
 }
 
 void FeedLinkSbs(const bshare::Sbs& s, double now_ms) noexcept {
@@ -1086,6 +1227,12 @@ void Tick(double now_ms, game::Entity* local, bool local_active) noexcept {
         if (!g_off) Guarded([&] { PuppetTick(now_ms, local, local_active); });  // review fix: a fault in the loopback stops this tick's puppet calls
         g_in_call = false;
     }
+    // round 47 (M13 G109): the tar mirror (every tick on the guest: its CLEAR when the feed goes)
+    if (LinkRole() && !g_off) {
+        g_in_call = true;
+        Guarded([&] { TarTick(now_ms); });
+        g_in_call = false;
+    }
     // phase 3: after the puppet's place is set this tick (and every tick, so a hidden or gone puppet disarms the detours)
     if (LinkRole() && g_hk.key) {
         g_in_call = true;
@@ -1107,6 +1254,8 @@ void EmergencyStop() noexcept {
     const double none[3] = {};
     ephit::SetPuppetTarget(false, 0, none);
     g_hk.armed = false, g_hk.test_left = 0;
+    // round 47 F0: the tar mirror is forgotten without a call (any thread; bt_tar stops in the same emergency stop and its view expires)
+    g_st.tar_up = false;
     if (g_off || (g_p.st == R::PupState::idle && !g_l.on)) return;
     LoopStop();
     ReleaseSlot();
@@ -1152,9 +1301,9 @@ void AfterStop() noexcept {
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     try {
         const double op = v[0];
-        if (op != 0 && op != 1 && op != 2 && op != 3 && op != 4) {
-            Log("[bpup] boss_puppet %.0f refused: no such op (0 the model probe, 1 the loopback, 2 test hits, 3 off, 4 status)", op);
-            std::snprintf(msg, cap, "op %.0f: no such op (0, 1, 2, 3 or 4)", op);
+        if (op != 0 && op != 1 && op != 2 && op != 3 && op != 4 && op != 5) {
+            Log("[bpup] boss_puppet %.0f refused: no such op (0 the model probe, 1 the loopback, 2 test hits, 3 off, 4 status, 5 the story-fight override)", op);
+            std::snprintf(msg, cap, "op %.0f: no such op (0, 1, 2, 3, 4 or 5)", op);
             return false;
         }
         bool ok = false;
@@ -1164,6 +1313,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
             else if (op == 1) ok = LoopOn(v[1], msg, cap);
             else if (op == 2) ok = HitTestOp(v[1], v[2], msg, cap);
             else if (op == 3) ok = LoopOff(msg, cap);
+            else if (op == 5) ok = OverrideOp(v[1], v[2], msg, cap);
             else ok = StatusOp(msg, cap);
         });
         g_in_call = false;

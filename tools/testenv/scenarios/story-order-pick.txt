@@ -1,0 +1,65 @@
+# Round 37 G29 (docs/coop-roadmap.md M3): story_order resolves a main Order No. to the in-progress record, not the DC
+# nightmare rematch (20xxx / 25xxx) that shares it. Solo, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios story-order-pick -SeedSaves story-pack -Id g29
+# Points 11 / 10 / 13 (read only): 'story_order 0 N' must report the id the 'story 0' summary lists as in progress (Order 2
+# id 20, Order 1 id 10, Order 5 id 60, Order 6 id 65); its "[story] order N record:" line lists the other records with
+# that Order No. (the probe runs 20261203-204052 read 25320 / 25130 / 25610). Point 12 (Order 3 done, nothing running):
+# 'story_order 0 4' must pick the story Order 4, not 25500; then R3 again on that record (optional steps): the start,
+# the carrier (gear 0) and the summary, to see whether a real main-order start creates cargo.
+# covers: story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start
+log G29: story point 11 (Order 2 in progress, id 20)
+action story_load 11
+waitlog 150 \[story\] load of manualsave11: in the world after
+waitlog 20 \[story\] after the load of manualsave11:
+wait 6000
+action story 0
+waitlog 10 \[debug\] action #[0-9]+ Story: Episode 1 .*in progress: Order 2 \(main, id 20\)
+action story 1
+action story_order 0 2
+waitlog 10 \[story\] order 2 record: id
+waitlog 10 \[story\] order 2: id 20 main
+log G29: story point 10 (Order 1 in progress, id 10)
+action story_load 10
+waitlog 150 \[story\] load of manualsave10: in the world after
+waitlog 20 \[story\] after the load of manualsave10:
+wait 6000
+action story 0
+action story_order 0 1
+waitlog 10 \[story\] order 1 record: id
+waitlog 10 \[story\] order 1: id 10 main
+log G29: story point 13 (Orders 5 and 6 in progress, ids 60 and 65)
+action story_load 13
+waitlog 150 \[story\] load of manualsave13: in the world after
+waitlog 20 \[story\] after the load of manualsave13:
+wait 6000
+action story 0
+action story_order 0 5
+action story_order 0 6
+waitlog 10 \[story\] order 5: id 60 main
+waitlog 10 \[story\] order 6: id 65 sub
+log G29: story point 12 (Order 3 done, nothing running): Order 4 is the story order, then R3 on it
+action story_load 12
+waitlog 150 \[story\] load of manualsave12: in the world after
+waitlog 20 \[story\] after the load of manualsave12:
+wait 6000
+action story 0
+action story_order 0 4
+waitlog 10 \[story\] order 4 record: id [0-9]+ DS
+until 60 5000 \[story\] order 4: id .*; start gate free => action story_order 0 4
+action gear 0
+?action story_order 1 4
+?waitlog 40 \[story\] order 4 started: attempt 4 after
+?wait 6000
+action story 0
+action gear 0
+action story_order 0 4
+screenshot p12
+nolog \[story\] order [0-9]+ record: id [0-9]+ [^,]*\(DC nightmare\)
+nolog \[story\].*FAULTED
+quit

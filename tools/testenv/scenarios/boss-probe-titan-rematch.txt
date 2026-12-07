@@ -1,0 +1,91 @@
+# Round 47 (M13 G108, design35b P-T1 route T-B; docs/coop-session.md "The Titan link (M13 G108)"), solo, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios boss-probe-titan-rematch -SeedSaves story-pack -Id round47-titan-rematch
+# The Titan's own rematch (Order 64's nightmare 20610, nightmare 4, area 1400) on story point 14 (postgame-ep15, in the open
+# world; route T-A, point 12 + Order 69, stops in the private room: run 20261206-065202). The Higgs rematch's
+# way (boss-probe-higgs-rematch): the area first (story_area 1400: no arrival in the game's data, the jump clears it), then the
+# order by its id (story_order_id 1 20610: a start only, its gate free in area 1400), then (only with BossBattle held) its large
+# scene (story_scene 1 20610). Questions: does the Titan spawn, is it a catcher-manager record (the census lists titan:<key>;
+# bt_catlink reads its [DSCatcherTitanDamageComponent+0x880]+0x50 life, flags and phase table), and does the host's Titan apply
+# (catcher_link 1: two direct test applies of 5) take, read back and stay in its phase? The enemy census (flags 13) at +5 / +15 /
+# +30 s finds a Titan damage component on any actor. Sam invulnerable (dev_god 2); a death fails the run. Never a complete, a
+# fail or story_scene 2: the run ends with quit (no return, no save).
+# Every step whose outcome is a question is optional (a failed optional step still marks the run failed; read the log).
+# covers: bt-catlink enemies story
+# select: probe
+role solo
+graphics low
+timeout 360
+ini dev_tools=1
+ini boss_probe=1
+ini catcher_link=1
+ini catcher_link_types=quad,titan
+start story 14
+waitworld 120
+action dev_god 2
+waitlog 10 \[dev\] god mode: .*-> 2
+waitlog 5 \[config\] catcher_link_types=quad,titan catcher_puppet=1 boss_link_census=1
+waitlog 5 \[bt\] catlink: Titan byte checks 5/5 ok; the Titan apply ok
+waitlog 5 \[bt\] catlink: solo: Titan link on
+wait 3000
+log BASELINE
+action story_order_id 0 20610
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order id 20610:
+# ---- into nightmare 4 (area 1400)
+log AREA JUMP TO 1400
+action story_area 1400
+waitnew 10 \[story\] area jump [0-9]+ -> 1400 requested
+waitlog 90 \[story\] area jump: in area 1400 after
+?waitlog 10 \[story\] area jump: 5 s later in area 1400 .* - standing
+wait 2000
+screenshot 00-area-1400
+# ---- the rematch by its id, in area 1400
+log ORDER ID 20610 START IN AREA 1400
+untilnew 60 5000 \[story\] order id 20610: .*; start gate free => action story_order_id 0 20610
+action story_order_id 1 20610
+waitnew 10 \[story\] order id 20610 start requested
+?waitlog 40 \[story\] order id 20610 started: attempt 4 after
+?waitlog 15 \[boss\] gs bits now BossBattle 1
+wait 5000
+?action story_scene 0 20610
+?action story_scene 1 20610
+wait 3000
+log CENSUS +5 S
+action enemy_census 611 0 13
+waitlog 30 \[enemy\] census done tag=611
+action catcher_link 0
+waitnew 5 \[bt\] catlink: status \(action\)
+screenshot 01-titan-5s
+wait 10000
+log CENSUS +15 S
+action enemy_census 612 0 13
+waitlog 30 \[enemy\] census done tag=612
+action catcher_link 0
+screenshot 02-titan-15s
+wait 12000
+log CENSUS +30 S
+action enemy_census 613 0 13
+waitlog 30 \[enemy\] census done tag=613
+action catcher_link 0
+?waitlog 5 \[bt\] catlink: census: record [0-9A-F]{5} Titan \(type 3\)
+?waitlog 5 \[boss\] census \(solo\): .*titan:[0-9A-F]{5}:
+?waitlog 5 \[bt\] catlink: record [0-9A-F]{5} Titan live
+screenshot 03-titan-30s
+# ---- the host's Titan apply: two direct test applies of 5 on this world's nearest record (the Titan when it is one)
+log TITAN TEST APPLY
+?action catcher_link 1 5 2
+?waitlog 5 \[bt\] catlink: solo: hit test #1 on Titan [0-9A-F]{5} \(5\.0\): applied
+?waitlog 5 \[bt\] catlink: solo: hit test #2 on Titan [0-9A-F]{5} \(5\.0\): (applied|his Titan is at its phase floor)
+wait 3000
+action catcher_link 0
+wait 2000
+screenshot 04-after-tests
+log QUIT
+nolog \[gate\] OTGC WRITE
+nolog \[boss\] gs bits now .*bit42 1
+nolog \[bt\] catlink: .*FAULTED
+nolog \[bt\] catlink: (Titan )?byte check FAILED
+nolog \[enemy\] census byte check FAILED
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULTED
+quit

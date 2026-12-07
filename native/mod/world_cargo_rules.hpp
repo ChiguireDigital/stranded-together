@@ -1,0 +1,851 @@
+// Round 43 (M9 G68, docs/coop-session.md "World cargo"): cargo on the ground in one world, the pure part. world_cargo.cpp reads
+// the pieces lying in this game's world near its Sam (dropped, placed, thrown, spilled and lost cargo: the baggage manager's
+// DSBaggage2 pieces on no holder with an entity of their own) and sends them as a BAG1 census; the partner's game draws each as a
+// collision-off prop (bag_model's exact baggage model), never a real piece. The host keeps the cargo table: one entry per piece
+// with a session id (the actor ids differ between worlds: a piece is matched by its NameCode and position), the world(s) it lies
+// in, who carries it (the owner) and the pick-up arbitration (a request from the guest, the host's own pick-up; exactly one
+// owner). The guest's grant becomes a proxy on her (G69, not built: until then a grant is refused unless a hidden run's test
+// switch allows a table-only grant). Lost cargo lies on the ground too and goes in the same table. Unit-tested in
+// tests/world_cargo_rules_tests.cpp. No game.
+#pragma once
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+namespace st::wcargorules {
+
+// ---------------------------------------------------------------- distances and limits
+inline constexpr double kCensusRadiusM = 120.0;  // the sender's census: pieces on the ground within this of its Sam
+inline constexpr double kDrawM = 150.0;          // the receiver draws a partner piece within this of its own Sam
+inline constexpr double kTwinM = 1.5;            // the same piece in both worlds (a save both loaded): same NameCode this close
+inline constexpr double kOnSamM = 4.0;           // a held piece within this of Sam is on Sam (dev_cargo's kOnSamM)
+inline constexpr double kMoveM = 0.2;            // a piece moved (a census goes out again)
+inline constexpr double kGoneMarginM = 5.0;      // a piece missing from a census well inside its radius is gone from that world
+inline constexpr unsigned kMaxPieces = 24;       // per BAG1 census
+inline constexpr unsigned kMaxHeld = 4;          // of those, pieces on the sender's Sam that lay on the ground before (kHeld)
+inline constexpr unsigned kTableMax = 96;        // the host's table
+inline constexpr unsigned kMemo = 64;            // the sender's memory of the pieces it saw on the ground / on its Sam
+inline constexpr unsigned kAnswersKept = 16;     // the host's answered requests (a resent request gets the same answer)
+inline constexpr double kSendEveryMs = 1000.0;   // a census at most this often while something changed
+inline constexpr double kHeartbeatMs = 5000.0;   // and at least this often
+inline constexpr std::uint8_t kModelNone = 0xFF;
+inline constexpr std::uint8_t kDrawModels = 32;  // cargorules::kDrawModels: 0..30 and the body bag (31)
+
+// ---------------------------------------------------------------- the gate
+enum class Gate : std::uint8_t { on = 0, off_solo, off_switch, off_host_save };
+inline Gate GateOf(int role, bool host_save, int world_cargo) noexcept {
+    if (role != 1 && role != 2) return Gate::off_solo;
+    if (world_cargo == 0) return Gate::off_switch;
+    if (!host_save) return Gate::off_host_save;
+    return Gate::on;
+}
+inline const char* GateText(Gate g) noexcept {
+    switch (g) {
+        case Gate::on: return "on";
+        case Gate::off_solo: return "off (solo)";
+        case Gate::off_switch: return "off (world_cargo=0)";
+        case Gate::off_host_save: return "off (host_save=0: each game plays its own save, there is no shared world)";
+    }
+    return "?";
+}
+
+// ---------------------------------------------------------------- one piece as a census carries it
+enum PieceFlag : std::uint8_t {
+    kHeld = 1,       // on the sender's Sam now; it lay on the ground earlier this session (a pick-up the table must see)
+    kOrder = 2,      // it has an order (DSBaggage2 +0xB0)
+    kFromSam = 4,    // it was on the sender's Sam earlier this session (dropped, thrown, spilled or lost by that player)
+    kOwnHost = 8,    // host census only: the table says the host carries it
+    kOwnGuest = 16,  // host census only: the table granted it to the guest
+    kFlagMask = 31,
+};
+struct Piece {
+    std::uint16_t sid = 0;   // the host's session id (0 in the guest's census, and before the host's table named it)
+    std::uint16_t idx = 0;   // the baggage manager slot in the sender's world (the actor id's low 13 bits)
+    std::uint32_t code = 0;  // the list item's NameCode
+    std::uint8_t model = kModelNone;  // EDSBaggage2Model the game draws it with (cargorules::GameModel); kModelNone: not drawn
+    std::uint8_t flags = 0;
+    std::uint8_t life = 0xFF;  // cargorules::CondByte of the contents life (0..200), 0xFF unknown
+    std::uint8_t kase = 0;     // the list item's case type
+    float pos[3] = {};
+    float q[4] = {0, 0, 0, 1};  // the rotation (x, y, z, w)
+    std::uint8_t use = 0;       // DSBaggage2 +0x21 (the piece's state byte)
+    std::uint8_t vol = 0;       // the list item's volume
+    std::uint16_t order = 0;    // the order id's low 16 bits (0: none)
+};
+
+inline double Dist(const float a[3], const float b[3]) noexcept {
+    const double dx = static_cast<double>(a[0]) - b[0], dy = static_cast<double>(a[1]) - b[1], dz = static_cast<double>(a[2]) - b[2];
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+inline bool Finite3(const float p[3]) noexcept { return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]); }
+
+// ---------------------------------------------------------------- rotation: the game's 3 rotation rows <-> a quaternion
+// Round trip exact to the i16 quantisation (1/32767); rows that are not a rotation give the identity (false).
+inline bool QuatFromRows(const float r[3][3], float q[4]) noexcept {
+    for (int k = 0; k < 3; ++k) {
+        const double len = static_cast<double>(r[k][0]) * r[k][0] + static_cast<double>(r[k][1]) * r[k][1] + static_cast<double>(r[k][2]) * r[k][2];
+        if (!(len > 0.9 && len < 1.1)) {
+            q[0] = q[1] = q[2] = 0, q[3] = 1;
+            return false;
+        }
+    }
+    const double m00 = r[0][0], m01 = r[0][1], m02 = r[0][2], m10 = r[1][0], m11 = r[1][1], m12 = r[1][2], m20 = r[2][0], m21 = r[2][1], m22 = r[2][2];
+    const double tr = m00 + m11 + m22;
+    double x, y, z, w;
+    if (tr > 0) {
+        const double s = std::sqrt(tr + 1.0) * 2;
+        w = 0.25 * s, x = (m21 - m12) / s, y = (m02 - m20) / s, z = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        const double s = std::sqrt(1.0 + m00 - m11 - m22) * 2;
+        w = (m21 - m12) / s, x = 0.25 * s, y = (m01 + m10) / s, z = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        const double s = std::sqrt(1.0 + m11 - m00 - m22) * 2;
+        w = (m02 - m20) / s, x = (m01 + m10) / s, y = 0.25 * s, z = (m12 + m21) / s;
+    } else {
+        const double s = std::sqrt(1.0 + m22 - m00 - m11) * 2;
+        w = (m10 - m01) / s, x = (m02 + m20) / s, y = (m12 + m21) / s, z = 0.25 * s;
+    }
+    const double n = std::sqrt(x * x + y * y + z * z + w * w);
+    if (!(n > 0)) {
+        q[0] = q[1] = q[2] = 0, q[3] = 1;
+        return false;
+    }
+    if (w < 0) x = -x, y = -y, z = -z, w = -w;
+    q[0] = static_cast<float>(x / n), q[1] = static_cast<float>(y / n), q[2] = static_cast<float>(z / n), q[3] = static_cast<float>(w / n);
+    return true;
+}
+inline void RowsFromQuat(const float qi[4], float r[3][3]) noexcept {
+    double x = qi[0], y = qi[1], z = qi[2], w = qi[3];
+    const double n = std::sqrt(x * x + y * y + z * z + w * w);
+    if (!(n > 1e-6)) x = y = z = 0, w = 1;
+    else x /= n, y /= n, z /= n, w /= n;
+    r[0][0] = static_cast<float>(1 - 2 * (y * y + z * z)), r[0][1] = static_cast<float>(2 * (x * y - z * w)), r[0][2] = static_cast<float>(2 * (x * z + y * w));
+    r[1][0] = static_cast<float>(2 * (x * y + z * w)), r[1][1] = static_cast<float>(1 - 2 * (x * x + z * z)), r[1][2] = static_cast<float>(2 * (y * z - x * w));
+    r[2][0] = static_cast<float>(2 * (x * z - y * w)), r[2][1] = static_cast<float>(2 * (y * z + x * w)), r[2][2] = static_cast<float>(1 - 2 * (x * x + y * y));
+}
+
+// ---------------------------------------------------------------- BAG1 (channel 6; only to a game whose SCN1 CAPS says kCap2WorldCargo)
+// Little-endian. Every message: 0 "BAG1", 4 u8 version (1), 5 u8 type, 6 u8 a, 7 u8 b.
+//   census  (type 1, a = flags (kFromHost / kComplete), b = n): 8 u32 seq, 12 u32 the sender's clock (ms), 16 u32 the sender's
+//           world serial (coop::LocalWorldSerial), 20 f32 x3 its Sam, 32 f32 the radius the census covers, then n x 36 B pieces:
+//           u16 sid, u16 idx, u32 code, u8 model, u8 flags, u8 life, u8 case, f32 x3 pos, i16 x4 rotation (x, y, z, w / 32767),
+//           u8 use, u8 volume, u16 order.
+//   request (type 2, the guest to the host; a = kind (1 pick-up; 2 her own copy picked up in her world), b = 0): 8 u32 request
+//           id, 12 u16 sid, 14 u16 the host's slot (0xFFFF unknown), 16 u32 code, 20 f32 x3 where she saw it (her prop).  32 B
+//   answer  (type 3, the host to the guest; a = verdict, b = owner): 8 u32 request id (0: a revoke), 12 u16 sid, 14 u16 0,
+//           16 u32 code.                                                                                                    20 B
+inline constexpr std::uint8_t kVersion = 1;
+enum class Type : std::uint8_t { census = 1, request = 2, answer = 3 };
+inline constexpr std::size_t kHeaderSize = 36, kPieceSize = 36, kRequestSize = 32, kAnswerSize = 20;
+inline constexpr std::size_t kMaxSize = kHeaderSize + kMaxPieces * kPieceSize;  // 900 (channel 6 takes 1024)
+inline constexpr std::uint8_t kFromHost = 1, kComplete = 2;
+
+namespace detail {
+inline void P8(std::uint8_t* b, std::size_t& at, std::uint8_t v) { b[at++] = v; }
+inline void P16(std::uint8_t* b, std::size_t& at, std::uint16_t v) {
+    b[at++] = static_cast<std::uint8_t>(v), b[at++] = static_cast<std::uint8_t>(v >> 8);
+}
+inline void P32(std::uint8_t* b, std::size_t& at, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) b[at++] = static_cast<std::uint8_t>(v >> (8 * i));
+}
+inline void PF(std::uint8_t* b, std::size_t& at, float f) {
+    std::uint32_t v;
+    std::memcpy(&v, &f, 4);
+    P32(b, at, v);
+}
+inline std::uint8_t G8(const std::uint8_t* b, std::size_t& at) { return b[at++]; }
+inline std::uint16_t G16(const std::uint8_t* b, std::size_t& at) {
+    const std::uint16_t v = static_cast<std::uint16_t>(b[at] | (b[at + 1] << 8));
+    at += 2;
+    return v;
+}
+inline std::uint32_t G32(const std::uint8_t* b, std::size_t& at) {
+    std::uint32_t v = 0;
+    for (int i = 0; i < 4; ++i) v |= static_cast<std::uint32_t>(b[at + i]) << (8 * i);
+    at += 4;
+    return v;
+}
+inline float GF(const std::uint8_t* b, std::size_t& at) {
+    const std::uint32_t v = G32(b, at);
+    float f;
+    std::memcpy(&f, &v, 4);
+    return f;
+}
+inline std::int16_t QI(float v) {
+    const double c = v < -1 ? -1.0 : v > 1 ? 1.0 : static_cast<double>(v);
+    return static_cast<std::int16_t>(std::lround(c * 32767.0));
+}
+inline void Head(std::uint8_t* b, std::size_t& at, Type t, std::uint8_t a, std::uint8_t c) {
+    b[0] = 'B', b[1] = 'A', b[2] = 'G', b[3] = '1';
+    at = 4;
+    P8(b, at, kVersion), P8(b, at, static_cast<std::uint8_t>(t)), P8(b, at, a), P8(b, at, c);
+}
+}  // namespace detail
+
+// The message's type, or 0 when it is not a BAG1 of this version.
+inline std::uint8_t TypeOf(const std::uint8_t* d, std::size_t size) noexcept {
+    if (!d || size < 8 || std::memcmp(d, "BAG1", 4) != 0 || d[4] != kVersion) return 0;
+    return d[5];
+}
+
+struct Census {
+    std::uint8_t flags = 0;
+    std::uint32_t seq = 0, sender_ms = 0, world = 0;
+    float sam[3] = {};
+    float radius = 0;
+    std::uint8_t n = 0;
+    Piece p[kMaxPieces];
+};
+inline std::size_t EncodeCensus(const Census& c, std::uint8_t* out, std::size_t cap) noexcept {
+    if (c.n > kMaxPieces || (c.flags & ~(kFromHost | kComplete)) || !Finite3(c.sam) || !std::isfinite(c.radius) || c.radius < 0) return 0;
+    const std::size_t need = kHeaderSize + c.n * kPieceSize;
+    if (!out || cap < need) return 0;
+    using namespace detail;
+    std::size_t at = 0;
+    Head(out, at, Type::census, c.flags, c.n);
+    P32(out, at, c.seq), P32(out, at, c.sender_ms), P32(out, at, c.world);
+    for (float v : c.sam) PF(out, at, v);
+    PF(out, at, c.radius);
+    for (unsigned i = 0; i < c.n; ++i) {
+        const Piece& p = c.p[i];
+        if (!Finite3(p.pos) || (p.flags & ~kFlagMask) || (p.model != kModelNone && p.model >= kDrawModels)) return 0;
+        P16(out, at, p.sid), P16(out, at, p.idx), P32(out, at, p.code);
+        P8(out, at, p.model), P8(out, at, p.flags), P8(out, at, p.life), P8(out, at, p.kase);
+        for (float v : p.pos) PF(out, at, v);
+        for (float v : p.q) P16(out, at, static_cast<std::uint16_t>(QI(v)));
+        P8(out, at, p.use), P8(out, at, p.vol), P16(out, at, p.order);
+    }
+    return at;
+}
+inline bool DecodeCensus(const std::uint8_t* d, std::size_t size, Census& c) noexcept {
+    if (TypeOf(d, size) != static_cast<std::uint8_t>(Type::census) || size < kHeaderSize) return false;
+    using namespace detail;
+    std::size_t at = 6;
+    Census t;
+    t.flags = G8(d, at);
+    t.n = G8(d, at);
+    if (t.n > kMaxPieces || size != kHeaderSize + t.n * kPieceSize || (t.flags & ~(kFromHost | kComplete))) return false;
+    t.seq = G32(d, at), t.sender_ms = G32(d, at), t.world = G32(d, at);
+    for (float& v : t.sam) v = GF(d, at);
+    t.radius = GF(d, at);
+    if (!Finite3(t.sam) || !std::isfinite(t.radius) || t.radius < 0) return false;
+    for (unsigned i = 0; i < t.n; ++i) {
+        Piece& p = t.p[i];
+        p.sid = G16(d, at), p.idx = G16(d, at), p.code = G32(d, at);
+        p.model = G8(d, at), p.flags = G8(d, at), p.life = G8(d, at), p.kase = G8(d, at);
+        for (float& v : p.pos) v = GF(d, at);
+        for (float& v : p.q) v = static_cast<float>(static_cast<std::int16_t>(G16(d, at)) / 32767.0);
+        p.use = G8(d, at), p.vol = G8(d, at), p.order = G16(d, at);
+        if (!Finite3(p.pos) || (p.flags & ~kFlagMask) || (p.model != kModelNone && p.model >= kDrawModels)) return false;
+    }
+    c = t;
+    return true;
+}
+
+enum class ReqKind : std::uint8_t { pickup = 1, her_copy = 2 };
+struct Request {
+    ReqKind kind = ReqKind::pickup;
+    std::uint32_t id = 0;
+    std::uint16_t sid = 0, host_idx = 0xFFFF;
+    std::uint32_t code = 0;
+    float pos[3] = {};
+};
+inline std::size_t EncodeRequest(const Request& r, std::uint8_t* out, std::size_t cap) noexcept {
+    if (!out || cap < kRequestSize || r.id == 0 || (r.kind != ReqKind::pickup && r.kind != ReqKind::her_copy) || !Finite3(r.pos)) return 0;
+    using namespace detail;
+    std::size_t at = 0;
+    Head(out, at, Type::request, static_cast<std::uint8_t>(r.kind), 0);
+    P32(out, at, r.id), P16(out, at, r.sid), P16(out, at, r.host_idx), P32(out, at, r.code);
+    for (float v : r.pos) PF(out, at, v);
+    return at;
+}
+inline bool DecodeRequest(const std::uint8_t* d, std::size_t size, Request& r) noexcept {
+    if (TypeOf(d, size) != static_cast<std::uint8_t>(Type::request) || size != kRequestSize) return false;
+    using namespace detail;
+    std::size_t at = 6;
+    Request t;
+    const std::uint8_t k = G8(d, at);
+    if (k != 1 && k != 2) return false;
+    t.kind = static_cast<ReqKind>(k);
+    G8(d, at);
+    t.id = G32(d, at), t.sid = G16(d, at), t.host_idx = G16(d, at), t.code = G32(d, at);
+    for (float& v : t.pos) v = GF(d, at);
+    if (t.id == 0 || !Finite3(t.pos)) return false;
+    r = t;
+    return true;
+}
+
+// ---------------------------------------------------------------- the host's table
+enum class Owner : std::uint8_t { none = 0, host = 1, guest = 2 };
+inline const char* OwnerText(Owner o) noexcept { return o == Owner::host ? "the host" : o == Owner::guest ? "the guest" : "nobody (on the ground)"; }
+enum W : unsigned { kHostW = 0, kGuestW = 1 };
+
+enum class Verdict : std::uint8_t {
+    granted = 1,       // she owns it now (G69 makes it a proxy on her; in G68 only with the hidden-run test switch: table only)
+    taken_host = 2,    // the host carries it
+    taken_guest = 3,   // granted to her before (another request)
+    gone = 4,          // not in the host's world any more
+    unknown = 5,       // no such piece in the table (nor one of that NameCode where she saw it)
+    not_host = 6,      // it lies only in her world: hers to pick up there
+    not_possible = 7,  // the grant is not possible: G69's hand-over does not carry this piece now (its kind, the gate); refused, nothing changes
+    revoked = 8,       // (answer with request id 0) her grant is taken back: the host picked it up / the link went
+};
+inline const char* VerdictText(Verdict v) noexcept {
+    switch (v) {
+        case Verdict::granted: return "granted";
+        case Verdict::taken_host: return "refused: the host carries it";
+        case Verdict::taken_guest: return "refused: already granted to the guest";
+        case Verdict::gone: return "refused: not in the host's world any more";
+        case Verdict::unknown: return "refused: no such piece in the table";
+        case Verdict::not_host: return "refused: it lies only in the guest's world (hers there)";
+        case Verdict::not_possible: return "refused: a grant is not possible (the hand-over does not carry this piece now: G69)";
+        case Verdict::revoked: return "revoked";
+    }
+    return "?";
+}
+inline bool VerdictOk(std::uint8_t v) noexcept { return v >= 1 && v <= 8; }
+
+struct Answer {
+    Verdict verdict = Verdict::unknown;
+    Owner owner = Owner::none;
+    std::uint32_t req = 0;
+    std::uint16_t sid = 0;
+    std::uint32_t code = 0;
+};
+inline std::size_t EncodeAnswer(const Answer& a, std::uint8_t* out, std::size_t cap) noexcept {
+    if (!out || cap < kAnswerSize || !VerdictOk(static_cast<std::uint8_t>(a.verdict)) || static_cast<std::uint8_t>(a.owner) > 2) return 0;
+    using namespace detail;
+    std::size_t at = 0;
+    Head(out, at, Type::answer, static_cast<std::uint8_t>(a.verdict), static_cast<std::uint8_t>(a.owner));
+    P32(out, at, a.req), P16(out, at, a.sid), P16(out, at, 0), P32(out, at, a.code);
+    return at;
+}
+inline bool DecodeAnswer(const std::uint8_t* d, std::size_t size, Answer& a) noexcept {
+    if (TypeOf(d, size) != static_cast<std::uint8_t>(Type::answer) || size != kAnswerSize) return false;
+    using namespace detail;
+    std::size_t at = 6;
+    const std::uint8_t v = G8(d, at), o = G8(d, at);
+    if (!VerdictOk(v) || o > 2) return false;
+    Answer t;
+    t.verdict = static_cast<Verdict>(v), t.owner = static_cast<Owner>(o);
+    t.req = G32(d, at), t.sid = G16(d, at);
+    G16(d, at);
+    t.code = G32(d, at);
+    a = t;
+    return true;
+}
+
+struct Entry {
+    std::uint16_t sid = 0;
+    std::uint32_t code = 0;
+    float pos[3] = {};
+    std::uint8_t model = kModelNone, kase = 0, flags = 0;
+    int idx[2] = {-1, -1};          // the slot in the host's / the guest's world (-1: not there)
+    bool held[2] = {false, false};  // on that world's Sam now
+    unsigned home = kHostW;         // the world it was first seen in
+    Owner owner = Owner::none;
+    std::uint32_t owner_req = 0;  // the request that won (her grant)
+    bool used = false;
+    std::uint32_t vehicle = 0;    // round 43 (G71): in that shared vehicle's carrier in the host's world (its host id; 0: not)
+};
+
+// What a merge or a claim did, for the log (and, for the guest, an answer to send).
+struct Event {
+    enum Kind : std::uint8_t { added, twin, picked_host, gone_world, removed, revoke, world_reset, her_copy_taken } kind = added;
+    std::uint16_t sid = 0;
+    std::uint32_t code = 0;
+    unsigned world = kHostW;
+};
+struct Events {
+    static constexpr unsigned kMax = 64;
+    Event e[kMax];
+    unsigned n = 0, lost = 0;
+    void Add(Event::Kind k, const Entry& x, unsigned w) noexcept {
+        if (n < kMax) e[n].kind = k, e[n].sid = x.sid, e[n].code = x.code, e[n].world = w, ++n;
+        else ++lost;
+    }
+};
+
+struct Table {
+    Entry e[kTableMax];
+    std::uint16_t next_sid = 1;
+    std::uint32_t world[2] = {0, 0};  // the census' world serial per world (0: none yet)
+    bool have_world[2] = {false, false};
+    unsigned full = 0;  // pieces not added: the table was full
+    struct Ans {
+        std::uint32_t req = 0;
+        std::uint32_t gen = 0;  // round 43 review fix: the link session the request came in (a rejoin's ids never match)
+        Answer a;
+    } answers[kAnswersKept];
+    unsigned ans_next = 0;
+    // Round 43 review fix: the answered requests go when the guest's session goes (the link, her world): a rejoined guest's
+    // request ids start again and must never get the previous session's answers.
+    void ClearAnswers() noexcept {
+        for (Ans& a : answers) a = Ans{};
+        ans_next = 0;
+    }
+
+    unsigned Count() const noexcept {
+        unsigned n = 0;
+        for (const Entry& x : e) n += x.used ? 1u : 0u;
+        return n;
+    }
+    Entry* Find(std::uint16_t sid) noexcept {
+        if (!sid) return nullptr;
+        for (Entry& x : e)
+            if (x.used && x.sid == sid) return &x;
+        return nullptr;
+    }
+    Entry* BySlot(unsigned w, int idx, std::uint32_t code) noexcept {
+        for (Entry& x : e)
+            if (x.used && x.idx[w] == idx && x.code == code) return &x;
+        return nullptr;
+    }
+    // A piece of that NameCode within kTwinM of `pos` not yet bound in world w (the same piece in the other world).
+    Entry* TwinFor(unsigned w, std::uint32_t code, const float pos[3]) noexcept {
+        Entry* best = nullptr;
+        double bd = kTwinM;
+        for (Entry& x : e) {
+            if (!x.used || x.idx[w] >= 0 || x.code != code) continue;
+            const double d = Dist(x.pos, pos);
+            if (d <= bd) bd = d, best = &x;
+        }
+        return best;
+    }
+    Entry* NewEntry(unsigned w, const Piece& p) noexcept {
+        for (Entry& x : e) {
+            if (x.used) continue;
+            x = Entry{};
+            x.used = true;
+            x.sid = next_sid++;
+            if (next_sid == 0) next_sid = 1;
+            x.code = p.code;
+            x.home = w;
+            return &x;
+        }
+        ++full;
+        return nullptr;
+    }
+    void Unbind(Entry& x, unsigned w, Events* ev) noexcept {
+        x.idx[w] = -1, x.held[w] = false;
+        if (w == kHostW) x.vehicle = 0;
+        if (x.idx[kHostW] < 0 && x.idx[kGuestW] < 0) {
+            if (ev) ev->Add(Event::removed, x, w);
+            x.used = false;
+        }
+    }
+    // A world's slots are not valid any more (that game loaded another world, or the link went): its pieces leave the table
+    // (an entry only that world had goes); a grant to her is revoked when her world goes (her proxy comes back: G69).
+    void ResetWorld(unsigned w, Events* ev) noexcept {
+        for (Entry& x : e) {
+            if (!x.used) continue;
+            if (w == kGuestW && x.owner == Owner::guest) {
+                x.owner = Owner::none, x.owner_req = 0;
+                if (ev) ev->Add(Event::revoke, x, w);
+            }
+            if (x.idx[w] >= 0) Unbind(x, w, ev);
+        }
+        have_world[w] = false;
+        if (w == kGuestW) ClearAnswers();  // her session's answers go with her world
+    }
+
+    // One census of world w (the host's own, or the guest's from BAG1). `complete`: every piece within `radius` is in it (else the
+    // radius is the farthest piece's). Pieces missing from it that lay well inside its radius are gone from that world.
+    void Merge(unsigned w, const Piece* p, unsigned n, std::uint32_t world_serial, const float sam[3], double radius, Events* ev) noexcept {
+        if (have_world[w] && world[w] != world_serial) {
+            if (ev) {
+                Entry dummy;
+                ev->Add(Event::world_reset, dummy, w);
+            }
+            ResetWorld(w, ev);
+        }
+        have_world[w] = true, world[w] = world_serial;
+        bool seen[kTableMax] = {};
+        for (unsigned i = 0; i < n; ++i) {
+            const Piece& q = p[i];
+            const bool held = (q.flags & kHeld) != 0;
+            Entry* x = BySlot(w, q.idx, q.code);
+            if (!x && w == kGuestW && q.sid) {  // round 43 (G69): her proxy of a piece granted to her names its session id
+                Entry* g = Find(q.sid);
+                if (g && g->code == q.code && g->owner == Owner::guest) {
+                    if (g->idx[w] >= 0 && g->idx[w] != q.idx) g->held[w] = false;  // her copy of it before (or an older proxy) is not it any more
+                    x = g;
+                }
+            }
+            if (!x && !held) {
+                x = TwinFor(w, q.code, q.pos);
+                if (x && ev) ev->Add(Event::twin, *x, w);
+            }
+            if (!x) {
+                if (held) continue;  // on her / his Sam and not in the table (a reset since): nothing to track
+                x = NewEntry(w, q);
+                if (!x) continue;
+                if (ev) ev->Add(Event::added, *x, w);
+            }
+            seen[x - e] = true;
+            x->idx[w] = q.idx;
+            if (w == kHostW) x->vehicle = 0;  // round 43 (G71): on the ground or on his Sam again: out of the vehicle
+            const bool was_held = x->held[w];
+            x->held[w] = held;
+            if (!held && (w == kHostW || x->idx[kHostW] < 0)) std::memcpy(x->pos, q.pos, sizeof(x->pos));  // the host's place wins
+            if (x->model == kModelNone) x->model = q.model;
+            x->kase = q.kase;
+            x->flags = static_cast<std::uint8_t>(q.flags & (kOrder | kFromSam));
+            if (held && !was_held) {
+                if (w == kHostW) HostPickedUp(*x, ev);
+                else if (ev && x->owner != Owner::guest) ev->Add(Event::her_copy_taken, *x, w);  // granted to her: her proxy, no claim
+            } else if (!held && was_held && w == kHostW && x->owner == Owner::host) {
+                x->owner = Owner::none;  // he put it down again
+            }
+        }
+        // missing: gone from world w when it lay well inside the census
+        const double inside = radius - kGoneMarginM;
+        for (unsigned k = 0; k < kTableMax; ++k) {
+            Entry& x = e[k];
+            if (!x.used || seen[k] || x.idx[w] < 0) continue;
+            if (w == kHostW && x.vehicle) continue;  // round 43 (G71): in a shared vehicle's carrier (vehicle_cargo's census keeps it)
+            if (x.held[w] || Dist(x.pos, sam) <= inside) {
+                if (ev) ev->Add(Event::gone_world, x, w);
+                if (w == kHostW && x.owner == Owner::host) x.owner = Owner::none;
+                Unbind(x, w, ev);
+            }
+        }
+    }
+
+    // Round 43 (G71): a piece in a shared vehicle's carrier in the host's world (vehicle_cargo's census, not the ground census):
+    // bound to its entry by its slot (a new entry when none), at the place given; a ground census never makes it "gone" (Merge
+    // skips it). Put into the vehicle after his pick-up: nobody's claim any more (his claim is the one who holds it).
+    Entry* PlaceVehicle(int idx, std::uint32_t code, const float pos[3], std::uint8_t model, std::uint8_t kase, std::uint32_t vehicle, Events* ev) noexcept {
+        if (idx < 0 || !vehicle) return nullptr;
+        Entry* x = BySlot(kHostW, idx, code);
+        if (!x) {
+            Piece p;
+            p.code = code;
+            x = NewEntry(kHostW, p);
+            if (!x) return nullptr;
+            x->idx[kHostW] = idx;
+            if (ev) ev->Add(Event::added, *x, kHostW);
+        }
+        x->idx[kHostW] = idx, x->held[kHostW] = false, x->vehicle = vehicle;
+        if (pos) std::memcpy(x->pos, pos, sizeof(x->pos));
+        if (x->model == kModelNone) x->model = model;
+        x->kase = kase;
+        if (x->owner == Owner::host) x->owner = Owner::none;
+        return x;
+    }
+    // Round 43 (G71): the piece left the shared vehicle's carrier and no ground census holds it now: it leaves the host's world
+    // in the table (an entry only his world had goes; a hand-over of it returns: the entry is gone).
+    bool LeftVehicle(int idx, std::uint32_t code, Events* ev) noexcept {
+        Entry* x = BySlot(kHostW, idx, code);
+        if (!x || !x->vehicle) return false;
+        x->vehicle = 0;
+        if (ev) ev->Add(Event::gone_world, *x, kHostW);
+        Unbind(*x, kHostW, ev);
+        return true;
+    }
+
+    // The host's Sam picked the piece up in his world: his claim. Nobody owned it: his. Granted to her (a hidden run's table-only
+    // grant, or a proxy G69 gave her and he still reached his own piece): exactly one owner, the one who holds it: his, her grant
+    // revoked.
+    void HostPickedUp(Entry& x, Events* ev) noexcept {
+        if (x.owner == Owner::guest && ev) ev->Add(Event::revoke, x, kHostW);
+        x.owner = Owner::host, x.owner_req = 0;
+        if (ev) ev->Add(Event::picked_host, x, kHostW);
+    }
+
+    // The answer to request `req` of link session `gen` (round 43 review fix: keyed on both; a rejoin's ids never match).
+    const Answer* Answered(std::uint32_t req, std::uint32_t gen = 0) const noexcept {
+        for (const Ans& a : answers)
+            if (a.req == req && req && a.gen == gen) return &a.a;
+        return nullptr;
+    }
+    // Her request (a pick-up of a host piece's prop, or her own copy picked up in her world). `host_held_now`: the host's piece
+    // read from his world just now (his pick-up wins a race even before his next census): -1 unknown, 0 not on his Sam (the
+    // ground, his shared vehicle), 1 on his Sam. `grant_possible`: a grant can become a proxy on her (G69; in G68 only the hidden
+    // run's table-only test switch). `gen`: the link session the request came in (link::PopWorldCargo's generation).
+    Answer Claim(const Request& r, int host_held_now, bool grant_possible, Events* ev, std::uint32_t gen = 0) noexcept {
+        if (const Answer* a = Answered(r.id, gen)) return *a;  // a resent request: the same answer, never a second grant
+        Answer a;
+        a.req = r.id, a.sid = r.sid, a.code = r.code;
+        Entry* x = Find(r.sid);
+        if (x && x->code != r.code) x = nullptr;
+        if (!x) {  // by NameCode where she saw it
+            Entry* best = nullptr;
+            double bd = kTwinM;
+            for (Entry& y : e) {
+                if (!y.used || y.code != r.code) continue;
+                const double d = Dist(y.pos, r.pos);
+                if (d <= bd) bd = d, best = &y;
+            }
+            x = best;
+        }
+        if (!x) a.verdict = Verdict::unknown;
+        else {
+            a.sid = x->sid;
+            if (host_held_now == 1 && x->idx[kHostW] >= 0 && x->owner != Owner::host) {
+                x->held[kHostW] = true;  // his next census that has it on the ground again ends his claim
+                HostPickedUp(*x, ev);
+            }
+            if (x->owner == Owner::host) a.verdict = Verdict::taken_host;
+            else if (x->owner == Owner::guest) a.verdict = Verdict::taken_guest;
+            else if (x->idx[kHostW] < 0) a.verdict = x->home == kGuestW ? Verdict::not_host : Verdict::gone;
+            else if (!grant_possible) a.verdict = Verdict::not_possible;
+            else {
+                a.verdict = Verdict::granted;
+                x->owner = Owner::guest, x->owner_req = r.id;
+            }
+            a.owner = x->owner;
+        }
+        answers[ans_next % kAnswersKept] = {r.id, gen, a};
+        ++ans_next;
+        return a;
+    }
+    // The link went (or the session ended): her world's slots go, every grant to her is revoked (G69: the proxy comes back), the
+    // answered requests go (ResetWorld).
+    void LinkLost(Events* ev) noexcept { ResetWorld(kGuestW, ev); }
+
+    // Owners in the table (the race's proof: never two for one piece, by construction one field; counted per kind).
+    void Owners(unsigned* host, unsigned* guest, unsigned* ground) const noexcept {
+        unsigned h = 0, g = 0, n = 0;
+        for (const Entry& x : e) {
+            if (!x.used) continue;
+            if (x.owner == Owner::host) ++h;
+            else if (x.owner == Owner::guest) ++g;
+            else ++n;
+        }
+        if (host) *host = h;
+        if (guest) *guest = g;
+        if (ground) *ground = n;
+    }
+};
+
+// ---------------------------------------------------------------- the sender's census
+// One in-use piece of this world as the reader sees it.
+struct Seen {
+    std::uint16_t idx = 0;
+    std::uint32_t code = 0;
+    bool ground = false;  // on no holder, with an entity of its own (lying in the world)
+    bool on_sam = false;  // held, within kOnSamM of this game's Sam
+    double dist = 1e18;   // from this game's Sam
+};
+// The sender's memory across reads: the pieces it saw on the ground and on its Sam (by slot and NameCode; a slot the game
+// reuses for another piece is another piece).
+struct Memo {
+    struct Key {
+        std::uint16_t idx = 0;
+        std::uint32_t code = 0;
+    };
+    Key ground[kMemo], sam[kMemo];
+    unsigned n_ground = 0, n_sam = 0;
+    static bool Has(const Key* k, unsigned n, std::uint16_t idx, std::uint32_t code) noexcept {
+        for (unsigned i = 0; i < n; ++i)
+            if (k[i].idx == idx && k[i].code == code) return true;
+        return false;
+    }
+    static void Put(Key* k, unsigned& n, std::uint16_t idx, std::uint32_t code) noexcept {
+        if (Has(k, n, idx, code)) return;
+        if (n == kMemo) {  // the oldest goes
+            for (unsigned i = 1; i < kMemo; ++i) k[i - 1] = k[i];
+            --n;
+        }
+        k[n].idx = idx, k[n].code = code, ++n;
+    }
+    bool WasGround(std::uint16_t idx, std::uint32_t code) const noexcept { return Has(ground, n_ground, idx, code); }
+    bool WasOnSam(std::uint16_t idx, std::uint32_t code) const noexcept { return Has(sam, n_sam, idx, code); }
+    void Clear() noexcept { n_ground = n_sam = 0; }
+};
+
+// Which pieces go in the census: the nearest on the ground within kCensusRadiusM (at most kMaxPieces), and up to kMaxHeld on
+// this game's Sam that lay on the ground before (kHeld: a pick-up). Writes the chosen indices into `pick` (ground first, by
+// distance), their flags into `flags`; `radius` the distance the census covers (kCensusRadiusM when complete, else the
+// farthest ground piece in it); returns the count. Then the memo learns this read.
+inline unsigned PickCensus(const Seen* s, unsigned n, Memo& memo, unsigned* pick, std::uint8_t* flags, double* radius, bool* complete) noexcept {
+    unsigned k = 0, ground_in = 0;
+    // ground pieces, nearest first (selection; n is small: the pieces within the radius)
+    bool taken[512] = {};
+    const unsigned lim = n < 512 ? n : 512;
+    for (unsigned i = 0; i < lim; ++i)
+        if (s[i].ground && s[i].dist <= kCensusRadiusM) ++ground_in;
+    const unsigned room = kMaxPieces;
+    double farthest = 0;
+    while (k < room) {
+        int best = -1;
+        for (unsigned i = 0; i < lim; ++i)
+            if (!taken[i] && s[i].ground && s[i].dist <= kCensusRadiusM && (best < 0 || s[i].dist < s[best].dist)) best = static_cast<int>(i);
+        if (best < 0) break;
+        taken[best] = true;
+        pick[k] = static_cast<unsigned>(best);
+        flags[k] = memo.WasOnSam(s[best].idx, s[best].code) ? kFromSam : 0;
+        farthest = s[best].dist;
+        ++k;
+    }
+    const bool all = k == ground_in;
+    // on our Sam, after lying on the ground (a pick-up): replace the farthest ground pieces when the census is full
+    unsigned held = 0;
+    for (unsigned i = 0; i < lim && held < kMaxHeld; ++i) {
+        if (!s[i].on_sam || !memo.WasGround(s[i].idx, s[i].code)) continue;
+        if (k == room) {
+            if (held >= k) break;
+            --k;  // the farthest ground piece makes room
+        }
+        pick[k] = i;
+        flags[k] = kHeld;
+        ++k, ++held;
+    }
+    unsigned ground_kept = 0;
+    farthest = 0;
+    for (unsigned j = 0; j < k; ++j)
+        if (!(flags[j] & kHeld)) ++ground_kept, farthest = s[pick[j]].dist > farthest ? s[pick[j]].dist : farthest;
+    if (complete) *complete = all && ground_kept == ground_in;
+    if (radius) *radius = (all && ground_kept == ground_in) ? kCensusRadiusM : farthest;
+    for (unsigned i = 0; i < lim; ++i) {
+        if (s[i].ground && s[i].dist <= kCensusRadiusM) Memo::Put(memo.ground, memo.n_ground, s[i].idx, s[i].code);
+        if (s[i].on_sam) Memo::Put(memo.sam, memo.n_sam, s[i].idx, s[i].code);
+    }
+    return k;
+}
+
+// The census changed enough to send now: another set of pieces, a flag, or a piece moved more than kMoveM.
+inline bool CensusMoved(const Census& was, const Census& now) noexcept {
+    if (was.n != now.n) return true;
+    for (unsigned i = 0; i < now.n; ++i) {
+        const Piece& a = was.p[i];
+        const Piece& b = now.p[i];
+        if (a.idx != b.idx || a.code != b.code || a.flags != b.flags || a.sid != b.sid || Dist(a.pos, b.pos) > kMoveM) return true;
+    }
+    return false;
+}
+inline bool SendDue(bool changed, double last_send_ms, double now_ms) noexcept {
+    const double since = now_ms - last_send_ms;
+    return (changed && since >= kSendEveryMs) || since >= kHeartbeatMs;
+}
+
+// ---------------------------------------------------------------- the receiver's props
+// A local piece of that NameCode within kTwinM: the same piece lies in this world too (a save both loaded): no prop.
+inline bool LocalTwin(const Piece& p, const Piece* local, unsigned n) noexcept {
+    for (unsigned i = 0; i < n; ++i)
+        if (local[i].code == p.code && !(local[i].flags & kHeld) && Dist(local[i].pos, p.pos) <= kTwinM) return true;
+    return false;
+}
+enum class PropWhy : std::uint8_t { draw = 0, held, no_model, too_far, twin, carried };
+inline const char* PropWhyText(PropWhy w) noexcept {
+    switch (w) {
+        case PropWhy::draw: return "drawn";
+        case PropWhy::held: return "on the partner's Sam (drawn by the partner's gear)";
+        case PropWhy::no_model: return "no model the game draws";
+        case PropWhy::too_far: return "beyond 150 m";
+        case PropWhy::twin: return "the same piece lies in this world";
+        case PropWhy::carried: return "granted to this player, who carries its proxy (G69)";
+    }
+    return "?";
+}
+// `proxy_here` (round 43, G69): the guest carries a proxy of this piece (the host's census says kOwnGuest and her hand-over has a
+// proxy with its session id): his piece is not drawn for her a second time.
+inline PropWhy PropFor(const Piece& p, double dist_to_local, bool twin, bool proxy_here = false) noexcept {
+    if (p.flags & kHeld) return PropWhy::held;
+    if (proxy_here && (p.flags & kOwnGuest)) return PropWhy::carried;
+    if (p.model == kModelNone || p.model >= kDrawModels) return PropWhy::no_model;
+    if (!(dist_to_local <= kDrawM)) return PropWhy::too_far;
+    if (twin) return PropWhy::twin;
+    return PropWhy::draw;
+}
+
+// The guest's one info-log line for a refused request (native UI: the game's own info log; `host` the host's name).
+inline void RefusalNotice(const char* host, Verdict v, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return;
+    out[0] = 0;
+    const char* h = host && host[0] ? host : "The host";
+    switch (v) {
+        case Verdict::taken_host: std::snprintf(out, cap, "%s is carrying that cargo", h); break;
+        case Verdict::not_possible: std::snprintf(out, cap, "%s's cargo cannot be handed over yet", h); break;
+        case Verdict::gone: std::snprintf(out, cap, "That cargo is no longer in %s's world", h); break;
+        default: break;  // granted, taken by her, unknown, hers: log only
+    }
+}
+
+// ---------------------------------------------------------------- round 43 review fixes
+// The guest's request ids: a per-process nonce in bits 16..30 (1..0x7FFF, from a seed such as the clock and the process id) and a
+// counter in bits 0..15 (1..0xFFFF), so a rejoined guest's ids never repeat the previous process' (an older host keys its answers
+// on the id alone) and never reach 0x80000000 and up (the host's own synthetic her-copy requests).
+inline std::uint32_t RequestNonce(std::uint64_t seed) noexcept {
+    std::uint64_t z = seed + 0x9E3779B97F4A7C15ull;  // splitmix64
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+    return (static_cast<std::uint32_t>(z % 0x7FFFu) + 1u) << 16;
+}
+inline std::uint32_t NextRequestId(std::uint32_t nonce, std::uint32_t& counter) noexcept {
+    counter = (counter & 0xFFFFu) + 1u;
+    if (counter > 0xFFFFu) counter = 1;
+    return (nonce & 0x7FFF0000u) | counter;
+}
+
+// The guest's memory of the requests the host answered (round 43 review fix: a second answer to the same request, after a resend
+// that crossed the first answer, is ignored: no second info-log line, no second hand-over step). Revokes (id 0) always count.
+struct AnsweredIds {
+    static constexpr unsigned kKept = 32;
+    std::uint32_t id[kKept] = {};
+    unsigned next = 0;
+    bool Has(std::uint32_t req) const noexcept {
+        if (!req) return false;
+        for (std::uint32_t x : id)
+            if (x == req) return true;
+        return false;
+    }
+    // True when this answer is a duplicate (already answered): ignore it. Otherwise remembers it.
+    bool Duplicate(std::uint32_t req) noexcept {
+        if (!req) return false;
+        if (Has(req)) return true;
+        id[next % kKept] = req, ++next;
+        return false;
+    }
+    void Clear() noexcept {
+        for (std::uint32_t& x : id) x = 0;
+        next = 0;
+    }
+};
+
+// Where one of the host's pieces is, from a LIVE read of it (round 43 review fix: not from the 1 Hz census, whose "in his shared
+// vehicle" lags his unload onto his Sam by up to a second). DSBaggage2 +0x80 held, +0x90 its holder slot (+0 the carrier type,
+// +0x28 the carrier), +0xD8 its entity index. Sam's carrier wins: a piece whose holder is on Sam's carrier is on his Sam whatever
+// the census said.
+enum class Where : std::uint8_t { unknown = 0, ground, on_sam, shared_vehicle, other };
+inline constexpr std::uint8_t kCarrierSam = 1;  // EDSBaggage2CarrierType: the player's own carrier (vehicle_cargo's kCarSam)
+struct WhereIn {
+    bool read = false;            // the piece read now: in use with the expected NameCode
+    bool valid_state = false;     // its +0x21 state is one of the game's (1..8, > 10)
+    std::uint8_t held = 0;        // +0x80
+    bool has_holder = false;      // +0x90 not null
+    bool holder_read = false;     // the holder slot's +0 carrier type and +0x28 carrier read (and their byte check passed)
+    std::uint8_t carrier_type = 0;
+    bool carrier_shared = false;  // that carrier is a live shared vehicle's (read now)
+    bool has_entity = false;      // +0xD8 >= 0
+};
+inline Where WhereOf(const WhereIn& in) noexcept {
+    if (!in.read || !in.valid_state) return Where::unknown;
+    if (in.has_holder) {
+        if (!in.holder_read) return in.held == 1 ? Where::on_sam : Where::unknown;  // held, its carrier unknown: never hers
+        if (in.carrier_type == kCarrierSam) return Where::on_sam;                    // Sam's carrier wins
+        if (in.carrier_shared) return Where::shared_vehicle;
+        return Where::other;
+    }
+    if (in.held == 1) return Where::on_sam;  // held with no holder (not seen): treated as his
+    return in.has_entity ? Where::ground : Where::other;
+}
+inline const char* WhereText(Where w) noexcept {
+    switch (w) {
+        case Where::unknown: return "not readable";
+        case Where::ground: return "on the ground";
+        case Where::on_sam: return "on his Sam";
+        case Where::shared_vehicle: return "in his shared vehicle";
+        case Where::other: return "elsewhere in his world";
+    }
+    return "?";
+}
+// Claim's host_held_now from the live read: 1 on his Sam, 0 on the ground / in his shared vehicle / elsewhere (no grant follows:
+// the hand-over grants only a piece on the ground or in his shared vehicle), -1 not readable.
+inline int HeldNowOf(Where w) noexcept { return w == Where::on_sam ? 1 : w == Where::unknown ? -1 : 0; }
+
+}  // namespace st::wcargorules

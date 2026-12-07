@@ -73,7 +73,7 @@ pad none 300 lt=255 rt=255 keep
 pad none 1500 lt=255 keep
 pad none 0
 waitlog 10 \[world\] host: new structure hid [0-9]+ type 25 \(ladder\) origin host anim 1 printer 0 offline 0 -> ADD
-@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 25 \(ladder\) anim 1 printer 0 \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 25 \(ladder\) anim 0 printer 0 mode loaded \(the host's build\)
 @guest waitlog 10 \[world\] guest: mirror hid [0-9]+ ok: gid [0-9]+ state 2
 wait 2500
 screenshot U6-host-placed

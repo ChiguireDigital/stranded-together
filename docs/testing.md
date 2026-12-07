@@ -86,6 +86,8 @@ if asked (loopback normally needs nothing).
 
 ## 3. Two PCs over Steam
 
+The full two-PC test script, with pass criteria and how to send the logs: [friend-test.md](friend-test.md).
+
 Both players: put `StrandedTogether.exe` and `winhttp.dll` in the DS folder (next to
 `ds.exe`). Host: open the launcher → Host → send the copied `DST1-…@…` code. Guest:
 Join → paste → Play. Both games start through Steam. The launcher's In game page shows

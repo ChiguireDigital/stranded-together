@@ -30,7 +30,8 @@ namespace st::bagmodel {
 // The byte checks passed (checked once; `why` gets the first mismatch) and baggage models were not turned off.
 bool Available(char* why, std::size_t cap) noexcept;
 
-// Creates a plain Entity showing EDSBaggage2Model `model` (0..30) at `at` (invisible placement is the caller's). `extra` (up to
+// Creates a plain Entity showing EDSBaggage2Model `model` (0..30; round 40 G51: 31 the body bag, the config's
+// DeadBodyBagModelResources[0]) at `at` (invisible placement is the caller's). `extra` (up to
 // 3, 0 entries skipped): component resources added after the model, each of an allowed type (DSSimpleAnimationComponentResource:
 // the item's own animation on the model's skeleton; ExternalAnimationComponentResource: the weapons' generic one; or
 // StencilBufferComponentResource), all from our own game. False with the reason (off, the config does not check out,

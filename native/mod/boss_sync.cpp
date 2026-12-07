@@ -21,13 +21,19 @@
 #include "boss_share.hpp"
 #include "boss_share_rules.hpp"
 #include "boss_watch.hpp"
+#include "bt_catlink.hpp"
+#include "bt_catlink_rules.hpp"
+#include "bt_rules.hpp"
 #include "coop_session.hpp"
 #include "enemy_census.hpp"
 #include "game_actions.hpp"
 #include "game_api.hpp"
 #include "link.hpp"
 #include "log.hpp"
+#include "native_ui.hpp"
+#include "notice_rules.hpp"
 #include "scene_rules.hpp"
+#include "scene_sync.hpp"
 #include "shot_sync.hpp"
 
 namespace st::bosssync {
@@ -46,6 +52,11 @@ constexpr double kBeaconFreshMs = 20000.0;  // the partner's SEH1 beacon (its re
 
 const char* DisplayName(int cls) noexcept { return cls == 1 ? "Cliff" : cls == 2 ? "Higgs" : B::ClassName(static_cast<B::Class>(cls)); }
 const char* ClsName(int cls) noexcept { return B::ClassName(static_cast<B::Class>(cls)); }
+// Round 47 (M13 G106, design35b S3-0): the catcher classes the census lists from the catcher records (boss_link_census). They are
+// the catcher link's (bt_catlink: paired by class and place, never by boss::PairOf / Decide: design35b X1): boss_sync's modes,
+// banner, snapshot (the watchdog), buff and the hooks' published bosses leave them out; BST1 carries them to a partner that takes
+// them (kCap2LinkCensus), and one "[boss] link mode" line per change names what the guest has of each of his.
+bool LinkClass(B::Class c) noexcept { return c == B::Class::titan || c == B::Class::quad || c == B::Class::catcher_base; }
 
 // ---------------------------------------------------------------- state (game thread)
 struct Config0 {
@@ -54,6 +65,7 @@ struct Config0 {
     bool linked = false;     // role host or guest: BST1 in and out
     bool banner = true;
     bool test_partner = false;
+    bool link_census = false;  // round 47 (M13 G106): boss_link_census
     std::uint32_t shared_mask = 0;
     std::uint32_t puppet_mask = 0;  // round 35 puppet phase 2: boss_puppet_classes (0: BST1 byte 18 always 0, never puppet)
     B::BuffCfg buff;
@@ -70,6 +82,9 @@ struct Mine {
     float health = -1, max = -1;
     int phase = -1;
     std::uintptr_t obj = 0, entity = 0;  // round 35 S1: his actor and entity (the census'; boss_share re-checks them each tick)
+    bool link = false;                   // round 47 (M13 G106): a catcher record (class quad / titan / catcher), not an actor
+    std::uint8_t class1 = 0;             // its record type + 1
+    const char* src = "";                // where its life was read
 };
 Mine g_mine[kMine];
 unsigned g_mine_n = 0;
@@ -109,6 +124,9 @@ std::set<std::uint32_t> g_forced;
 
 B::BannerGate g_banner;
 bool g_banner_shown = false;
+// Round 40 (native UI): the info log's health steps (75 / 50 / 25 % and defeated) of the boss the banner shows, per boss.
+st::notice::rules::HealthSteps g_steps;
+std::uint32_t g_steps_id = 0;
 
 SRWLOCK g_snap_lock = SRWLOCK_INIT;
 BossSeen g_snap[2 * kMine];
@@ -132,6 +150,7 @@ void AreaChanged(int area) {
     g_max.clear();
     g_forced.clear();
     g_banner.Reset();
+    g_steps.Reset(), g_steps_id = 0;
     g_next_full_ms = 0;  // a full walk at once
     g_next_send_ms = 0;  // the new area in a BST1 at once (the partner's watchdog compares the areas)
 }
@@ -169,7 +188,25 @@ void Census(double now, bool ready) {
         const B::Life life = B::LifeOf(b.m[hk], b.m_ok[hk], b.cls == 1 ? b.life_max : -1.0f, g_max[m.id]);
         if (life.health >= 0.0f) m.health = life.health, m.max = life.max;
     }
-    if (g_mine_n) g_boss_seen_ms = now;
+    if (g_mine_n) g_boss_seen_ms = now;  // Cliff / Higgs only: the catchers never quicken the registry walk
+    // Round 47 (M13 G106, design35b S3-0): this world's catcher records (read only; bt_catlink's reads: the base component's life, the
+    // Titan's own, else the record's percent)
+    if (g_c.link_census) {
+        bt::catlink::CensusRec r[kMine];
+        const int nr = bt::catlink::CensusRecords(r, static_cast<int>(kMine));
+        for (int i = 0; i < nr && g_mine_n < kMine; ++i) {
+            const std::uint32_t id = r[i].key & 0x1FFFFFu;
+            if (!id) continue;
+            Mine& m = g_mine[g_mine_n++];
+            m = Mine{};
+            m.link = true, m.class1 = r[i].class1, m.src = r[i].src ? r[i].src : "";
+            m.cls = btrules::catlink::BossClassOf(r[i].class1);
+            m.id = id;
+            if (r[i].pos_ok) m.pos[0] = r[i].pos[0], m.pos[1] = r[i].pos[1], m.pos[2] = r[i].pos[2];
+            m.health = r[i].health, m.max = r[i].max;
+            m.phase = -1;
+        }
+    }
     // the line, on a change of the bosses, their life (whole) or phase
     std::string key, text;
     char buf[200];
@@ -177,7 +214,10 @@ void Census(double now, bool ready) {
         const Mine& m = g_mine[i];
         std::snprintf(buf, sizeof(buf), "%d:%X:%lld:%d;", static_cast<int>(m.cls), m.id, m.health >= 0 ? std::llround(m.health) : -1LL, m.phase);
         key += buf;
-        if (m.cls == B::Class::cliff)
+        if (m.link)  // round 47: a catcher record
+            std::snprintf(buf, sizeof(buf), "%s%s:%05X:%.0f/%.0f (%s record, %s)", i ? "; " : "", ClsName(static_cast<int>(m.cls)), m.id,
+                          static_cast<double>(m.health), static_cast<double>(m.max), btrules::CatcherTypeName(m.class1), m.src);
+        else if (m.cls == B::Class::cliff)
             std::snprintf(buf, sizeof(buf), "%s%s:%05X:%.0f/%.0f (m160 %.0f m164 %.0f m168 %.0f s1F4 %d)", i ? "; " : "", ClsName(1), m.id,
                           static_cast<double>(m.health), static_cast<double>(m.max), static_cast<double>(m.m[0]), static_cast<double>(m.m[1]),
                           static_cast<double>(m.m[2]), m.phase);
@@ -196,7 +236,7 @@ void Census(double now, bool ready) {
 // Round 35 puppet probe 1: the census for the hooks (lock free; an empty census clears every slot).
 void PublishBosses() noexcept {
     for (unsigned i = 0; i < kMine; ++i) {
-        const bool have = i < g_mine_n && g_mine[i].entity && g_mine[i].id;
+        const bool have = i < g_mine_n && g_mine[i].entity && g_mine[i].id && !g_mine[i].link;  // round 47: never a catcher record
         const std::uint64_t key = have ? (static_cast<std::uint64_t>(static_cast<std::uint32_t>(g_mine[i].cls)) << 32) | g_mine[i].id : 0;
         g_pub_key[i].store(key, std::memory_order_relaxed);
         g_pub_entity[i].store(have ? g_mine[i].entity : 0, std::memory_order_release);
@@ -293,6 +333,7 @@ std::uint8_t OwnPuppetCap(double now) {
     return B::PuppetCap(g_c.puppet_mask, g_c.guest, cap, g_peer.msg.puppet_mask, PeerFresh(now), ForcedClasses(now));
 }
 std::uint8_t g_puppet_sent = 0;  // the last byte 18 sent (a change goes out at once)
+bool g_link_unsent_logged = false;  // round 47: the partner takes no catcher census entries (logged once)
 unsigned g_sent_n = 0;           // the last BST1's census count (empty <-> not empty goes out at once)
 
 void Send(double now, bool ready, bool connected) {
@@ -330,8 +371,17 @@ void Send(double now, bool ready, bool connected) {
     m.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(now));
     m.area = static_cast<std::uint16_t>(g_area);
     m.n = 0;
+    const bool link_ok = g_c.link_census && scene::PeerTakesLinkCensus();  // round 47 (M13 G106)
     for (unsigned i = 0; i < g_mine_n && m.n < B::kBstMax; ++i) {
         const Mine& x = g_mine[i];
+        if (x.link && !link_ok) {
+            if (!g_link_unsent_logged && scene::PeerCapsKnown()) {
+                g_link_unsent_logged = true;
+                Log("[boss] status: the catcher census entries are not sent: the partner's scene CAPS lack kCap2LinkCensus (an older build, or "
+                    "boss_link_census=0 there)");
+            }
+            continue;
+        }
         B::Status& s = m.s[m.n];
         s = B::Status{};
         s.cls = x.cls;
@@ -413,6 +463,7 @@ void ShareViewOf(double now, B::Class cls, std::uint32_t our_id, std::uint32_t p
             if (g_peer.msg.s[i].actor_id == peer_id) {
                 for (int k = 0; k < 3; ++k) v.peer_pos[k] = g_peer.msg.s[i].pos[k];
                 v.peer_pos_ok = true;
+                v.peer_gs = g_peer.msg.s[i].gs, v.peer_gs_ok = true;  // round 47 (M13 G109): the host's HiggsFight for her puppet
             }
     if (our_id == 0) v.actor = 0, v.entity = 0;  // a guest's puppet view: no boss of hers
     v.area = g_area;
@@ -424,9 +475,11 @@ void ShareViewOf(double now, B::Class cls, std::uint32_t our_id, std::uint32_t p
 void Modes(double now) {
     B::Ref mine[kMine], peer[B::kBstMax];
     unsigned nm = 0, np = 0;
-    for (unsigned i = 0; i < g_mine_n; ++i) mine[nm++] = B::Ref{g_mine[i].cls, g_mine[i].id};
+    for (unsigned i = 0; i < g_mine_n; ++i)
+        if (!g_mine[i].link) mine[nm++] = B::Ref{g_mine[i].cls, g_mine[i].id};  // round 47: the catchers are the catcher link's (LinkModes)
     if (PeerFresh(now))
-        for (unsigned i = 0; i < g_peer.msg.n && np < B::kBstMax; ++i) peer[np++] = B::Ref{g_peer.msg.s[i].cls, g_peer.msg.s[i].actor_id};
+        for (unsigned i = 0; i < g_peer.msg.n && np < B::kBstMax; ++i)
+            if (!LinkClass(g_peer.msg.s[i].cls)) peer[np++] = B::Ref{g_peer.msg.s[i].cls, g_peer.msg.s[i].actor_id};
     const B::Ref* H = g_c.host_side ? mine : peer;
     const unsigned nh = g_c.host_side ? nm : np;
     const B::Ref* G = g_c.host_side ? peer : mine;
@@ -505,21 +558,31 @@ void Banner(double now) {
     }
     const B::Status* pick = nullptr;
     for (unsigned i = 0; i < g_peer.msg.n && !pick; ++i) {
+        if (LinkClass(g_peer.msg.s[i].cls)) continue;  // round 47: his catchers are bt_catcher's view and the catcher link's
         const B::Mode m = ModeOf(g_peer.msg.s[i].actor_id);
         // review fix: puppet mode with no live SBS1 feed (not in his area yet, a boss lever, his actor not realized) keeps the banner
         if (m == B::Mode::local || m == B::Mode::host_only || (m == B::Mode::puppet && !bpuppet::FeedLive(now))) pick = &g_peer.msg.s[i];
     }
     if (!pick) {
         if (g_banner_shown) g_banner.Reset(), g_banner_shown = false;
+        g_steps.Reset(), g_steps_id = 0;
         return;
     }
-    if (now < bosswatch::BannerUntil()) return;  // the watchdog's F3 banner is up: never written over (one notice slot)
     const int pct = B::HealthPct(pick->health, pick->max);
-    if (!g_banner.Step(now, pct)) return;
     char name[64] = {};
     std::uint32_t gen = 0;
     bool from_host = false;
     if (!link::PeerName(name, sizeof(name), &gen, &from_host) || !name[0]) std::snprintf(name, sizeof(name), "Host");
+    // Round 40 (native UI): the player's line in the game's info log at the health steps only (the first value the baseline)
+    if (pick->actor_id != g_steps_id) g_steps.Reset(), g_steps_id = pick->actor_id;
+    if (const int step = g_steps.Step(pct); step >= 0) {
+        char line[160];
+        st::notice::rules::HealthStepText(name, DisplayName(static_cast<int>(pick->cls)), step, line, sizeof(line));
+        const bool queued = nativeui::Post(line);
+        Log("[boss] health step %d%%: \"%s\"%s", step, line, queued ? " (to the info log)" : " (log only: the native notices are off)");
+    }
+    if (now < bosswatch::BannerUntil()) return;  // the watchdog's F3 banner is up: never written over (one notice slot)
+    if (!g_banner.Step(now, pct)) return;
     char text[160];
     std::snprintf(text, sizeof(text), "%s's %s: %d%%", name, DisplayName(static_cast<int>(pick->cls)), pct);
     coop::SetVehicleNotice(text, false, now + 6000.0);
@@ -532,12 +595,14 @@ void PublishSnapshot(double now) {
     int n = 0;
     for (unsigned i = 0; i < g_mine_n && n < static_cast<int>(2 * kMine); ++i) {
         const Mine& m = g_mine[i];
+        if (m.link) continue;  // round 47: the watchdog's bosses are Cliff and Higgs
         s[n++] = BossSeen{static_cast<int>(m.cls), m.id, {static_cast<float>(m.pos[0]), static_cast<float>(m.pos[1]), static_cast<float>(m.pos[2])},
                           m.health, m.max, m.phase, g_c.host_side};
     }
     if (PeerFresh(now))
         for (unsigned i = 0; i < g_peer.msg.n && n < static_cast<int>(2 * kMine); ++i) {
             const B::Status& p = g_peer.msg.s[i];
+            if (LinkClass(p.cls)) continue;
             s[n++] = BossSeen{static_cast<int>(p.cls), p.actor_id, {static_cast<float>(p.pos[0]), static_cast<float>(p.pos[1]), static_cast<float>(p.pos[2])},
                               p.health, p.max, p.phase == 0xFF ? -1 : static_cast<int>(p.phase), !g_c.host_side};
         }
@@ -558,6 +623,7 @@ void Buff(double now, bool connected) {
     unsigned n = 0;
     for (unsigned i = 0; i < g_mine_n && n < kMine; ++i) {
         const Mine& m = g_mine[i];
+        if (m.link) continue;  // round 47: no buff for a catcher
         const B::Mode mode = ModeOf(m.id);
         const bool auth = B::Authoritative(mode, g_c.host_side);
         bossbuff::Target& x = t[n++];
@@ -570,6 +636,77 @@ void Buff(double now, bool connected) {
         x.test_partner = partner && !present;
     }
     bossbuff::Update(t, n);
+}
+
+// Round 47 (M13 G106): what the guest has of each of the host's catchers (the census' link mode; logs only): pair (the catcher link
+// pairs it with hers), puppet (her screen shows its cutscene body), local (one of hers of its class within 60 m: each world fights
+// its own), host_only. The host knows only local / host_only (from her BST1); the guest also pair / puppet (bt_catlink).
+std::map<std::uint32_t, std::string> g_link_text;
+void LinkModes(double now) {
+    if (!g_c.link_census || !g_c.linked) return;
+    struct E {
+        B::Class cls = B::Class::none;
+        std::uint32_t id = 0;
+        double pos[3] = {};
+        bool pos_ok = false;
+    };
+    E mine[kMine], peer[B::kBstMax];
+    unsigned nm = 0, np = 0;
+    auto placed = [](const double* p) { return std::fabs(p[0]) > 0.001 || std::fabs(p[1]) > 0.001 || std::fabs(p[2]) > 0.001; };
+    for (unsigned i = 0; i < g_mine_n && nm < kMine; ++i)
+        if (g_mine[i].link) {
+            E& e = mine[nm++];
+            e.cls = g_mine[i].cls, e.id = g_mine[i].id;
+            for (int k = 0; k < 3; ++k) e.pos[k] = g_mine[i].pos[k];
+            e.pos_ok = placed(e.pos);
+        }
+    if (PeerFresh(now))
+        for (unsigned i = 0; i < g_peer.msg.n && np < B::kBstMax; ++i)
+            if (LinkClass(g_peer.msg.s[i].cls)) {
+                E& e = peer[np++];
+                e.cls = g_peer.msg.s[i].cls, e.id = g_peer.msg.s[i].actor_id;
+                for (int k = 0; k < 3; ++k) e.pos[k] = g_peer.msg.s[i].pos[k];
+                e.pos_ok = placed(e.pos);
+            }
+    const E* H = g_c.host_side ? mine : peer;
+    const unsigned nh = g_c.host_side ? nm : np;
+    const E* G = g_c.host_side ? peer : mine;
+    const unsigned ng = g_c.host_side ? np : nm;
+    // round 47 F0 (review lesson 10): the two censuses' places are compared only in the same area (its newest BST1's area vs ours)
+    const int peer_area = PeerFresh(now) && g_peer.msg.area != B::kBstAreaUnknown ? static_cast<int>(g_peer.msg.area) : -1;
+    const btrules::catlink::AreaMatch am = btrules::catlink::AreaMatchOf(g_area, -1, peer_area);
+    const bool comparable = btrules::catlink::PlacesComparable(am);
+    std::set<std::uint32_t> now_ids;
+    for (unsigned i = 0; i < nh; ++i) {
+        bool close_by = false;
+        std::uint32_t gid = 0;
+        double best = 1e18;
+        for (unsigned j = 0; comparable && j < ng; ++j) {
+            if (G[j].cls != H[i].cls || !G[j].pos_ok || !H[i].pos_ok) continue;
+            const double d = btrules::catlink::Dist(G[j].pos, H[i].pos);
+            if (d <= btrules::catlink::kPairMaxM && d < best) close_by = true, gid = G[j].id, best = d;
+        }
+        bool paired = false, puppet = false;
+        if (g_c.guest) bt::catlink::HostKeyState(H[i].id, &paired, &puppet);
+        const btrules::catlink::LinkMode lm = btrules::catlink::LinkModeOf(paired, puppet, close_by);
+        char g[48], line[200];
+        if (close_by) std::snprintf(g, sizeof(g), "%05X, %.0f m", gid, best);
+        else if (!comparable) std::snprintf(g, sizeof(g), "%s", am == btrules::catlink::AreaMatch::differ ? "in another area" : "area unknown");
+        else std::snprintf(g, sizeof(g), "none of its class within 60 m");
+        std::snprintf(line, sizeof(line), "[boss] link mode %s id %05X %s (host %05X, guest %s)", btrules::catlink::LinkModeName(lm), H[i].id,
+                      ClsName(static_cast<int>(H[i].cls)), H[i].id, g);
+        now_ids.insert(H[i].id);
+        std::string& last = g_link_text[H[i].id];
+        if (last != line) last = line, Log("%s", line);
+    }
+    for (auto it = g_link_text.begin(); it != g_link_text.end();) {
+        if (now_ids.count(it->first)) {
+            ++it;
+            continue;
+        }
+        Log("[boss] link mode none id %05X (gone from the host's census)", it->first);
+        it = g_link_text.erase(it);
+    }
 }
 
 void TickBody(double now) {
@@ -585,6 +722,7 @@ void TickBody(double now) {
     PublishBosses();
     Send(now, ready, connected);
     Modes(now);
+    LinkModes(now);  // round 47 (M13 G106)
     Banner(now);
     PublishSnapshot(now);
     Buff(now, connected);
@@ -694,6 +832,7 @@ void Install(const Config& cfg) noexcept {
     g_c.host_side = !g_c.guest;
     g_c.role = cfg.role == Role::host ? "host" : cfg.role == Role::guest ? "guest" : "solo";
     g_c.banner = cfg.boss_status_banner;
+    g_c.link_census = cfg.boss_link_census;  // round 47 (M13 G106)
     g_c.shared_mask = cfg.boss_shared_classes;
     g_c.puppet_mask = linked ? (cfg.boss_puppet_classes & B::kBstPuppetMaskKnown) : 0u;  // round 35 puppet phase 2
     g_c.buff.on = cfg.boss_buff;
@@ -711,7 +850,12 @@ void Install(const Config& cfg) noexcept {
         "either world)",
         g_c.role, linked ? "on channel 6" : "off (no partner)", shared, g_c.banner ? 1 : 0, cfg.boss_buff ? 1 : 0,
         g_c.test_partner ? ", the test partner counts as present" : "");
+    Log("[boss] link census %s", g_c.link_census ? "on (boss_link_census=1): the catcher records in the census (class quad / titan / catcher, read only), "
+                                                   "in BST1 only to a partner whose scene CAPS say kCap2LinkCensus"
+                                                 : "off (boss_link_census=0): Cliff and Higgs only");
 }
+
+bool TakesLinkCensus() noexcept { return g_on && g_c.link_census; }
 
 void Tick(double now_ms) noexcept {
     if (!g_on) return;

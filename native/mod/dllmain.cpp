@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cstdio>
 #include <string>
 
 #include "audio_probe.hpp"
@@ -13,6 +14,9 @@
 #include "bt_sync.hpp"
 #include "config.hpp"
 #include "coop_session.hpp"
+#include "crash_dump.hpp"
+#include "steam_selftest.hpp"
+#include "log_rules.hpp"
 #include "quickstart.hpp"
 #include "partner_tackle.hpp"
 #include "enemy_combat.hpp"
@@ -32,6 +36,33 @@
 #include "dev_tools.hpp"
 #include "story_jump.hpp"
 #include "story_lock.hpp"
+#include "cargo_strip.hpp"
+#include "guest_kit.hpp"
+#include "res_ledger.hpp"
+#include "bb_state.hpp"
+#include "partner_map.hpp"
+#include "ping_relay.hpp"
+#include "hey_relay.hpp"
+#include "like_relay.hpp"
+#include "partner_look.hpp"
+#include "settings_match.hpp"
+#include "steam_invite.hpp"
+#include "throw_sync.hpp"
+#include "war_gimmicks.hpp"
+#include "section_content.hpp"
+#include "world_cargo.hpp"
+#include "handover.hpp"
+#include "delivery.hpp"
+#include "vehicle_cargo.hpp"
+#include "store_guard.hpp"
+#include "mule_theft.hpp"
+#include "bot_share.hpp"
+#include "carrier_share.hpp"
+#include "vehicle_battery.hpp"
+#include "garage_share.hpp"
+#include "far_apart.hpp"
+#include "mission_watch.hpp"
+#include "native_ui.hpp"
 #include "odradek_sync.hpp"
 #include "self_voice.hpp"
 #include "partner_sound.hpp"
@@ -48,6 +79,9 @@
 #include "overlay/overlay_input.hpp"
 #include "player_sync.hpp"
 #include "sandbox.hpp"
+#include "order_relay.hpp"
+#include "sub_relay.hpp"
+#include "order_timers.hpp"
 #include "scene_sync.hpp"
 #include "cut_follow.hpp"
 #include "boss_probe.hpp"
@@ -92,6 +126,11 @@ bool HostIsDeathStranding() {
 // must cost the co-op session, not the player's game.
 bool GuardedTick() noexcept {
     __try {
+        // Round 49 (M15 G132 + M2 G13): the Crash test op's fault in the tick (a guarded null write: the emergency stop below runs)
+        if (st::crash::TakeTickFault()) {
+            st::Log("[crash] test: the per-frame tick faults now (a null write inside the tick's guard)");
+            *st::crash::FaultTarget() = 1;
+        }
         st::sync::Tick();
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -135,7 +174,8 @@ bool GuardedEmergencyStop() noexcept {
     const bool coop = GuardedStop(&CoopStopAfterFault);
     const bool boss = GuardedStop(&st::bossshare::EmergencyStop);  // round 35 S1: her Cliff copy given back, no more SBS1 / BHT1 or boss applies
     const bool pup = GuardedStop(&st::bpuppet::EmergencyStop);  // round 35 puppet Build 1: off; torn down by AfterStop unless it faulted itself
-    return l1 && tgt && phit && trk && odr && bts && save && coll && body && gear && veh && share && drive && ride && hit && world && suit && coop && boss && pup;
+    const bool inv = GuardedStop(&st::invite::EmergencyStop);  // round 48 M14 review: the host's Join Game (DST1 code) and status come down
+    return l1 && tgt && phit && trk && odr && bts && save && coll && body && gear && veh && share && drive && ride && hit && world && suit && coop && boss && pup && inv;
 }
 
 // frame_cap=<fps> (session.ini; the launcher's local two-instance test and hidden two-game
@@ -182,6 +222,19 @@ void FrameCap() noexcept {
 void st::SetRuntimeFrameCap(unsigned fps) noexcept { g_frame_cap.store(fps == 0 ? 0u : fps < 15 ? 15u : fps > 240 ? 240u : fps); }
 unsigned st::RuntimeFrameCap() noexcept { return g_frame_cap.load(std::memory_order_relaxed); }
 
+// Round 49 (M15 G132 + M2 G13): the Crash test op (crash_dump.hpp). Writes nothing in the world, but ends co-op for the run (1)
+// or stops the game for a dump (2): hidden runs, or dev tools on a sandboxed save only (lesson 6: never on a real save).
+bool st::crash::Command(int op, char* msg, std::size_t cap) noexcept {
+    if (op == 0) return st::crash::Status(msg, cap), true;
+    if (op != 1 && op != 2) return std::snprintf(msg, cap, "crash test: 0 status, 1 a fault in the next tick, 2 a test minidump"), false;
+    const bool gate = st::automation::Enabled() || (st::dev::Enabled() && st::dev::RealSaveRefusal() == nullptr);
+    if (!gate) return std::snprintf(msg, cap, "crash test %d: hidden runs, or dev tools on a sandboxed save only", op), false;
+    if (op == 2) return st::crash::WriteTestDump(msg, cap);
+    if (!g_sync_enabled.load()) return std::snprintf(msg, cap, "crash test 1: the per-frame sync is already off"), false;
+    st::crash::ArmTickFault();
+    return std::snprintf(msg, cap, "crash test 1: the next per-frame tick faults (the emergency stop follows; the game goes on)"), true;
+}
+
 namespace {
 
 void HookedRunCallbacks() {
@@ -210,6 +263,49 @@ void HookedRunCallbacks() {
     }
 }
 
+// Round 49 (M15 G132): the session header at the top of the log: the mod, the session (session.ini's keys, masked: log_rules.hpp
+// MaskIniValue), Windows, the GPU, memory. The partner's build and caps follow as "[session] peer ..." lines once known.
+void LogSessionHeader(const st::Config& cfg, const std::wstring& mod_dir, bool instance) {
+    st::Log("[session] ---- session header (round 49, M15 G132) ----");
+    st::Log("[session] mod Stranded Together %s, pid %lu, %s, log rotations at start %u (the last run's log: %s)", ST_BUILD_ID,
+            GetCurrentProcessId(), instance ? "an instance folder" : "the game's mod folder", st::LogRotations(),
+            st::LogRotations() ? st::logrules::LogName(1).c_str() : "none");
+    if (!cfg.present) {
+        st::Log("[session] no session.ini: role none");
+    } else {
+        st::Log("[session] role %s, host_save %d, transport %s, one_shot %d, %zu session.ini key(s)", st::RoleName(cfg.role), cfg.host_save ? 1 : 0,
+                cfg.transport == st::Transport::steam ? "steam" : "udp", cfg.one_shot ? 1 : 0, cfg.ini_keys.size());
+        const std::vector<std::string> lines = st::logrules::PackIniLines(cfg.ini_keys, 1500);
+        for (std::size_t i = 0; i < lines.size(); ++i) st::Log("[session] session.ini (%zu/%zu): %s", i + 1, lines.size(), lines[i].c_str());
+    }
+    // Windows: RtlGetVersion (GetVersionEx lies without a manifest)
+    RTL_OSVERSIONINFOW os{};
+    os.dwOSVersionInfoSize = sizeof(os);
+    using RtlGetVersionFn = LONG(WINAPI*)(RTL_OSVERSIONINFOW*);
+    const auto rgv = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
+    if (rgv) rgv(&os);
+    // GPU: the primary display adapter's name (no D3D call)
+    char gpu[128] = "unknown";
+    DISPLAY_DEVICEW dd{};
+    dd.cb = sizeof(dd);
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
+        if (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) {
+            WideCharToMultiByte(CP_UTF8, 0, dd.DeviceString, -1, gpu, sizeof(gpu), nullptr, nullptr);
+            break;
+        }
+        dd.cb = sizeof(dd);
+    }
+    MEMORYSTATUSEX mem{};
+    mem.dwLength = sizeof(mem);
+    GlobalMemoryStatusEx(&mem);
+    SYSTEM_INFO si{};
+    GetNativeSystemInfo(&si);
+    st::Log("[session] Windows %lu.%lu build %lu, GPU %s, RAM %llu MB, %lu logical CPUs", os.dwMajorVersion, os.dwMinorVersion,
+            os.dwBuildNumber, gpu, static_cast<unsigned long long>(mem.ullTotalPhys >> 20), si.dwNumberOfProcessors);
+    (void)mod_dir;
+    st::Log("[session] ---- end of the session header (the partner's build and caps: '[session] peer ...' lines once linked) ----");
+}
+
 std::wstring EnvW(const wchar_t* name) {
     wchar_t buf[512] = {};
     const DWORD n = GetEnvironmentVariableW(name, buf, ARRAYSIZE(buf));
@@ -228,22 +324,47 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::Log("[mod] Stranded Together %s loaded into ds.exe (pid %lu)", ST_BUILD_ID, GetCurrentProcessId());
     if (instance) st::Log("[mod] instance folder %ls (ST_INSTANCE_DIR)", instance_env.c_str());
     else if (!instance_env.empty()) st::Log("[mod] ST_INSTANCE_DIR '%ls' is not a valid folder name: ignored", instance_env.c_str());
+    // Round 48 (M14 G25): Steam's Join Game started this game with "+stranded_join <code>" (steam_invite.hpp): the code goes
+    // to the launcher's Join tab and this game closes at once (no session.ini read, no save opened, nothing hooked yet): a
+    // co-op guest needs the launcher's set-up first.
+    if (st::invite::RelayCommandLineJoin(game_dir)) {
+        st::LogShutdown();
+        TerminateProcess(GetCurrentProcess(), 0);
+        return 0;
+    }
 
     // Hidden test runs (tools/testenv): automation=1 is read before LoadConfig
     // consumes a one-shot session.ini.
     st::automation::Init(mod_dir);
     const st::Config cfg = st::LoadConfig(mod_dir);
+    // Round 48 (M14 G24): the raw log never shows a SteamID, a public IP or a code (redact_rules.hpp) unless log_redact=0.
+    if (!cfg.log_redact) {
+        st::Log("[mod] log_redact=0: SteamIDs and peer addresses are written to this log as they are (developer setting)");
+        st::LogSetRedact(false);
+    } else {
+        // Valve's documentation example id and a documentation-range address: the line shows what the redaction writes.
+        st::Log("[mod] log redaction on (log_redact=1): a SteamID 76561197960287930 and a public address 203.0.113.7 read here as written");
+    }
+    LogSessionHeader(cfg, mod_dir, instance);  // round 49 (M15 G132)
     if (!cfg.present || cfg.role == st::Role::none) {
         st::Log("[mod] no co-op session requested: the game runs unmodified");
         return 0;
     }
     st::debug::SetRoleLabel(st::RoleName(cfg.role));
+    // round 42 G66: the Player tab's Heal and time rows (player_tab_rules.hpp): off on the host's real save / under weather sync
+    st::debug::SetPlayerTabSession(cfg.role == st::Role::host ? 1 : cfg.role == st::Role::guest ? 2 : 0, cfg.host_save, cfg.bt_weather, cfg.bt_sync,
+                                     cfg.time_sync);  // round 48 (M14 G115)
     // The game's first vectored handler reports every access violation, even one a mod __try/__except would catch:
     // faults inside the mod's own guards go to those guards (seh_guard.hpp). First, before any other hook.
+    // Round 49 (M15 G132 + M2 G13): the minidump writer, before the detour that calls it (crash_dump.hpp). A hidden run's dumps
+    // go to its automation\out folder (collected with the run; the real mod folder stays as it was).
+    // (automation::Start makes that folder later, at the same path: OutDir() is still empty here, the writer creates the folders.)
+    st::crash::Init(st::automation::Enabled() ? mod_dir + L"\\automation\\out" : mod_dir);
     st::sehguard::Install();
     // The host-held save session (host_save=1, docs/coop-session.md): its byte checks and hooks go in now, before the
     // overlay waits for the game's d3d12 below, so the guest's title menu is gated before it can ever be shown.
     st::coop::Install(cfg);
+    st::steamtest::Install(cfg);   // round 49 (M15 G131): the Steam selftest op's send config
     // Hidden runs' quickstart (automation_quickstart=, docs/hidden-testing.md "start"): the title page watch and the boot-logo skip
     // go in now too, before the splash's first update.
     st::quickstart::Install(cfg);
@@ -276,13 +397,16 @@ DWORD WINAPI Bootstrap(LPVOID) {
     const bool menu = cfg.debug_menu || local != st::sandbox::LocalInput::off || !cfg.local_window.empty() || coop_screens;
     if (coop_screens && !cfg.debug_menu) st::Log("[mod] host_save: the overlay is on for the co-op screens (debug_menu=0 asked for none)");
     const bool tags = cfg.name_tags && (cfg.role == st::Role::host || cfg.role == st::Role::guest || cfg.role == st::Role::echo);
-    // host_save=0 for a host / guest: the amber "Co-op features OFF" notice needs the overlay (no menu without debug_menu).
-    const bool notice = st::coop::PlainNoticeWanted();
+    // host_save=0 for a host / guest: the amber "Co-op features OFF" notice needs the overlay (no menu without debug_menu);
+    // round 40: only as the developer's banner box (overlay_banners=1), the player's notices are info-log lines.
+    const bool notice = st::coop::PlainNoticeWanted() && cfg.overlay_banners;
     if (menu || tags || notice) {
         st::overlay::Options ov;
         ov.menu = menu;
         ov.game_font = cfg.name_tag_game_font;
-        ov.startup_hint = menu;
+        // round 40 (native UI): the "F9: debug menu" toast only with startup_hint=1 or in the Local test (two windows, one PC)
+        ov.startup_hint = menu && (cfg.startup_hint || local != st::sandbox::LocalInput::off || !cfg.local_window.empty());
+        ov.banners = cfg.overlay_banners;  // round 40: the co-op banner box, a developer view
         ov.toggle_vk = cfg.debug_menu_vk;
         ov.mod_dir = mod_dir;
         ov.build = ST_BUILD_ID;
@@ -325,6 +449,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::vdrive::Install(cfg);  // remote driving, ownership and state on the shared vehicles (section 23.11)
     // Shared structures (world_sync=1 with host_save=1; docs/world-sync.md): the online gate (also in every hidden run: nothing the
     // tests build may reach the game server), the byte checks and the build / dismantle detours, before any world loads.
+    st::bossshare::PreHookChecks();  // the gauge post's bytes, before world_share hooks it (round 39 G49)
     st::wshare::Install(cfg);
     st::ride::Install(cfg);    // riding together on them (section 24)
     // the save guard: no save captures a carried passenger (section 24.12; the save processor's detour goes in now)
@@ -344,9 +469,37 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::dev::Install(cfg);     // dev tools (dev_tools=1 / hidden runs): no hooks; byte checks on the first tick
     st::storyjump::Install(cfg);  // story jump tools: no hooks; byte checks on the first use (story_lab for the lab tier)
     st::storylock::Install(cfg);  // round 32 D (story_guest_lock=1, guest, host_save=1): the main order start / success refused
+    st::nativeui::Install(cfg);   // round 40 (native_notices): the game's own info log for the mod's notices (byte checks; nothing hooked)
+    st::missionwatch::Install(cfg);  // round 39 G45 (mission_watch, host_save=1): the mission graph's handler run hooked (logged, NODE, the guest's hold)
     st::bt::Install(cfg);      // the BT census (bt_probe) and the BT sync (round 28 B1, bt_sync=1|2: the voidout detour goes in now, byte-checked)
     st::odra::Install(cfg);    // round 28 P4 / O3 (odradek_probe=1 or odradek_scan_sync=1): byte checks, the scan state machine detour (FUN_14282B530)
     st::scene::Install(cfg);   // round 32 B (cutscene_sync): byte checks; the pause / skip / seek logging detours in hidden runs or with dev_tools
+    st::orders::Install(cfg);  // round 39 G40 (order_relay, cutscene_sync): the host's orders on the guest's screen (read only, nothing hooked)
+    st::cargostrip::Install(cfg);  // round 40 G50 (strip_order_cargo, guest, host_save=1): her copy of the order cargo after each load (byte-checked, nothing hooked)
+    st::bbstate::Install(cfg);     // round 42 G64 (bb_state): this game's BB to the partner (BBS1), the partner's on its pod only (read only, byte-checked)
+    st::ledger::Install(cfg);      // round 42 G63 (resource_ledger, host_save=1): the host pays for what the guest spends (byte-checked, world_share's detours)
+    st::guestkit::Install(cfg);    // round 42 G62 (guest_kit, guest, host_save=1): her own kit across loads of the host's save (byte-checked, nothing hooked)
+    st::ping::Install(cfg);  // round 41 G60 (ping_relay): a new map marker pings the partner (her native marker 15 s / his info log)
+    st::throws::Install(cfg);  // round 46 (throw_sync): throwables streamed and drawn as props (one byte-checked detour)
+    st::war::Install(cfg);     // round 47 (M13 G111, war_gimmicks): the war sections' launchers frozen on her side, the census (one byte-checked detour)
+    st::content::Install(cfg);  // round 47 (M13 G112 + G113, section_content): the story content / rematch watch, the post-game return (no hook)
+    st::hey::Install(cfg);   // round 42 (hey_relay): the 'Hey' call played from the partner body (two byte-checked, return-address-filtered detours)
+    st::likes::Install(cfg);  // round 48 (M14 G123, like_relay): the guest's likes shown on the host (byte checks only, no detour)
+    st::plook::Install(cfg);  // round 48 (M14 G120 / G128, partner_look): the skeleton light and paint to the partner (byte checks only)
+    st::setmatch::Install(cfg);  // round 48 (M14 G126, settings_match): the difficulty compared with the partner's (byte checks only)
+    st::wcargo::Install(cfg);  // round 43 (M9 G68): cargo on the ground drawn in the partner's world, the host's cargo table
+    st::handover::Install(cfg);  // round 43 (M9 G69): the host's pieces carried by the guest as proxies (after wcargo::Install)
+    st::delivery::Install(cfg);  // round 43 (M9 G67): her delivery of his piece completed in his world (after handover::Install)
+    st::vcargo::Install(cfg);    // round 43 (M9 G71): the host's cargo in shared vehicles (after wcargo / handover::Install)
+    st::storeguard::Install(cfg);  // round 43 (M9 G70 + G72): her lockers, posts, MULE posts and recycling refused in her sandbox
+    st::mtheft::Install(cfg);      // round 43 (M9 G73): a MULE's grab steals her proxy into his MULE post; her mirrors never steal (after handover::Install)
+    st::botshare::Install(cfg);    // round 44 (M10 G75): her copies of the host's bots held / mirrored, her bot dispatch refused
+    st::carshare::Install(cfg);    // round 44 (M10 G76): the floating carriers shared (CAR1 type 53; after vshare::Install)
+    st::vbattery::Install(cfg);    // round 44 (M10 G83): the VOWN owner's battery (VBT1 type 54; after vshare / vdrive::Install)
+    st::garage::Install(cfg);      // round 44 (M10 G82): the parking census (PARK type 55) and her store guard (after vshare::Install)
+    st::pmap::Install(cfg);  // round 41 G59 (partner_map_marker, guest, host_save=1): the host on her map as a native user marker (never on the host)
+    st::farapart::Install(cfg);  // round 41 G61 (far_notice, guest, host_save=1): the host far away / back in range as info-log lines (farapart::)
+    st::ordertimers::Install(cfg);  // round 39 G46 (order_relay, cutscene_sync): the order timers in ORD1; the guest's timer hold (its update hooked) and sync
     st::cutfollow::Install(cfg);  // round 33 S3 (cut_follow, host_save=1): the host's network start detours (story_jump's checks first)
     st::bosssync::Install(cfg);   // round 34 F / G (boss_sync=1, host or guest or a hidden run): the boss buff's byte checks and applier detours
     st::bossshare::Install(cfg);  // round 35 S1 (boss_share=1, host or guest): the shared Cliff's byte checks (nothing hooked)
@@ -364,6 +517,9 @@ DWORD WINAPI Bootstrap(LPVOID) {
     // subtitle hook drops the partner's subtitles (voice_subtitles=0).
     st::selfvoice::Install(cfg.self_voice, cfg.role == st::Role::host, cfg.my_character, cfg.voice_sync);
     st::pvoice::Install(cfg);
+    // Round 39 (M5 G48, sub_relay=1, cutscene_sync=1): the host's subtitle lines in the guest's own subtitles: the byte checks, the
+    // subtitle hook if pvoice did not install it (its observer), the host's removal hook. At start-up like the other hooks.
+    st::subrelay::Install(cfg);
     // Partner sounds (section 16, Phase 3; sound_sync=1): the Wwise event mirror, after the probe (which then owns the
     // Wwise and play-path hooks and forwards to it); nothing is hooked for sound_sync=0.
     st::psound::Install(cfg);
@@ -400,6 +556,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
             Sleep(100);  // the transport sends CLOSE, closes the session and parks
         });
         st::link::AllowTestImpairment(st::automation::Enabled());
+        st::invite::Init(cfg, game_dir);  // round 48 (M14 G25): rich presence and join requests (before Pump registers 337)
         if (!st::link::Start(cfg)) st::Log("[mod] link did not start; see the reason above");
     }
     st::sync::Init(cfg, mod_dir);

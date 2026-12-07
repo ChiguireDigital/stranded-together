@@ -38,6 +38,9 @@
 #include "bt_hunt.hpp"
 #include "bt_markers.hpp"
 #include "bt_mirror.hpp"
+#include "bt_catlink.hpp"
+#include "bt_sense.hpp"
+#include "bt_clock.hpp"
 #include "bt_probe_internal.hpp"
 #include "bt_probe_r31.hpp"
 #include "bt_rules.hpp"
@@ -53,6 +56,7 @@
 #include "game_api.hpp"
 #include "link.hpp"
 #include "log.hpp"
+#include "native_ui.hpp"
 #include "partner_source.hpp"
 #include "player_sync.hpp"
 #include "real_body.hpp"
@@ -1045,7 +1049,11 @@ void FeatureGazerEvent(const btworld::Event& e, double now_ms);
 void Toast(double now_ms, const char* text) {
     if (now_ms < g_s_toast_ms) return;
     g_s_toast_ms = now_ms + 8000.0;
-    coop::SetVehicleNotice(text, true, now_ms + 5000.0);
+    coop::SetVehicleNotice(text, true, now_ms + 5000.0);  // the developer's banner box (overlay_banners=1)
+    // Round 40 (native UI): the player's line in the game's info log (at most one per 8 s, as before; the same line within 10 s
+    // drops in native_ui's limiter)
+    const bool queued = nativeui::Post(text);
+    Log("[bt] toast: \"%s\"%s", text ? text : "", queued ? " (to the info log)" : " (log only: the native notices are off)");
 }
 
 // Round 30: a partner VOID waits up to R::kVoidDownWindowMs for the partner's GameOver (their SEH1 beacon's player_down == 1, game
@@ -1567,7 +1575,9 @@ void SyncDrain(double now_ms) {
             case R::kBtsVoid2:
             case R::kBtsCatch:
             case R::kBtsReward:
-            case R::kBtsRespawn: FeatureMsg(h.type, buf, n, now_ms); break;
+            case R::kBtsRespawn:
+            case R::kBtsHgz:  // round 46 (M12 G103 / G104): bt_sense
+            case R::kBtsClock: FeatureMsg(h.type, buf, n, now_ms); break;  // round 48 (M14 G115): bt_clock
             default: ++g_s.bad; break;
         }
     }
@@ -2850,7 +2860,7 @@ bool g_f_gone = false;
 double g_f_peer_ms = -1;  // when this link session's partner hello was first seen (FeatTick)
 double g_f_status_ms = 0;
 std::uint32_t g_f_status_print = 0;
-unsigned g_f_rx[R::kBtsRespawn + 1] = {};  // types 9..16 received (routed)
+unsigned g_f_rx[R::kBtsClock + 1] = {};  // types 9..18 received (routed)
 
 bool RealSaveHere() { return g_f_role == 2 && !SandboxedHere(); }
 bool PeerRealSave() { return g_s_peer && g_s_peer_role == 2 && !(g_s_peer_caps & R::kCapResetApply); }
@@ -2877,6 +2887,9 @@ void FeatureInstall(const Config& config) {
     voidout::Install(config);
     catcher::Install(config);
     extra::Install(config);
+    sense::Install(config);  // round 46 (M12 G103 / G104): its cap rides on the scene CAPS (kCap2BtSense), not the BTS1 hello
+    catlink::Install(config);  // round 46 (M12 G105): its cap rides on the scene CAPS (kCap2CatcherLink); BHT1 through boss_share's drain
+    clock::Install(config);    // round 48 (M14 G115): its cap rides on the scene CAPS (kCap2Time)
     g_f_installed = true;
 }
 
@@ -2893,6 +2906,8 @@ void FeatureHello() {
     voidout::OnHello(p);
     catcher::OnHello(p);
     extra::OnHello(p);
+    sense::OnHello(p);
+    clock::OnHello(p);
 }
 
 void FeatureEvent(WorldEvent e, double now_ms) {
@@ -2904,6 +2919,9 @@ void FeatureEvent(WorldEvent e, double now_ms) {
     voidout::OnWorldEvent(e, now_ms);
     catcher::OnWorldEvent(e, now_ms);
     extra::OnWorldEvent(e, now_ms);
+    sense::OnWorldEvent(e, now_ms);
+    catlink::OnWorldEvent(e, now_ms);
+    clock::OnWorldEvent(e, now_ms);
 }
 
 void FeatureMsg(std::uint8_t type, const std::uint8_t* b, std::size_t n, double now_ms) {
@@ -2920,6 +2938,8 @@ void FeatureMsg(std::uint8_t type, const std::uint8_t* b, std::size_t n, double 
         case R::kBtsCatch:
         case R::kBtsReward: catcher::OnMsg(type, b, n, now_ms); break;
         case R::kBtsRespawn: extra::OnMsg(type, b, n, now_ms); break;
+        case R::kBtsHgz: sense::OnMsg(type, b, n, now_ms); break;  // round 46
+        case R::kBtsClock: clock::OnMsg(type, b, n, now_ms); break;  // round 48
         default: break;
     }
 }
@@ -2938,7 +2958,8 @@ void FeatureGazerEvent(const btworld::Event& e, double now_ms) {
 }
 
 using StatusFn = void (*)(char*, std::size_t) noexcept;
-constexpr StatusFn kStatusFns[] = {&wx::Status, &hunt::Status, &tar::Status, &mirror::Status, &voidout::Status, &catcher::Status, &extra::Status};
+constexpr StatusFn kStatusFns[] = {&wx::Status, &hunt::Status, &tar::Status, &mirror::Status, &voidout::Status, &catcher::Status, &extra::Status,
+                                   &sense::Status, &catlink::Status, &clock::Status};
 
 // The modules' lines. periodic: only when one changed since the last periodic print (every 60 s while the relay is on).
 void FeatureStatus(const char* why, bool periodic) {
@@ -2953,9 +2974,9 @@ void FeatureStatus(const char* why, bool periodic) {
     }
     if (periodic && print == g_f_status_print) return;
     g_f_status_print = print;
-    Log("[bt] r31 status (%s): got wxrow %u wxbeat %u hunt %u gzst2 %u void2 %u catch %u reward %u respawn %u", why, g_f_rx[R::kBtsWxRow],
+    Log("[bt] r31 status (%s): got wxrow %u wxbeat %u hunt %u gzst2 %u void2 %u catch %u reward %u respawn %u hgz %u wxclk %u", why, g_f_rx[R::kBtsWxRow],
         g_f_rx[R::kBtsWxBeat], g_f_rx[R::kBtsHunt], g_f_rx[R::kBtsGzst2], g_f_rx[R::kBtsVoid2], g_f_rx[R::kBtsCatch], g_f_rx[R::kBtsReward],
-        g_f_rx[R::kBtsRespawn]);
+        g_f_rx[R::kBtsRespawn], g_f_rx[R::kBtsHgz], g_f_rx[R::kBtsClock]);
     for (const auto& l : lines) Log("[bt] r31 status: %s", l);
 }
 
@@ -3010,6 +3031,9 @@ void FeatTick(double now_ms) {
     voidout::Tick(c);
     catcher::Tick(c);
     extra::Tick(c);
+    sense::Tick(c);  // round 46 (M12 G103 / G104), after bt_mirror's own tick (its LocalSense entries are taken at mirror's next gate)
+    catlink::Tick(c);  // round 46 (M12 G105), after bt_catcher's tick (its CATCH view is current)
+    clock::Tick(c);    // round 48 (M14 G115)
     if (c.peer && now_ms >= g_f_status_ms) {
         if (g_f_status_ms > 0) FeatureStatus("60 s", true);
         g_f_status_ms = now_ms + 60000.0;
@@ -3285,6 +3309,9 @@ void EmergencyStop() noexcept {
     voidout::EmergencyStop();
     catcher::EmergencyStop();
     extra::EmergencyStop();
+    sense::EmergencyStop();
+    catlink::EmergencyStop();
+    clock::EmergencyStop();
 }
 
 }  // namespace st::bt

@@ -1,0 +1,41 @@
+# Round 49 (M15 G130): a release PACKAGE in the real game, the launcher's Local test, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-package-local-test -SeedSaves complete-100 -GuestSeed profile-only -- -PackageDir <extracted zip>
+# Start-TestRun.ps1 -PackageDir checks every file of the extracted zip against its package.json, deploys ITS winhttp.dll
+# (not build-testenv's) and has ITS StrandedTogether.exe write the Local test's host.ini / guest.ini (launcherini). Run
+# with the folder a player gets from StrandedTogether-<version>.zip; check afterwards that both games' "[session] mod"
+# line names the package.json build_id (the supervisor log's matched lines).
+# Pass: both games load the package's mod with the launcher's Local test files (host_save=1), link (CONNECTED, the
+# partner's build "the same"), the host's save goes to the guest, both are in the world and see each other (each
+# game's "[sync] partner body: real '<character>'"), no co-op notice or fault.
+# covers: launcher host-save
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+waitlog 5 \[session\] mod Stranded Together [0-9]+\.[0-9]+\.[0-9]+
+@guest waitlog 5 \[session\] mod Stranded Together [0-9]+\.[0-9]+\.[0-9]+
+waitlog 5 \[session\] role host, host_save 1, transport udp
+@guest waitlog 5 \[session\] role guest, host_save 1, transport udp
+waitlog 5 \[link\] CONNECTED session=
+@guest waitlog 5 \[link\] CONNECTED session=
+waitlog 5 \[session\] peer: mod build \S+ \(ours \S+: the same\)
+@guest waitlog 5 \[session\] peer: mod build \S+ \(ours \S+: the same\)
+waitlog 5 \[coop\] host: title Continue
+@guest waitlog 5 \[coop\] guest: wrote the host's save #1 as manualsave5
+@guest waitlog 5 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+wait 3000
+screenshot 01-host-in-world
+@guest screenshot 01-guest-in-world
+waitlog 60 \[sync\] partner body: real '
+@guest waitlog 60 \[sync\] partner body: real '
+@both action log_status
+nolog \[coop\] notice
+@guest nolog \[coop\] notice
+nolog FAULT
+@guest nolog FAULT
+@guest quit
+wait 3000
+quit

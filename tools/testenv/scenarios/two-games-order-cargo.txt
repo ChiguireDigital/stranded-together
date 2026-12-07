@@ -1,0 +1,63 @@
+# Round 40 M6 G50 (docs/coop-session.md "Order cargo is the host's"): her copy of the host's order cargo is stripped after
+# the load, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-order-cargo -SeedSaves story-pack -GuestSeed profile-only -Id g50-strip
+# The launcher's Local test files (host_save=1, dev_tools=1): the launcher writes strip_order_cargo=1 into the guest's file. The
+# host loads story point 11 (Order 2 main id 20 in progress; his Sam carries its morphine, NameCode 709475486 = 0x2A49BC9E);
+# the guest gets his save, so her Sam carries a copy. 4 s after her world is ready her after-load pass classifies each held
+# piece, deletes the morphine with the game's own DeleteBaggage and, 2.5 s later, proves it gone and everything else kept;
+# 3 s / 15 s later her Order 2 is still in progress (the strip did not break her copy of the order; 'story 0' agrees). One
+# line in her game's own info log ("<host> carries the order cargo"); nothing is drawn. The host's morphine stays (his census).
+# Optional: her cargo menu (pad START, the cargo tab) as a screenshot.
+# Read only on the host: no game-server write, the host's saves unchanged.
+# covers: order-cargo orders
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 30 \[cargo\] host: his order cargo is his
+@guest waitlog 30 \[config\] strip_order_cargo=1
+@guest waitlog 30 \[cargo\] guest: her copy of the host's order cargo after each load of his save: strip \(strip_order_cargo=1\)
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+log G50: HER AFTER-LOAD PASS (point 11, Order 2's morphine)
+@guest waitlog 30 \[cargo\] byte checks: baggage array 5/5 \(ok\), DeleteBaggage and its consumer 10/10 \(ok\)
+@guest waitlog 30 \[cargo\] guest: load #[0-9]+ \(her world ready\): her Sam carries [1-9][0-9]* piece\(s\), [1-9][0-9]* of them order cargo; strip_order_cargo=1 \(strip\)
+@guest waitlog 5 \[cargo\] guest:   #[0-9]+: 0x2A49BC9E attr 0 case [0-9]+ vol [0-9]+ order 20 state [0-9]+: order cargo -> stripped$
+@guest waitlog 10 \[cargo\] guest: after the strip \(load #[0-9]+, \+[0-9.]+ s\): her Sam carries [0-9]+ piece\(s\): the order cargo gone 1/1, everything else kept [0-9]+/[0-9]+ \(ok\)
+@guest waitlog 10 \[coop\] guest: order cargo note ".* carries the order cargo" \(her info log\)
+@guest waitlog 10 \[notice\] session started: ".* carries the order cargo"
+@guest waitlog 15 \[cargo\] guest: her order id 20 after the strip \(\+3 s\): state [0-9]+ -> [0-9]+ \(still running\)
+@guest action story 0
+@guest waitnew 10 \[debug\] action #[0-9]+ Story: Episode 1 .*in progress: Order 2 \(main, id 20\)
+@guest action order_cargo 0
+@guest waitnew 10 \[cargo\] census: Sam carries [0-9]+ piece\(s\), 0 of them order cargo
+@guest waitlog 20 \[cargo\] guest: her order id 20 after the strip \(\+15 s\): state [0-9]+ -> [0-9]+ \(still running\)
+@guest screenshot 01-guest-after-strip
+log G50: THE HOST KEEPS HIS
+action order_cargo 0
+waitnew 10 \[cargo\] census   #[0-9]+: 0x2A49BC9E attr 0 case [0-9]+ vol [0-9]+ order 20 state [0-9]+: order cargo -> kept
+waitlog 5 \[cargo\] census: Sam carries [1-9][0-9]* piece\(s\), 1 of them order cargo
+log G50: HER CARGO MENU (optional)
+?@guest pad START 150
+?@guest until 25 3000 \[menu\] subspace state 5 .*\(opens 1\) => pad A 150
+?@guest wait 1500
+?@guest screenshot 02-guest-cargo-menu
+?@guest pad B 150
+?@guest wait 800
+?@guest pad START 150
+?@guest wait 1500
+@guest action story 0
+@guest waitnew 10 \[debug\] action #[0-9]+ Story: Episode 1 .*in progress: Order 2 \(main, id 20\)
+@guest nolog \[cargo\] byte check FAILED
+@guest nolog \[cargo\] .*BROKE
+@guest nolog \[cargo\] .*FAULTED
+@guest nolog \[cargo\] .*still on her Sam
+@guest nolog \[cargo\] .*a kept piece is GONE
+nolog \[cargo\] guest:
+@guest quit
+wait 3000
+quit

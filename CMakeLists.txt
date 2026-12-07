@@ -73,9 +73,11 @@ add_library(st_net STATIC
   native/net/import_table.cpp
   native/net/link_crypto.cpp
   native/net/link_protocol.cpp
+  native/net/link_seal.cpp
   native/net/link_session.cpp
   native/net/pose_interp.cpp
   native/net/steam_join_code.cpp
+  native/net/steam_link_harness.cpp
   native/net/steam_net_callbacks.cpp
   native/net/steam_net_dispatch.cpp
   native/net/steam_net_gates.cpp
@@ -133,6 +135,7 @@ add_library(st_mod SHARED
   native/mod/partner_holo.cpp
   native/mod/holo_catalog.cpp
   native/mod/anim_census.cpp
+  native/mod/actor_census.cpp
   native/mod/enemy_census.cpp
   native/mod/boss_probe.cpp
   native/mod/boss_sync.cpp
@@ -193,6 +196,10 @@ add_library(st_mod SHARED
   native/mod/bt_void.cpp
   native/mod/bt_catcher.cpp
   native/mod/bt_extra.cpp
+  native/mod/bt_sense.cpp
+  native/mod/bt_clock.cpp
+  native/mod/bt_catlink.cpp
+  native/mod/bt_catpuppet.cpp
   native/mod/enemy_sense_hooks.cpp
   native/mod/odradek_sync.cpp
   native/mod/enemy_target.cpp
@@ -200,6 +207,8 @@ add_library(st_mod SHARED
   native/mod/entity_remove_hook.cpp
   native/mod/enemy_phit.cpp
   native/mod/seh_guard.cpp
+  native/mod/crash_dump.cpp
+  native/mod/steam_selftest.cpp
   native/mod/enemy_wire.cpp
   native/mod/npc_damage.cpp
   native/mod/save_xfer.cpp
@@ -211,8 +220,40 @@ add_library(st_mod SHARED
   native/mod/story_state.cpp
   native/mod/story_jump.cpp
   native/mod/story_lock.cpp
+  native/mod/mission_watch.cpp
+  native/mod/native_ui.cpp
   native/mod/scene_sync.cpp
+  native/mod/order_relay.cpp
+  native/mod/cargo_strip.cpp
+  native/mod/guest_kit.cpp
+  native/mod/res_ledger.cpp
+  native/mod/bb_state.cpp
+  native/mod/partner_map.cpp
+  native/mod/ping_relay.cpp
+  native/mod/hey_relay.cpp
+  native/mod/like_relay.cpp
+  native/mod/partner_look.cpp
+  native/mod/settings_match.cpp
+  native/mod/npc_double.cpp
+  native/mod/steam_invite.cpp
+  native/mod/throw_sync.cpp
+  native/mod/war_gimmicks.cpp
+  native/mod/section_content.cpp
+  native/mod/world_cargo.cpp
+  native/mod/handover.cpp
+  native/mod/delivery.cpp
+  native/mod/store_guard.cpp
+  native/mod/vehicle_cargo.cpp
+  native/mod/mule_theft.cpp
+  native/mod/bot_share.cpp
+  native/mod/carrier_share.cpp
+  native/mod/vehicle_battery.cpp
+  native/mod/garage_share.cpp
+  native/mod/far_apart.cpp
+  native/mod/order_timers.cpp
+  native/mod/sub_relay.cpp
   native/mod/cut_follow.cpp
+  native/mod/cut_diff.cpp
   native/mod/automation.cpp
 
   native/mod/sandbox.cpp
@@ -310,6 +351,14 @@ target_compile_options(st_give_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_give_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_give_rules_tests COMMAND st_give_rules_tests)
 
+# ---- Dev cargo's pure part (native/mod/dev_cargo_rules.hpp; roadmap G27): the delivery cargo the dev tools may create on
+# Sam, the refusals, the budget, the drop / pick-up choice.
+add_executable(st_dev_cargo_rules_tests tests/dev_cargo_rules_tests.cpp)
+target_include_directories(st_dev_cargo_rules_tests PRIVATE native/mod)
+target_compile_options(st_dev_cargo_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_dev_cargo_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_dev_cargo_rules_tests COMMAND st_dev_cargo_rules_tests)
+
 # ---- Story tools' pure part (native/mod/story_rules.hpp): the episodes, the episode hash (CRC-32C as the game's crc32
 # instruction), the mission states, the summary line, the story-point load rule, the [Slot] text of a save.
 add_executable(st_story_rules_tests tests/story_rules_tests.cpp)
@@ -317,6 +366,46 @@ target_include_directories(st_story_rules_tests PRIVATE native/mod)
 target_compile_options(st_story_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_story_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_story_rules_tests COMMAND st_story_rules_tests)
+
+# ---- Round 39 (M5 G40): the host's orders relay's pure part (native/mod/order_rules.hpp): the ORD1 codec, the summary fold,
+# the change test, the send / stale timing, the log and panel lines, the localized text decode.
+add_executable(st_order_rules_tests tests/order_rules_tests.cpp)
+target_include_directories(st_order_rules_tests PRIVATE native/mod)
+target_compile_options(st_order_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_order_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_order_rules_tests COMMAND st_order_rules_tests)
+
+# ---- Round 39 (M5 G48): the subtitle relay's pure part (native/mod/sub_rules.hpp): the SUB1 codec (strict), the text cut, the
+# guest's decision, the host's relay rule and rate, the duplicate book, the text slot pick, the lines on her screen.
+add_executable(st_sub_rules_tests tests/sub_rules_tests.cpp)
+target_include_directories(st_sub_rules_tests PRIVATE native/mod)
+target_compile_options(st_sub_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_sub_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_sub_rules_tests COMMAND st_sub_rules_tests)
+
+# ---- Round 39 (M5 G45): the mission steps' pure part (native/mod/mission_rules.hpp): the node table, the log cadence, the
+# guest's hold decision and the divergence test, the settle window, the banner.
+add_executable(st_mission_rules_tests tests/mission_rules_tests.cpp)
+target_include_directories(st_mission_rules_tests PRIVATE native/mod)
+target_compile_options(st_mission_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_mission_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_mission_rules_tests COMMAND st_mission_rules_tests)
+
+# ---- Round 40 (native UI): the info log notices' pure part (native/mod/native_ui_rules.hpp): the items, the format argument and
+# ring layout, the UTF-8 to UTF-16 text, the line key, the limiter (duplicates, burst, gap) and the queue's staleness.
+add_executable(st_native_ui_rules_tests tests/native_ui_rules_tests.cpp)
+target_include_directories(st_native_ui_rules_tests PRIVATE native/mod)
+target_compile_options(st_native_ui_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_native_ui_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_native_ui_rules_tests COMMAND st_native_ui_rules_tests)
+
+# ---- Round 40 (native UI): the co-op notices as info-log events (native/mod/notice_rules.hpp): the event channel (one post a
+# situation, the repost window, the end line), the stable texts, the boss health steps and the hold-to-accept gate.
+add_executable(st_notice_rules_tests tests/notice_rules_tests.cpp)
+target_include_directories(st_notice_rules_tests PRIVATE native/mod)
+target_compile_options(st_notice_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_notice_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_notice_rules_tests COMMAND st_notice_rules_tests)
 
 # ---- Self view follow mode 4's pure part (native/mod/self_predict.hpp): the step / copy decision, the seated step, the
 # consistency gate on a seat snap, the dt scale, the rotation power.
@@ -536,6 +625,278 @@ target_compile_options(st_cargo_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_cargo_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_cargo_rules_tests COMMAND st_cargo_rules_tests)
 
+# ---- The partner on the guest's map, the pure part (native/mod/partner_map_rules.hpp; round 41 M7 G59): who gets the native
+# user marker (never the host), the route letter, the 1 Hz add / move / remove decision with its distance hysteresis, the
+# game's 'reached' removal and her own removals, the info-log line.
+add_executable(st_partner_map_rules_tests tests/partner_map_rules_tests.cpp)
+target_include_directories(st_partner_map_rules_tests PRIVATE native/mod)
+target_compile_options(st_partner_map_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_partner_map_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_partner_map_rules_tests COMMAND st_partner_map_rules_tests)
+
+# ---- Pings, the pure part (native/mod/ping_rules.hpp; round 41 M7 G60): the PNG1 codec (strict), who shows a ping as a native
+# map marker (only the host_save=1 guest) or an info-log line, the new-marker detection with its baselines, the 15 s show with
+# its queue, and the info-log text (distance, compass direction).
+add_executable(st_ping_rules_tests tests/ping_rules_tests.cpp)
+target_include_directories(st_ping_rules_tests PRIVATE native/mod)
+target_compile_options(st_ping_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_ping_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_ping_rules_tests COMMAND st_ping_rules_tests)
+
+# ---- The players far apart, the pure part (native/mod/far_rules.hpp; round 41 M7 G61): who is told (the host_save=1 guest), the
+# zone (in range / far / another region / undecided) with its hysteresis and hold times, the lines and their repost window.
+add_executable(st_far_rules_tests tests/far_rules_tests.cpp)
+target_include_directories(st_far_rules_tests PRIVATE native/mod)
+target_compile_options(st_far_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_far_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_far_rules_tests COMMAND st_far_rules_tests)
+
+# ---- The guest's own kit across loads of the host's save, the pure part (native/mod/kit_rules.hpp; round 42 M8 G62): who
+# keeps it (the host_save=1 guest on her sandbox), what counts (allow-listed, not the host's), the snapshot guard, the
+# difference (added, surplus consumables removed, the rest kept), the log text.
+add_executable(st_kit_rules_tests tests/kit_rules_tests.cpp)
+target_include_directories(st_kit_rules_tests PRIVATE native/mod)
+target_compile_options(st_kit_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_kit_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_kit_rules_tests COMMAND st_kit_rules_tests)
+
+# ---- The host pays for what the guest spends, the pure part (native/mod/ledger_rules.hpp; round 42 M8 G63): the gate, the
+# LDG1 codec, each spend id once, the clamp at zero, the piece match (never over-debit), the resend rule, the text.
+add_executable(st_ledger_rules_tests tests/ledger_rules_tests.cpp)
+target_include_directories(st_ledger_rules_tests PRIVATE native/mod)
+target_compile_options(st_ledger_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_ledger_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_ledger_rules_tests COMMAND st_ledger_rules_tests)
+
+# ---- The partner's BB state, the pure part (native/mod/bb_rules.hpp; round 42 M8 G64): the gates, the state and its tiers
+# (hysteresis), the pod look, the BBS1 codec (strict), the send rule, the text, the watch and the kAgitOnHost gate verdict.
+add_executable(st_bb_rules_tests tests/bb_rules_tests.cpp)
+target_include_directories(st_bb_rules_tests PRIVATE native/mod)
+target_compile_options(st_bb_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_bb_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_bb_rules_tests COMMAND st_bb_rules_tests)
+
+# ---- The Hey relay, the pure part (native/mod/hey_rules.hpp; round 42, the M7 G60 follow-up): the shout situation tables, the
+# HEY1 codec (strict), the gate, the sender's 2 s gap, the receiver's verdict (duplicate, not Sam, voice_sync, rate) and the clock.
+add_executable(st_hey_rules_tests tests/hey_rules_tests.cpp)
+target_include_directories(st_hey_rules_tests PRIVATE native/mod)
+target_compile_options(st_hey_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_hey_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_hey_rules_tests COMMAND st_hey_rules_tests)
+
+# ---- Crash evidence (round 49, M15 G132 + M2 G13; native/mod/log_rules.hpp): log rotation names and plan, the session header's
+# session.ini masking, the codes the game's crash reporter takes, minidump names and the cap; plus crash_dump.cpp's writer for
+# real: a guarded access violation through a vectored handler writes a minidump (MDMP) and its text file, the cap holds, and
+# log.cpp's start rotation keeps the last run's log.
+add_executable(st_log_rules_tests tests/log_rules_tests.cpp native/mod/crash_dump.cpp native/mod/log.cpp)
+target_include_directories(st_log_rules_tests PRIVATE native/mod)
+target_compile_options(st_log_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_log_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+add_test(NAME st_log_rules_tests COMMAND st_log_rules_tests)
+
+# ---- BTs that sense the partner, the pure part (native/mod/bt_sense_rules.hpp; round 46 M12 G103 / G104): the near rule on the
+# partner's body, the HGZ codec (strict), the guest's host-only compare, the episode, the marker step and the info-log texts.
+add_executable(st_bt_sense_rules_tests tests/bt_sense_rules_tests.cpp)
+target_include_directories(st_bt_sense_rules_tests PRIVATE native/mod)
+target_compile_options(st_bt_sense_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_bt_sense_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_bt_sense_rules_tests COMMAND st_bt_sense_rules_tests)
+
+# ---- The host's clock of day, the pure part (native/mod/bt_clock_rules.hpp; round 48 M14 G115): WXCLK, the rate and jumps, the
+# guest's step (forward / back / hold / stop), the cycle flag and the check.
+add_executable(st_bt_clock_rules_tests tests/bt_clock_rules_tests.cpp)
+target_include_directories(st_bt_clock_rules_tests PRIVATE native/mod)
+target_compile_options(st_bt_clock_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_bt_clock_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_bt_clock_rules_tests COMMAND st_bt_clock_rules_tests)
+
+# ---- The guest's likes shown on the host, the pure part (native/mod/like_rules.hpp; round 48 M14 G123): LIKE (SCN1 type 12), the
+# count of her dropped like record, her outbox, the host's once-per-id receiver and pop pacing, the HUD record's layout.
+add_executable(st_like_rules_tests tests/like_rules_tests.cpp)
+target_include_directories(st_like_rules_tests PRIVATE native/mod)
+target_compile_options(st_like_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_like_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_like_rules_tests COMMAND st_like_rules_tests)
+# ---- The partner's look, the pure part (native/mod/look_rules.hpp; round 48 M14 G120 / G128): LOOK (SCN1 type 13), the reading's
+# message (the skeleton light parts 33 / 39 / 51, the gauge, the wear, the paint amounts), the send pacing, the receiver's variables.
+add_executable(st_look_rules_tests tests/look_rules_tests.cpp)
+target_include_directories(st_look_rules_tests PRIVATE native/mod)
+target_compile_options(st_look_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_look_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_look_rules_tests COMMAND st_look_rules_tests)
+# ---- The difficulty between the two games, the pure part (native/mod/settings_rules.hpp; round 48 M14 G126): SETS (SCN1 type 14),
+# the reading's message (the profile's GameDifficulty, the game's forced value), the send pacing, the compare, the one info-log line
+# per mismatch, the opt-in follow of a sandboxed guest, the test op's targets.
+add_executable(st_settings_rules_tests tests/settings_rules_tests.cpp)
+target_include_directories(st_settings_rules_tests PRIVATE native/mod)
+target_compile_options(st_settings_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_settings_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_settings_rules_tests COMMAND st_settings_rules_tests)
+# Round 48 (M14 G24 + G25): the save channel's seal (AES-256-GCM via CNG, the GCM spec's vectors), pinning the first
+# guest, the raw log's redaction and the Steam invite rules.
+add_executable(st_link_security_tests tests/link_security_tests.cpp)
+target_include_directories(st_link_security_tests PRIVATE native/mod)
+target_link_libraries(st_link_security_tests PRIVATE st_net)
+target_compile_options(st_link_security_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_link_security_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_link_security_tests COMMAND st_link_security_tests)
+
+# Round 49 (M15 G131, M2 G06 / G07 / G10 / G11): the Steam transport's fixture tests (ported from Diamond Dogs Together) and
+# this round's send config, quick status, pacing, restart and DST1 version tests. No Steam call; steamclient64 is never loaded.
+add_executable(st_steam_transport_tests tests/steam_transport_tests.cpp)
+target_include_directories(st_steam_transport_tests PRIVATE native/mod)
+target_link_libraries(st_steam_transport_tests PRIVATE st_net)
+target_compile_options(st_steam_transport_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_steam_transport_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_steam_transport_tests COMMAND st_steam_transport_tests)
+
+# ---- Catcher fights after a capture, the pure part (native/mod/bt_catlink_rules.hpp; round 46 M12 G105): PairCatchers (class and
+# place, one to one), her life follow, her hit measured, the host's gate / cap / floor, the seq ring, the retreat and the test target.
+add_executable(st_bt_catlink_rules_tests tests/bt_catlink_rules_tests.cpp)
+target_include_directories(st_bt_catlink_rules_tests PRIVATE native/mod)
+target_compile_options(st_bt_catlink_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_bt_catlink_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_bt_catlink_rules_tests COMMAND st_bt_catlink_rules_tests)
+
+add_executable(st_throw_rules_tests tests/throw_rules_tests.cpp)
+target_include_directories(st_throw_rules_tests PRIVATE native/mod)
+target_compile_options(st_throw_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_throw_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_throw_rules_tests COMMAND st_throw_rules_tests)
+add_executable(st_war_rules_tests tests/war_rules_tests.cpp)
+target_include_directories(st_war_rules_tests PRIVATE native/mod)
+target_compile_options(st_war_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_war_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_war_rules_tests COMMAND st_war_rules_tests)
+add_executable(st_content_rules_tests tests/content_rules_tests.cpp)
+target_include_directories(st_content_rules_tests PRIVATE native/mod)
+target_compile_options(st_content_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_content_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_content_rules_tests COMMAND st_content_rules_tests)
+
+# ---- World cargo, the pure part (native/mod/world_cargo_rules.hpp; round 43 M9 G68): the BAG1 census / request / answer wire,
+# the rotation, the census pick, the host's cargo table (session ids by NameCode + place, owners, the pick-up race).
+add_executable(st_world_cargo_rules_tests tests/world_cargo_rules_tests.cpp)
+target_include_directories(st_world_cargo_rules_tests PRIVATE native/mod)
+target_compile_options(st_world_cargo_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_world_cargo_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_world_cargo_rules_tests COMMAND st_world_cargo_rules_tests)
+
+# ---- The hand-over, the pure part (native/mod/handover_rules.hpp; round 43 M9 G69): what a proxy is made for (the rule
+# table), the grant decision, the BAG1 HAND / PROXY wire, the host's holds (an exactly-once return), the guest's proxies.
+add_executable(st_handover_rules_tests tests/handover_rules_tests.cpp)
+target_include_directories(st_handover_rules_tests PRIVATE native/mod)
+target_compile_options(st_handover_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_handover_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_handover_rules_tests COMMAND st_handover_rules_tests)
+
+# ---- Structure leftovers, the pure part (native/mod/world_rules.hpp; round 44 M10 G77 + G79): the pods part, the build tools,
+# the refused build's consumed tool (the refund), the pick-up's gained piece, the both-at-once arbitration, her own pods.
+add_executable(st_world_leftover_tests tests/world_leftover_tests.cpp)
+target_include_directories(st_world_leftover_tests PRIVATE native/mod)
+target_compile_options(st_world_leftover_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_world_leftover_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_world_leftover_tests COMMAND st_world_leftover_tests)
+
+# ---- Her delivery of the host's order cargo, the pure part (native/mod/delivery_rules.hpp; round 43 M9 G67 + G74): the gate, the
+# BAG1 delivery request / answer wire, the host's check, his ledger (exactly once per delivery id), his order watch, her pending
+# deliveries (resends, giving up on link time only), the info-log lines.
+add_executable(st_delivery_rules_tests tests/delivery_rules_tests.cpp)
+target_include_directories(st_delivery_rules_tests PRIVATE native/mod)
+target_compile_options(st_delivery_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_delivery_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_delivery_rules_tests COMMAND st_delivery_rules_tests)
+
+# ---- The guest's lockers, postboxes, MULE posts and recycling refused, the pure part (native/mod/store_guard_rules.hpp; round 43
+# M9 G70 + G72 phase 1): the gate, what a slot is (box), a move's verdict (take / store / recycle), her info-log lines, the throttle.
+add_executable(st_store_guard_rules_tests tests/store_guard_rules_tests.cpp)
+target_include_directories(st_store_guard_rules_tests PRIVATE native/mod)
+target_compile_options(st_store_guard_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_store_guard_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_store_guard_rules_tests COMMAND st_store_guard_rules_tests)
+
+# ---- MULE cargo theft, the pure part (native/mod/mule_theft_rules.hpp; round 43 M9 G73): the gate, the hold and MULE post picks,
+# the theft decision (her own pack never; the reach; the cooldown; an old guest), her camp flag and the mover's suppression, THEFT
+# (BAG1 type 9), the info-log lines.
+add_executable(st_mule_theft_rules_tests tests/mule_theft_rules_tests.cpp)
+target_include_directories(st_mule_theft_rules_tests PRIVATE native/mod)
+target_compile_options(st_mule_theft_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_mule_theft_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_mule_theft_rules_tests COMMAND st_mule_theft_rules_tests)
+
+# ---- Buddy and delivery bots, the pure part (native/mod/bot_rules.hpp; round 44 M10 G75): the gate, out / owner, the hold bits,
+# her dispatch, the wrong-Sam check, BOT1, the host's velocity, the match (GUID, sticky id, nearest), the extrapolation, the place
+# error.
+add_executable(st_bot_rules_tests tests/bot_rules_tests.cpp)
+target_include_directories(st_bot_rules_tests PRIVATE native/mod)
+target_compile_options(st_bot_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_bot_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_bot_rules_tests COMMAND st_bot_rules_tests)
+
+# ---- Floating carriers, the pure part (native/mod/carrier_rules.hpp; round 44 M10 G76): the gate, the root walk, the hold, the
+# identity match (actor id + home), the host-validated ownership, CAR1, the send rate, the extrapolation, the place error, the tow.
+add_executable(st_carrier_rules_tests tests/carrier_rules_tests.cpp)
+target_include_directories(st_carrier_rules_tests PRIVATE native/mod)
+target_compile_options(st_carrier_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_carrier_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_carrier_rules_tests COMMAND st_carrier_rules_tests)
+
+# ---- A shared vehicle's battery, the pure part (native/mod/vehicle_battery_rules.hpp; round 44 M10 G83): VBT1, the owner rule,
+# the apply decision (epochs, tolerance, host pays), the handoff.
+add_executable(st_vehicle_battery_rules_tests tests/vehicle_battery_rules_tests.cpp)
+target_include_directories(st_vehicle_battery_rules_tests PRIVATE native/mod)
+target_compile_options(st_vehicle_battery_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_vehicle_battery_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_vehicle_battery_rules_tests COMMAND st_vehicle_battery_rules_tests)
+
+# ---- The garage and online vehicles, the pure part (native/mod/garage_rules.hpp; round 44 M10 G82 + G85): PARK (SVM1 type 55),
+# the parking census and its comparison, the guest's store decision, the host's admission of online vehicles.
+add_executable(st_garage_rules_tests tests/garage_rules_tests.cpp)
+target_include_directories(st_garage_rules_tests PRIVATE native/mod)
+target_compile_options(st_garage_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_garage_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_garage_rules_tests COMMAND st_garage_rules_tests)
+
+# ---- Cargo in shared vehicles, the pure part (native/mod/vehicle_cargo_rules.hpp; round 43 M9 G71): the gate, VCAR (BAG1 type 8),
+# the vehicle's frame, her copy's memo and clear decision, the props, her refused load / take and its line, her unload pick.
+add_executable(st_vehicle_cargo_rules_tests tests/vehicle_cargo_rules_tests.cpp)
+target_include_directories(st_vehicle_cargo_rules_tests PRIVATE native/mod)
+target_compile_options(st_vehicle_cargo_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_vehicle_cargo_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_vehicle_cargo_rules_tests COMMAND st_vehicle_cargo_rules_tests)
+
+# ---- The private room and the partner, the pure part (native/mod/room_rules.hpp; round 42 M8 G65): when a player counts as
+# in the room (the hidden poses with kPoseRoom), the receiver's visit (one info-log line, the repost window, the way back).
+add_executable(st_room_rules_tests tests/room_rules_tests.cpp native/mod/pose_wire.cpp)
+target_include_directories(st_room_rules_tests PRIVATE native/mod)
+target_compile_options(st_room_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_room_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_room_rules_tests COMMAND st_room_rules_tests)
+
+# ---- Round 48 (M14 G121 / G122 / G129): the partner's presence, the pure part (native/mod/presence_rules.hpp): the tag's own
+# gates, the activity watch and its notice, the lift hold after the private room, the NPC double guard (story codes, locations).
+add_executable(st_presence_rules_tests tests/presence_rules_tests.cpp native/mod/pose_wire.cpp)
+target_include_directories(st_presence_rules_tests PRIVATE native/mod)
+target_compile_options(st_presence_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_presence_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_presence_rules_tests COMMAND st_presence_rules_tests)
+
+# ---- Round 48 (M14 G124): the mod's lines by the game's language, the name prefix and the game fonts (native/mod/loc_rules.hpp)
+add_executable(st_loc_rules_tests tests/loc_rules_tests.cpp)
+target_include_directories(st_loc_rules_tests PRIVATE native/mod)
+target_compile_options(st_loc_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_loc_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_loc_rules_tests COMMAND st_loc_rules_tests)
+
+# ---- The F9 Player tab's Heal and time rows in a co-op session, the pure part (native/mod/player_tab_rules.hpp; round 42 M8
+# G66): Heal off on the host's real save in a host_save session, time never on a real save and off on the guest under weather
+# sync (bt_weather=2), Teleport to partner for both.
+add_executable(st_player_tab_rules_tests tests/player_tab_rules_tests.cpp)
+target_include_directories(st_player_tab_rules_tests PRIVATE native/mod)
+target_compile_options(st_player_tab_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_player_tab_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_player_tab_rules_tests COMMAND st_player_tab_rules_tests)
+
 # ---- Fragile's porter suit in Sam's suit colours, the pure part (native/mod/suit_colour_math.hpp): the colour -> constant
 # textures mapping (her own look at 0, the palette scaled to her navy, the silver / gold metals), the debug override.
 add_executable(st_suit_colour_tests tests/suit_colour_tests.cpp)
@@ -557,6 +918,21 @@ target_include_directories(st_net_census_tests PRIVATE native/mod)
 target_compile_options(st_net_census_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_net_census_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_net_census_tests COMMAND st_net_census_tests)
+# ---- Roads and signs' pure part (native/mod/road_rules.hpp, milestone M10 gaps G80 + G81): the auto-paver's completion,
+# the host's road tracker and the story key's mix, the sign census.
+add_executable(st_road_rules_tests tests/road_rules_tests.cpp)
+target_include_directories(st_road_rules_tests PRIVATE native/mod)
+target_compile_options(st_road_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_road_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_road_rules_tests COMMAND st_road_rules_tests)
+
+# ---- The actor census's pure part (native/mod/actor_census_rules.hpp, milestone M3 gap G28): bot, cart and cargo keys
+# that do not depend on actor ids, the per-kind summary and CRC.
+add_executable(st_actor_census_tests tests/actor_census_tests.cpp)
+target_include_directories(st_actor_census_tests PRIVATE native/mod)
+target_compile_options(st_actor_census_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_actor_census_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_actor_census_tests COMMAND st_actor_census_tests)
 
 # ---- Fragile's textures (docs/textures.md): st_textures = the pure pixel code, PNG (WIC), hashes, the slot table and
 # the manifest (the launcher now; the mod's loader later); st_textures_extract = the read-only Decima archive reader,

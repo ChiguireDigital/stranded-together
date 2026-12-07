@@ -1,0 +1,75 @@
+# Round 39 M5 G42 (docs/coop-session.md "Order changes and the host's follow save"): an order START on the host arms story
+# follow and his game makes its own autosave at the next safe point, so the guest follows within seconds, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-follow-save -SeedSaves story-pack -GuestSeed profile-only -Id g42-follow-save
+# The launcher's Local test files (host_save=1, dev_tools=1; the host's story_follow_quicksave=1 is the launcher's default and
+# written in its host.ini). The host loads story point 13 (Order 5 main id 60, Order 6 sub id 65 in progress); the guest gets
+# it from the host. The host alone starts the WW1 order (the sandbox story_order 1 39: a start only, done_crc unchanged). The
+# host's 1 Hz story probe sees the orders in progress change: the trigger arms (the story key folds the orders in progress)
+# and the follow save waits for the safe point, then asks the game for its own autosave (DSCreateSaveGame type 4, after the
+# game's own refusal reasons allow one); the game writes it (into the run's redirected save copy), the save is the new
+# story's and is offered. Meanwhile the host's ORD1 says "his story follow waits" and the guest's banner reads "Waiting for
+# <host> to save". The guest loads it and verifies with Order 39 in progress, within 30 s of the host's order start (the
+# supervisor's log times give the exact time). Exactly one follow-save request; no game-server write; the real saves
+# unchanged (the game's own autosave lands in the redirect).
+# covers: story-follow orders host-save
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 10 \[config\] story_follow=1 story_follow_wait_s=[0-9]+ story_guest_lock=[0-9] story_warn=[01] story_follow_quicksave=1
+waitlog 10 \[orders\] host's orders relay on: .*\(role host
+@guest waitlog 10 \[orders\] host's orders relay on: .*\(role guest
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitlog 5 \[orders\] host: Order 5 \(main, id 60\), Order 6 \(sub, id 65\)$
+waitlog 30 \[coop\] host: story follow on: .*story_follow_quicksave=1: after an order starts, completes or fails
+waitlog 10 \[orders\] host: the guest takes ORD1
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+wait 3000
+screenshot 01-host-point13
+@guest screenshot 01-guest-point13
+# ---- the host starts the WW1 order (sandbox: a start only); his game saves on its own; the guest follows
+action story_order 0 39
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 39: id 320 .* ep [0-9]+
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+log HOST: ORDER 39 START
+action story_order 1 39
+waitlog 10 \[story\] order 39 start requested
+waitlog 40 \[story\] order 39 started: attempt [0-9]+ after
+log HOST: ORDER 39 STARTED (the guest's 30 s start now)
+waitlog 10 \[coop\] host: Order 39 \(main, id 320\) started \(.*\): story follow armed( already)?; follow save: the game is asked for its own autosave
+@guest waitlog 15 \[orders\] host: waiting for his save: the story follow comes then \(banner shown\)
+@guest screenshot 02-guest-waiting-banner
+@guest waitlog 30 \[coop\] guest: story follow verified \(episode .*orders in progress here: .*Order 39 \(main, id 320\)
+log GUEST: FOLLOWED (ORDER 39 IN PROGRESS)
+waitlog 5 \[coop\] host: follow save: asking the game for its own autosave \(request 1, [0-9.]+ s after the order change\): pending \(holder type [0-9]+, id 0x01D0D8B5\)
+waitlog 5 \[coop\] host: story follow: your save autosave[0-9]+ has the new story
+waitlog 5 \[coop\] host: follow save: done after [0-9.]+ s: your save autosave[0-9]+ has the new story \(1 request\(s\) of ours
+waitlog 5 \[coop\] host: story follow offer \(autosave[0-9]+\): load #[0-9]+, world #1
+waitlog 10 \[orders\] host: the story follow no longer waits for your save
+@guest waitlog 10 \[orders\] host: no longer waiting for his save
+@guest waitlog 30 \[coop\] guest: story follow: teleport to the host
+wait 3000
+@both action story_follow 0
+waitlog 5 \[coop\] story follow: host: follow save idle \(1 request\(s\), 0 refused
+screenshot 03-host-after
+@guest screenshot 03-guest-after
+nolog \[coop\] host: follow save: asking the game for its own autosave \(request 2
+nolog \[coop\] host: follow save OFF
+nolog \[coop\] host: follow save: given up
+nolog \[coop\] host: story follow: a new world
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[coop\] guest: story follow not verified
+@guest nolog \[orders\] guest: a bad ORD1
+nolog \[save\] byte check FAILED
+nolog \[story\] byte check FAILED
+@guest nolog \[story\] byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+@guest quit
+wait 3000
+quit

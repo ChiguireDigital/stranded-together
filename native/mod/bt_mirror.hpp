@@ -21,6 +21,7 @@
 #include <cstdint>
 
 #include "bt_feature.hpp"
+#include "bt_rules.hpp"
 #include "bt_world.hpp"
 
 namespace st::bt::mirror {
@@ -41,6 +42,16 @@ void Status(char* out, std::size_t cap) noexcept;         // one line for the BT
 void AfterUpdate(std::uintptr_t actor) noexcept;
 // Game thread: each event bt_world's detour recorded (a death edge, an armed kill's outcome), as bt_sync.cpp drains them.
 void OnGazerEvent(const btworld::Event& e, double now_ms) noexcept;
+
+// Round 46 (M12 G103, bt_sense.cpp; game thread): THIS game's own gazer senses the partner's body (bt_sense's near rule on her place,
+// not her game's GZST2: a gazer her world lacks or does not sense her with). The entry goes into the same table as a GZST2 entry
+// (marked local; a fresh entry from the partner's GZST2 for the same gazer is kept), so the same gate, writes and drops apply. Called
+// at 4 Hz while it senses her; without it the 2 s quiet rule releases the mirror.
+void LocalSense(const btrules::Gz2Entry& e, double now_ms) noexcept;
+// Round 47 (M13 D3, bt_sense.cpp's hunt start; game thread): the FOUND actions (0x6221E6CB) the drop detour dropped on this game's
+// current mirror of that gazer since the mirror started (0: none, or no mirror on): the game's own gazer AI said "found" while its
+// copy reacted to the partner's body.
+unsigned FoundDrops(std::uint32_t field, std::uint32_t loc) noexcept;
 
 // Game thread, the test op `bt_sync 13 <m>` (hidden runs only; bt_sync.cpp routes op 13 here; docs/debug-actions.md "Bt sync"): m 0 logs
 // the status, 1 makes this game mirror as a real-save guest would (the yaw only: the gate's host_save=0 leg in a hidden run,

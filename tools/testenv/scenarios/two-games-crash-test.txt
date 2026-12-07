@@ -1,0 +1,70 @@
+# Round 49 (M15 G132 + M2 G13, docs/coop-session.md "Logs, session header and crash dumps"): log collection DDT style.
+# The mod log rotates at start (the last run's log kept as stranded_together.prev.log, 3 kept), a session header heads each log
+# (the mod build, the role, host_save, session.ini's keys masked, Windows, the GPU; the partner's build and caps follow as
+# "[session] peer:" lines), and a crash the game reports writes one minidump (seh_guard's H_Veh hands it to a pre-created writer
+# thread; in a hidden run under automation\out\crash, collected with the run).
+# Hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-crash-test -Id g132-crash
+# The launcher's Local test files as they are (host_save=1, dev_tools=1; both games sandboxed).
+# A. Both headers; the host's log rotated at start (the previous run's log kept); minidumps on in both games; the peer lines.
+# B. The guest's test minidump (crash_test 2): '[crash] minidump written: crash\crash-<time>-<pid>-test.dmp'.
+# C. The forced tick fault on the guest (crash_test 1, the sandbox-only dev op): a null write inside the per-frame tick's guard.
+#    '[mod] EXCEPTION in the per-frame sync', the emergency stop's 'session STOPPED (guest)'; the guarded fault is absorbed, so
+#    NO real minidump; 30 s later the guest's game still renders (a screenshot) and quits by WM_CLOSE (its exit code in result.json).
+# Pass: every step; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard ok). After the run:
+# <run>\game\stranded_together.prev.log is the previous run's log; tools\testenv collects the files and
+# StrandedTogether.exe --collect-logs --game-dir <a scratch copy> lists the zip (docs/hidden-testing.md, round 49).
+# covers: logs host-save
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+# ---- A. the headers
+waitlog 60 \[session\] ---- session header \(round 49, M15 G132\) ----
+@guest waitlog 60 \[session\] ---- session header \(round 49, M15 G132\) ----
+waitlog 5 \[session\] mod Stranded Together .*log rotations at start [1-9][0-9]* \(the last run's log: stranded_together\.prev\.log\)
+waitlog 5 \[session\] role host, host_save 1, transport
+@guest waitlog 5 \[session\] role guest, host_save 1, transport
+waitlog 5 \[session\] session\.ini \(1/[0-9]+\):
+waitlog 5 \[session\] Windows [0-9]+\.[0-9]+ build [0-9]+, GPU .+, RAM [0-9]+ MB
+@guest waitlog 5 \[session\] Windows [0-9]+\.[0-9]+ build [0-9]+, GPU .+, RAM [0-9]+ MB
+waitlog 30 \[crash\] minidumps on: a crash the game reports writes .*crash-<time>-<pid>\.dmp
+@guest waitlog 30 \[crash\] minidumps on: a crash the game reports writes .*crash-<time>-<pid>\.dmp
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 30 \[session\] peer: mod build .* \(ours .*: the same\), link protocol [0-9]+
+@guest waitlog 30 \[session\] peer: mod build .* \(ours .*: the same\), link protocol [0-9]+
+waitlog 30 \[session\] peer: scene hello caps 0x[0-9A-F]+, role guest
+@guest waitlog 30 \[session\] peer: scene hello caps 0x[0-9A-F]+, role host
+waitlog 60 \[sync\] partner body:
+@guest waitlog 60 \[sync\] partner body:
+wait 3000
+@both action log_status
+# ---- B. the guest's test minidump
+log GUEST: TEST MINIDUMP
+@guest log GUEST: TEST MINIDUMP
+@guest action crash_test 2
+@guest waitnew 20 \[crash\] minidump written: crash.crash-[0-9]{8}-[0-9]{6}-[0-9]+-test\.dmp \([0-9]+ KB\): no exception \(a test dump\)
+# ---- C. the forced tick fault on the guest
+log GUEST: TICK FAULT
+@guest log GUEST: TICK FAULT
+@guest action crash_test 1
+@guest waitnew 10 \[crash\] test: the per-frame tick faults now \(a null write inside the tick's guard\)
+@guest waitlog 10 \[mod\] EXCEPTION in the per-frame sync: co-op disabled for this run \(the game keeps running\)
+@guest waitlog 10 \[coop\] host-held save session STOPPED \(guest\)
+@guest nolog \[mod\] the emergency stop faulted too
+@guest waitlog 10 \[seh\] absorbed 1 fault\(s\) inside the mod's guards .*passed to the game's report 0
+wait 30000
+@guest log GUEST: ALIVE 30 S AFTER THE FAULT
+@guest screenshot 01-guest-30s-after-the-fault
+screenshot 01-host-30s-after-the-fault
+action log_status
+waitnew 5 \[debug\] status: role=host
+@guest nolog \[crash\] minidump written: crash.crash-[0-9]{8}-[0-9]{6}-[0-9]+\.dmp
+nolog \[crash\] minidump written
+nolog \[crash\] minidump NOT written
+@guest nolog \[crash\] minidump NOT written
+@guest quit
+wait 3000
+quit

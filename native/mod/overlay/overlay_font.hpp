@@ -17,5 +17,8 @@ void BetweenFrames() noexcept;
 ImFont* TagFont() noexcept;
 // The tag font's size relative to the default font at the same pixel size (its capitals are smaller).
 float TagSizeScale() noexcept;
+// Round 48 (M14 G124): any thread (the game thread's tag label): the game's own per-language fonts this text needs
+// (loc_rules.hpp FontsFor: kana / Han / Hangul / Arabic) are read in the background and merged into the tag font.
+void WantGlyphsFor(const char* utf8) noexcept;
 
 }  // namespace st::overlay::font

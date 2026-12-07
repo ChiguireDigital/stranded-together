@@ -16,6 +16,7 @@
 
 #include "coop_rules.hpp"
 #include "save_xfer.hpp"
+#include "story_rules.hpp"
 #include "stcoop/link_protocol.hpp"
 
 using namespace st::stx;
@@ -1400,6 +1401,44 @@ void TestStoryFollowRules() {
         r::StorySectionArm(q, 400, a, r::SectionArm::end);
         CHECK(!r::StorySectionCancel(q, a) && q.armed && q.section == r::SectionArm::end);
     }
+    // Round 38 (G34): the host back in the world after his Retry arms a repatriation: the game's next save goes at once (no
+    // gap), whatever the story; a cancelled section entry does not drop it.
+    {
+        r::StoryTrigger p;
+        r::StoryObserve(p, 0, a);
+        r::StorySaveStarted(p, 10, b);
+        CHECK(r::StorySaveFinished(p, true, 4, 0) && r::StoryDue(p, 20, true));   // a story offer just went
+        r::StorySectionArm(p, 1000, b, r::SectionArm::repatriation);   // the same story: armed all the same
+        CHECK(p.armed && p.target == b && p.section == r::SectionArm::repatriation);
+        CHECK(!r::StorySectionCancel(p, b) && p.armed && p.section == r::SectionArm::repatriation);
+        r::StorySaveStarted(p, 2000, b);
+        CHECK(r::StorySaveFinished(p, true, 4, 1) && p.queued && p.q_section == r::SectionArm::repatriation);
+        CHECK(!r::StoryDue(p, 2100, false) && r::StoryDue(p, 2100, true) && p.last_offer_ms == 2100);   // 2 s after the last
+        CHECK(std::strcmp(r::SectionArmName(r::SectionArm::repatriation), "repatriation") == 0);
+        // a save written before the arm (during the Retry load) is not the repatriation's
+        r::StoryTrigger w;
+        r::StoryObserve(w, 0, a);
+        r::StorySaveStarted(w, 10, a);
+        r::StorySectionArm(w, 20, a, r::SectionArm::repatriation);
+        CHECK(!r::StorySaveFinished(w, true, 4, 2) && w.armed);
+    }
+    // Round 38 (G34): the guest's teleport after the host's Retry: not before tp_at; at once when his STATE says world and his
+    // pose is known; at the deadline his last known position, or none.
+    {
+        using T = r::RepatTp;
+        const double at = 1000, until = at + r::kRepatTpMaxMs;
+        CHECK(r::RepatriationTpStep(999, at, until, true, true) == T::wait);
+        CHECK(r::RepatriationTpStep(1000, at, until, true, true) == T::go);
+        CHECK(r::RepatriationTpStep(5000, at, until, false, true) == T::wait);    // his retry load not over yet
+        CHECK(r::RepatriationTpStep(5000, at, until, true, false) == T::wait);    // no pose of his yet
+        CHECK(r::RepatriationTpStep(until - 1, at, until, false, false) == T::wait);
+        CHECK(r::RepatriationTpStep(until, at, until, false, true) == T::late);
+        CHECK(r::RepatriationTpStep(until, at, until, true, false) == T::give_up);
+        CHECK(r::RepatriationTpStep(until + 1e6, at, until, true, true) == T::go);
+        static_assert(r::kRepatTpDelayMs > 0 && r::kRepatTpDelayMs < r::kRepatTpMaxMs);
+        CHECK(std::strcmp(r::RepatTpName(T::go), "go") == 0 && std::strcmp(r::RepatTpName(T::late), "late") == 0);
+        CHECK(std::strcmp(r::RepatTpName(T::give_up), "give up") == 0 && std::strcmp(r::RepatTpName(T::wait), "wait") == 0);
+    }
 
     // The guest's gate.
     CHECK(r::StoryFollowBlock(0, true, false, false) == nullptr);
@@ -1415,11 +1454,64 @@ void TestStoryFollowRules() {
     CHECK(std::strcmp(r::StoryFollowBlock(0, true, true, false), "Loading") == 0);
     CHECK(std::strcmp(r::StoryFollowBlock(0, true, false, true), "riding") == 0);
     CHECK(std::strcmp(r::StoryFollowBlock(0, false, false, false), "no game state") == 0);
+    // round 39 (G43): one check per added bit, the drive and the game's in-danger flags
+    {
+        const struct {
+            int bit;
+            const char* name;
+        } added[] = {{4, "BaggageSelect"}, {21, "RelocateBaggage"}, {23, "HeartmanRoom"}, {24, "Renovation"}, {25, "Onsen"},
+                     {27, "CallingRadio"}, {30, "DirectIntoPrivateRoom"}, {34, "HiggsFight"}};
+        for (const auto& ad : added) {
+            const char* why = r::StoryFollowBlock(1ull << ad.bit, true, false, false);
+            CHECK(why && std::strcmp(why, ad.name) == 0);
+            CHECK(r::StoryCapHardBlock(1ull << ad.bit, true, false) == nullptr);   // never in the hard set (her down load)
+        }
+        // the cap: a radio call, the baggage menus, the onsen, the heartman room and renovation hold the clean gate only
+        for (int bit : {4, 21, 23, 24, 25, 27}) CHECK(r::StoryCapBlock(1ull << bit, true, false) == nullptr);
+        CHECK(std::strcmp(r::StoryFollowBlock(0, true, false, false, true), "driving") == 0);
+        CHECK(std::strcmp(r::StoryFollowBlock(0, true, false, true, true), "riding") == 0);   // riding first
+        CHECK(std::strcmp(r::StoryFollowBlock(0, true, false, false, false, r::kStoryCombat), "combat") == 0);
+        CHECK(std::strcmp(r::StoryFollowBlock(0, true, false, false, false, r::kStoryCatcher), "BT catcher") == 0);
+        CHECK(std::strcmp(r::StoryFollowBlock(0, true, false, false, false, r::kStoryCombat | r::kStoryCatcher), "combat") == 0);
+        CHECK(std::strcmp(r::StoryFollowBlock(1ull << 2, true, false, false, false, r::kStoryCombat), "PauseMenu") == 0);  // a state first
+        CHECK(std::strcmp(r::StoryFollowBlock(0x48, true, false, true, true, r::kStoryCombat), "Cutscene") == 0);
+        CHECK(r::StoryFollowBlock(0, true, false, false, false, 0) == nullptr);
+        CHECK(r::StoryCapBlock(0, true, false, false, false) == nullptr);
+        // a fight in the open world never holds the cap (her countdown warns her)
+        CHECK(r::StoryCapBlock(0, true, false) == nullptr);
+    }
     // review fix: the cap's never-cut-into set (also the re-check just before the load call after a cap)
     CHECK(std::strcmp(r::StoryCapBlock(0, false, false), "no game state") == 0);   // nothing known: never loaded
     CHECK(r::StoryCapBlock(0, true, false) == nullptr);
-    CHECK(r::StoryCapBlock(1ull << 2, true, false) == nullptr);                    // a menu: the cap loads
-    CHECK(r::StoryCapBlock(0x8000000048ull, true, false) == nullptr);              // the playable private room is no cutscene
+    // round 39 (G43): the cap no longer cuts into a menu or the playable private room (they were loaded at the cap before)
+    CHECK(std::strcmp(r::StoryCapBlock(1ull << 2, true, false), "PauseMenu") == 0);
+    CHECK(std::strcmp(r::StoryCapBlock(0x8000000048ull, true, false), "PrivateRoom") == 0);   // the playable private room
+    {
+        const struct {
+            int bit;
+            const char* name;
+        } never[] = {{15, "BossBattle"}, {16, "AfterBeatBoss"}, {34, "HiggsFight"}, {11, "Result"}, {0, "TerminalOperation"},
+                     {1, "TerminalOperationSimple"}, {2, "PauseMenu"}, {3, "PrivateRoom"}, {30, "DirectIntoPrivateRoom"},
+                     {39, "StayPrivateRoom"}, {5, "HandcuffDevice"}};
+        for (const auto& n : never) {
+            const char* why = r::StoryCapBlock(1ull << n.bit, true, false);
+            CHECK(why && std::strcmp(why, n.name) == 0);
+            CHECK(r::StoryCapHardBlock(1ull << n.bit, true, false) == nullptr);   // her down load is never held by these
+            const char* clean = r::StoryFollowBlock(1ull << n.bit, true, false, false);
+            CHECK(clean != nullptr);                                              // the clean gate holds them too
+        }
+        CHECK(std::strcmp(r::StoryCapBlock(0, true, false, true, false), "riding") == 0);
+        CHECK(std::strcmp(r::StoryCapBlock(0, true, false, false, true), "driving") == 0);
+        CHECK(std::strcmp(r::StoryCapBlock((1ull << 9) | (1ull << 15), true, false), "KnotSpace") == 0);   // the hard set first
+        CHECK(std::strcmp(r::StoryCapBlock(1ull << 15, true, false, true, true), "BossBattle") == 0);
+        CHECK(std::strcmp(r::StoryCapBlock(0x48 | (1ull << 0), true, false), "Cutscene") == 0);
+        // her down load: KnotSpace plus a boss fight, a ride: the hard set's rest is empty (the Seam alone holds it)
+        CHECK(r::StoryCapHardBlock((1ull << 15) | (1ull << 2), true, false) == nullptr);
+        CHECK(std::strcmp(r::StoryCapHardBlock((1ull << 9) | (1ull << 15), true, false), "KnotSpace") == 0);
+        CHECK(std::strcmp(r::StoryCapHardBlock(0, false, false), "no game state") == 0);
+        CHECK(std::strcmp(r::StoryCapHardBlock(0, true, true), "Loading") == 0);
+        CHECK(std::strcmp(r::StoryCapHardBlock(1ull << 26, true, false), "Setup") == 0);
+    }
     CHECK(std::strcmp(r::StoryCapBlock(0x48, true, false), "Cutscene") == 0);
     CHECK(std::strcmp(r::StoryCapBlock(1ull << 9, true, false), "KnotSpace") == 0);
     CHECK(std::strcmp(r::StoryCapBlock(1ull << 12, true, false), "FastTravel") == 0);
@@ -1439,6 +1531,301 @@ void TestStoryFollowRules() {
     CHECK(r::StoryFollowGate(121000, 1000, 0, 120000, false, false) == G::load_cap);
     CHECK(r::StoryFollowGate(500000, 1000, 0, 120000, true, false) == G::wait);      // never into a cutscene
     CHECK(r::StoryFollowGate(500000, 1000, 0, 120000, false, true) == G::wait);      // never into a load
+    // round 39 (G43): the cap's 10 s countdown (with count_since)
+    {
+        double cs = 0;
+        CHECK(r::StoryFollowGate(6000, 1000, 1000, 10000, false, false, &cs) == G::load && cs == 0);   // clean before the cap: at once
+        CHECK(r::StoryFollowGate(10999, 1000, 0, 10000, false, false, &cs) == G::wait && cs == 0);     // under the cap
+        CHECK(r::StoryFollowGate(11000, 1000, 0, 10000, true, false, &cs) == G::wait && cs == 0);      // at the cap, blocked: no countdown
+        CHECK(r::StoryFollowGate(30000, 1000, 0, 10000, true, false, &cs) == G::wait && cs == 0);      // still blocked (a ride)
+        CHECK(r::StoryFollowGate(31000, 1000, 0, 10000, false, false, &cs) == G::countdown && cs == 31000);   // she left it
+        CHECK(r::StoryFollowGate(35000, 1000, 32000, 10000, false, false, &cs) == G::countdown && cs == 31000);  // clean 3 s: still counts
+        CHECK(r::StoryFollowGate(40999, 1000, 32000, 10000, false, false, &cs) == G::countdown);
+        CHECK(r::StoryFollowGate(41000, 1000, 32000, 10000, false, false, &cs) == G::load_cap);       // 10 s after it started
+        cs = 0;
+        CHECK(r::StoryFollowGate(31000, 1000, 0, 10000, false, false, &cs) == G::countdown && cs == 31000);
+        CHECK(r::StoryFollowGate(36000, 1000, 0, 10000, true, false, &cs) == G::wait && cs == 0);      // a block stops it
+        CHECK(r::StoryFollowGate(37000, 1000, 0, 10000, false, false, &cs) == G::countdown && cs == 37000);   // again from 10 s
+        CHECK(r::StoryFollowGate(46999, 1000, 0, 10000, false, false, &cs) == G::countdown);
+        CHECK(r::StoryFollowGate(47000, 1000, 0, 10000, false, false, &cs) == G::load_cap);
+        CHECK(r::StoryFollowGate(47000, 1000, 0, 10000, false, true, &cs) == G::wait && cs == 0);      // a load stops it too
+        CHECK(r::StoryCountdownLeft(31000, 31000) == 10 && r::StoryCountdownLeft(31001, 31000) == 10);
+        CHECK(r::StoryCountdownLeft(40500, 31000) == 1 && r::StoryCountdownLeft(45000, 31000) == 1 && r::StoryCountdownLeft(31000, 0) == 0);
+        CHECK(r::StoryCountdownLeft(36000, 31000) == 5);
+        CHECK(r::StoryCountdownBanner("Kim", 7) == "Syncing story with Kim in 7 s: their save loads then");
+        static_assert(r::kStoryCapCountdownMs == 10000);
+    }
+}
+
+// Round 39 (M5 G42): the orders in progress in the story key (an order start or fail arms the trigger), the order diff, the
+// follow save's safe point and its steps.
+// Round 39 (M5 G44): the world progress in the trigger's key. A change of it alone (the major key as the partner's) arms a
+// low-priority follow, offered at most once per the larger gap; a story change joining it makes it a normal one.
+void TestStoryLowRules() {
+    namespace r = st::coop::rules;
+    const std::uint32_t major = r::StoryKey(0x1111u, 2), major2 = r::StoryKey(0x2222u, 2);
+    const std::uint32_t p0 = major ^ st::storyrules::ProgressMix(0xAAAAu), p1 = major ^ st::storyrules::ProgressMix(0xBBBBu);
+    const double gap = 120000;
+    {
+        r::StoryTrigger t;
+        CHECK(r::StoryObserve(t, 0, p0, major) == r::StoryEvent::none && !r::StoryLow(t));
+        CHECK(r::StoryObserve(t, 1000, p1, major) == r::StoryEvent::armed && r::StoryLow(t));   // the world progress alone
+        r::StorySaveStarted(t, 2000, p1, major);
+        CHECK(r::StorySaveFinished(t, true, 4, 1) && t.queued && t.q_low && t.base == p1 && t.base_major == major);
+        CHECK(r::StoryGapMs(t, gap) == gap && r::StoryGapMs(t, 0) == r::kStoryMinGapMs);
+        CHECK(t.last_offer_ms < -1e17);   // no offer yet: the first one goes at once
+        t.last_offer_ms = 0;              // an offer at 0: due once 120 s are over (not at 20 s)
+        CHECK(!r::StoryDue(t, r::kStoryMinGapMs, true, gap) && t.queued);
+        CHECK(!r::StoryDue(t, gap - 1, true, gap) && r::StoryDue(t, gap, true, gap) && !t.queued && !t.q_low && t.last_offer_ms == gap);
+        // A low one less than 120 s after a normal offer waits for the 120 s.
+        CHECK(r::StoryObserve(t, gap + 1000, p0, major) == r::StoryEvent::armed && r::StoryLow(t));
+        r::StorySaveStarted(t, gap + 2000, p0, major);
+        CHECK(r::StorySaveFinished(t, true, 1, 3) && t.q_low);
+        CHECK(!r::StoryDue(t, gap + r::kStoryMinGapMs, true, gap) && r::StoryDue(t, 2 * gap, true, gap));
+        // Back to the partner's world progress while armed: nothing to follow.
+        CHECK(r::StoryObserve(t, 3 * gap, p1, major) == r::StoryEvent::armed && r::StoryLow(t));
+        CHECK(r::StoryObserve(t, 3 * gap + 1000, p0, major) == r::StoryEvent::back && !t.armed && !r::StoryLow(t));
+    }
+    {   // A story change joins a low arm: a normal one (the 20 s gap), and it stays normal.
+        r::StoryTrigger t;
+        r::StoryObserve(t, 0, p0, major);
+        CHECK(r::StoryObserve(t, 1000, p1, major) == r::StoryEvent::armed && r::StoryLow(t));
+        const std::uint32_t s2 = major2 ^ st::storyrules::ProgressMix(0xBBBBu);
+        CHECK(r::StoryObserve(t, 2000, s2, major2) == r::StoryEvent::coalesced && !r::StoryLow(t));
+        r::StorySaveStarted(t, 3000, s2, major2);
+        CHECK(r::StorySaveFinished(t, true, 4, 2) && t.queued && !t.q_low && r::StoryGapMs(t, gap) == r::kStoryMinGapMs);
+        CHECK(r::StoryDue(t, r::kStoryMinGapMs, true, gap));
+    }
+    {   // Review (round 39): a normal save still queued (inside the 20 s gap) is replaced by a low arm's save: it stays normal.
+        r::StoryTrigger t;
+        r::StoryObserve(t, 0, p0, major);
+        const std::uint32_t s2 = major2 ^ st::storyrules::ProgressMix(0xAAAAu), s3 = major2 ^ st::storyrules::ProgressMix(0xCCCCu);
+        t.last_offer_ms = 10000;
+        CHECK(r::StoryObserve(t, 15000, s2, major2) == r::StoryEvent::armed && !r::StoryLow(t));
+        r::StorySaveStarted(t, 15500, s2, major2);
+        CHECK(r::StorySaveFinished(t, true, 4, 1) && t.queued && !t.q_low);
+        CHECK(!r::StoryDue(t, 25000, false, gap) && t.queued);   // the partner is busy: still queued
+        CHECK(r::StoryObserve(t, 26000, s3, major2) == r::StoryEvent::armed && r::StoryLow(t));
+        r::StorySaveStarted(t, 27000, s3, major2);
+        CHECK(r::StorySaveFinished(t, true, 4, 2) && t.queued && !t.q_low && t.q_index == 2);
+        CHECK(r::StoryGapMs(t, gap) == r::kStoryMinGapMs && r::StoryDue(t, 35000, true, gap));
+    }
+    {   // A normal arm whose story goes back while the world progress moved: low from then on.
+        r::StoryTrigger t;
+        r::StoryObserve(t, 0, p0, major);
+        const std::uint32_t s2 = major2 ^ st::storyrules::ProgressMix(0xAAAAu);
+        CHECK(r::StoryObserve(t, 1000, s2, major2) == r::StoryEvent::armed && !r::StoryLow(t));
+        CHECK(r::StoryObserve(t, 2000, p1, major) == r::StoryEvent::coalesced && r::StoryLow(t));
+    }
+    {   // A section's arm and a re-arm are never low; the older one-key calls never are either.
+        r::StoryTrigger t;
+        r::StoryObserve(t, 0, p0, major);
+        r::StorySectionArm(t, 1000, p0, r::SectionArm::start, major);
+        CHECK(t.armed && !r::StoryLow(t));
+        r::StoryTrigger u;
+        r::StoryObserve(u, 0, p0, major);
+        r::StoryRearm(u, 1000, p0, major);
+        CHECK(u.armed && !r::StoryLow(u));
+        r::StorySaveStarted(u, 2000, p0, major);
+        CHECK(r::StorySaveFinished(u, true, 4, 0) && !u.q_low);
+        r::StoryTrigger v;
+        r::StoryObserve(v, 0, p0);
+        CHECK(r::StoryObserve(v, 1000, p1) == r::StoryEvent::armed && !r::StoryLow(v));
+        // story_progress_gap_s 0 (the progress not folded: full == major): never low.
+        r::StoryTrigger w;
+        r::StoryObserve(w, 0, major, major);
+        CHECK(r::StoryObserve(w, 1000, major2, major2) == r::StoryEvent::armed && !r::StoryLow(w));
+    }
+}
+
+void TestFollowSaveRules() {
+    namespace r = st::coop::rules;
+    const std::uint64_t a2[] = {60, 65}, b2[] = {65, 60}, c3[] = {60, 65, 320}, one[] = {60};
+    // ProgressKey: order-independent, 0 for none, another set another key.
+    CHECK(r::ProgressKey(nullptr, 0) == 0 && r::ProgressKey(a2, 0) == 0 && r::ProgressKey(nullptr, 3) == 0);
+    CHECK(r::ProgressKey(a2, 2) != 0 && r::ProgressKey(a2, 2) == r::ProgressKey(b2, 2));
+    CHECK(r::ProgressKey(a2, 2) != r::ProgressKey(c3, 3) && r::ProgressKey(a2, 2) != r::ProgressKey(one, 1));
+    // The trigger (the host's key folds them): a start (done_crc unchanged) arms it, a fail right after coalesces, the set
+    // back as the partner has it disarms; a completion (done_crc moves) arms as before.
+    {
+        const std::uint32_t done = 0x1234ABCDu;
+        const std::uint32_t base = r::StoryKey(done ^ r::ProgressKey(a2, 2), 3);
+        const std::uint32_t started = r::StoryKey(done ^ r::ProgressKey(c3, 3), 3);
+        const std::uint32_t failed = r::StoryKey(done ^ r::ProgressKey(one, 1), 3);
+        const std::uint32_t completed = r::StoryKey((done ^ 0x55u) ^ r::ProgressKey(one, 1), 3);
+        CHECK(base != started && base != failed && started != failed && failed != completed);
+        r::StoryTrigger t;
+        CHECK(r::StoryObserve(t, 0, base) == r::StoryEvent::none && !t.armed);
+        CHECK(r::StoryObserve(t, 1000, started) == r::StoryEvent::armed && t.armed && t.target == started);
+        CHECK(r::StoryObserve(t, 2000, failed) == r::StoryEvent::coalesced && t.changes == 2 && t.target == failed);
+        CHECK(r::StoryObserve(t, 3000, base) == r::StoryEvent::back && !t.armed);
+        CHECK(r::StoryObserve(t, 4000, completed) == r::StoryEvent::armed);
+        // the follow save's own save matches the target: queued, offered after the gap
+        r::StorySaveStarted(t, 9000, completed);
+        CHECK(r::StorySaveFinished(t, true, 4, 1) && t.queued && !t.armed && t.base == completed);
+        CHECK(r::StoryDue(t, 9100, true) && !t.queued);
+    }
+    // DiffOrders / OrderEdgeName.
+    {
+        r::OrderEdge e = r::DiffOrders(a2, 2, 7, c3, 3, 7);
+        CHECK(e.started == 1 && e.ended == 0 && !e.completed && e.start_id == 320 && r::AnyOrderEdge(e));
+        CHECK(std::strcmp(r::OrderEdgeName(e), "started") == 0);
+        e = r::DiffOrders(c3, 3, 7, a2, 2, 7);
+        CHECK(e.ended == 1 && e.end_id == 320 && !e.completed && std::strcmp(r::OrderEdgeName(e), "failed or cancelled") == 0);
+        e = r::DiffOrders(c3, 3, 7, a2, 2, 8);
+        CHECK(e.completed && std::strcmp(r::OrderEdgeName(e), "completed") == 0);
+        const std::uint64_t next[] = {60, 65, 321};
+        e = r::DiffOrders(c3, 3, 7, next, 3, 8);
+        CHECK(e.started == 1 && e.ended == 1 && e.completed && std::strcmp(r::OrderEdgeName(e), "completed (and another started)") == 0);
+        e = r::DiffOrders(c3, 3, 7, next, 3, 7);
+        CHECK(std::strcmp(r::OrderEdgeName(e), "changed (one started, one ended)") == 0);
+        e = r::DiffOrders(a2, 2, 7, b2, 2, 7);   // the same set in another order: nothing
+        CHECK(!r::AnyOrderEdge(e) && std::strcmp(r::OrderEdgeName(e), "none") == 0);
+        e = r::DiffOrders(nullptr, 0, 7, one, 1, 7);
+        CHECK(e.started == 1 && e.start_id == 60);
+    }
+    // The safe point.
+    CHECK(r::FollowSaveBlock(0, true, false, false, false) == nullptr);
+    CHECK(std::strcmp(r::FollowSaveBlock(0, false, false, false, false), "no game state") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(0x48, true, false, false, false), "Cutscene") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(1ull << 18, true, false, false, false), "Movie") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(1ull << 0, true, false, false, false), "TerminalOperation") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(1ull << 2, true, false, false, false), "PauseMenu") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(1ull << 3, true, false, false, false), "PrivateRoom") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(1ull << 13, true, false, false, false), "GameOver") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(1ull << 15, true, false, false, false), "BossBattle") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(1ull << 34, true, false, false, false), "HiggsFight") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(1ull << 27, true, false, false, false), "CallingRadio") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(1ull << 29, true, false, false, false), "AreaChanging") == 0);
+    // round 47 (M13 G112): the ending's memories and staff roll hold the follow save; the post-game return arm's name
+    CHECK(std::strcmp(r::FollowSaveBlock(1ull << 51, true, false, false, false), "MemoriesOfCliff") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(1ull << 52, true, false, false, false), "EndingStaffRoll") == 0);
+    CHECK(std::strcmp(r::SectionArmName(r::SectionArm::postgame), "post-game return") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(1ull << 42, true, false, false, false), "PlayerDied") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(0, true, true, false, false), "Loading") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(0, true, false, true, false), "riding") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(0, true, false, false, true), "driving") == 0);
+    CHECK(std::strcmp(r::FollowSaveBlock(1ull << 2, true, true, true, true), "PauseMenu") == 0);   // the game state first
+    // The steps.
+    using S = r::FollowSaveStep;
+    {
+        r::FollowSave f;
+        CHECK(r::FollowSaveTick(f, 0, true, true, false, nullptr) == S::idle);
+        r::FollowSaveEdge(f, 1000);
+        CHECK(f.pending && f.edges == 1);
+        CHECK(r::FollowSaveTick(f, 1000, true, true, false, nullptr) == S::wait);    // the settle (the game's own save may come)
+        CHECK(r::FollowSaveTick(f, 3999, true, true, false, nullptr) == S::wait);
+        CHECK(r::FollowSaveTick(f, 4000, true, true, false, nullptr) == S::post);    // settled, clean 3 s already
+        r::FollowSaveEdge(f, 4100);                                                    // a second edge coalesces
+        CHECK(f.edges == 2 && f.edge_ms == 1000);
+        r::FollowSavePosted(f, 4000, true);
+        CHECK(f.posts == 1 && f.posted_ms == 4000);
+        CHECK(r::FollowSaveTick(f, 4500, true, true, false, nullptr) == S::wait);    // not taken up yet
+        CHECK(r::FollowSaveTick(f, 5000, true, true, true, nullptr) == S::wait && f.posted_busy);   // the game saves it
+        CHECK(r::FollowSaveTick(f, 8000, false, true, false, nullptr) == S::done && !f.pending);    // its save matched
+        CHECK(f.posted_ms == 0 && !f.posted_busy && f.last_post_ms == 4000);   // ours is over; the gap since it stays
+        CHECK(r::FollowSaveTick(f, 8100, false, true, false, nullptr) == S::idle);
+    }
+    {
+        // blocked: the clean time starts only once the safe point holds; a save of the game's own resets it too
+        r::FollowSave f;
+        r::FollowSaveEdge(f, 0);
+        CHECK(r::FollowSaveTick(f, 5000, true, true, false, "PauseMenu") == S::wait && f.clean_since == 0);
+        CHECK(r::FollowSaveTick(f, 6000, true, true, false, nullptr) == S::wait && f.clean_since == 6000);
+        CHECK(r::FollowSaveTick(f, 7999, true, true, false, nullptr) == S::wait);
+        CHECK(r::FollowSaveTick(f, 7999, true, true, true, nullptr) == S::wait && f.clean_since == 0);   // the game's own save
+        CHECK(r::FollowSaveTick(f, 8500, true, true, false, nullptr) == S::wait);
+        CHECK(r::FollowSaveTick(f, 10500, true, true, false, nullptr) == S::post);
+        // refused by the game: again after the retry time
+        r::FollowSavePosted(f, 10500, false);
+        CHECK(f.refusals == 1 && f.posts == 0 && f.posted_ms == 0);
+        CHECK(r::FollowSaveTick(f, 20499, true, true, false, nullptr) == S::wait);
+        CHECK(r::FollowSaveTick(f, 20500, true, true, false, nullptr) == S::post);
+        // accepted, but it wrote nothing that matched (the save system went busy and idle, the trigger still armed): retry
+        // after the retry time and the gap between two requests of ours
+        r::FollowSavePosted(f, 20500, true);
+        CHECK(r::FollowSaveTick(f, 21000, true, true, true, nullptr) == S::wait);
+        CHECK(r::FollowSaveTick(f, 24000, true, true, false, nullptr) == S::wait && f.posted_ms == 0 && f.next_try_ms == 34000);
+        CHECK(r::FollowSaveTick(f, 34000, true, true, false, nullptr) == S::wait);    // the 20 s gap since 20500
+        CHECK(r::FollowSaveTick(f, 20500 + r::kFollowSaveGapMs, true, true, false, nullptr) == S::post);
+        // a request the game never took up (not busy within 2 s): dropped, later again
+        r::FollowSavePosted(f, 41000, true);
+        CHECK(r::FollowSaveTick(f, 42999, true, true, false, nullptr) == S::wait && f.posted_ms > 0);
+        CHECK(r::FollowSaveTick(f, 43000, true, true, false, nullptr) == S::wait && f.posted_ms == 0);
+        CHECK(f.posts == 2 && f.refusals == 1);
+    }
+    {
+        // the link goes: given up; after 5 min: given up; the story back (not armed): done at once
+        r::FollowSave f;
+        r::FollowSaveEdge(f, 0);
+        CHECK(r::FollowSaveTick(f, 100, true, false, false, nullptr) == S::give_up && !f.pending);
+        r::FollowSaveEdge(f, 1000);
+        CHECK(r::FollowSaveTick(f, 1000 + r::kFollowSaveMaxMs, true, true, false, "PauseMenu") == S::wait);
+        CHECK(r::FollowSaveTick(f, 1001 + r::kFollowSaveMaxMs, true, true, false, "PauseMenu") == S::give_up);
+        r::FollowSaveEdge(f, 0);
+        CHECK(r::FollowSaveTick(f, 50, false, true, false, nullptr) == S::done);
+        // a new edge after one ended starts a fresh wait (the gap since our last request stays)
+        r::FollowSave g;
+        r::FollowSaveEdge(g, 0);
+        r::FollowSavePosted(g, 5000, true);
+        CHECK(r::FollowSaveTick(g, 9000, false, true, false, nullptr) == S::done);
+        r::FollowSaveEdge(g, 10000);
+        CHECK(g.pending && g.edges == 1 && g.posted_ms == 0 && g.edge_ms == 10000);
+        CHECK(r::FollowSaveTick(g, 15000, true, true, false, nullptr) == S::wait);   // clean since 15000 only
+        CHECK(r::FollowSaveTick(g, 17000, true, true, false, nullptr) == S::wait);   // the gap since 5000 (20 s)
+        CHECK(r::FollowSaveTick(g, 25000, true, true, false, nullptr) == S::post);
+    }
+    CHECK(std::strcmp(r::FollowSaveStepName(S::give_up), "give up") == 0 && std::strcmp(r::FollowSaveStepName(S::post), "post") == 0);
+    CHECK(r::FollowWaitBanner("Ann") == "Waiting for Ann to save: you follow their story then");
+    static_assert(r::kFollowSaveSettleMs < r::kFollowSaveRetryMs && r::kFollowSaveRetryMs < r::kFollowSaveMaxMs);
+}
+
+// Round 38 (G32): the guest's in-world load request: which ones are redirected to the host's save, and to which.
+void TestGuestReqRules() {
+    namespace r = st::coop::rules;
+    using C = r::GuestReqCaller;
+    using A = r::GuestReqAct;
+    r::GuestReqIn in;
+    in.in_world = true;
+    in.caller = C::cont;
+    in.current_slot = 5;
+    CHECK(r::DecideGuestReq(in) == A::current);                     // her Continue: the host save she is in
+    in.pending = true;
+    CHECK(r::DecideGuestReq(in) == A::pending);                     // the host's save that waits for her comes first
+    in.load_busy = true;
+    CHECK(r::DecideGuestReq(in) == A::swallow);                     // a load of his save is on its way: dropped
+    in.load_busy = false;
+    in.own = true;
+    CHECK(r::DecideGuestReq(in) == A::pass);                        // the mod's own load call
+    in.own = false;
+    in.in_world = false;
+    CHECK(r::DecideGuestReq(in) == A::pass);                        // the title: the gate's business
+    in.in_world = true;
+    in.caller = C::follow_up;
+    CHECK(r::DecideGuestReq(in) == A::pass);                        // the game's own follow-up inside a load
+    in.caller = C::other;
+    CHECK(r::DecideGuestReq(in) == A::pass);                        // a caller not known: unchanged
+    for (C c : {C::retry, C::load, C::mission_retry, C::test_retry}) {
+        in.caller = c;
+        in.pending = false;
+        CHECK(r::DecideGuestReq(in) == A::current);
+        in.current_slot = -1;
+        CHECK(r::DecideGuestReq(in) == A::none);                    // no host save at all: the game's request goes on
+        in.current_slot = 6;
+    }
+    CHECK(std::strcmp(r::GuestReqCallerName(C::cont), "Continue") == 0);
+    CHECK(std::strcmp(r::GuestReqActName(A::pending), "pending") == 0);
+    CHECK(r::IsQuickSaveDirName(L"quicksave0"));
+    CHECK(r::IsQuickSaveDirName(L"quicksave12"));
+    CHECK(r::IsQuickSaveDirName(L"quicksave999"));
+    CHECK(!r::IsQuickSaveDirName(L"quicksave"));
+    CHECK(!r::IsQuickSaveDirName(L"quicksave01"));
+    CHECK(!r::IsQuickSaveDirName(L"quicksave1000"));
+    CHECK(!r::IsQuickSaveDirName(L"quicksave1a"));
+    CHECK(!r::IsQuickSaveDirName(L"manualsave5"));
+    CHECK(!r::IsQuickSaveDirName(L"Quicksave1"));
+    CHECK(!r::IsQuickSaveDirName(L"autosave3"));
+    CHECK(!r::IsQuickSaveDirName(nullptr));
 }
 
 int main() {
@@ -1460,6 +1847,9 @@ int main() {
     TestCoopRules();
     TestTitleLabel();
     TestStoryFollowRules();
+    TestStoryLowRules();
+    TestFollowSaveRules();
+    TestGuestReqRules();
     if (g_fail) {
         std::printf("st_save_xfer_tests: %d of %d checks FAILED\n", g_fail, g_checks);
         return 1;

@@ -60,6 +60,10 @@ struct ShareView {
     std::uintptr_t actor = 0, entity = 0;
     double peer_pos[3] = {};
     bool peer_pos_ok = false;
+    // Round 47 (M13 G109): the partner's DSGameState bits on its newest BST1 entry for peer_id (boss::kGs*: the host's HiggsFight
+    // 8 is his fistfight); for the guest's puppet only (the logs and her puppet's show rule: nothing is set in her world).
+    std::uint8_t peer_gs = 0;
+    bool peer_gs_ok = false;
     int area = -1;
     bool same_area = false;
     double at_ms = 0;
@@ -83,6 +87,9 @@ bool GuestInSyncedFight(double now_ms) noexcept;
 // Bootstrap thread, after MH_Initialize (dllmain): the buff's byte checks and detours (boss_buff.hpp), the one "[boss] sync"
 // line. Nothing for role none, or role solo outside a hidden run.
 void Install(const Config&) noexcept;
+// Round 47 (M13 G106, design35b S3-0): this game's census lists its catcher records and takes the partner's in BST1 (boss sync on,
+// boss_link_census=1): the scene CAPS say kCap2LinkCensus only then. Any thread (set once at Install).
+bool TakesLinkCensus() noexcept;
 // Game thread, every frame (player_sync's tick): the 1 Hz census, BST1 in and out, the modes, the banner, the buff's scales.
 void Tick(double now_ms) noexcept;
 

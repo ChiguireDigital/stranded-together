@@ -81,6 +81,11 @@ bool ReadVehicleState(std::uintptr_t e, VehicleState* out) noexcept;
 ApplyResult SetVehicleVars(std::uintptr_t copy, const wire::GearShaderVar* vars, unsigned n, char* why, std::size_t cap) noexcept;
 // Hidden tests: the live entries of one hash on an entity (fault-free), for the read-back checks.
 unsigned ReadVars(std::uintptr_t e, std::uint32_t hash, wire::GearShaderVar* out, unsigned cap) noexcept;
+// Round 48 (M14 G120 / G128, partner_look.cpp): every live shader-variable entry of an entity (any hash), fault-free; the count
+// read (up to cap). For the look probe and the skeleton's emission read.
+unsigned ReadAllVars(std::uintptr_t e, wire::GearShaderVar* out, unsigned cap) noexcept;
+// Round 48: the entity's own ArtPartsData part count (checked: owner, type); -1 when it does not check out.
+int PartCount(std::uintptr_t e) noexcept;
 
 // Skinned pose of an entity (its SkinnedModel's current local joints; read twice, equal reads only).
 bool ReadPose(std::uintptr_t e, wire::GearPose* out) noexcept;

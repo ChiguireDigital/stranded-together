@@ -97,6 +97,22 @@ struct Place {
 bool ParsePlaces(const std::string& text, std::vector<Place>* out, std::string* error);
 const Place* FindPlace(const std::vector<Place>& places, const std::string& name);
 
+// ------------------------------------------------------------------ run time limits
+// A run's steps limit is the smaller of the supervisor's --timeout-s and the scenario's "timeout" (default
+// kDefaultRunSeconds). Only a scenario that says "timeout N" can go past 360 s, up to kMaxRunSeconds (a long trip,
+// G84; user decision 2026-12-05). The game's whole lifetime (final screenshot, quit and kill included) follows the
+// limit: never below kDefaultRunSeconds (every 360 s run keeps its old cap), else the limit itself; the steps get
+// the lifetime minus kShutdownReserveSeconds at most.
+constexpr unsigned kDefaultRunSeconds = 360;
+constexpr unsigned kMaxRunSeconds = 1200;
+constexpr unsigned kShutdownReserveSeconds = 45;
+constexpr unsigned RunLifetimeSeconds(unsigned limit) {
+    return limit > kMaxRunSeconds ? kMaxRunSeconds : (limit < kDefaultRunSeconds ? kDefaultRunSeconds : limit);
+}
+constexpr unsigned StepsSeconds(unsigned limit) {
+    return limit < RunLifetimeSeconds(limit) - kShutdownReserveSeconds ? limit : RunLifetimeSeconds(limit) - kShutdownReserveSeconds;
+}
+
 // ------------------------------------------------------------------ scenarios
 // One line each:
 //   # comment / blank
@@ -106,7 +122,7 @@ const Place* FindPlace(const std::vector<Place>& places, const std::string& name
 //   @guest <step>                the step goes to the second game (role host); @both <mod command> to both
 //   launcherini local-test       role host only: both games run the session.ini the launcher's Local test writes
 //                                (supervisor --launcher-ini <dir>, HiddenIniFromLauncher); no "ini" lines then
-//   timeout <s>                  whole run limit, 30..360 (default 360)
+//   timeout <s>                  steps limit, 30..1200 (default 360); the game's lifetime cap follows (RunLifetimeSeconds)
 //   waitready <s>                until the mod's automation channel is up
 //   waitlog <s> <regex>          until a stranded_together.log line matches (ECMAScript)
 //   until <s> <every_ms> <regex> => <mod command>
@@ -148,7 +164,7 @@ struct Scenario {
     bool low_graphics = false;  // graphics low
     unsigned low_graphics_fps = 30;  // graphics low <fps>: the game's own "fps" / "limit_fps" (30..240)
     bool low_graphics_fps_set = false;  // ... named in the scenario (else launcherini runs take the launcher's rate)
-    unsigned timeout_s = 360;
+    unsigned timeout_s = 360;  // kDefaultRunSeconds
     std::vector<std::string> ini;        // "ini key=value": extra session.ini lines (partner/pose keys only), every game
     std::vector<std::string> host_ini;   // "@host ini key=value": the first game only, written after `ini`
     std::vector<std::string> guest_ini;  // "@guest ini key=value": the guest game only (role host), after `ini`

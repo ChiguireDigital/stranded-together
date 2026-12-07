@@ -1,0 +1,108 @@
+# Round 45 (M11 G94 + G95, docs/enemy-sync.md 38): the co-op pause policy and her camp alert relay.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-pause -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files (defaults: enemy_pause_keep_s=120, enemy_camp_alert=1). Both at the MULE Camp Southwest of Lake
+# Knot City (cp 04004), every MULE resurrected, both Sams invulnerable.
+# A. A camp of hers: a forced take (enemy_own 0 2: her nearest camp), the guest 40 m from her nearest owned MULE.
+# B. Her map (START, the cuff map) for 10 s: her poses carry the stop state (kPoseStopped; Sam asleep: the 2 Hz keepalive), the
+#    host's "partner stopped", "pause keep on", one native info-log line on the host ("Co-op: your partner paused: ..."); after
+#    10 s the camp is still hers (guest-owned n>0, no silence / range / unrealized back, her body never removed).
+# C. Her map closed (B): "her game runs again", the keep over; the camp still hers.
+# D. A forced back (the host's again: her frozen mirrors), her TEST ALERT (enemy_sync 13 1 3): the host takes it ("camp alert
+#    from the guest (a TEST)") and raises his calm realized members to Caution (RisePhase).
+# (A load or teleport also stops the game (SystemPause): the keep lines with n=0 before A are those; the steps match n>0.)
+# Pass: every step; no FAULT / FAILED lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: enemy-pause enemy-own partner-body
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] enemy_pause_keep_s=120 enemy_camp_alert=1 shots_replay_noise=0
+@guest waitlog 5 \[config\] enemy_pause_keep_s=120 enemy_camp_alert=1 shots_replay_noise=0
+waitlog 5 \[enemy\] own byte checks: 6/6 ok
+@guest waitlog 5 \[enemy\] own byte checks: 6/6 ok
+waitlog 30 \[enemy\] pause keep: on
+@guest waitlog 30 \[enemy\] pause keep: on
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+wait 4000
+?@both action dev_god 2
+@both action dev_enemies 1
+waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+@guest waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+action enemy_probe 5 1
+@guest action enemy_probe 5 1
+waitlog 40 \[enemy\] sync on \(host\)
+@guest waitlog 40 \[enemy\] sync on \(guest\)
+waitlog 30 \[enemy\] own on \(
+@guest waitlog 30 \[enemy\] own on \(
+@guest waitlog 30 \[enemy\] mirror on id=
+waitlog 10 \[enemy\] camps: n=[1-9]
+wait 5000
+# ---- A, a camp of hers
+@guest action enemy_look 0 40
+wait 1500
+action enemy_own 0 2
+waitlog 15 \[enemy\] camp (cp|loose) [0-9A-F]+ -> guest \((forced|proximity|not loaded on the host): n=[1-9]
+@guest waitlog 10 \[enemy\] OWN id=[0-9A-F]+ taken here
+wait 3000
+action enemy_sync 5
+waitnew 5 \[enemy\] owned here: .*guest-owned n=[1-9]
+# ---- B, her map for 10 s
+@guest pad START 150
+@guest waitnew 5 \[sync\] this game stopped \(game state
+waitnew 5 \[sync\] partner stopped \(its pause menu, map or system pause
+waitlog 8 \[enemy\] pause keep on: the guest's game is stopped .*\(n=[1-9][0-9]* members
+waitlog 8 \[enemy\] pause notice posted: "Co-op: your partner paused
+@guest wait 1500
+@guest screenshot 01-guest-map
+screenshot 01-host-waits
+wait 10000
+action enemy_sync 5
+waitnew 5 \[enemy\] owned here: .*guest-owned n=[1-9]
+action enemy_sync 13
+waitnew 5 \[enemy\] pause \(round 45\): keep ON
+@guest action enemy_sync 13
+@guest waitnew 5 \[enemy\] pause \(round 45\): keep off .* this game stopped 1
+# ---- C, her map closed
+# (her map can open with a notice on it, e.g. a ranked event: A its OK, then B, B: as two-games-partner-map; run
+# 20261206-014500: B alone left the map open)
+@guest pad A 150
+@guest wait 1500
+@guest pad B 150
+@guest wait 1500
+@guest pad B 150
+@guest waitlog 10 \[sync\] this game runs again after [1-9][0-9]\.[0-9] s
+waitlog 10 \[enemy\] pause keep over after [0-9.]+ s: her game runs again \(n=[1-9][0-9]* members
+wait 2000
+action enemy_sync 5
+waitnew 5 \[enemy\] owned here: .*guest-owned n=[1-9]
+# ---- D, the camp the host's again, her TEST ALERT
+action enemy_own -5 1
+waitnew 10 \[enemy\] camp (cp|loose) [0-9A-F]+ -> host \(forced: n=[1-9]
+@guest waitlog 10 \[enemy\] OWN id=[0-9A-F]+ given back here
+wait 3000
+@guest action enemy_sync 13 1 3
+@guest waitnew 5 \[enemy\] camp alert (cp|loose) [0-9A-F]+ -> host \(a TEST
+waitlog 10 \[enemy\] camp alert from the guest \(a TEST\) \((cp|loose) [0-9A-F]+, her camp's phase 3\): n=[1-9][0-9]* members, raised [1-9]
+@both action enemy_sync 13
+waitlog 5 \[enemy\] pause \(round 45\): keep off .*received [1-9]
+@guest waitlog 5 \[enemy\] pause \(round 45\): .*tests [1-9]
+@both action enemy_sync 0
+nolog \[enemy\] camp (cp|loose) [0-9A-F]+ -> host \((silence|range|unrealized)
+nolog partner silent for 10 s
+@guest nolog partner silent for 10 s
+nolog \[enemy\] FAULT
+@guest nolog \[enemy\] FAULT
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+action enemy_probe 5 0
+@guest action enemy_probe 5 0
+?@both action dev_god 0
+@guest quit
+wait 3000
+quit

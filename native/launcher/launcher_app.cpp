@@ -361,6 +361,16 @@ void LauncherUi::Frame(double time) {
         if (model_.session_role() == Role::host && hosted_code_.empty()) hosted_code_ = model_.join_code();
     }
     if (!ui::PageEnabled(phase, page_)) page_ = ui::DefaultPage(phase);
+    // Round 48 (M14 G25): Steam's Join Game handed a code over (the mod's join-request.txt): Play > Join with it filled in.
+    {
+        const std::string request = model_.take_join_request();
+        if (!request.empty() && !ui::SessionActive(phase) && ui::PageEnabled(phase, Page::play)) {
+            page_ = Page::play;
+            play_tab_ = ui::PlayTab::join;
+            strncpy_s(code_buf_, sizeof(code_buf_), request.c_str(), _TRUNCATE);
+            play_error_.clear();
+        }
+    }
     link_ = ui::SessionActive(phase) ? model_.link() : LinkView{};
     if (phase == Phase::launching || phase == Phase::after_game) animating_ = true;
 
@@ -629,9 +639,7 @@ void LauncherUi::NotReadyCard() {
         if (shell_.open_folder) shell_.open_folder(model_.game_dir());
     ImGui::SameLine();
     if (Button("Collect logs", ButtonKind::quiet, ImVec2(0, 40.0f), true, Icon::logs, true)) {
-        std::string path, error;
-        const bool ok = model_.collect_logs(path, error);
-        logs_result_ = Result{ok, ok ? "Saved to your Desktop: " + FileName(path) : error, path};
+        logs_result_ = CollectLogsNow();
     }
     ResultLine(logs_result_);
     if (disabled) ResultLine(debug_result_);
@@ -642,6 +650,7 @@ void LauncherUi::NotReadyCard() {
 void LauncherUi::PlayPage(Phase phase) {
     PageHeader("Play together", "Host a game for your partner, join theirs, or try the mod on your own.");
     UpdateCard(phase);
+    CrashCard();   // round 49 (M15 G132)
     const InstallChecks checks = model_.checks();
     ChecksStrip(checks, phase);
     if (phase == Phase::error) {
@@ -771,6 +780,7 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
         if (model_.host(code, error)) {
             hosted_code_ = code;
             play_error_.clear();
+            code_note_.clear();
             CopyCode();
         } else {
             play_error_ = error;
@@ -784,6 +794,22 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
         Message(Icon::steam, col::kCool,
                 model_.transport() == Transport::udp ? "Connects over your LAN / VPN (Advanced)." : "Connects through Steam.", kSmall, 0.0f,
                 col::kTextDim);
+    // Round 49 (M2 G09): Host keeps the code from last time, so a partner's saved code still works; New code replaces it.
+    if (model_.has_saved_code()) {
+        if (Button("New code##newcode", ButtonKind::quiet, ImVec2(0, 32.0f), can, Icon::share, true)) {
+            std::string error;
+            if (model_.new_code(error)) {
+                hosted_code_.clear();
+                play_error_.clear();
+                code_note_ = "Your next Host makes a new code. The old code stops working.";
+            } else {
+                play_error_ = error;
+            }
+        }
+        ImGui::SameLine(0.0f, Px(10.0f));
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(7.0f));
+        Text(code_note_.empty() ? "Host uses the same code as last time." : code_note_.c_str(), col::kTextDim, kSmall, nullptr, 0.0f);
+    }
     Message(Icon::warning, col::kBad, play_error_);
     Gap(4.0f);
     AdvancedSection(session);
@@ -1102,6 +1128,7 @@ void LauncherUi::InGamePage(Phase phase) {
             Gap(2.0f);
             Message(Icon::person, l.remote == "visible" ? col::kGood : col::kCool, "Your partner's porter: " + ui::RemoteText(l.remote), kSmall, 0.0f,
                     col::kTextDim);
+            if (!l.quality.empty()) Message(Icon::signal, col::kCool, l.quality, kSmall, 0.0f, col::kTextDim);   // round 49 (M2 G15)
         }
     }
 
@@ -1163,13 +1190,11 @@ void LauncherUi::ToolsPage(Phase phase) {
     });
     Gap(2.0f);
     card("##collect", Icon::download, col::kTextDim, col::Rgb(0x9A, 0xA6, 0xB1, 0x22), "Collect logs",
-         "A zip on your Desktop for a bug report. Join codes, secrets and Steam IDs are removed.", h, [&] {
+         "A zip on your Desktop to send for a bug report. Join codes, Steam IDs, addresses and your user name are removed.", h, [&] {
+             // round 49 (M15 G132): the minidumps themselves only when ticked (they hold the game's memory)
+             Checkbox("Include crash dumps (may hold IDs)", &include_dumps_, true);
              bottom();
-             if (Button("Collect logs##logs", ButtonKind::secondary, ImVec2(-1.0f, 34.0f))) {
-                 std::string path, error;
-                 const bool ok = model_.collect_logs(path, error);
-                 tool_result_ = Result{ok, ok ? "Saved to your Desktop: " + FileName(path) + "." : error, path};
-             }
+             if (Button("Collect logs##logs", ButtonKind::secondary, ImVec2(-1.0f, 34.0f))) tool_result_ = CollectLogsNow();
          });
     ImGui::SameLine(0.0f, gap);
     card("##end", Icon::stop, col::kBad, col::kBadSoft, "End session",
@@ -1188,6 +1213,8 @@ void LauncherUi::ToolsPage(Phase phase) {
     }
     ResultLine(tool_result_);
     Gap(6.0f);
+    SaveBackupsCard(phase);
+    Gap(6.0f);
     TexturesCard(phase);
     Gap(6.0f);
     SectionLabel("GAME FOLDER");
@@ -1195,6 +1222,76 @@ void LauncherUi::ToolsPage(Phase phase) {
     Gap(2.0f);
     Message(Icon::sliders, col::kCool, "Test options, the live mod log and switching the mod off are on the Debug page.", kSmall, 0.0f,
             col::kTextFaint);
+}
+
+// Round 49 (M15 G133 = M2 G23): Tools > Save backups (docs/coop-session.md "Undo a session"). The backups the Host button made
+// of your saves, newest first; Restore... asks once, then the model backs up your current saves and puts the picked one back
+// (refused while a game runs). The row it makes first ("Before a restore (undo)") undoes it.
+void LauncherUi::SaveBackupsCard(Phase phase) {
+    const bool in_game = phase == Phase::in_game || phase == Phase::launching || phase == Phase::after_game || model_.local_test().running;
+    const std::vector<SaveBackupRow> rows = model_.save_backups();
+    const SaveBackupRow* picked = nullptr;
+    for (const SaveBackupRow& r : rows)
+        if (r.name == backup_pick_) picked = &r;
+    if (!picked || !picked->restorable) backup_confirm_ = false;
+    if (scroll_to_backups_ && page_window_)   // screenshot scene: the page scrolled to this card
+        ImGui::SetScrollFromPosY(page_window_, ImGui::GetCursorScreenPos().y - page_window_->Pos.y - Px(12.0f), 0.0f);
+    BeginCard("##backups");
+    IconBadge(Icon::folder, col::kCool, col::kCoolSoft, 30.0f);
+    ImGui::SameLine(0.0f, Px(10.0f));
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(4.0f));
+    Text("Save backups", col::kText, kBody + 1.0f, GetFonts().semibold, -1.0f);
+    Text("Before each game you host, a copy of your saves goes to stranded_together\\backups (the newest 5 stay). Restore one to "
+         "undo a co-op session: your current saves are backed up first, so a restore can be undone too.",
+         col::kTextDim, kSmall, nullptr, 0.0f);
+    Gap(2.0f);
+    if (rows.empty()) {
+        Message(Icon::info, col::kTextFaint, "No backups yet. The first one is made when you host a game.", kSmall);
+    } else {
+        const Font f(GetFonts().regular, kSmall + 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, Px(8.0f, 4.0f));
+        for (const SaveBackupRow& r : rows) {
+            const bool selected = r.name == backup_pick_;
+            std::string label = r.when + "    " + r.kind + "    " + r.detail;
+            if (!r.restorable) label += "    (" + r.note + ")";
+            label += "##backup" + r.name;
+            const ImGuiSelectableFlags flags = r.restorable ? ImGuiSelectableFlags_None : ImGuiSelectableFlags_Disabled;
+            if (ImGui::Selectable(label.c_str(), selected, flags, ImVec2(0.0f, Px(22.0f))) && !selected) {
+                backup_pick_ = r.name;
+                backup_confirm_ = false;
+            }
+        }
+        ImGui::PopStyleVar();
+    }
+    Gap(2.0f);
+    const float avail = ImGui::GetContentRegionAvail().x / Scale();
+    const float w4 = std::floor((avail - 3.0f * 8.0f) / 4.0f);
+    if (backup_confirm_ && picked) {
+        Message(Icon::warning, col::kWarn,
+                "Replace your saves with the backup of " + picked->when + "? Your current saves are backed up first (you can undo this).",
+                kSmall);
+        if (Button("Yes, restore##backupyes", ButtonKind::danger, ImVec2(w4, 34.0f), !in_game, Icon::check, true)) {
+            std::string message, error;
+            const bool ok = model_.restore_save_backup(picked->name, message, error);
+            backup_result_ = Result{ok, ok ? message : error, ""};
+            backup_confirm_ = false;
+            if (ok) backup_pick_.clear();
+        }
+        ImGui::SameLine(0.0f, Px(8.0f));
+        if (Button("Cancel##backupno", ButtonKind::quiet, ImVec2(w4, 34.0f))) backup_confirm_ = false;
+    } else {
+        if (Button("Restore...##backuprestore", ButtonKind::primary, ImVec2(w4, 34.0f), !in_game && picked && picked->restorable)) {
+            backup_confirm_ = true;
+            backup_result_ = Result{};
+        }
+        ImGui::SameLine(0.0f, Px(8.0f));
+        if (Button("Open folder##backupopen", ButtonKind::secondary, ImVec2(w4, 34.0f), !rows.empty(), Icon::folder, true))
+            if (shell_.open_folder) shell_.open_folder(model_.save_backups_dir());
+    }
+    if (in_game) Message(Icon::info, col::kTextFaint, "Quit the game first: a restore is not possible while it runs.", kSmall);
+    else if (rows.size() && !picked && !backup_confirm_) Message(Icon::info, col::kTextFaint, "Pick a backup to restore.", kSmall);
+    ResultLine(backup_result_);
+    EndCard();
 }
 
 // Tools > Fragile's textures (docs/textures.md): extract the game's suit and boots pictures into a folder the player edits.
@@ -1630,6 +1727,15 @@ void LauncherUi::DebugOptionsTab(Phase phase) {
                                     "from yours. Only Sam's voice exists: a partner who is not Sam is silent."
                                   : "You do not hear your partner's voice, and they do not hear yours.",
              col::kTextFaint, kSmall, nullptr, 0.0f);
+        // session.ini voice_subtitles (round 48, M14 G124): the partner's lines in the game's own subtitles, with their name.
+        if (o.partner_voice_sync) {
+            Gap(2.0f);
+            committed |= Checkbox("Show your partner's lines as subtitles (with their name)", &o.partner_subtitles, true);
+            Text(o.partner_subtitles ? "Your partner's lines show in the game's own subtitles as \"Name: ...\" when your game's "
+                                       "subtitles option is on."
+                                     : "Your partner's lines play without subtitles.",
+                 col::kTextFaint, kSmall, nullptr, 0.0f);
+        }
         // session.ini sound_sync: each player hears the other's footsteps, foley and gun from their body.
         Gap(2.0f);
         committed |= Checkbox("Hear your partner's footsteps and sounds", &o.partner_sound_sync, true);
@@ -1705,6 +1811,44 @@ void LauncherUi::DebugOptionsTab(Phase phase) {
     Text(o.host_save && o.share_world ? "Structures, ziplines, ladders and climbing ropes either player builds appear in both worlds and "
                                         "stay in the host's save; both can pay materials into the same structure."
                                       : "Each world keeps its own structures, ziplines, ladders and ropes.",
+         col::kTextFaint, kSmall, nullptr, 0.0f);
+    Gap(2.0f);
+    // Round 39 (M5 G41): session.ini story_guest_lock for every host_save guest (Join, the Local test's guest).
+    committed |= Checkbox("Orders complete only in the host's game", &o.guest_orders_lock, true);
+    Text(o.guest_orders_lock ? "When you join: your own deliveries and main order starts are refused in your copy of the world, with a "
+                               "notice. The host's game leads the story and yours follows it at the host's saves."
+                             : "When you join: your copy of the world may complete orders on its own and drift from the host's story "
+                               "until the host's next save.",
+         col::kTextFaint, kSmall, nullptr, 0.0f);
+    Gap(2.0f);
+    // Round 40 (M6 G50): session.ini strip_order_cargo for every host_save guest (Join, the Local test's guest).
+    committed |= Checkbox("Remove your copy of the host's order cargo", &o.strip_order_cargo, true);
+    Text(o.strip_order_cargo ? "When you join: after each load of the host's save, the order cargo the host carries is taken off your "
+                               "Sam (the host carries it). Your equipment, materials and other cargo stay."
+                             : "When you join: your Sam keeps a copy of the order cargo the host carries after each load (a duplicate).",
+         col::kTextFaint, kSmall, nullptr, 0.0f);
+    Gap(2.0f);
+    // Round 42 (M8 G62): session.ini guest_kit for every host_save guest (Join, the Local test's guest).
+    committed |= Checkbox("Keep your own gear when the host's save loads", &o.guest_kit, true);
+    Text(o.guest_kit ? "When you join: after each load of the host's save, your weapons, grenades, tools, equipment and supplies are "
+                       "put back as you had them (what you used up stays used). The host's order cargo is never yours."
+                     : "When you join: after each load of the host's save, your Sam carries a copy of the host's gear instead of yours.",
+         col::kTextFaint, kSmall, nullptr, 0.0f);
+    Gap(2.0f);
+    // Round 42 (M8 G63): session.ini resource_ledger for every host_save host and guest.
+    committed |= Checkbox("The host pays for what the guest spends", &o.resource_ledger, o.host_save);
+    Text(o.host_save && o.resource_ledger
+             ? "In a co-op session: chiral crystals and materials the guest pays at a structure are taken once from the host's "
+               "stock, so they do not come back when the host's save loads again."
+             : "In a co-op session: what the guest pays at a structure comes back to her at the next load of the host's save.",
+         col::kTextFaint, kSmall, nullptr, 0.0f);
+    Gap(2.0f);
+    // Round 39 (M5 G42): session.ini story_follow_quicksave for every host_save host (Host, the Local test's host).
+    committed |= Checkbox("Save after an order changes so your partner follows", &o.follow_quicksave, o.host_save);
+    Text(o.host_save && o.follow_quicksave
+             ? "When you host: right after one of your orders starts, completes or fails, your game makes its own autosave at the "
+               "next calm moment (not in combat, a menu, a cutscene or on a vehicle), so your partner follows your story within seconds."
+             : "When you host: your partner follows your story at your game's next save of its own.",
          col::kTextFaint, kSmall, nullptr, 0.0f);
     Gap(4.0f);
     committed |= Checkbox("In-game debug menu", &o.debug_menu, true);
@@ -1832,6 +1976,40 @@ void LauncherUi::DebugFilesTab(Phase phase) {
 }
 
 // ---- Updates ---------------------------------------------------------------
+// Round 49 (M15 G132 + M2 G13): Collect logs from any button: the zip's place in the result line, Explorer opened on it.
+LauncherUi::Result LauncherUi::CollectLogsNow() {
+    std::string path, error;
+    const bool ok = model_.collect_logs(include_dumps_, path, error);
+    if (!ok) return Result{false, error, ""};
+    const bool documents = path.find("\\Documents\\") != std::string::npos && path.find("\\Desktop\\") == std::string::npos;
+    if (shell_.reveal_file) shell_.reveal_file(path);
+    return Result{true, std::string("Saved to your ") + (documents ? "Documents" : "Desktop") + ": " + FileName(path) +
+                            ". Send this file to the person you test with.",
+                  path};
+}
+
+// Round 49 (M15 G132 + M2 G13): the game crashed (error.txt) or the mod wrote a minidump since the last notice: say so once and
+// offer Collect logs (the model ends the notice after Collect logs or Dismiss).
+void LauncherUi::CrashCard() {
+    const std::string text = model_.crash_notice();
+    if (text.empty()) return;
+    BeginCard("##crash", 0.0f, col::kCard, col::kWarnBorder);
+    const float avail = ImGui::GetContentRegionAvail().x;
+    IconBadge(Icon::warning, col::kWarn, col::kWarnSoft, 32.0f);
+    ImGui::SameLine(0.0f, Px(12.0f));
+    ImGui::BeginGroup();
+    const float text_w = std::fmax(Px(160.0f), avail - Px(44.0f) - Px(290.0f));
+    Text("The game crashed last time", col::kText, kBody + 1.0f, GetFonts().semibold, -1.0f);
+    Text(text.c_str(), col::kTextDim, kSmall, nullptr, text_w);
+    ImGui::EndGroup();
+    ImGui::SameLine(avail - Px(276.0f));
+    if (Button("Collect logs##crash", ButtonKind::primary, ImVec2(150.0f, 36.0f), true, Icon::logs, true)) tool_result_ = logs_result_ = CollectLogsNow();
+    ImGui::SameLine();
+    if (Button("Dismiss##crash", ButtonKind::quiet, ImVec2(110.0f, 36.0f))) model_.dismiss_crash_notice();
+    EndCard();
+    Gap(4.0f);
+}
+
 void LauncherUi::UpdateCard(Phase phase) {
     const UpdateInfo u = model_.update_info();
     const ui::UpdateBanner banner = ui::UpdateBannerFor(u);
@@ -2037,6 +2215,10 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
     scroll_to_partner_body_ = false;
     scroll_to_coop_save_ = false;
     scroll_to_textures_ = false;
+    scroll_to_backups_ = false;
+    backup_pick_.clear();
+    backup_confirm_ = false;
+    backup_result_ = Result{};
     tex_result_ = Result{};
     mock.set_textures_state(TexturesView::State::not_extracted);
     mock.set_test_save_view(TestSaveView{});
@@ -2174,8 +2356,8 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
     case ui::Scene::tools_result: {
         page = Page::tools;
         std::string path, error;
-        const bool ok = mock.collect_logs(path, error);
-        tool_result_ = Result{ok, ok ? "Saved to your Desktop: " + FileName(path) + "." : error, path};
+        const bool ok = mock.collect_logs(false, path, error);
+        tool_result_ = Result{ok, ok ? "Saved to your Desktop: " + FileName(path) + ". Send this file to the person you test with." : error, path};
         break;
     }
     case ui::Scene::tools_textures:   // Tools: Fragile's textures, not extracted yet
@@ -2196,6 +2378,12 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
         page = Page::tools;
         break;
     }
+    case ui::Scene::tools_save_backups:   // round 49 (M15 G133): a backup picked, Restore... pressed (the question shown)
+        backup_pick_ = "20261205-191204";
+        backup_confirm_ = true;
+        scroll_to_backups_ = true;
+        page = Page::tools;
+        break;
     case ui::Scene::tools_in_game:
         mock.jump_to_session(Role::host, Transport::steam, Phase::in_game, 12.0);
         hosted_code_ = mock.join_code();

@@ -333,6 +333,8 @@ public:
     unsigned queued() const noexcept { return count_; }
     bool idle() const noexcept { return count_ == 0; }
     std::uint64_t retransmits() const noexcept { return retransmits_; }
+    // Round 49 (M15 G131, M2 G07): payload bytes put on the wire by MarkSent (first sends and retransmissions), never reset.
+    std::uint64_t sent_bytes() const noexcept { return sent_bytes_; }
     void Reset() noexcept;
 
 private:
@@ -354,6 +356,7 @@ private:
     std::uint8_t peer_free_ = kReliableWindow;
     std::uint64_t last_probe_ms_ = 0;
     std::uint64_t retransmits_ = 0;
+    std::uint64_t sent_bytes_ = 0;
 };
 
 class ReliableReceiver {

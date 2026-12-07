@@ -2,6 +2,7 @@
 #include "vehicle_wire.hpp"
 
 #include <cmath>
+#include <limits>
 
 namespace st::vwire {
 namespace {
@@ -622,7 +623,7 @@ bool RecordFromRequestFlags(std::uint32_t flags, std::uint8_t pool_type, std::ui
 }
 
 Gate DecideGate(const GateIn& in) noexcept {
-    if (in.flags & kReqOnline) return Gate::drop_online;
+    if (in.flags & kReqOnline) return in.host && in.admit_online && !in.mod_call ? Gate::admit_online : Gate::drop_online;
     if (in.mod_call || in.host) return Gate::pass;
     if (in.load_window || !in.host_real) return Gate::pass;  // the host shares no real vehicles (yet): the game's own spawns
     return in.can_forward ? Gate::forward : Gate::drop;
@@ -1368,6 +1369,127 @@ double AngleBetweenRows(const float (&a)[9], const float (&b)[9]) noexcept {
     if (c > 1) c = 1;
     if (c < -1) c = -1;
     return std::acos(c) * 57.29577951308232;
+}
+
+// ---------------------------------------------------------------- round 45 (M10 G84): the long trip
+IdCompare CompareById(const std::vector<PlaceRef>& ref, const std::vector<PlaceRef>& ours, const std::vector<BindPair>& bind, double tol_m) noexcept {
+    IdCompare r;
+    r.ref = static_cast<unsigned>(ref.size());
+    r.ours = static_cast<unsigned>(ours.size());
+    std::vector<unsigned> claims(ours.size(), 0);
+    // our ids held twice (the same kind and id in two units of ours)
+    for (std::size_t i = 0; i < ours.size(); ++i)
+        for (std::size_t j = i + 1; j < ours.size(); ++j)
+            if (ours[i].id == ours[j].id && ours[i].kind == ours[j].kind) {
+                ++r.dup_ours;
+                break;
+            }
+    for (std::size_t i = 0; i < ref.size(); ++i) {
+        const PlaceRef& h = ref[i];
+        for (std::size_t j = 0; j < i; ++j)
+            if (ref[j].id == h.id && ref[j].kind == h.kind) {
+                ++r.dup_ref;
+                break;
+            }
+        std::uint32_t want = h.id;
+        for (const BindPair& b : bind)
+            if (b.ref_id == h.id) {
+                want = b.our_id;
+                break;
+            }
+        std::size_t hits = 0, at = 0;
+        for (std::size_t k = 0; k < ours.size(); ++k)
+            if (ours[k].kind == h.kind && (ours[k].id == want || ours[k].id == h.id)) {
+                if (hits++ == 0) at = k;
+                ++claims[k];
+            }
+        if (hits == 0) {
+            ++r.missing;
+            continue;
+        }
+        if (hits > 1) {
+            ++r.dup_ours;
+            continue;
+        }
+        ++r.matched;
+        const PlaceRef& u = ours[at];
+        if (!h.has_pos || !u.has_pos) {
+            ++r.farther;
+            continue;
+        }
+        const double dx = h.pos[0] - u.pos[0], dy = h.pos[1] - u.pos[1], dz = h.pos[2] - u.pos[2];
+        const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!(d <= tol_m)) ++r.farther;
+        else ++r.within;
+        if (d > r.worst || !std::isfinite(d)) r.worst = d, r.worst_id = h.id;
+    }
+    for (unsigned c : claims)
+        if (c == 0) ++r.extra;
+    return r;
+}
+
+bool TripHop(double cx, double cy, double tx, double ty, double hop_m, double* nx, double* ny, double* fx, double* fy) noexcept {
+    const double dx = tx - cx, dy = ty - cy, d = std::sqrt(dx * dx + dy * dy);
+    *fx = d > 1e-6 ? dx / d : 0.0, *fy = d > 1e-6 ? dy / d : 1.0;
+    if (!(hop_m > 0) || d <= hop_m) {
+        *nx = tx, *ny = ty;
+        return true;
+    }
+    *nx = cx + *fx * hop_m, *ny = cy + *fy * hop_m;
+    return false;
+}
+
+namespace {
+bool TripUsable(const TripCand& c, const TripLimits& lim) noexcept {
+    return c.hit && std::isfinite(c.dz) && c.dist > 0 && !c.keepout && c.dz >= -lim.max_drop && std::isfinite(c.progress) &&
+           c.progress >= lim.min_progress * c.dist;
+}
+double TripSteep(const TripCand& c, const TripLimits& lim) noexcept {
+    const double g = std::fabs(c.dz) / c.dist / (lim.max_grade > 0 ? lim.max_grade : 1e-9);
+    const double s = std::isfinite(c.slope) ? c.slope / (lim.max_slope > 0 ? lim.max_slope : 1e-9) : 1e9;
+    return g > s ? g : s;
+}
+}  // namespace
+
+int TripChoose(const TripCand* c, std::size_t n, const TripLimits& lim) noexcept {
+    int gentle = -1, best = -1;
+    double best_score = 0, best_steep = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!TripUsable(c[i], lim)) continue;
+        const double st = TripSteep(c[i], lim);
+        const int k = static_cast<int>(i);
+        if (st <= 1.0 && (gentle < 0 || c[i].progress > c[gentle].progress)) gentle = k;
+        const double score = c[i].progress / (st > 1.0 ? st * st : 1.0);
+        if (best < 0 || score > best_score + 1e-9 || (std::fabs(score - best_score) <= 1e-9 && st < best_steep)) best = k, best_score = score, best_steep = st;
+    }
+    return gentle >= 0 ? gentle : best;
+}
+
+TripRefusals TripCount(const TripCand* c, std::size_t n, const TripLimits& lim) noexcept {
+    TripRefusals r;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!c[i].hit || !std::isfinite(c[i].dz)) continue;
+        ++r.hit;
+        if (c[i].keepout) ++r.keepout;
+        else if (c[i].dz < -lim.max_drop) ++r.drop;
+        else if (!(c[i].dist > 0) || !(c[i].progress >= lim.min_progress * c[i].dist)) ++r.progress;
+    }
+    return r;
+}
+
+double TripSlope(double z_ahead, double z_behind, double z_left, double z_right, double probe_m) noexcept {
+    if (!std::isfinite(z_ahead) || !std::isfinite(z_behind) || !std::isfinite(z_left) || !std::isfinite(z_right) || !(probe_m > 0))
+        return std::numeric_limits<double>::quiet_NaN();
+    const double a = std::fabs(z_ahead - z_behind) / (2 * probe_m), b = std::fabs(z_left - z_right) / (2 * probe_m);
+    return std::sqrt(a * a + b * b);
+}
+
+bool TripKeepout(double x, double y, double cx, double cy, const double (*centres)[2], std::size_t n, double r) noexcept {
+    for (std::size_t i = 0; i < n; ++i) {
+        const double d = std::hypot(x - centres[i][0], y - centres[i][1]);
+        if (d < r && d < std::hypot(cx - centres[i][0], cy - centres[i][1])) return true;
+    }
+    return false;
 }
 
 }  // namespace st::vwire

@@ -19,6 +19,7 @@
 #include "stcoop/link_protocol.hpp"
 #include "stcoop/link_session.hpp"
 #include "stcoop/steam_join_code.hpp"
+#include "stcoop/udp_transport.hpp"
 
 namespace {
 int g_fail = 0;
@@ -76,6 +77,24 @@ void TestPoseRoundTrip() {
     hid0.flags = wire::kPoseHidden;
     CHECK(wire::EncodePose(hid0, buf) == wire::kPoseFrameSize);
     CHECK(wire::DecodePose(buf, sizeof(buf), q) && q.flags == wire::kPoseHidden);
+    // Round 45 (M11 G94): the stop state. A free bit; the keepalive (kPoseStopped alone) decodes as sent and has no kPoseValid,
+    // so an older receiver drops it; on a live pose the bit rides along.
+    static_assert(wire::kPoseStopped == (1u << 6), "kPoseStopped");
+    static_assert((wire::kPoseStopped & (wire::kPoseValid | wire::kPoseInVehicle | wire::kPosePassenger | wire::kPoseHidden | wire::kPoseAsleep |
+                                         wire::kPoseRoom)) == 0,
+                  "a free bit");
+    wire::Pose stp = p;
+    stp.flags = wire::kPoseStopped;
+    CHECK(wire::EncodePose(stp, buf) == wire::kPoseFrameSize);
+    CHECK(wire::DecodePose(buf, sizeof(buf), q) && q.flags == wire::kPoseStopped && !(q.flags & wire::kPoseValid));
+    stp.flags = wire::kPoseValid | wire::kPoseStopped;
+    CHECK(wire::EncodePose(stp, buf) == wire::kPoseFrameSize);
+    CHECK(wire::DecodePose(buf, sizeof(buf), q) && q.flags == (wire::kPoseValid | wire::kPoseStopped));
+    // the stop states: PauseMenu (bit 2), HandcuffDevice (5), SystemPause (28), current or requested; a cutscene (6), the
+    // private room (3) or the weapon selector (7) are not
+    CHECK(wire::StopState(1ull << 2, 0) && wire::StopState(0, 1ull << 5) && wire::StopState(1ull << 28, 0));
+    CHECK(!wire::StopState(0, 0) && !wire::StopState(1ull << 6, 0) && !wire::StopState(1ull << 3, 1ull << 7));
+    CHECK(wire::StopFresh(1000.0, 2500.0) && !wire::StopFresh(1000.0, 2501.0) && !wire::StopFresh(0.0, 100.0));
 }
 
 void TestRotation() {
@@ -306,6 +325,90 @@ void TestNameFrames() {
     CHECK(wire::EncodeName(f, buf, 10) == 0);
 }
 
+// Round 40 (M6 G55): the cargo condition trailer of STC1 (life and coating per cargo item, after the items).
+void TestGearCond() {
+    wire::GearFrame f;
+    f.seq = 5;
+    f.flags = wire::kGearValid | wire::kGearCargoCondCap;
+    auto add = [&f](wire::GearKind k, std::uint8_t model, std::uint8_t parent, std::uint8_t life, std::uint8_t coat) {
+        wire::GearItem& it = f.items[f.count++];
+        it.kind = k;
+        it.model = model;
+        it.joint = 4;
+        it.parent = parent;
+        it.p[2] = 0.3f;
+        it.life = life;
+        it.coat = coat;
+    };
+    add(wire::GearKind::backpack, wire::kGearNone, wire::kGearNoParent, 7, 7);  // not cargo: no bytes in the trailer
+    add(wire::GearKind::cargo, 2, 0, 200, 150);
+    add(wire::GearKind::cargo, 30, 1, 120, wire::kGearCondUnknown);
+    add(wire::GearKind::odradek, wire::kGearNone, wire::kGearNoParent, 1, 1);
+    std::uint8_t buf[wire::kMaxGearWireSize];
+    // no trailer unless asked for: exactly the items
+    std::size_t n = wire::EncodeGear(f, buf, sizeof(buf));
+    CHECK(n == wire::GearFrameSize(4));
+    wire::GearFrame g;
+    CHECK(wire::DecodeGear(buf, n, g) && !g.cond && g.items[1].life == wire::kGearCondUnknown && g.items[2].coat == wire::kGearCondUnknown);
+    const std::uint16_t hash = wire::GearLayoutHash(f);
+    // with it: version byte, then life and coating of the two cargo items, in item order
+    f.cond = true;
+    n = wire::EncodeGear(f, buf, sizeof(buf));
+    CHECK(n == wire::GearFrameSize(4) + wire::GearCondSize(2) && wire::GearCondSize(2) == 5);
+    CHECK(buf[wire::GearFrameSize(4)] == wire::kGearCondVersion);
+    CHECK(wire::DecodeGear(buf, n, g) && g.cond && g.count == 4);
+    CHECK(g.items[1].life == 200 && g.items[1].coat == 150 && g.items[2].life == 120 && g.items[2].coat == wire::kGearCondUnknown);
+    CHECK(g.items[0].life == wire::kGearCondUnknown && g.items[3].life == wire::kGearCondUnknown);  // not cargo
+    // a worn piece is not another layout
+    wire::GearFrame worn = f;
+    worn.items[1].life = 10;
+    CHECK(wire::GearLayoutHash(worn) == hash && wire::GearLayoutHash(g) == hash);
+    // a byte out of range is sent as unknown
+    worn.items[2].life = 230;
+    std::uint8_t wb[wire::kMaxGearWireSize];
+    const std::size_t wn = wire::EncodeGear(worn, wb, sizeof(wb));
+    CHECK(wn == n && wire::DecodeGear(wb, wn, g) && g.items[1].life == 10 && g.items[2].life == wire::kGearCondUnknown);
+    // refused: no cap flag with a trailer, another version, a byte over 200 but 255, a short or long trailer
+    std::uint8_t bad[wire::kMaxGearWireSize];
+    std::memcpy(bad, buf, n);
+    bad[10] = wire::kGearValid;
+    CHECK(!wire::DecodeGear(bad, n, g));
+    std::memcpy(bad, buf, n);
+    bad[wire::GearFrameSize(4)] = 2;
+    CHECK(!wire::DecodeGear(bad, n, g));
+    std::memcpy(bad, buf, n);
+    bad[wire::GearFrameSize(4) + 1] = 201;
+    CHECK(!wire::DecodeGear(bad, n, g));
+    bad[wire::GearFrameSize(4) + 1] = 0;
+    CHECK(wire::DecodeGear(bad, n, g) && g.items[1].life == 0);
+    CHECK(!wire::DecodeGear(buf, n - 1, g) && !wire::DecodeGear(buf, n + 1, g));
+    // left out when it would not fit the buffer
+    CHECK(wire::EncodeGear(f, buf, wire::GearFrameSize(4) + 4) == wire::GearFrameSize(4));
+    // a full frame: the trailer only if it fits one link message (1148 - 4)
+    wire::GearFrame full;
+    full.flags = wire::kGearValid | wire::kGearCargoCondCap | wire::kGearParts | wire::kGearPackParts | wire::kGearBoots;
+    full.cond = true;
+    full.boots_apply = ~0u;
+    for (unsigned i = 0; i < wire::kMaxGearItems; ++i) {
+        wire::GearItem& it = full.items[full.count++];
+        const bool boots = i + 1 == wire::kMaxGearItems;
+        it.kind = i == 0 ? wire::GearKind::backpack : boots ? wire::GearKind::boots : wire::GearKind::cargo;
+        it.model = i == 0 || boots ? wire::kGearNone : static_cast<std::uint8_t>(1 + i % 6);
+        it.joint = boots ? 0 : 4;
+        it.parent = i == 0 || boots ? wire::kGearNoParent : static_cast<std::uint8_t>(i - 1);
+        it.p[2] = boots ? 0.0f : 0.3f;
+        it.life = 100;
+    }
+    const std::size_t fn = wire::EncodeGear(full, buf, sizeof(buf));
+    CHECK(fn == wire::kMaxGearFrameSize || fn == wire::kMaxGearFrameSize + wire::GearCondSize(wire::kMaxGearItems - 2));
+    CHECK(fn <= wire::kMaxGearWireSize && wire::kMaxGearWireSize == 1148 - 4);
+    CHECK(wire::DecodeGear(buf, fn, g) && g.count == wire::kMaxGearItems);
+    if (fn > wire::kMaxGearFrameSize) CHECK(g.cond && g.items[5].life == 100);
+    static_assert(wire::kGearCargoCondCap == 0x80 && (wire::kGearKnown & wire::kGearCargoCondCap) != 0, "the condition flag");
+    // what a build before round 40 makes of a frame with the trailer: its decoder wants the exact size, so it is never sent one
+    // (the sender adds it only when the partner's frames carry kGearCargoCondCap)
+}
+
 void TestGearFrames() {
     // A backpack on Sam's spine, two cases stacked on it, a hand-held case, the Odradek.
     wire::GearFrame f;
@@ -389,9 +492,15 @@ void TestGearFrames() {
     bad[16 + 18 * 2 + 1] = 5;  // model changed without the hash: rejected
     CHECK(!wire::DecodeGear(bad, n, g));
     std::memcpy(bad, buf, n);
-    bad[10] = 0xC1;  // unknown flag bits are cleared (bits 1-3, the parts blocks, are known: no blocks, so not set here; bit 4 is the
-                     // Odradek flag, bit 5 the Odradek pose flag)
-    CHECK(wire::DecodeGear(bad, n, g) && g.flags == wire::kGearValid);
+    bad[10] = 0x41;  // bits 1-3 are the parts blocks (none here, so not set); bit 4 the Odradek flag, bit 5 the Odradek pose flag,
+                     // bit 6 the exact cargo flag, bit 7 the cargo condition flag: all known since round 40, none unknown left
+    CHECK(wire::DecodeGear(bad, n, g) && g.flags == (wire::kGearValid | wire::kGearCargoExactCap));
+    std::memcpy(bad, buf, n);
+    bad[10] = 0xC1;  // round 40 (M6 G54, G55): kGearCargoExactCap and kGearCargoCondCap: no block and no trailer, both kept
+    CHECK(wire::DecodeGear(bad, n, g) && g.flags == (wire::kGearValid | wire::kGearCargoExactCap | wire::kGearCargoCondCap) && !g.cond);
+    static_assert(wire::kGearCargoExactCap == 0x40 && (wire::kGearKnown & wire::kGearCargoExactCap) != 0, "the exact cargo flag");
+    // what a build before round 40 makes of it: its kGearKnown lacked bit 6, so the flag is gone and it is sent v0.7's values
+    static_assert(((wire::kGearValid | wire::kGearCargoExactCap) & (wire::kGearKnown & ~wire::kGearCargoExactCap)) == wire::kGearValid, "older builds drop it");
     std::memcpy(bad, buf, n);
     bad[10] = 0x11;  // kGearOdraCap: no block, kept
     CHECK(wire::DecodeGear(bad, n, g) && g.flags == (wire::kGearValid | wire::kGearOdraCap));
@@ -2185,6 +2294,118 @@ void TestJointFace() {
 // SFX1's largest frame is one FRAME message of one DATA body (shot_wire.hpp kMaxShots).
 static_assert(st::shotw::kMaxFrameSize + stcoop::link::kMsgHeaderSize <= stcoop::link::kLinkMaxBody, "an SFX1 frame fits one datagram");
 
+// Round 49 (M15 G131 / M2 G08): the save transfer (STX1 on the reliable save channel) through the -net profile, simulated with
+// the link's own reliable sender / receiver, RTT estimator and the UDP transport's lab loss chain: each side's datagrams +100 ms,
+// uniform jitter 0..60 ms, 3 % Gilbert-Elliott loss in bursts of 2 (the hidden -net scenarios' profile). The link's tick is
+// OnIdle every 20 ms: up to 4 reliable packets (16 at the title), the receiver's RELACK 50 ms after it became due (kAckDelayMs)
+// or with its next pose frame (30 Hz). Returns the simulated time in ms until the receiver drained `messages` messages.
+struct NetSimResult {
+    std::uint64_t ms = 0;
+    std::uint64_t retransmits = 0;
+    bool done = false;
+};
+NetSimResult SimulateSaveTransfer(unsigned messages, unsigned packets_per_tick, std::uint32_t latency_ms, std::uint32_t jitter_ms,
+                                  std::uint32_t loss_permille, std::uint32_t seed) {
+    namespace lk = stcoop::link;
+    namespace lab = stcoop::lab;
+    struct Pkt {
+        std::uint64_t at;
+        bool to_receiver;
+        bool data;
+        std::uint16_t id;
+        std::uint16_t next;
+        std::uint32_t bits;
+        std::uint8_t free_slots;
+    };
+    static lk::ReliableSender tx;
+    static lk::ReliableReceiver rx;
+    tx.Reset(), rx.Reset();
+    const std::uint64_t retransmits0 = tx.retransmits();  // (never reset)
+    lk::RttEstimator rtt;
+    lab::ImpairRng rng;
+    rng.Seed(seed);
+    lab::BurstLoss loss_a, loss_b;
+    std::vector<Pkt> wire;
+    std::uint8_t payload[984];
+    std::memset(payload, 0x5A, sizeof(payload));
+    unsigned queued = 0, drained = 0;
+    std::uint64_t now = 0, last_frame = 0;
+    auto send = [&](Pkt p, lab::BurstLoss& chain) {
+        if (chain.Step(loss_permille, 2, rng)) return;
+        p.at = now + latency_ms + static_cast<std::uint64_t>(rng.Unit() * (jitter_ms + 1));
+        wire.push_back(p);
+    };
+    NetSimResult r;
+    for (; now < 600000; now += 20) {
+        // the link's own RTT from its pings / frames (a round trip of both directions' delay)
+        rtt.Sample(static_cast<std::uint32_t>(2 * latency_ms + rng.Unit() * jitter_ms + rng.Unit() * jitter_ms));
+        // arrivals
+        for (std::size_t i = 0; i < wire.size();) {
+            if (wire[i].at > now) { ++i; continue; }
+            const Pkt p = wire[i];
+            wire[i] = wire.back();
+            wire.pop_back();
+            if (p.to_receiver && p.data) rx.Accept(p.id, payload, sizeof(payload), now);
+            else if (!p.to_receiver) tx.OnRelAck(p.next, p.bits, p.free_slots, now);
+        }
+        // the receiver drains (the guest's save writer) and acknowledges
+        std::uint8_t out[lk::kMaxReliableMessage];
+        std::size_t outn = 0;
+        while (rx.Drain(out, sizeof(out), outn, now)) ++drained;
+        if (drained >= messages) {
+            r.ms = now, r.done = true;
+            break;
+        }
+        const bool frame = now - last_frame >= 33;
+        if (frame) last_frame = now;
+        if (rx.dirty() && (frame || now - rx.dirty_since() >= lk::kAckDelayMs)) {
+            Pkt a{};
+            a.to_receiver = false;
+            rx.AckState(a.next, a.bits, a.free_slots);
+            rx.ClearDirty();
+            send(a, loss_b);
+        }
+        // the sender's DrainSave fills the channel, then its tick sends what is due
+        while (queued < messages && tx.queued() < lk::kReliableWindow) {
+            if (tx.Queue(payload, sizeof(payload), lk::ReliableMode::append) != lk::ReliableResult::queued) break;
+            ++queued;
+        }
+        std::size_t budget = lk::kRetransmitBudgetBytes;
+        for (unsigned k = 0; k < packets_per_tick; ++k) {
+            lk::ReliableSender::Pick pick{};
+            if (!tx.NextDue(now, rtt.rto_ms(), budget, pick)) break;
+            tx.MarkSent(pick.id, now);
+            if (pick.retransmit) budget -= pick.size;
+            Pkt d{};
+            d.to_receiver = true, d.data = true, d.id = pick.id;
+            send(d, loss_a);
+        }
+    }
+    r.retransmits = tx.retransmits() - retransmits0;
+    return r;
+}
+
+void TestSaveTransferUnderImpairment() {
+    // 1792 chunks: a 1.7 MB save (run 20261206-190300: 1792 chunks, 1762768 bytes). The channel's window (32 messages of at most
+    // 1 KB in flight) bounds it at about 32 KB per round trip: the -net profile's 25 s here matches that run's 25.2 s.
+    const unsigned kChunks = 1792;
+    struct Case { unsigned ppt; std::uint32_t lat, jit, loss; double mean_max_s; };
+    const Case cases[] = {{4, 0, 0, 0, 10.0}, {16, 0, 0, 0, 4.0}, {4, 100, 60, 30, 30.0}, {16, 100, 60, 30, 30.0}, {4, 40, 60, 30, 20.0},
+                          {4, 200, 60, 30, 0.0}};  // (+200 ms each way: measured only, over the 30 s gate)
+    for (const Case& c : cases) {
+        std::uint64_t worst = 0, sum = 0, rt = 0;
+        for (std::uint32_t seed = 1; seed <= 5; ++seed) {
+            const NetSimResult r = SimulateSaveTransfer(kChunks, c.ppt, c.lat, c.jit, c.loss, seed);
+            CHECK(r.done);
+            worst = r.ms > worst ? r.ms : worst, sum += r.ms, rt += r.retransmits;
+        }
+        const double mean_s = sum / 5000.0;
+        std::printf("save transfer sim: %u packets a tick, +%u ms each way, jitter 0..%u ms, loss %u per mille: mean %.1f s, worst %.1f s, "
+                    "retransmits %.0f\n", c.ppt, c.lat, c.jit, c.loss, mean_s, worst / 1000.0, rt / 5.0);
+        if (c.mean_max_s > 0) CHECK(mean_s <= c.mean_max_s && worst / 1000.0 <= c.mean_max_s + 3.0);
+    }
+}
+
 void TestCombatChannel() {
     namespace lk = stcoop::link;
     static_assert(lk::kReliableChannels == 7 && lk::kCombatChannel == 6 && lk::kAssetChannel == 5 && lk::kSaveChannel == 4, "the channels");
@@ -2258,13 +2479,15 @@ void TestCombatChannel() {
     CHECK(order.size() == 4 && order[0] == 1 && order[1] == 2 && order[2] == 3 && order[3] == 4);
 }
 
-int main() {    TestPoseRoundTrip();
+int main() {    TestSaveTransferUnderImpairment();
+    TestPoseRoundTrip();
     TestJointFrames();
     TestJointOutfit();
     TestJointFace();
     TestNameFrames();
     TestNameTagMath();
     TestGearFrames();
+    TestGearCond();
     TestGearV2();
     TestGearLook();
     TestBodyTable();

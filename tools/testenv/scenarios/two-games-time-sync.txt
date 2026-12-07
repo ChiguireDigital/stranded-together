@@ -1,0 +1,68 @@
+# Round 48 (M14 G115, docs/coop-session.md "The host's clock of day"; module bt_clock): the guest's sandbox clock follows the host's.
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-time-sync -SeedSaves complete-100 -GuestSeed profile-only -Id round48-time
+# The launcher's Local test ini (host_save=1: a sandboxed guest; time_sync and bt_sync at their defaults).
+# A. the link: the host sends WXCLK to a guest whose CAPS carry kCap2Time; her first WXCLK.
+# B. the host sets 04:45 (a jump of his clock): her step (forward or back: the seed's clock decides), then her check line 1.5 s
+#    later: within 0.05 h of his clock, under 5 s after his change (the exit criterion). The times are odd on purpose: no line
+#    before the set can carry them.
+# C. the host sets 04:15 (30 game minutes back): her step back (the hours written, no extra day), and the check again.
+# E. the host sets 05:00 (45 game minutes on): her step forward through the game's SetTimeOfDay, and the check again.
+# F. the host turns his day/night cycle on (Freeze time off): hers follows (her own value kept for the end), his clock's rate is
+#    measured, and 30 s later her "in step" line: both clocks running, within 0.04 h, no step for 10 s or more (a short soak).
+# D. her own F9 time set is still refused (the weather reason first: bt_weather=2 is the default; time_sync's own reason in the unit
+#    tests), and the 60 s BT status carries the clock's counters (steps, checks) for the record.
+# Pass: every step; no FAULT / FAILED lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: bt-clock
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] time_sync=1
+waitlog 5 \[bt\] clock: host: on \(time_sync=1, bt_sync 2\)
+@guest waitlog 5 \[bt\] clock: guest: on \(time_sync=1, bt_sync 2\): her sandbox clock follows
+waitlog 60 \[bt\] sync: partner hello: bt_sync 2, role guest
+@guest waitlog 60 \[bt\] sync: partner hello: bt_sync 2, role host
+# ---- A. the link
+waitlog 30 \[bt\] clock: host: WXCLK sent \(.*\) to a guest who takes it \(kCap2Time\)
+@guest waitlog 30 \[bt\] clock: guest: WXCLK #1 from the host: \d\d:\d\d
+nolog \[bt\] clock: host: WXCLK NOT sent
+nolog \[bt\] clock: off
+@guest nolog \[bt\] clock: off
+@guest nolog \[bt\] clock: guest: a bad WXCLK
+wait 4000
+# ---- B. the host's clock to 04:45: her step forward and the check (the step comes from this set: no earlier line names 04:4x)
+action set_time_of_day 4.75
+@guest waitnew 10 \[bt\] clock: guest: step #\d+ (forward|back): here \d\d:\d\d \([0-9.]+ h\) -> the host's 04:4\d \(4\.7\d+ h\), drift [+-][0-9.]+ h: ok
+@guest waitlog 8 \[bt\] clock: guest: check #\d+: here 4\.7\d+ h, the host 4\.7\d+ h, drift [+-]0\.0[0-4]\d h, \d+\.\d s after the host's change #\d+: within 0\.05 h in 5 s: yes
+waitlog 5 \[bt\] clock: host: his clock jumped \d\d:\d\d -> 04:45
+@guest waitlog 5 \[bt\] clock: guest: step #\d+ answers the host's change #\d+, [0-4]\.\d s after it
+wait 4000
+# ---- C. 30 game minutes back to 04:15: her step back (no day added) and the check
+action set_time_of_day 4.25
+@guest waitnew 10 \[bt\] clock: guest: step #\d+ back: here 04:\d\d \(4\.[0-9]+ h\) -> the host's 04:1\d \(4\.2\d+ h\), drift -0\.[0-9]+ h: ok \(time of day 04:\d\d -> 04:1\d \(back; day (\d+) -> \1\)\)
+@guest waitlog 8 \[bt\] clock: guest: check #\d+: here 4\.2\d+ h, the host 4\.2\d+ h, drift [+-]0\.0[0-4]\d h, \d+\.\d s after the host's change #\d+: within 0\.05 h in 5 s: yes
+waitlog 5 \[bt\] clock: host: his clock jumped 04:\d\d -> 04:15
+wait 4000
+# ---- E. 45 game minutes on to 05:00: her step forward (SetTimeOfDay) and the check
+action set_time_of_day 5.0
+@guest waitnew 10 \[bt\] clock: guest: step #\d+ forward: here 04:\d\d \(4\.[0-9]+ h\) -> the host's 05:0\d \(5\.0\d+ h\), drift \+0\.[0-9]+ h: ok \(time of day 04:\d\d -> 05:0\d\)
+@guest waitlog 8 \[bt\] clock: guest: check #\d+: here 5\.0\d+ h, the host 5\.0\d+ h, drift [+-]0\.0[0-4]\d h, \d+\.\d s after the host's change #\d+: within 0\.05 h in 5 s: yes
+waitlog 5 \[bt\] clock: host: his clock jumped 04:\d\d -> 05:00
+wait 4000
+# ---- F. his cycle on: hers follows; both clocks run; in step without steps
+action freeze_time 1
+@guest waitnew 10 \[bt\] clock: guest: her day/night cycle on, as the host's
+waitnew 20 \[bt\] clock: host: his clock runs at 0\.\d+ h/s
+@guest waitnew 45 \[bt\] clock: guest: in step #\d+: here [0-9.]+ h day \d+, the host [0-9.]+ h day \d+, drift [+-]0\.0[0-3]\d h \(steps \d+, the last one [1-9]\d+\.\d s ago; her cycle on, his on\)
+# ---- D. her own set refused; the counters
+@guest untilnew 5 500 \[debug\] action #\d+ Set time of day: FAILED: time of day off on the guest => action set_time_of_day 12
+@guest nolog \[bt\] clock: guest: step #\d+ .*: FAILED
+@guest nolog \[bt\] clock: guest: check #\d+: .*: NO
+@guest waitlog 90 \[bt\] r31 status: clock: here [0-9.]+ h day \d+; WXCLK got [1-9]\d* bad 0; steps [1-9]
+waitlog 30 \[bt\] r31 status: clock: here [0-9.]+ h day \d+ cycle \w+; changes [1-9]\d*, rate [0-9.]+ h/s; WXCLK sent [1-9]
+@guest quit
+wait 3000
+quit

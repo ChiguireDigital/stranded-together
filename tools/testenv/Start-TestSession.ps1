@@ -2,7 +2,7 @@
 .SYNOPSIS
   Starts a held hidden session (docs/hidden-testing.md "Held sessions"): the game(s) start hidden as in Start-TestRun.ps1,
   go straight into the world (quickstart), run the given steps, and then stay, taking more steps from Send-TestStep.ps1
-  until Stop-TestSession.ps1, the run's time limit (the 360 s cap holds: about 5 minutes from the start), a game exit, or
+  until Stop-TestSession.ps1, the run's time limit (-TimeoutSec, default 360 s: about 5 minutes from the start; up to 1200), a game exit, or
   60 s without a step or heartbeat from the client. Every rule of a hidden run holds (private desktop, saves redirected and
   checked, the game folder restored). Prints the run folder.
 
@@ -26,7 +26,7 @@ param(
     [ValidateSet('solo', 'host')][string]$Role = 'solo',
     [string]$Start = 'continue',
     [switch]$NoStart,
-    [ValidateRange(30, 360)][int]$TimeoutSec = 360,
+    [ValidateRange(30, 1200)][int]$TimeoutSec = 360,
     [string]$Name = 'session',
     [switch]$NoBuild,
     [switch]$KeepAudio,

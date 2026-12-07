@@ -41,7 +41,8 @@ the title page is up without the label for 2 s or no title page came 45 s after 
 ## 1. For players
 
 * **Host:** play as in single player. Co-op progress is saved into your own save by the game. The launcher backs up
-  your saves before each co-op session (`stranded_together\backups`, newest 5). Your screen says "Partner joining:
+  your saves before each co-op session (`stranded_together\backups`, newest 5); Tools > Save backups puts one back
+  ("Undo a session" below). Your screen says "Partner joining:
   sending your save", "Your partner joins at your first save" (New Game) and "<partner> is in your world".
 * **Guest:** your game never opens your own saves. Its title screen is the game's own, but the menu has only two
   lines: **Waiting for <host> to start the game** and **Quit Game**. The first line follows the session: "Connecting to
@@ -53,14 +54,20 @@ the title page is up without the label for 2 s or no title page came 45 s after 
   used (another game build) a full-screen panel with the same information and **Leave** stands in from the start (only
   pad A, Enter and Space reach the game behind it, for notices).
 * **The guest's progress is not kept:** the guest plays a disposable copy of the host's world (orders, deliveries,
-  grade, likes, equipment, materials, structures, story flags: gone at the host's next load and at the session's end).
+  grade, likes, equipment, materials, structures, story flags: gone at the host's next load and at the session's end;
+  round 42 G62: her own kit on Sam - weapons, equipment, throwables, tools, supplies - is put back after each load of his
+  save within a session, "Her own kit across loads"; round 42 G63: what she pays at a structure - chiral crystals,
+  materials - is taken once from the host's stock, so it does not refill, "The host pays for what she spends").
   The guest spawns as a copy of the host's Sam at save time. Settings and controls changed during co-op stay in the
   co-op folder for the next co-op session. The guest's real saves are never touched. The guest has no save of its own
   (round 33): its game does not save (the pause menu's Save is greyed out as in a flashback, its autosaves are dropped
   by the game), and only the host's saves count.
 * **Events:** the host loads another save (title or pause menu): the guest loads it too. Retry after a Game Over: the
   guest loads the host's newest autosave of the current world, or the save that world was loaded from when none was
-  written yet (it stands in for the retry point and can differ slightly). The host quits to
+  written yet (it stands in for the retry point and can differ slightly), is teleported to him once he is back in the
+  world, and his next save follows at once (a "repatriation", round 38 G34: "The host's death and Retry" below). The host
+  dies with no checkpoint: his game brings him back at his last save's place with no load; the guest gets a one-time
+  regroup offer. The host quits to
   the title: the guest goes back to its title and waits (if the game's QuitGame cannot get it there, it stays in the
   world with "<host> is at the title screen"). A lost link: "Connection to <host> lost. Reconnecting..." in the world;
   after 60 s the guest goes back to the waiting screen and loads the host's newest save when the link is back. Joining
@@ -77,6 +84,33 @@ the title page is up without the label for 2 s or no title page came 45 s after 
   host-save guest and logs each (`[stats] SetAchievement <name> (...)`). `guest_stats=1` (default, until decided) passes
   them to her account; `guest_stats=0` blocks them (Steam can still unlock an achievement tied to a stat threshold when
   stats pass). Hidden runs always block.
+
+### Undo a session (round 49, M15 G133 = M2 G23)
+
+The host plays on his real saves, so a co-op session he does not want to keep can be undone:
+
+1. Quit DEATH STRANDING (the launcher refuses a restore while the game runs, a session is on or the Local test runs).
+2. Launcher > **Tools > Save backups**: the backups the Host button made (`stranded_together\backups`, the newest 5),
+   newest first, each with its time, "Before co-op" or "Before a restore (undo)", the number of save slots and the
+   size. Pick the one from before the session, press **Restore...**, then **Yes, restore**.
+3. Your saves are back as they were then. Your saves from just before the restore are kept as a new backup ("Before a
+   restore (undo)"), so restoring that one undoes the restore.
+4. Start the game normally. If Steam asks about a cloud conflict, keep the files on this PC (Local); choosing the cloud
+   copy would bring the session's saves back (they are also in the undo backup).
+
+What a restore does (`core::RestoreHostBackup`, launcher_core_tests `HostSaveRestore`): your account's folder
+`%LOCALAPPDATA%\KojimaProductions\DeathStrandingDC\<account>\` becomes exactly the backup's copy of it (every slot,
+`profile\`, the settings files; slots the session made are gone, slots it changed are back), with Steam's own
+`steam_autocloud.vdf` kept as Steam left it. Nothing else is touched: other accounts' folders, `DeathStranding\`, and
+Steam's folders (`remotecache.vdf` is never read or written). Order: refused with nothing changed for a name that is not
+one of our backups (`backup.json`), a backup of another Steam account ("log in to that account"), a link (junction,
+symbolic link) in the backup or in your save folder, or no Steam account; then the current folder is backed up first
+(`backup.json` `"reason":"restore"`, `"from":"<restored backup>"`; the restored backup is never pruned by it, the next
+oldest goes instead); then the backup is copied next to your folder (`<account>.st-restore`), your folder renamed aside
+(`<account>.st-old`), the copy renamed in (if that fails your folder is put back), every file compared with the backup
+(SHA-256), the old folder deleted. A restore stopped between the two renames (the PC went off) is repaired by the next
+one (the `.st-old` folder goes back first). `launcher.log`: `save_restore ok=1 from=<stamp> undo=<stamp> slots=N files=N
+autocloud=kept|none verified=1` (time stamps only: no account, path or file name).
 
 ## 2. Launcher (native/launcher/core) - stage 1
 
@@ -117,22 +151,29 @@ The session and everything on it (the waiting screen, the save transfer, the sha
 hits) need `host_save=1`. A game that has them off says so instead of quietly playing the old mode:
 
 * the mod logs `[coop] host_save=0 (host|guest): the host-held save session is OFF, and with it ...`;
-* with `host_save=0` for a host or a guest, an amber overlay banner `Co-op features OFF: host_save=0 (the launcher's
-  Debug > Host holds the save is off): no waiting screen, no shared vehicles, no riding together, no vehicle hits (the
-  partner's vehicles are the old copies)` at the title, while loading and for the first minute of each stay in the
-  world (`coop::NoticeTick`; `[coop] notice shown|hidden`), and the menu header keeps `OFF: ...`; the overlay is
-  installed for it even with `debug_menu=0` and `name_tags=0`;
+* with `host_save=0` for a host or a guest, the text `Co-op features OFF: host_save=0 (the launcher's Debug > Host holds
+  the save is off): no waiting screen, no shared vehicles, no riding together, no vehicle hits (the partner's vehicles
+  are the old copies)`: round 40, **log and F9 menu only** (no banner, no info-log line: nothing the player acts on):
+  `[coop] notice shown: co-op features OFF: ...` at the title, while loading and for the first minute of each stay in the
+  world, `[coop] notice hidden (the menu header keeps it)` after (`coop::NoticeTick`), and the F9 menu header's `OFF: ...`;
+  the overlay is installed for it even with `debug_menu=0` and `name_tags=0` (the menu and the developer banner box);
 * a session that is on but has a feature off (a byte check, `vehicle_sync`, `ride_together=0`,
-  `partner_vehicle_damage=0`) keeps its own one-minute notices (`SetVehicleNotice`);
+  `partner_vehicle_damage=0`) logs it and keeps it in the F9 menu header (`SetVehicleNotice`: the developer banner box
+  only); the few a player acts on post one info-log line ("Notices as info-log lines", round 40);
 * every case: `link-status.json` `"features_off"` (`player_sync.cpp FeaturesOff`), which the launcher shows on the
   Play page, the In game page and the local test card;
 * round 32 D, `story_warn=1` (default) with `host_save=0` and `cutscene_sync=1`: each game sends its story on SCN1
   (STORYTAG, kind 6, cap 0x10; on a change and every 5 s) and compares the partner's (fresh within 15 s) with its own.
-  When they differ: an amber banner `Your story differs from <name>'s (episode E vs E', N vs N' missions done)` for a
-  minute after each change, the menu header's status `OFF: ...; your stories differ` while they do, and the log
+  When they differ: one info-log line `Your story differs from <name>'s (episode E vs E', N vs N' missions done)` per
+  change (round 40, the `story` channel; was a one-minute banner), the menu header's status `OFF: ...; your stories differ` while they do, and the log
   `[story] differs from <name> (theirs: episode E, main M, sub S done, done crc 0x..; ours: ...)` once per pair,
   `[story] same as <name>'s again (episode E, M + S done)`, `[story] story tag sent to the partner (...)` once per link.
   Cosmetic only: no hold, no input block, no pause or skip mirror, no load.
+
+**Keys that are off by default** (M2 G21, round 49 M15 G134): [friend-test.md](friend-test.md) "Proposed defaults for
+off-by-default keys" has one row per off-by-default, probe-only or test-only session.ini key (default, what it does, a
+proposed ship on / keep off / remove) and the keys that are on but still need your choice (the stealth levers,
+guest_stats). A proposal only: no default changed.
 
 ## 3. The mod's DllMain rule (native/mod/sandbox.hpp, automation.cpp) - stage 1
 
@@ -204,7 +245,7 @@ Reliable ordered link channel 4. Every message: `u8 0x53 | u8 1 | u8 kind | u8 f
 | 2 GSTATE | guest->host | u8 phase (0 waiting, 1 receiving, 2 loading, 3 world, 4 refused), u32 loaded_load_counter, u8[32] loaded_sha, u32 have_bytes, u16 refuse_reason (the RESULT codes, and 7 story_mismatch: GSTATE only, round 32 D) | 8+43 |
 | 3 OFFER | host->guest | u32 load_counter, u8 slot_type, i8 slot_index, char[24] slot_name, u32 size, u8[32] sha256, u8 approx, u8 reason (0 title-continue, 1 title-load, 2 new-game-first-save, 3 in-world-load, 4 retry, 5 late-join, 6 story-follow), game_build, savegame_version, save_flags | 8+100 |
 | 4 WANT | guest->host | u32 next_offset, u8[32] sha256 | 8+36 |
-| 5 CHUNK | host->guest | u32 offset, u16 len (1..1000), data | 8+6+len |
+| 5 CHUNK | host->guest | u32 offset, u16 len (1..984; 1000 before round 48: room for the UDP seal), data | 8+6+len |
 | 6 END | host->guest | u32 size, u8[32] sha256 | 8+36 |
 | 7 RESULT | guest->host | u8 ok, u16 code (0 ok, 1 sha mismatch, 2 parse, 3 version, 4 disk, 5 load refused, 6 load failed) | 8+3 |
 | 8 ABORT | either | u16 code (1 superseded, 2 cancelled, 3 read failed, 4 protocol, 5 session end) | 8+2 |
@@ -370,8 +411,9 @@ the hooks log the same thread id), after the original:
 **When the tick dies** (`coop::EmergencyStop`): the gate, the waiting screen and its input block live on only through
 `coop::Tick`. When the per-frame tick faults (dllmain `GuardedEmergencyStop`) or Bootstrap stops before the frame pump
 is hooked (game functions not found, MinHook, the pump hook), the session is switched OFF: the gate opens, the worker
-idles, the waiting screen and the input block go, the game's own title menu comes back (title_wait), an amber banner says "Co-op save session stopped: <reason>", one
-`[coop] host-held save session STOPPED` line.
+idles, the waiting screen and the input block go, the game's own title menu comes back (title_wait), the F9 menu header says "OFF: stopped: <reason>" (round 40: one
+info-log line "Co-op save session stopped: <reason>" when the game thread still ticks; a stop from the tick's own fault
+posts nothing), one `[coop] host-held save session STOPPED` line.
 
 **The guest's receive and load:** the Receiver writes `incoming\<sha>.part`; at END the SHA-256 and `ValidateCheckpoint`;
 the worker writes `manualsave5`, the next one `manualsave6`, alternating (never the slot just loaded, never an autosave);
@@ -392,14 +434,14 @@ refresh, `0x1426376E0(&app, 1, K)` exists check, 200 ms later the load: at the t
 (RESULT ok), after 150 s RESULT load_failed. Fallback when the load calls fail their byte check: in hidden runs only,
 a virtual pad A on CONTINUE with the gate open for 20 s (the session's slots were wiped at its start, so CONTINUE is
 the save just written). Outside hidden runs the load calls are required for the guest: a failed check there turns the
-session off at start-up (`save load call byte check failed`, the banner), never a waiting screen that can never load.
+session off at start-up (`save load call byte check failed`, one info-log line "Co-op save session off: ..."), never a waiting screen that can never load.
 
 **Session events (guest):**
 
 | Event | What the guest does |
 |---|---|
 | The host's STATE says title for 3 s while the guest is in the world | QuitGame `0x142642B20` (= `0x142635B50([session], 1, 0)`); the session global must reach 0 within 30 s ("back at the title": the waiting screen again); otherwise it stays in the world with "<host> is at the title screen" (D1-4; which one happens is decided by a hidden run) |
-| The link is lost while in the world | banner "Connection to <host> lost. Reconnecting... (back to the waiting screen in N s)"; after 60 s QuitGame as above (D1-5); when the link is back the host compares and offers again if needed |
+| The link is lost while in the world | one info-log line "Connection to <host> lost: reconnecting" (round 40; "Connection to <host> is back" when it is; the 60 s count is in the log and the F9 menu only); after 60 s QuitGame as above (D1-5); when the link is back the host compares and offers again if needed |
 | A late-join load completes | "Teleport to host" offered for 90 s, once (menu header button, or `action coop_session 3`): the Teleport to partner action |
 | A version difference (STATE / OFFER) | GSTATE refused (reason 3), RESULT version for any offer, nothing stored or written; both screens show the two builds |
 
@@ -409,11 +451,15 @@ session off at start-up (`save load call byte check failed`, the banner), never 
 
 ### Story follow (round 32 D)
 
-Both players stay on the host's story. `story_follow=1` (default), host_save=1 only. No save is ever forced in play.
+Both players stay on the host's story. `story_follow=1` (default), host_save=1 only. The mod never writes a save file;
+since round 39 (G42) the host's game is asked for its own autosave after an order starts, completes or fails
+(`story_follow_quicksave=1`, the default: "Order changes and the host's follow save" below); otherwise the game's own next
+save carries the story.
 
 * **The host's trigger** (`HostStoryTick`, game thread): the story probe (`story::ReadNow`, works without the dev tools:
   the episode, the main and sub orders done, `done_crc` = the CRC-32C over every completed mission id; `completed_count`)
-  at 1 Hz and at each save's start. A change from the baseline arms the trigger (`[coop] host: story changed (episode E,
+  at 1 Hz and at each save's start; since round 39 the trigger's key also folds the orders in progress (an order start or
+  fail arms it too: "Order changes and the host's follow save"). A change from the baseline arms the trigger (`[coop] host: story changed (episode E,
   N completed, done crc 0x..): the game's next save is offered to the partner (none is forced)`); further changes
   coalesce (`story changed again (K changes coalesced; ...)`), a return to the baseline disarms (`story back to the
   partner's`). The game's own next manual or auto save that started with the target story and finished ok
@@ -421,7 +467,7 @@ Both players stay on the host's story. `story_follow=1` (default), host_save=1 o
   offered once the partner is linked, in the world, no transfer runs and 20 s passed since the last story offer
   (`[coop] host: story follow offer (<slot>): load #L, world #W, episode E, N completed`). 180 s armed with no save: `story
   follow: the story changed T s ago and no save of it was written since: your partner follows at your next save (none is
-  forced)` and the host banner `<partner> follows your story at your next save` for 15 s. When the partner already has
+  forced)` and one info-log line for the host `<partner> follows your story at your next save` (round 40; was a 15 s banner). When the partner already has
   that save (same sha256): `load #L: the partner has <slot> already (same sha256): no story follow offer`.
 * **The counter split**: a real host load (`CommitHostLoad`, New Game's first save, late join, `coop_session 2`) moves both
   `g_load_counter` and `g_world_counter`; a story-follow offer only `g_load_counter` (the offer counter, STX1's
@@ -437,39 +483,390 @@ Both players stay on the host's story. `story_follow=1` (default), host_save=1 o
   the banner was up 5 s (`rules::StoryFollowBlock`: no game state, a movie, in-game cutscene or cutscene, GameOver, Faint,
   Annihilation, boss battles, StrideAreaEvent, Result, FastTravel, AreaChanging, Loading, Setup, SystemPause, InGameActing,
   Subspace, KnotSpace, the terminals, PauseMenu, HandcuffDevice (bit 5, the cuff menu), PrivateRoom (bit 3), StayPrivateRoom (bit 39), a load or setup, riding).
-  At the latest after `story_follow_wait_s` (default 120, 10..900), but never into `rules::StoryCapBlock`: no game state
-  (nothing is known then: never loaded), a movie, in-game cutscene or cutscene, KnotSpace, FastTravel, GameOver, Faint,
-  Annihilation (they end in the game's own load or retry), AreaChanging, Loading, Setup, a load or setup. The gate is
-  checked again just before the load call (200 ms after it opened, the slot cache refreshed between: StoryFollowBlock, or
-  StoryCapBlock after a cap); a block then puts the save back at the gate (`[coop] guest: story follow: the load of the
-  host's save #L waits again (<reason> came before the load call)`), its banner time and cap kept. The game thread takes
+  Round 39 G43 added the bits it lacked: DirectIntoPrivateRoom (30), HeartmanRoom (23), Renovation (24), Onsen (25),
+  CallingRadio (27), BaggageSelect (4), RelocateBaggage (21), HiggsFight (34); after them `Loading`, `riding`, `driving`
+  (her own vehicle), then `combat` / `BT catcher`: the game's own in-danger flags (manager [0x147BF83C0] +0x60F combat, +0x60E
+  a BT catcher; what the game itself checks before a save or fast travel), read through its query 0x14339DF50 (byte check:
+  the query's bytes and its RIP target; on a mismatch `[coop] byte check FAILED: the in-danger query ...` and the reason is
+  off, 0). Limit: the host's enemies on her screen are mirrors her game does not fight, so a fight against them may not set
+  her flag.
+  At the latest after `story_follow_wait_s` (default 120, 10..900), but never into `rules::StoryCapBlock`: the hard set
+  `rules::StoryCapHardBlock` (no game state: nothing is known then, never loaded; a movie, in-game cutscene or cutscene,
+  KnotSpace, FastTravel, GameOver, Faint, Annihilation: they end in the game's own load or retry; AreaChanging, Loading,
+  Setup, a load or setup), then (G43) BossBattle, AfterBeatBoss, HiggsFight, Result, TerminalOperation(Simple), PauseMenu,
+  PrivateRoom, DirectIntoPrivateRoom, StayPrivateRoom, HandcuffDevice, riding and driving. Combat is not in the cap set
+  (a fight can last long); the countdown warns her. Past the cap the load is never at once: when nothing of the cap set
+  holds it, a 10 s countdown starts (`rules::kStoryCapCountdownMs`; round 40: one info-log line `Syncing story with <host>:
+  their save loads in 10 s`, no live seconds: the count is in the log and the F9 menu); a cap-set state during it stops it and it starts again from 10 s once that ends. The
+  round 35 S0 load while she is down keeps the hard set only (a boss fight does not hold it). The gate is
+  checked again just before the load call (200 ms after it opened, the slot cache refreshed between: StoryFollowBlock,
+  StoryCapBlock after a cap, StoryCapHardBlock for the down load); a block then puts the save back at the gate (`[coop]
+  guest: story follow: the load of the host's save #L waits again (<reason> came before the load call)`), its banner time
+  and cap kept. The game thread takes
   the waiting save only when it is still the one it checked (the worker may replace it meanwhile). Logs: `[coop]
   guest: the host's story moved on: its save #L is loaded once your game is clear for 3 s (never in a cutscene; at the
   latest after N s)`, `story follow waits (<reason>)`, `story follow: clear again after <reason>`, `story follow: loading
-  the host's save #L after T s (clear for 3 s|the wait cap; still <reason>)`. A newer host save replaces a waiting one
+  the host's save #L after T s (clear for 3 s|the wait cap and its 10 s countdown; still <reason>|clear)`; past the cap
+  `story follow: past the N s wait cap, but a load never cuts into <reason>: it waits until that ends[ (the countdown
+  stopped)]` (once per reason) and `story follow: the N s wait cap is over: the host's save #L loads in 10 s (countdown
+  banner[; still <reason>])`. At start-up: `[coop] guest: story follow gate: wait cap N s, then a 10 s countdown; never cut
+  into a cutscene, a load, a boss fight, the result screen, a terminal, a menu, the private room, a ride or a drive; combat
+  reason on (the game's in-danger flags 0x147BF83C0 +0x60E / +0x60F)|OFF (its byte check failed)`. A newer host save replaces a waiting one
   (`the story-follow save #L was still waiting: the host's newer save #L' replaces it`). Banners: `Syncing story with
   <host>: once you are clear (<reason>)`, `Syncing story with <host>...`, `Syncing story with <host>: loading their save`.
 * **After the load**: `[coop] guest: story follow: in the host's world #W again (save #L)`; 2 s later, once the host's
   position is known, `story follow: teleport to the host (debug action #N: Teleport to partner)` (15 s at most: `no
   position of the host within 15 s: no teleport`); the verify against STORY at 1 Hz for 20 s: `story follow verified
-  (episode E, main M, sub S done, done crc 0x..)`, `story follow MISMATCH (host ..., ours ...): the host offers its next
+  (episode E, main M, sub S done, done crc 0x..); orders in progress here: Order N (main|sub, id I), ...` (round 39: her
+  orders, which an order start or fail of the host's changes while done_crc stays), `story follow MISMATCH (host ..., ours ...): the host offers its next
   save` (GSTATE refused, reason 7, for 3 s: the host arms again, twice at most: `the partner's story differs after the
   story-follow load: armed again (K of 2)`), `story follow not verified (the story probe did not read for 20 s)`.
-* **story_guest_lock=1** (default 0; guest, host_save=1): `native/mod/story_lock.cpp` detours the game's order start
-  `0x1433B80A0` and success `0x1433B82D0` (u8 (DSMissionSystem*, u64 id, u8, u8); their callers include the story graph's
-  StartMission / CompleteMission wrappers `0x1433C9C30` / `0x1433C9C80`) and refuses a main order (resource +0x44 category
-  0, +0x46 kind 0..1) by returning 0 while the session runs: `[story] guest lock on: ...`, `[story] guest lock: the game's
-  start|completion of main Order N (id I) refused: the host leads the story (story_guest_lock=1)` (once per id per 10 s),
-  the guest banner `<host> leads the story: main orders start and complete in their game` for 8 s. Byte-checked (the two
-  functions and GetMainMissionIdArray `0x1433CD980` for the list +0x618B0); a mismatch or hook failure: `[story] guest lock
-  OFF: <why>`. story_jump.cpp's byte checks run at start-up first in this configuration (before the JMPs are in those
-  prologues), so story_order / story_save stay on; a story_order start of a main order is then refused by the lock like
-  any other. Not proven in a run (no scenario).
+* **The guest lock** (round 39, M5 G41; `story_guest_lock`, default 3 = main and sub; bits 1 main, 2 sub, 0 off; read only
+  on a host_save=1 guest; the launcher writes it into every host_save guest's file: Join and the Local test's guest, from
+  the debug option "Orders complete only in the host's game", settings key `guest_orders_lock`, default on).
+  `native/mod/story_lock.cpp` detours the game's order start `0x1433B80A0` and success `0x1433B82D0` (u8 (DSMissionSystem*,
+  u64 id, u8, u8); their callers include the story graph's StartMission / CompleteMission wrappers `0x1433C9C30` /
+  `0x1433C9C80` and the terminal's delivery queue at MS+0x81510) and, while the session runs, returns 0 ("not queued") for a
+  locked order (`storyrules::LockKindOf`: resource +0x46 kind 0..1 and an Order No.; +0x44 category 0 main, else sub):
+  the success of a main (bit 1) or sub (bit 2) order, and the start (the accept) of a main order (bit 1; a sub order's
+  accept is never refused: the sub's success is). Her copy of the order stays in progress; her done_crc does not move.
+  * Lines: `[story] guest lock on (story_guest_lock=N: main and sub orders|main orders|sub orders): the game's order
+    success 0x1433B82D0 of ... and the start 0x1433B80A0 of ... are refused in our game while the host-held session runs;
+    the host leads the story`; `[story] guest lock off (story_guest_lock=0): ...` (a host_save guest with the lock off);
+    `[story] guest lock OFF: <why>` (a byte check or the hook failed: fail safe, nothing refused).
+  * A refusal (once per id per 10 s): `[story] guest lock: the game's completion of main|sub Order N (id I) refused: it
+    counts on the host's game (story_guest_lock=N)` / `... the game's start of main Order N (id I) refused: the host leads
+    the story ...`. Off the game's thread (story_lock's Tick, from player_sync), what the relay would carry (the relay
+    itself is M9 G67): `[story] guest lock: would relay to the host (not built: M9 G67): the delivery of Order N (main|sub,
+    id I); the order pieces her Sam carries for it: <count>: <NameCode> (id I) xK ...; her done crc 0x.., C completed`
+    (the pieces: order_relay's baggage read, `orders::OwnPiecesOf`); a start: `... nothing to relay ...`. 5 s later:
+    `[story] guest lock: 5 s after the refusal of Order N (id I): still in progress here|not in progress here, done crc
+    0x.. unchanged|CHANGED (C completed)`.
+  * The wide lock (round 39, G47; "After a followed cutscene" below): for `cut_diff_lock_s` after a followed cutscene every
+    order's start and success is refused, whatever the bits. A refusal the bits make anyway gains `; the wide lock after a
+    followed cutscene too (S s more)`; one by the wide lock alone (a sub start, a standard order, a mission without an Order
+    No., or a kind the bits let run): `[story] guest lock (wide, after a followed cutscene): the game's completion|start of
+    main|sub|other Order N (id I) refused: every order waits S s more (story_guest_lock=N would let it run)`.
+  * At a terminal (gs bits 0 / 1 TerminalOperation / Simple, rising edge, 4 Hz): `[story] guest lock: at a terminal (#n,
+    gs 0x..): her deliveries here count on the host's game (<bits> locked)`.
+  * Her info-log line (round 40; was an 8 s banner), after a refusal or a terminal: `Deliveries count on <host>'s game; relay comes later` (a delivery),
+    `Orders start in <host>'s game: <host> leads the story` (a start), `Your deliveries here count on <host>'s game; relay
+    comes later` (a terminal); `[coop] guest: lock banner "<text>" (8 s)` once per refusal / terminal (the log keeps its
+    old wording; the info log's own repost rule drops a repeat within 30 s).
+  * The terminal UI after a refused success (static RE, round 39): no caller of `0x1433B82D0` tests its return; the
+    terminal's delivery evaluation runs before the success and apart from it (its queue at MS+0x81510), so the menu does
+    not wait on it. Her delivered cargo is probably consumed by the delivery itself (`0x1433B28E0` marks the baggage):
+    not proven. Proven with the lab stand-in (`story_order 2`, the same success call), not with a real terminal walk.
+  * Proof: `two-games-guest-lock` (docs/hidden-testing.md), run `20261204-045759-two-games-guest-lock` PASS.
 * **Off**: `[coop] host: story follow OFF: the story probe's byte check failed|the save watch's byte check failed`; the
   status `action story_follow 0` (`[coop] story follow: host: story follow on; world #W; ...` / `guest: story follow gate
   idle|WAITING for save #L (<reason>); loaded world #W; last verify: ...`). `story_follow 9` (hidden runs, host) fakes a
   story change: a salt in the trigger's key only (STORY carries the real story): `[coop] test: a fake story change (#K):
   ...`, then `story changed (..., TEST: faked)`.
+
+### Order changes and the host's follow save (round 39, M5 G42)
+
+Before round 39 only a completed order (done_crc), the episode and a section edge armed story follow, and the guest followed
+at the host's next save of his own (often minutes later). Now:
+
+* **Order edges arm it.** `StoryKeyOf` folds `rules::ProgressKey` (an FNV-1a over the sorted ids of the host's orders in
+  progress, `story::ReadNow`'s list: mission state +0x2C == 4) into the key, so a main or sub order START, a FAIL or a
+  cancel (the order leaves the list, done_crc unchanged) arms the trigger like a completion; they coalesce with a change
+  already armed and share the 20 s gap between offers. The 1 Hz probe names the edge (`rules::DiffOrders`): `[coop] host:
+  Order N (main|sub, id I) started|completed|failed or cancelled|completed (and another started)|changed (one started, one
+  ended) (K in progress now, episode E, C completed): story follow armed|story follow armed already|coalesced with the armed
+  story follow; <what happens next>`; a set back to the partner's: `...: the story is back to the partner's: nothing to
+  follow`.
+* **The follow save** (the user's decision (a); `story_follow_quicksave`, default 1, host only; the launcher's Debug option
+  "Save after an order changes so your partner follows", settings key `follow_quicksave`, written as
+  `story_follow_quicksave=0|1` into every host_save host's file): an order edge with a partner linked starts a wait
+  (`rules::FollowSave`; a running wait takes later edges: `the follow save already waiting takes it (coalesced)`). At the
+  host's next safe point (`rules::FollowSaveBlock`: game state readable; no movie, in-game cutscene or cutscene; none of
+  the gs bits TerminalOperation / Simple, PauseMenu, PrivateRoom, BaggageSelect, HandcuffDevice, WeaponSelector, Subspace,
+  KnotSpace, StrideAreaEvent, Result, FastTravel, GameOver, Faint, BossBattle, AfterBeatBoss, Annihilation, InGameActing,
+  RelocateBaggage, Loading, HeartmanRoom, Renovation, Onsen, Setup, CallingRadio, SystemPause, AreaChanging,
+  DirectIntoPrivateRoom, HiggsFight (34), StayPrivateRoom (39), PlayerDied (42); no load or setup; not riding as a
+  passenger; not driving a shared vehicle; no save of the game's own pending or running), 3 s after the edge (the game's
+  own save may come first) and 2 s safe, `saveguard::FollowSave` asks the game for its OWN autosave: first the game's own
+  refusal reasons (its query `0x1433FEA20`, as its autosave poster asks them; mask `0x1B3FBFFC`: enemy territory and combat,
+  the MULE camps' bit 0x2, no-save areas 0x40, the autosave cooldown at holder+0x114), then `DSCreateSaveGame` type 4
+  (`0x14365C560`, holder id `0x01D0D8B5`, what the mission scripts post at their checkpoints). The game's processor issues
+  it and writes the autosave slot as for any autosave of its own; the mod writes no save file and edits no request.
+  "Alerted / in combat" is the game's own refusal (there is no combat bit in the game state). Byte checks: save_guard's
+  `kSites` (DSCreateSaveGame, the save reads and result reads; the reasons query); a failure: `follow save OFF for this run:
+  off: the save's byte checks failed (...)`, nothing is ever posted (the game's own next save carries the story, as with
+  `story_follow_quicksave=0`). A fault of the call: the same.
+* **Lines** (host): `[coop] host: follow save: waiting for a safe point (<reason>)` / `waiting: a save of the game's own
+  runs (it may be the one)` (each distinct one once); `follow save: asking the game for its own autosave (request K, T s
+  after the order change): pending (holder type 4, id 0x01D0D8B5)`; `follow save: the game refuses a save now (reasons
+  0x.., autosave cooldown S s) (refusal K): asked again in 10 s` / `a save is pending or running already` / `another
+  request is in the holder`; `follow save: our request wrote no save of the new story (or the game dropped it): asked
+  again later` (again after 10 s and 20 s since the last request); `follow save: done after T s: your save autosave<n> has
+  the new story (K request(s) of ours, R refused by the game)` / `done after T s: nothing to follow any more`; `follow
+  save: given up after T s (no save of the new story within 5 min|no partner linked; ...): your next own save carries the
+  story follow`; `follow save: a new world (#W): dropped`. The status `story_follow 0` adds `[coop] story follow: host:
+  follow save idle|WAITING|off (story_follow_quicksave=0)|OFF (this run) (K request(s), R refused; this wait: E order
+  edge(s))`. With the switch off: `... story follow armed; your game's next save is offered to the partner
+  (story_follow_quicksave=0: no save is asked for)`. Config: `[config] ... story_warn=N story_follow_quicksave=N` (last on
+  the line).
+* **The guest's info-log line** (round 40; was a banner): while the host's story follow waits for his save of a story change (`coop::StoryFollowWaiting`:
+  armed by a story change, not a section or a Retry, or its save queued), his ORD1 carries flag 8 `kFlagFollowWait`
+  (order_rules.hpp; content: sent at once on a change). Host: `[orders] host: the story follow waits for your save: ORD1
+  tells the guest` / `... no longer waits for your save`; guest: `[orders] host: waiting for his save: the story follow
+  comes then (banner shown)` / `no longer waiting for his save`, and while the ORD1 is fresh (5 s) and no load or receive
+  runs, one info-log line `Waiting for <host> to save: you follow their story then` when the wait starts (the log's
+  `(banner shown)` keeps its old wording). Needs `order_relay=1` and `cutscene_sync=1` (the ORD1 relay). The host's
+  info-log line while a request of ours is written: `Saving so <partner> follows your story`.
+* **Saves in hidden runs**: the game's autosave lands in the run's redirected save copy (the scratch saves); the
+  supervisor's real-save check stays `UNCHANGED` with no allowance. The run proves "only that save" through the host's
+  `[save] finished ok` lines (one type-4 save after the request).
+* **Proof**: `two-games-follow-save` (docs/hidden-testing.md), run `20261204-053009-two-games-follow-save` PASS: one
+  request 3.0 s after the order start, autosave0 written 0.1 s later and offered, the guest verified with Order 39 in
+  progress about 18 s after the host's order start. Not proven in a run: a fail or completion edge, a refusal by the
+  game's reasons, a boss fight or a ride blocking the safe point.
+
+### World progress (round 39, M5 G44)
+
+done_crc folds only the main and sub orders; a standard order, a connection level going up, a prepper joining or a new
+chiral network area moved nothing the trigger watched, so the guest got that progress only at the host's next story change,
+section or load. Now the story the guest follows includes the host's **world progress**:
+
+* **What is read** (`story::ReadProgress`, story_state.cpp, read only; `storyrules::Progress` in story_rules.hpp):
+  * The residents' friendship table: each place's household id, connection points, level (stars) and its "already
+    delivered" flag. The residents manager is `[0x147BFD948]`, its table at +0x18; it is an open-addressing map with data
+    at +0x28, the capacity at +0x34 and 0x30 bytes per entry (hash +0, household id +8, points +0x18, level +0x1C, flag
+    +0x20). These are the fields `GetFirendshipOfHousehold` `0x142F3FF70` reads through its lookup `0x142F28D60`.
+  * The Q-pid units: each unit's id, `EDSQpidUnitState` (0 undiscovered, 1 unconnected, 2 joined the bridges, 3 joined
+    the UCA) and bandwidth. The Q-pid manager is `[0x147BFDFF0]` (data +0, count +8, capacity +0xC, 0x80 bytes per entry:
+    key +8, state +0x4E, bandwidth +0x68), as `CheckQpidStateById` `0x1433CAB50` and its check `0x142F46840` read them.
+  * A prepper joining and a network area connecting both show up as a state change of a unit.
+  * The CRC (`storyrules::ProgressCrc`) is a CRC-32C over the entries sorted by kind and id, so it does not depend on the
+    table's order.
+  * Byte checks: 8 new `kSites` (7 for the read, 1 for the raise) and 5 RIP-target checks (each reader names its global or
+    calls its map lookup; 45 checks in all). A mismatch turns the world progress off (`[story] story tools: ... world progress OFF, level raise OFF; <why>`) and the trigger
+    then works as before. The line now reads `[story] story tools: N/N byte checks ok; probe on, load on, order names on,
+    world progress on, level raise on`.
+* **The trigger**:
+  * `KeysOf` (coop_session.cpp) folds the progress CRC into the story key through `storyrules::ProgressMix`. It also keeps
+    the **major** key: the key without the world progress (done_crc, the orders in progress, the episode).
+  * An arm whose major key is still the partner's is the world progress alone: `rules::StoryLow`, **low priority**:
+    * No follow save is asked for (only an order edge asks).
+    * The guest sees no "waiting for his save" banner (`StoryFollowWaiting` excludes it, so ORD1 carries no flag 8).
+    * The host gets no 180 s "no save of it was written" banner.
+    * The host's game's next own save is offered with the reason `world progress, low priority`, at most once per
+      `story_progress_gap_s` (default **120** s, 30..3600; **0** turns this off and the key is as before) after the last
+      story offer of any kind (`rules::StoryDue`'s low gap, never less than the usual 20 s).
+  * A story change joining a low-priority arm makes it a normal one, and it stays normal.
+  * The first read of a world is its baseline (logged). A baseline taken before it, during the world's first probes, is
+    carried over as the same story, not counted as a change.
+* **Lines** (host):
+  * `[coop] host: world progress (world #W): stars S at P places (C connected), points N; Q-pid U units, J joined (K UCA);
+    crc 0x...; a change of it alone arms a low-priority story follow (min gap 120 s)`
+  * `[coop] host: world progress changed (<before> -> <after>) with done crc unchanged (0x..., episode E, C completed):
+    low-priority story follow armed (min gap 120 s; none is forced)`, then `... changed again (...; K changes coalesced):
+    still low priority`
+  * `[coop] host: story changed while a world-progress follow was armed (...): a normal story follow now`
+  * `[coop] host: story follow: your save autosave<n> has the new story (...): it is offered to the partner (low
+    priority: the world progress only; offered at most every 120 s)` and `[coop] host: story follow offer (autosave<n>,
+    world progress, low priority): load #L, world #W, ...`
+  * `story_follow 0` adds `[coop] story follow: host: world progress <summary>; no low-priority follow|a low-priority
+    follow ARMED|a low-priority save QUEUED; min gap N s`.
+  * Config: `[config] ... story_follow_quicksave=N story_progress_gap_s=N` (last on the line).
+* **ORD1 and the guest's verify**:
+  * The host's ORD1 carries flag 16 `kFlagProgress` and 8 trailing bytes (u32 crc, u16 stars, u16 joined; order_rules.hpp,
+    size up to 200, the link's channel 6 queue is 200 too). The progress is part of the content, so it is sent at once on
+    a change.
+  * Lines: host `[orders] host's own world progress: crc 0x..., S stars, J Q-pid units joined`; guest `[orders] host's
+    world progress: ...` on each change.
+  * After a story-follow load the guest's verify compares her own `ReadProgress` with the host's newest ORD1: `[coop]
+    guest: story follow: world progress matches the host's (<hers>)`, `... differs from the host's now (ours: ...; his:
+    ...): his next save brings it` (his is his current progress, not his save's: logged only, never a mismatch), or `...
+    not compared (...)`.
+* **The sandbox test op** `story 5 n` (docs/debug-actions.md): raises one place's connection level by one through the game's
+  own `SetForceFirendshipOfHouseholdByGGUUID` `0x142F410A0`. That function sets the level, raises the points to the level's
+  threshold, and updates the terminal screen only when Sam stands at that place's terminal. It is sandbox tier
+  (`DecideJump`: dev_tools, redirected saves, never on the guest, never on a real save). It is byte-checked: the function's
+  RIP names the residents global. A fault turns it off for the run.
+* **Proof**: `two-games-world-progress` (docs/hidden-testing.md), run `20261204-061841-two-games-world-progress` PASS.
+  * The host raised place 1 from level 2 to 3 (points 197 -> 325). The progress CRC moved 0x653400AF -> 0xE0870F4C; done
+    crc stayed 0xD841EB8A.
+  * The low-priority arm came 0.3 s later. story_save 4's autosave0 was offered as `world progress, low priority`.
+  * The guest verified, and her world progress matched the host's (crc 0xE0870F4C). All 73 `story 4` place lines were the
+    same on both games after the follow.
+  * Not proven in a run: a real standard-order delivery, a prepper joining or a new network area (only a level raise was
+    run), the 120 s gap after an earlier offer (unit tests only), and a story change joining a low arm (unit tests only).
+
+### Mission steps and the guest's hold (round 39, M5 G45)
+
+Goal: log each mission step (a "node") on both games, count the guest's steps that run ahead of the host, and (mission_hold=1)
+refuse a step of an order the host leads that his game has not taken yet. Code: `native/mod/mission_watch.{hpp,cpp}`
+(`st::missionwatch`, ticked from player_sync after storylock), the pure part in `native/mod/mission_rules.hpp`
+(`st_mission_rules_tests`), the wire in scene_rules.hpp (SCN1 NODE).
+
+* **The hook point** (static RE, Ghidra and the byte checks): the mission graph's handler run `0x1433A5B50`
+  `u64 (entry, args, ret)`. One mission graph reacts to one message (a SendMissionMessage `0x1433D1390` / `0x1433D14D0`
+  from a graph, a player or baggage event). Graph programs are compiled to native code (FUN_141ba2340 calls a code pointer),
+  so there is no per-node VM to hook; this is the one choke point of message-driven steps. Its callers: the broadcast
+  `0x1433A5C20` (the player message `0x14268B820`, the baggage manager's event queue `0x142CBA919`, ...), the targeted
+  `0x1433A5E70`, the message service's drain `0x1433C4D80` (queue at `[0x147C0AFF8]+0x60`). Neither the broadcast nor the
+  service tests the return value, so returning 0 (the function's own "no instance" result) drops that message for that
+  graph and nothing retries it.
+* **The mission of a run**: the handler entry is looked up in the DSMissionGraphService's map (`[0x147C0AFF8]+0x38`; the
+  broadcasts read `[0x147C0AFF0]+0x38`, the same object at runtime: map at +8, slot bound +0x14, 0x18-byte entries
+  {used, id, graph}; graph handlers at +0x28, count +0x20, 0x28 bytes each, the message hash at the resource's +0x20),
+  cached per world (1024 slots, SRW lock).
+* **Byte checks**: 5 `kSites` (the run's entry, the map walk `0x1433A5C3C`, the handler walk `0x1433A5C80`, the two service
+  loads `0x1433C4E26` and `0x14268B85C`, both with RIP-target checks). A mismatch: `[mission] watch OFF: ...`, no hook.
+* **Lines**: `[mission] node: Order 5 (main, id 60) msg 0x... run #n: <ran|REFUSED ...> (story crc 0x... done 0x...)` on the
+  1st, 2nd, 4th, 8th ... run of a (mission, message) pair; `[mission] cutscene start: cut #n kind k guid ...: orders in
+  progress ... (story crc ...)`; a status line every 60 s when something changed.
+* **The host's steps to the guest**: SCN1 NODE (type 9, 28 bytes: mission, message, count, world no, order no, flags
+  reset / main, the table size), behind the HELLO bit `kCapNode` 0x200, on the scene channel, 4 per tick, the whole table
+  again every 30 s and after each new world. The guest keeps his table per announced world.
+* **The hold** (`missionrules::HoldDecide`, in this order): mission_hold=1 and the guest; the run resolved to a mission; no
+  return value wanted; her world 30 s old and the host's announced world 10 s old; his NODE feed on; the order in his
+  fresh ORD1 (`orders::HostHasOrder`); in progress in her game; his game has not run this (mission, message) this world ->
+  refused, counted, and the banner "<host> leads this order (Order N): its next step waits for them" (8 s, coop_session).
+  "Ahead" (counted with the hold on or off) = a resolved mission, his feed on, he leads it, he has not run it. What a
+  refused step would carry to the host is logged; the relay itself is M9 G67 (your decision (b)).
+* **Config**: `mission_watch` (default 1) and `mission_hold` (default 0 since the round 39 review), both games of a
+  host_save=1 session with cutscene_sync. Debug action `mission` (docs/debug-actions.md "Mission").
+* **Why the hold is opt-in** (round 39 review): the host's NODE for a step reaches her one host tick plus the link's latency
+  after his game took it. A step both games take within that time (both arrive together, the same story event ends on both)
+  is refused in hers when hers lands first, and the game's callers never retry it, so her copy loses that step until his next
+  follow save. It stays opt-in until a grace window or a replay is built and seen in a run. Either table full (256 pairs; the
+  host sends total 0xFFFF when his dropped one) marks his feed incomplete: no refusal and no "ahead" count for that world
+  (`[mission] guest: the host's NODE feed is incomplete`).
+* **Proof so far** (`two-games-mission-hold`, docs/hidden-testing.md): runs `20261204-070104`, `20261204-070715` and
+  `20261204-071319` (story-pack point 13). Proven: the hook installs on both games (all byte checks ok), the service line
+  (DSMissionGraphService, 18 of 32 map slots used, both globals the same object), the NODE feed (the host's resets reach the
+  guest, `settled 1, feed 1, 2 order(s) he leads of her 2`), no fault, host saves unchanged, 0 game-server writes, Steam
+  stats guard on.
+* **Not proven, and the main finding**: **0 handler runs on either game in all three runs**, through the title load, two
+  world loads, her teleport to Order 5's destination (DC West of Capital Knot City) and a walk there, a dev_cargo give, drop
+  and pick-up, and the host's sandbox start of Order 39 (the guest then followed into a new world with Order 39 in
+  progress). So at point 13 none of these steps go through the message-driven handler run: Order 5's arrival has no graph
+  trigger (it is a delivery order; its advance is the terminal delivery, which the G41 lock already refuses), and an order
+  start runs its graph's program directly. No node was logged and the hold never fired: the refusal and the banner are
+  built and unit-tested only. The node-advance point for arrivals and story triggers still has to be found (next leads:
+  the graph program run FUN_141ba2340's callers, the mission progress exports `0x1433CA500` / `0x1433CA550`, a main order
+  whose arrival plays a cutscene).
+
+### Order timers (round 39, M5 G46)
+
+Goal: the host's running order timers reach the guest (ORD1, her log), her game's OWN copy of each timer reads his (no
+timer is drawn by the mod: native UI only), and her copy never runs out on its own while he still runs the order. Code:
+`native/mod/order_timers.{hpp,cpp}` (`st::ordertimers`, installed after `orders::Install`, ticked from player_sync after
+`orders::Tick`), the pure part in `native/mod/order_rules.hpp` (`Timer`, `kFlagTimers`, `TimerHold`, `TimerSync`;
+`st_order_rules_tests` `TestTimers`).
+
+* **The timers** (static RE, Ghidra; read only, SEH-safe): the mission event timers of DSMissionSystem (`[0x147C0AFF8]`
+  `+0x50`: i32 count, `+0x08` the pointers; the scripts' lookup `0x1433CCDB0` and find `0x14333B830`). A timer is a plain
+  object (vtable `0x143EB8520`, or `0x143EB85B0` for TimerControlMode 1): `+0x10` its DSMissionEventTimerResource (`+0x24`
+  DisplayMethodType), `+0x1C` the EventTimerId, `+0x20` the state (-1 not started, 0 running, 1 paused, 2 stand-by, 3 ended),
+  `+0x28` the mission id, `+0x30` the limit (float s), `+0x38` elapsed (double s), `+0x58` the asked-for change byte (0x40
+  run, 0x20 pause, 0x10 stand-by, 0x08 end). Also the scene count timers (DSCountTimerBase, game manager `[0x147BF83C0]`
+  `+0x480` / `+0x488`, `FindDSCountTimerFromHashCode 0x14345B2D0`): logged and sent, never changed.
+* **ORD1** (kFlagTimers 32): up to 4 started timers (mission ones and running ones first), each {mission id, timer id, kind,
+  state, display, limit, elapsed}; the host's 1 Hz ORD1 carries them, the guest counts a running one on by the message's age.
+  Lines: `[orders] host's own timers: ...` / `[orders] host's timers: ...` on a change, `[timers] <role>'s own: ...` (each
+  game's own, on a change).
+* **The sync** (`timer_sync=1`, default; the guest; `orderrules::TimerSync`): once a second her copy of each of his mission
+  timers (same mission id and timer id, read from her game's manager; a running one first) is compared with his. Same
+  limit, same state, an order he leads and more than 0.5 s off: her elapsed is set to his with the timer's OWN SetCurTime
+  (vtable `+0x28`: `0x1433527D0` / `0x143352830`, byte-checked; it also moves the timer's notify index, so a passed notify
+  does not fire again). Never within 2 s of his end, at most once per 5 s per timer. Lines: `[timers] guest: her timer id 60
+  #2 set to the host's: 59.80 s left -> 56.36 s left of 60 s (diff -3.44 s; its SetCurTime; set #1, ORD1 186 ms old)`, then
+  `... vs the host's: match: hers 55.36 s left (running), his 55.36 s left (running), diff +0.00 s (within 1 s)`; another
+  state, another limit or a copy not running here is logged once and left alone. 0: compared and logged only.
+* **The hold** (`timer_hold=1`, default; the guest; `orderrules::WouldEnd` / `TimerHold`): the per-timer update `0x143356720`
+  (hooked; its only caller the timer loop `0x1433569F0` of the mission tick) posts CountEnd (MsgMissionEventTimerNotify type
+  2: the order's graph fails or moves on) when a running timer reaches its limit with no other change asked. While the host
+  leads the order (his fresh ORD1 lists it, or did in the last 20 s) and his copy has time left (not ended in his ORD1, and
+  his time left counted on from the message's age is not up: after its end his game may put it back to stand-by), the detour
+  skips that update: her timer waits at its limit and nothing is posted. `[timers] guest: her timer (id 60 #2, limit 60 s)
+  reached its end: HELD #1 (timer_hold=1; Order 5 is the host's, his copy running, 44.0 s left)`, then `... released: his
+  copy ended` (or `his copy's time is up`, `the host no longer runs the order`, ...); one native info-log line "<host> runs
+  Order N's timer: yours waits for theirs" (coop_session's notice channel; no banner). His end, or his order's fail /
+  completion, reaches her through the story follow.
+* **An order fail arms the follow**: already since G42 (the host's story key folds his orders in progress, so a fail that
+  removes the order arms it like a start; `rules::ProgressKey`, st_save_xfer_tests).
+* **Byte checks** at Install: 14 sites (the update and its asked-for change, end test, CountEnd post and end flag; the timer
+  loop's call; the mission tick's loop call; the lookup and find; Start, both SetCurTimes; both constructors' vtable loads)
+  plus RIP targets (the lookup reads DSMissionSystem, both vtables, their Start / SetCurTime slots, the loop calls the
+  update), and 3 count-timer sites. A mismatch: `[timers] order timers OFF: ...` (nothing hooked) or `[timers] count timers
+  OFF: ...` (the mission timers stay). A failed SetCurTime slot check at run time turns the sync off with one line.
+* **Config**: `timer_hold`, `timer_sync` (both default 1; a host or guest with cutscene_sync=1 and order_relay=1; a solo
+  game logs the census only, for probes). Debug action `timers` (docs/debug-actions.md "Timers"; its test ops are hidden-run
+  only).
+* **What the probe found** (`order-timers-probe`, run `20261204-103147`, story-pack): no listed timed order has a RUNNING
+  timer at a reachable story point: point 11 (Order 2, id 20) has no mission timer; point 12 after the sandbox start of Order 4
+  (id 50) has two (#2 20 s, #3 2 s) waiting in stand-by; point 13 has Order 5's (id 60) #1 3 s and #2 60 s in stand-by. None
+  of these shows a HUD countdown (DisplayMethodType 0). So the proof starts Order 5's 60 s timer with the hidden-run test op.
+* **Proof**: `two-games-host-orders` (docs/hidden-testing.md "Round 39 G46: order timers"), run
+  **`20261204-104533-two-games-host-orders` PASS**: her copy, started 3.4 s after his, was set to his and matched within
+  0.01 s (her `timers 0` read from her game: 54.72 s left, his 54.72 s); both games' own `timers 0` lines give their
+  wall-clock end: host 16:47:49.169 UTC, guest 16:47:49.202 UTC (33 ms). Put 34 s off by the test op, the next sync set it
+  back (+0.01 s). With the sync off and her copy 5 s from its end, her end was HELD for 44 s until his copy ended, with the
+  native info-log line on her screen (`06-guest-timer60-held`).
+* **Not proven**: a real timed order's countdown on the HUD (none reachable in the story pack: the G26 "timed-premium" seed is
+  still to capture), her graph's reaction to a held end in a real order (fail vs move on), a host fail by his own timer, the
+  count timers' values (sent and logged only), a pause on one side only (logged as "another state", left alone).
+
+### The host's subtitles on the guest (round 39, M5 G48)
+
+Goal: the guest reads the lines the host's game shows (his cutscenes, his radio calls) while she cannot see or hear them: she
+is held behind his cutscene, or his cutscene is one her game does not follow. Each line is shown by HER game's own native
+subtitles, never a box of the mod's (native UI only). Code: `native/mod/sub_relay.{hpp,cpp}` (`st::subrelay`, installed
+after `pvoice::Install`, ticked from player_sync after `orders::Tick`), the pure part in `native/mod/sub_rules.hpp`
+(`st::subrules`: the SUB1 codec, `Decide`, the books; `st_sub_rules_tests`, 103 checks).
+
+* **The game's path** (static RE, Ghidra; the probe `sub-relay-probe` saw it at run time): the subtitle request
+  `0x14361A6C0` (slot 7 of the subtitle owner's vtable `0x143F15208`; partner_voice's hook, byte-checked there) takes (owner,
+  LocalizedTextResource* text, the speaker (a LocalizedTextResource too: the name), the 16-byte line key, p5, p6). It addrefs
+  both, sends MsgShowSubtitle (vtable `0x143F15258`) to the HUD at owner `+0x610` and releases them. The HUD handler
+  `0x1430C09F0` reads only the text's `+0x20` bytes, `+0x28` u16 length and `+0x2A` mode (`0x141DEBC10`: 1 always shown, 2
+  never, else the player's subtitles option), skips `<ignoresub>` lines, compares the speaker with a list (null is fine),
+  stores the key with the line and splits a multi-line text by p5 (a duration). p6 must be at most the HUD's max distance
+  (the relay passes 0). The removal `0x143618BA0` (slot 8) sends MsgRemoveSubtitle (vtable `0x143F15270`) with the key.
+  The owner: player 0 of the player manager `[0x147BC7568]` (`+0x40` the players, `+0x38` the count; the one with `+0x88 ==
+  0`), its `+0xD0` (the path `0x1430064B0` reads).
+* **The host** (`sub_relay=1`, a host_save or plain host with cutscene_sync=1): every request his game takes (the hook's
+  observer: fault-free reads into a 16-deep ring, any thread) and every removal (the removal hooked here) is sent on the game
+  thread as SUB1 (channel 6, its own 16-deep receive queue; only to a guest whose SCN1 HELLO says `kCapSub` 0x400): show =
+  his cutscene kind (`scene::GetLocalCut`) and radio call (DSGameState bit 27), the text's GUID, its bytes in HIS language
+  (up to 320 bytes, cut at a character), its mode, the speaker's GUID and name (64 bytes), the key, p5 and p6; remove = the
+  key, only for a line it sent. Not sent: a line the partner voice dropped, an empty or "never shown" text, more than 4 a
+  second. Lines: `[sub] tx line 1 (cutscene, text 789e382d-..., mode 0, 104 B): Deadman: "Something wrong, Sam?"`, `[sub] tx
+  remove line 1`, `[sub] tx line N NOT sent (...)`.
+* **The guest** (`subrules::Decide`, in order): not shown when the text is empty, its mode is "never", her own game plays a
+  cutscene (her own subtitles run: a followed cutscene shows its lines natively), her game showed the same text (its GUID)
+  in the last 4 s, the host is in the field (no cutscene, no movie, no radio call) and she is not held, she is loading, her
+  subtitle owner is not found, or no text slot is free. Else shown: a LocalizedTextResource of the mod's (one of 32, reused
+  at least 20 s apart: its vtable `0x143C1E730`, the host's GUID, a refcount the game never brings to 1, the host's bytes,
+  mode 1 = shown whatever her subtitles option says, since she cannot hear his audio) goes through her game's request
+  (`pvoice::CallSubtitle`: the trampoline, SEH-wrapped, so her own hook does not see it) with the host's key, his p5 and p6
+  0; his removal removes it through her game's `0x143618BA0` (SEH-wrapped); a line he never removed goes after 15 s; all of
+  them when the link drops. Lines: `[sub] rx 1: line 1 (host: cutscene; seq 1) Deadman: "Something wrong, Sam?" -> shown in
+  her game's own subtitles` (or `-> not shown: <why>`), then `[sub] line 1: her subtitle owner 0x..., text slot 1, ...`,
+  `[sub] line 1 removed (the host's removal)`; counts every 30 s on a change (`[sub] counts: ...`).
+* **Byte checks** at Install (9: the LocalizedTextResource vtable's RTTI getter with its RIP target, its mode getter and the
+  HUD's text read; the owner vtable's show and removal slots; the player-manager load and its call in `0x1430064B0` with
+  their RIP targets; the player find; the removal with its MsgRemoveSubtitle vtable load), plus partner_voice's check of the
+  request. `[sub] native subtitle path: 9 byte checks ok (...)` or `[sub] native subtitle path NOT usable: <site> does not
+  match; the relay is off (nothing is shown, no custom box)`. A game without the path does not say kCapSub, so the host
+  sends it nothing.
+* **Config**: `sub_relay` (default 1; a host or guest with cutscene_sync=1; a solo game with dev tools has only the test
+  line). Debug action `sub_relay` (docs/debug-actions.md "Sub relay"; the test line is dev tools / hidden runs only).
+* **Proof**: `two-games-sub-relay` (docs/hidden-testing.md "Round 39 G48"), run **`20261204-113438-two-games-sub-relay`
+  PASS**: the guest's test line in her native subtitles (`00-guest-test-line`), then the host's cutscene cs02_s00850
+  (story point 13; the guest's cut_follow=0, so her game does not follow it: held): all 4 of his lines shown in her native
+  subtitles, in his order and each removed by his removal (`01-guest-line-1`: "Something wrong, Sam?" at the bottom of her
+  screen while her Sam stands in the distribution center). Host saves unchanged, 0 game-server writes, Steam stats guard on.
+* **Not proven / not done**: a radio call (the context is sent and decided, never run); telops and the movie player's
+  captions (not seen going through `0x14361A6C0`: not covered); a host in another language than hers (she shows HIS bytes;
+  her game's own string for the text GUID is not looked up); the speaker's name is not drawn (the speaker passed is null: her
+  game draws the text only; the name is in the log); a followed cutscene shows her own lines (by design, not relayed).
 
 ### Section follow (round 32 E, round 33 S2)
 
@@ -510,6 +907,48 @@ and every log line: docs/real-partner-body.md section 46.
   game's last area change (no ping-pong through a "moved" chain), never while its own change runs, and never while a save of
   the host's is on its way to this game or loading (story follow: that load lands it in the host's area; the follow waits,
   it does not fight it).
+* **Arrival points** (round 41, M7 G58; `scenerules::ChooseFollowPose`, `storyrules::FacilityNear` / `FacilityDefault` /
+  `FacilityArrival` / `FrangeArrival`, `storyjump::FollowAreaAtPose`, `ArrivalTick` in scene_sync.cpp). When the follow cannot
+  use a fresh on-foot host pose, it no longer waits under a hold. The order: the host's fresh pose on foot (as before); his
+  fresh pose **riding**: 3 m to his left beside the vehicle (his seat's position, 1 m up, turned his way;
+  `scenerules::VehicleSideTransform`); his pose in that area but not fresh: the **facility nearest his last position** there
+  (the delivery points dev_places reads for Central 200, the West 400 and the East 100, run 20261204-162244-probe-region-places;
+  where the game has its own area-change arrival within 15 m of a place, that arrival:
+  `ds/resident/area_change_locators`; 44 rows in `storyrules::kFacilities`, the Ruined Factory terminal and the chiral relays
+  left out); the area's arrival point (the flashbacks, the Beach, Higgs; Frange with `frange_follow=1`); in a linear area
+  with no arrival point (the nightmares 1100 / 1200 / 1400: `area_change_locators` names none for nm01 / nm02 / nm04) his last
+  on-foot position there, under 5 min; the way back (her pose before her last follow); with no pose of his in that region at
+  all, the **region's default facility** (Port Knot City for the East, Lake Knot City for Central, Edge Knot City for the
+  West, area00's own start); else it waits. Logs: `[scene] section follow: ... (area 200 -> 100, at the facility nearest the
+  host: Capital Knot City (2 m from the host's last position (1445.8, 699.9), the game's arrival)): ...`,
+  `(area 200 -> 100, beside the host's vehicle: 3 m beside the host's vehicle at (1443.0, 700.4, 138.4)): ...`.
+* **The arrival snap** (after a landing beside the vehicle, at a facility or at his last position; `scenerules::ArrivalSnapDecide`,
+  the guest, for 60 s): once the spawn has settled (1.5 s) and she can be placed (the placement gate), farther than 20 m
+  from his fresh pose in her area she is placed beside him (`game::TeleportLocalPlayer`, place mode with its own ±2 m ground
+  probe; riding: 3 m beside his vehicle, on foot: 1 m behind him); else a ray under her (`dev::GroundUnder`, z + 5 .. z - 60)
+  that finds her more than 0.5 m inside the ground or more than 3 m over it puts her on it, once; done within 20 m of him
+  (or after 60 s without a fresh pose of his). Logs: `[scene] arrival: landed beside the host's vehicle in East (area 100),
+  8.3 s after her request: the snap watches her ...`, `[scene] arrival: placed beside the host's vehicle (...)`, `[scene]
+  arrival: ground snap: ...`, `[scene] arrival: done (beside the host's vehicle) 3.0 s after the landing (within 20 m of the
+  host: she is 10.4 m from the host; 0 snaps)`, and 3 s after a placement (1 s after a done without one) `[scene] arrival
+  check (<kind>): she is 10.4 m from the host (10.3 m flat, dz -1.9; he rides) in area 100`. At start-up: `[scene] arrival
+  points on: ... Frange follow off, the safe default: a banner only, she stays (frange_follow=0)`.
+* **Frange** (area 700, the firing range; `session.ini frange_follow`, default 0, the safe default; the launcher does not write
+  it): with 0 the host in Frange is **not followed** (`FollowOut::not_followed`): she stays where she is, gets one native
+  info-log line "<host> is in Frange (the firing range): you stay here" (the section banner, `SectionHoldOut::stay`) and is
+  never held. `[scene] section follow: the host is in Frange (area 700): not followed (Frange is not followed (frange_follow=0,
+  the safe default: no stuck-free entry is proven)); she stays in area N, a banner only (no hold)`. With 1 she follows him in
+  as into any section, landing at the game's own `firing_entrance_start` (`ds/mission/frange_mission/frange_mission_locator`,
+  1455.38 1638.94 182.00, turned +90 degrees); not proven stuck-free. Seed scenario `two-games-frange-follow` (not run).
+* Proof (round 41): `20261204-164442-two-games-region-follow-ft` PASS (76 steps, complete-100): A, the facility (the host's
+  pose taken as not fresh by `scene 11 120 1`): she landed at Capital Knot City 8.6 s after her request, 3.9 m from the host
+  (`arrival check ... 3.8 m`); B, the host in a truck driving off in the East: she landed beside his vehicle 8.3 s after her
+  request, 10.4 m from him (he still rode), no `section hold on` and no `guest held` line in her log; saves unchanged, 0
+  game-server writes, stats guard ok. The snap's to-host and ground placements are unit-tested only (both runs landed within
+  20 m on the ground).
+* Round 40: each "banner" in this section is now **one info-log line** when the situation starts (and one at its end
+  where useful); no box, no live seconds (the countdowns stay in the log and the F9 menu). The log lines keep the word
+  "banner" (`banner only`), which scenarios wait for.
 * **The hold** (host_save=1, section_hold=1): while the follow runs the guest is not held, a banner only ("<host> is in the
   Beach: you follow them in", "<host> is back in the open world: you follow them out", "<host> is in the East: you follow
   them there"). It is held only while the follow waits (it cannot run) for a reason other than this game's own Sam, never for
@@ -517,12 +956,33 @@ and every log line: docs/real-partner-body.md section 46.
   `section_follow_area=0` a non-flashback section is the round 32 hold ("...: you join at their next save there", until that
   save's load puts it there; held while it is still in a section the host has left, until the host's next save). Held
   through a whole section with no save inside: a 10 s countdown after its end, then free (the host's exit save follows).
-  The host's Game Over, Knot Space and staff roll hold the guest as before; Subspace and a boss battle are a banner. Never at
-  the title, in a load or for more than 10 min; the host is never held.
+  The host's Game Over and Knot Space hold the guest only inside a linear section (the host's, or one she is still in: there
+  the section's own rules and the host's retry inside it decide where she goes); round 38 (M4 G33): in the open world they
+  are a banner only ("<host> is in Knot Space", "<host>'s game is over"; `[scene] host Knot Space: banner only (the host is
+  in the open world (a banner only: the input stays free))`), since her game is not paused behind a hold (replayed rounds,
+  BTs and timefall hurt a held Sam) and the host's retry load or next save brings her along anyway. The staff roll still
+  holds; Subspace and a boss battle are a banner. Never at the title, in a load or for more than 10 min; the host is never
+  held. Proof: `two-games-host-down-banner` (the host's AREA carries a fake Knot Space, then Game Over, by `scene 8`; the
+  guest walks by pad while the banner shows, no hold line). Review fix: that run sends no CUT, and a real host death plays
+  cutscenes (his death's and his wake-up's, kind 1, the GUID zero at first) that held her through the cutscene hold (run
+  20261204-025829). Now every host cutscene while her tracker of his down is on (his AREA's Knot Space / Game Over until he
+  is back, latched to the cutscene's end) is a banner only outside a linear section: `[scene] host cutscene kind 1 (guid
+  ...): banner only (the host is down in the open world)`. Proven by the real-death run
+  `20261204-035230-two-games-enemy-camp-host-death` (PASS): his death's cutscene (81.1 s) and his wake-up's (104.6 s) both
+  `banner only (the host is down in the open world)`, no `guest held` line in her log.
+* **Cutscene holds** (round 38, M4 G33): a host cutscene the guest cannot follow (not linked, no cut follow) holds her at most
+  `cutscene_hold_max_s` (default 60; 0, or 10..600; 0: only the 10 min cap), then she keeps playing ("<host> is in a
+  cutscene: you keep playing"); round 40: her info log gets one line when the hold starts ("<host> is in a cutscene: you
+  wait until it ends (at most N s)", the fixed cap) and one at its end ("<host>'s cutscene is over: you go on"); the live
+  count ("12 s; you go on in 48 s") is in the log and the F9 menu only, whose header offers **Keep playing** (frees her at once, for that cutscene). Lines:
+  `[scene] cutscene hold: at most 60 s behind a host cutscene ...`, `[scene] guest released during the host's cutscene (Keep
+  playing (cutscene_hold_max_s)|Keep playing (the player's choice), held N s)`, `[scene] Keep playing chosen (the F9
+  menu|scene 9) after N s held: ...`. Only built and unit-tested: no hidden run holds the guest behind a real uncatalogued
+  host cutscene yet.
 * An area entered by the follow runs the host's mission on the host only until the host's next save there (the guest's game
   has the area, not the mission's scripted events). Unproven: Frange and the nightmares (700, 1100, 1200, 1400) have no
   arrival point, so the follow there needs the host's fresh pose on foot.
-* **host_save=0**: the banner only (cosmetic: no hold, no input block, no loads, no area follow).
+* **host_save=0**: an info-log line only (cosmetic: no hold, no input block, no loads, no area follow).
 * Tests: `two-games-section-follow` (an area jump stands in for the section: it enters WW1 without its mission): the guest
   follows in and back out by the area change, a host save in WW1 is refused, the exit save's story follow.
   `two-games-section-follow-beach`: the same into the Beach and back, then the exit save's story follow.
@@ -591,6 +1051,73 @@ banner, the round 32 hold). Details, the wire and every log line: docs/real-part
   message. **host_save=0**: off.
 * Tests: `two-games-cutscene-follow` (story point 13: the host's `story_cut 5 16` then `story_cut 1 16` with the guest
   teleported to it; the guest starts the same network by its play fact; linked; the host's skip ends both; `story_cut 3`).
+
+### After a followed cutscene (round 39, M5 G47)
+
+What the guest's own copy of the mission graph does around a cutscene she follows (`cut_diff.cpp`, the pure part
+`storyrules::SceneSnap` / `DiffScenes` / `FormatSceneDiff` in story_rules.hpp, unit-tested). `cut_diff=1` (default) and
+`cut_diff_lock_s=30` (default; 0..300, 0 off), the guest of a `cut_follow` session only; launcherini takes neither (the
+launcher does not write them: the defaults).
+
+* **The snapshots** (read only): right before cut_follow starts the host's cutscene in her game, when it ends there (the
+  skip, or its own end; also when its watch gives up after 10 min), and 30 s after that end: her story as `story 0` reads it
+  (`story::ReadNow`: episode, done crc and completed count, the orders in progress, main started, available, the state crc),
+  every piece her Sam holds (`orders::SamHeld`: the baggage array's held pieces (+0x80 == 1), how many belong to an order, an
+  order-free CRC of (NameCode, order) per piece) and her chiral crystals (DSPlayerSystem `[0x147BE7980]` +0x1B7C, the field
+  `AddChiralCrystalCount 0x1426E6530` adds to; its prologue and its RIP global are byte-checked at start-up: a mismatch logs
+  `[story] cut diff: byte check FAILED: ...` and the crystals are not read). A load of the host's save in between
+  (`coop::LocalWorldSerial` moved) is not compared.
+* **The wide lock**: from the cutscene's end for `cut_diff_lock_s`, `storylock::SetWide` makes the guest lock refuse every
+  order's start and success (main and sub whatever `story_guest_lock`'s bits, sub starts, standard orders, missions without
+  an Order No.): her graph must not go on past the host's scene alone (the host leads; story follow brings his result). When
+  the 30 s diff shows anything moved, it runs once more for `cut_diff_lock_s`. It needs the guest lock's detours
+  (`story_guest_lock` != 0); without them it is logged as not available. A next followed cutscene ends a running window at
+  its start (nothing beyond the bits is refused while a followed cutscene plays).
+* **Lines** (guest): `[config] cut_diff=N cut_diff_lock_s=S`; `[story] cut diff on (guest: her story, Sam's baggage and
+  chiral crystals before each followed cutscene, at its end and 30 s after; the wide lock S s after its end: every order's
+  start and success refused|off (cut_diff_lock_s=0)|not available (the guest lock is off); crystals read|NOT read)` /
+  `[story] cut diff off (cut_diff=0)`; `[story] cut diff: before the followed cutscene (host cut #N, <demo scene>; #K here):
+  Episode E, done crc 0x.. (C completed), in progress: Order N (main|sub, id I), ..., M main started, A available, state crc
+  0x..; Sam holds H (P order pieces, crc 0x..); chiral crystals X`; `[story] cut diff: the followed cutscene is over (host cut
+  #N, <scene>; T s): at its end: <diff>; the wide lock: every order's start and success refused for S s|the wide lock off
+  ...|not available ...`; `[story] cut diff: 30 s after the followed cutscene (host cut #N, <scene>): <diff>; now: <snapshot>`;
+  `[story] cut diff: her game moved after the followed cutscene (host cut #N): the wide lock goes on S s more`; `[story] cut
+  diff: the wide lock is over (host cut #N; its time is up|the next followed cutscene starts): K order call(s) refused in
+  it, J of them by it alone`. The diff: `unchanged (progress and done crc unchanged; state, available, baggage, crystals
+  too)` / `MOVED (her story|not her story: progress and done crc unchanged): episode a -> b; done crc 0x.. -> 0x.. (c -> d
+  completed); orders in progress (n -> m, main started a -> b): + id I - id J; state crc ...; available a -> b; Sam holds a
+  -> b (order pieces ..., crc ...); chiral crystals a -> b` / `not compared: her story was not read before|her story is not
+  read now|a save of the host's loaded in between (her world was rebuilt)`.
+* Test: `two-games-cutscene-follow-mission` (story point 13; launcherini, story_guest_lock=3): the before line, the end
+  diff, her sub Order 6's lab completion in the window refused (the bits too), the 30 s diff unchanged, the window's end
+  counting it. Run **`20261204-115808-two-games-cutscene-follow-mission` PASS** (94 steps, 226 s): before `Episode 2, done
+  crc 0xD841EB8A (4 completed), in progress: Order 6 (sub, id 65), Order 5 (main, id 60), 1 main started, 95 available, state
+  crc 0x41CFDF14; Sam holds 11 (6 order pieces, crc 0x21531030); chiral crystals 0`; at the end (9.8 s) and 30 s after:
+  `unchanged`; the refusal at +3 s (`... the wide lock after a followed cutscene too (27 s more)`, done crc unchanged 5 s
+  later); `the wide lock is over (...): 1 order call(s) refused in it, 0 of them by it alone`. 0 OTGC write requests while
+  the scene ran, 0 game-server writes, host saves unchanged, Steam stats guard on (both). Not proven in a run: a refusal by
+  the wide lock alone (needs `story_guest_lock` below 3, which launcherini refuses; unit tests only), a diff that moved and
+  the window's extension, a real mission cutscene (the scene is started by `story_cut 1 16 1`, as a mission sets its play
+  fact), crystals above 0 (point 13 has none).
+
+### Build orders and the guest's mirrors (round 39, M5 G49)
+
+A structure built in either world must complete the host's "build X" orders only (docs/world-sync.md "Build orders
+(G49)"). The host keeps `world_anim` (645): his builds and the guest's GBUILDs post the game's 'structure created'
+message in his world. The guest creates every mirror 'loaded' (+0x644, `world_mirror_loaded=1` by default; the launcher
+does not write it): no 'structure created' message, no build stats, no build-up on her screen; her mirrors' 'level-up
+started' / 'level reached' (a loaded mirror of a structure still building runs its timer too) are dropped at the game's
+message post 0x1433BACF0 (byte-checked; a failure turns the watch off, the mirrors stay loaded). Her copy of a build order
+therefore never sees a build (your decision b: her orders are relayed to the host in M9; the guest lock G41 is the
+backstop). Lines: `[world] guest: mirrors are created 'loaded' (+0x644) ...`, `[world] guest: mirror hid H -> gid G
+(exact) type T (...) anim 0 printer 0 mode loaded (the host's build|our build)`, `[world] guest: game message 0x61A2D4C3
+(level reached) for id N (...), arg A: DROPPED ...`, `world_sync 3`: `[world] counters G49: ...`.
+
+* Test: `two-games-world-build-orders`. Run **`20261204-122833-two-games-world-build-orders` PASS** (55 steps, 98 s): the
+  host's postbox and her generator GBUILD posted 'structure created' in his world (2) and none in hers (0); her
+  'level-up started' / 'level reached' for both mirrors dropped (4); both mirrors `mode loaded`, the postbox level 1 in
+  both worlds; 0 game-server writes, host saves unchanged, Steam stats guard on (both). Not proven: a real build order
+  (no build-tutorial seed), `world_mirror_loaded=0`, the earlier world-sync scenarios re-run with the new default.
 
 ### The section intro (round 34)
 
@@ -667,8 +1194,2889 @@ turns all three off), in a linear section (`scenerules::LinearArea`; kept while 
     change of hers runs.
   * With the host in her own section, nothing is forced and one line says she waits for his next save or her own input.
 * Config: `section_rescue` (session.ini; testenv scenarios may pin it). Logs: docs/hidden-testing.md "Round 35 S0".
-* Unproven (no hidden run yet): an area change or a save load started from the Seam; `game::Unstuck`'s safe position inside a
+* Proven since round 38 (G31): a save load started from the Seam (the story-follow load below, twice per run). Unproven
+  (no hidden run yet): an area change started from the Seam; `game::Unstuck`'s safe position inside a
   section; the static layer holding every section's ground.
+
+### The guest down in the open world (round 38, G31)
+
+Before round 38 the down timeout above ran only in a linear section, so a guest who died in the open world (a lethal Demens
+round with `enemy_shots_hurt=1`, a big fall, a crash) waited in her own Seam for a load of her own save, which she never has,
+and the host's story-follow saves queued behind her KnotSpace. Round 38 lets `DownStep` run in open regions too. It applies
+to a role 1 or 2 game of a host_save=1 session with section sync on and `down_rejoin=1` (session.ini, default 1; 0 turns the
+open-world part and the DOWN message off; the section part keeps `section_rescue`). The pure rules are in
+`native/mod/rescue_rules.hpp` (`DownStep`, `DownForceAfter`) and `native/mod/scene_rules.hpp` (`DownMsg`); the game side is
+`scene_sync.cpp` `RescueTick` / `DownSend` / `OnGuestDown` and `coop_session.cpp` `HostStoryTick`.
+
+* **When.** She is down (KnotSpace bit 9, or PlayerDied bit 42) in an open region (`OpenArea`; kept while she is down) for
+  3 s (`kDownOpenMs`; a section keeps its 20 s). From then on `coop::SetStoryDownForce(true, open_world)` lets the coop gate
+  load a waiting story-follow save of the host's even in the Seam (`StoryLoadWhileDown`: only when "KnotSpace" is the gate's
+  only reason).
+* **The host's save waiting for her.** When one is at its gate (or arrives), it loads at once:
+  `[coop] guest: loading the host's save #N after X s: she is down in the open world (KnotSpace) and the Seam never loads a save of hers`.
+  The usual verify and the 2 s teleport to the host (`StoryFollowLoaded`) follow.
+* **Otherwise she asks for his newest save.** At 6 s down (`kDownRequestMs`), and again every 30 s while she stays down and no
+  follow is busy (`kDownRequestRetryMs`), the guest raises an ask:
+  `[rescue] down: she is down (died) in the open world for 6 s: asking the host for his newest save (ask #1, try 1)`.
+  The ask rides on the DOWN message (below, flag bit 0 + `request_no`). The host's `HostStoryTick` takes it (once per number):
+  with a story save already on its way to her (sender busy) or queued to be offered, that save answers it; otherwise it offers
+  his newest save as a story follow (`HostEvent` type 4 with `down`, which skips the same-sha skip: she needs the load even
+  when the save is the one she already has):
+  `[coop] host: the partner is down (ask #1): offering your newest save as a story follow (load #N, world #M): she loads it and comes to you`.
+  While she is not connected, not in the world or on another version, one line says the ask waits.
+* **DOWN (SCN1 type 8, 20 B, cap `kCapDown` 0x40).** `{u8 code 0 up / 1 died / 2 Seam / 3 Game Over, u8 flags (bit 0 asks for
+  the host's newest save), u16 area, u32 down_ms, u32 request_no}`; strict decoder (`DownMsgOk`: code at most 3, no unknown
+  flag, "up" carries nothing else, flag bit 0 set if and only if `request_no` is non-zero). The guest sends it on a change,
+  every 1 s while down and every 5 s while up; only to a peer that announced `kCapDown`. The host logs
+  `[scene] the guest is down (in the Seam, open world, 6 s): '<guest> is down' on your screen`, `[scene] the guest asks for
+  your newest save (ask #1, ...)`, `[scene] the guest is up again`, and drops it after 6 s without one
+  (`[scene] the guest's down state went stale (no DOWN for 6 s): the banner ends`).
+* **The host's info-log line** (round 40; was a banner). "<guest> is down (in the Seam): she rejoins you at your newest
+  save" (or "... she rejoins you soon" before an ask), once when she goes down. It takes the scene channel over the
+  partner-in-cutscene line (her death and Seam play as a cutscene for the mirror), except
+  while the pause mirror's "paused by partner" is open.
+* **Not covered.** Her Game Over screen (bit 13; `StoryCapBlock` still holds a load during it) and her Retry / Continue are
+  G32 (done in round 38: "The guest's Game Over" below); a voidout in her copy is G32 / G35. `DownCodeOf` reports Game Over to the host's banner already. No guest-side banner
+  is added (the game's own Seam is on her screen). The down offer is not counted in `StoryDue`'s 20 s gap.
+* Proof: `two-games-guest-down-open` (docs/hidden-testing.md "Round 38 G31"): `20261204-003528` PASS, the guest killed by
+  `dev_kill` (docs/debug-actions.md "Dev kill") beside the host on the highway in the Central Region (places.txt `road-holo`) is back at his
+  position (0 m) 23.6 s later; a story save the host wrote just before her second death loads 15.0 s after it.
+
+### The guest's Game Over (round 38, G32)
+
+Before round 38 the in-world load request `0x14362D750` was hooked on the host only. On the guest a Game Over screen's
+Continue / Retry, its Load page (blocked by the gate) or a mission retry asked her own game for a save of her own copy:
+right after a load she has no checkpoint (every load but the -2 / reason 5 retry clears it), so a Retry did nothing (a
+stuck Game Over) and a Load hit the gate. Now `H_wreq` is installed on the guest too (`g_guest_wreq`), and the user's rule
+applies: her Game Over ends with the host's newest save she has, then she is next to him.
+
+* **Callers.** The hook tells the callers apart by its return address (each a byte-checked `call 0x14362D750`, E8 + its
+  target): the Game Over Continue `0x1433FE6FF` (in `0x1433FE6B0`), the Game Over manager's checkpoint Retry `0x142DCACC6`
+  (in `0x142DCAC60`; the game calls it only while a checkpoint exists), the pause / Game Over Load `0x142636A1A` (in
+  `0x142636990`), a mission retry `0x143420087` (in `0x143420020`) and the load flow's own follow-up `0x14263F98F` (in
+  `0x14263F560`; passes). Any other caller passes too (logged the first 5 times). `coop_session 7` on the guest is a Retry
+  (`TEST: retry`). A failed check: `[coop] guest: in-world load redirect OFF: a byte check failed (...)`; her Game Over is
+  then the game's own and the session stays on.
+* **What loads instead** (`coop::rules::DecideGuestReq`, unit-tested in save_xfer_tests): the mod's own load call
+  (`g_own_wreq`) and the title pass; a host save already being loaded swallows the request; else the host's save that waits
+  for her (received, not loaded: a story follow at its gate, the G31 down offer) is taken; else the host save her world came
+  from (`g_world_job`, set when a load of his reaches the world) is loaded again; with none the game's own request goes on.
+  The load is the game's own pause-menu load `0x142636990` (the call the Game Over screen's Load makes; while a Game Over
+  flow runs it takes the flow argument itself), made from inside the hook, so the Game Over UI always gets its load and never
+  sticks; the game's own request is dropped:
+  `[coop] guest: in-world load request #1 (Continue: type 0xF, index -1, reason 1) -> the host's newest save #2 (manualsave6, it was waiting for you) loads instead (0x142636990); then the teleport to the host`.
+* **After it.** The tick waits for the new world as for any load of his (`GuestLoadTick` wait_world; a RESULT to the host only
+  for a save that waited for her), then `[coop] guest: in-world load request #1 (Continue): the host's save #2 is loaded instead; the teleport to the host follows`
+  and 2 s later `[coop] guest: Game Over: teleport to the host (debug action #n: Teleport to partner)`. A story-follow save
+  is verified as usual. Her world counter stays the host's (his world did not change); her local world serial moves.
+* **The Load page.** `H_decide` no longer blocks the load page's decision in the world while the redirect is on
+  (`[coop] guest: the load page's decision in the world: the load it requests goes to the host's save instead`); at the title
+  the gate blocks it as before.
+* **Quick saves.** The no-save bit does not cover type 2, but no quick-save file was found in any recent guest run. A sweep
+  stays in as a safety net: 10 s after each load reaches the world, then every 60 s in the world, never while the save system
+  is busy, the worker deletes plain files directly in `DeathStrandingDC\<account>\quicksave<N>` below the co-op folder (no
+  reparse point on the way, the folders kept): `[coop] guest: removed the game's own quick save quicksaveN from the co-op folder (...)`.
+* **Not covered.** The host's banner for her Game Over (her DOWN carries Game Over only while KnotSpace / PlayerDied is also
+  set). Not hit by a run: the Game Over Continue item, the Retry with a real checkpoint, a mission Game Over.
+* Proof: `two-games-guest-gameover` (docs/hidden-testing.md "Round 38 G32"): `20261204-011014` PASS.
+
+### A faint (round 38, G35)
+
+When MULEs knock a player out, the game's Faint flow (gs bit 14) fades out, moves him to a wake point (about 2 km away in the
+user's report) and fades in; a long move ends on the loading screen's "Resume Game", which the player presses. Before round
+38 the partner saw nothing and stayed behind. Now (switch `faint_regroup`, session.ini, default 1; host and guest with
+`cutscene_sync=1`):
+
+* **The banner.** A faint is a scene moment (`scenerules::kMomFaint`): the host's AREA carries his bit 14 (only to a guest
+  whose HELLO has `kCapFaint` 0x80, `AreaGsFor`), her DOWN carries the new code `kDownFaint` 4 (never with a save ask; to an
+  old host she sends up). The other player's screen says "<name> fainted (knocked out)" (host: `[scene] the guest fainted
+  (<area>, S s): '<guest> fainted (knocked out)' on your screen`; guest: `[scene] host faint: banner only (...)`, `[scene] faint:
+  the host fainted (his AREA, gs bit 14) at (...)`). The open world never holds her for it. The SEH1 beacon's byte 22 carries
+  code 5 (docs/enemy-sync.md): no enemy hold.
+* **When it is over** (`scenerules::FaintStep`, each game its own and the guest the host's): 2 s after bit 14 clears, the
+  position is compared with the one where he fainted: `moved` above 200 m (`kFaintJumpM`), `stayed` below; no readable
+  position for 20 s: `lost`. Log `[scene] faint #n over: this game's Sam woke D m from where he fainted (moved; S s fainted;
+  now (...)): ...`.
+* **Her faint** (`RegroupAfter`: moved, more than 30 m from the host, host_save=1 and a co-op session): she is taken back to
+  him at once: `... : D m from the host: she is taken back to him`, `[scene] regroup #n (her faint): placed at the host's
+  position (...)`.
+* **His faint**: on her game `[scene] faint over: the host woke D m from where he fainted (moved; ...): the regroup offer opens`
+  and the one-time offer as one info-log line (round 40), "The host fainted and woke up 1.7 km away: hold F or the pad's X
+  to join them" (no "(60 s)": the count is in the log and the F9 menu)
+  (`[scene] regroup offer #n: '...'`). F or the pad's X held 0.8 s (the pad not on the Local-test host's game; `scene 10` in
+  hidden runs) accepts: `[scene] regroup offer #n accepted (the pad's X (XInput #0) held, after S s; D m from the host)`. It
+  closes after 60 s (`expired`), when she is within 30 m (`not needed`), or when the link, the session or the open world goes
+  (`cancelled`).
+* **The teleport** goes through `game::PlacementGate` to the host's position, retried each second for 15 s (`[scene] regroup
+  (...): NOT placed within 15 s` otherwise), then `[scene] regroup #n check: she is D m from the host` 3 s later. Review fix:
+  only within one open region (`scenerules::RegroupPlace`): his fresh AREA in a section, naming another region or an area
+  change, or she in a linear area, means his coordinates are another map's: her faint gives `... : no regroup (the host is in
+  a section)` (or `(the host is in another region)`, `(she is not in the open world)`), and a pending teleport (hers or an
+  accepted offer's) is dropped before a try: `[scene] regroup (...): no regroup (...): not placed`. The section / region
+  follow decides where she goes. Unit-tested only.
+* **Switches.** `faint_regroup=0`, `cutscene_sync=0`: neither banner nor regroup (`[scene] faint regroup off...`). With
+  `host_save=0` the banner only. `[config] faint_regroup=N`.
+* **Not covered.** A real MULE knock-out (only `dev_faint`: docs/dev-tools.md "Dev faint"); relayed PHIT melee that faints the
+  guest is unchanged; a real player presses the loading screen's Resume Game himself.
+* Proof: `two-games-host-faint` (docs/hidden-testing.md "Round 38 G35"): `20261204-015347` PASS.
+
+### Fast travel (round 41, M7 G57)
+
+The game's FastTravel flow (DSGameState bit 12; flow record 8, started by `DSMissionLogicCommand FastTravel 0x1433C9A10(point
+id)` or a private room's terminal) goes through the destination's private room (gs `PrivateRoom|FastTravel|DirectIntoPrivateRoom`
+at once; the point's `+0xC0` is the room), puts Sam at the construction point (the same area) or changes the area (another
+region), and ends in that room; the player then walks out of it. Before round 41 the follow keyed on the area only: a fast travel inside one region left the partner
+behind, and the travel's hidden poses removed the partner body as "asleep". Now (switch `ft_follow`, session.ini, default 1;
+host and guest with `cutscene_sync=1`; the launcher does not write it):
+
+* **Each game's own** (`scene_sync.cpp FastTick`, `scenerules::FaintStep` with `kFastJumpM` 500 m): `[scene] fast travel #n:
+  this game's Sam (his Sam | her Fragile) began a fast travel (gs bit 12) at (...): FAST start sent`, then 2 s after the bit
+  clears `[scene] fast travel #n over: this game's Sam moved D m (moved | stayed; S s travelling; now (...)): ...`. Both go to a
+  partner whose scene HELLO has `kCapFast` 0x1000 as SCN1 FAST (type 10, 44 B: phase start / end, flags guest / moved, area,
+  number, from, to, the jump; strict). An older build counts the type as reserved.
+* **The host's fast travel, on the guest** (host_save=1, a live co-op session): `[scene] fast travel: the host began a fast
+  travel (FAST #n, ...)` (the partner body hides meanwhile: `[sync] partner fast travelling (gs bit 12): body removed`); at
+  his FAST end with `moved`, one native info-log line, "<host> fast-travelled 1.7 km: you are taken to them" (`[scene] fast
+  travel follow: '...' on her info log`; `[notice] scene started: "..."`). She is then placed at his position (the regroup's
+  teleport, `TeleportMode::place`, its ground probe; z + 0.5) once `scenerules::FastFollow` says so: a live pose of his
+  within 3 s that is within 100 m of his FAST's `to` (not the last pose from before the travel), he is not in a vehicle,
+  both are in one open region (`RegroupPlace`), she can be placed (not loading, not carried, the world ready, the placement
+  gate; tried each second). `[scene] fast travel follow #n: placed at the host's position (...), D m from where she was, S s
+  after his FAST: ...`, then `[scene] fast travel follow #n check: she is D m from the host (...)` 3 s later. Within 30 m of
+  him already: `not needed`; his AREA in a section or another region: `not here (...): the area follow takes her there`; no
+  link or session: `dropped`. Not placed within 90 s (`kFastAutoMs`): the faint's one-time offer opens with "<host>
+  fast-travelled 1.7 km away: hold F or the pad's X to join them" (60 s; F or the pad's X held 0.8 s; needs
+  `faint_regroup=1`). Waiting is logged once per reason (`[scene] fast travel follow: waiting (...)`).
+* **The guest's own fast travel** (the user's rule, round 41): never refused. Her game logs `... moved D m (moved; ...): her own
+  fast travel: never refused (ft_follow), the host's info log says so; she rejoins him by walking, the late-join teleport or
+  Teleport to partner`; the host's info log shows "<guest> fast-travelled 1.7 km away" (`[scene] fast travel: '...' on your info
+  log (the guest's own fast travel: never refused ...)`). A host follow she had not taken yet is dropped by her own travel.
+* **Mirrors while travelling.** On the guest, from the host's FAST start to its end (at most 60 s, `scenerules::TravelHeld`;
+  `scene::PartnerTravelling`), enemy mirrors are not released as "host far / hidden / unrealized" (`[enemy] the host is mid
+  fast travel (FAST #n): mirror id=... release waits for its end`); after it the usual rules (a mirror left far behind is
+  released, the new place's enemies are mirrored afresh). On either game, its own parked vehicle stays reported while its bit
+  12 is on (`[vehicle] our parked vehicle ...: kept reported while our Sam is mid fast travel`); after it the 250 m rule.
+* **Info log only.** No custom panel: the lines go through the scene notice channel (`View.event`), the banner box is dev-only.
+* **Switches.** `ft_follow=0` or `cutscene_sync=0`: none of it (`[scene] fast travel follow off ...`). `host_save=0`: the info-log
+  line only. `[config] ft_follow=N`.
+* **Not covered.** A fast travel to another region (an area change: the region follow, unproven; G58), a fast travel started
+  from a private room's terminal (the real one; `dev_fasttravel` does not complete from the open world, docs/dev-tools.md
+  "Dev fasttravel"), the walk out of the destination's room (the guest waits for his live pose meanwhile), a host riding at
+  his destination, the 90 s offer.
+* Proof: none yet (docs/hidden-testing.md "Round 41 G57"). Built and unit-tested (`st_scene_rules_tests`). Two hidden runs of
+  `two-games-fasttravel-follow` failed before the follow: `dev_fasttravel` (the mission script's FastTravel) started from the
+  open world leaves the host's game black in `PrivateRoom|FastTravel|Setup|DirectIntoPrivateRoom` (90 s to a point without a
+  room, 140 s to a prepper shelter with one), so his bit 12 never cleared and no FAST end was sent. Seen: his `FAST start
+  sent`, her `the host began a fast travel (FAST #1 ...)` within 0.1 s, host saves unchanged, 0 game-server writes. A proof
+  needs a fast travel from a private room's terminal and a scripted room exit (G65). Note: the host's own game resets enemy
+  ownership when it enters the room (`[enemy] the world or the link changed ...: every mirror released`), which the guest's
+  'host far' hold does not cover.
+
+### The host on her map (round 41, M7 G59)
+
+Native only (the user's rule): the host is one of the game's own user markers (the map screen's route pins) on the guest's
+map, so her game draws it on the cuff map, on the compass and as its own in-world marker with the distance. No overlay pip,
+edge arrow or compass strip. Code: `native/mod/partner_map.{hpp,cpp}`, the pure part `partner_map_rules.hpp`
+(`st_partner_map_rules_tests`); the pool's read / add / remove in `dev_tools.cpp` (byte-checked, "Teleport to map marker" in
+debug-actions.md; the remove `0x142F378B0` is new in round 41).
+
+* **Who has it** (`pmaprules::GateOf`): only a guest with `host_save=1` (her world is the sandbox copy of the host's save, wiped
+  at each session start) and `partner_map_marker=1` (config, the default; `[config] partner_map_marker=N`). Logged once at
+  start: `[pmap] guest: partner marker on: one of the game's own user markers on the host, in a route of its own, moved about
+  once a second`.
+* **Never on the host.** User markers are part of the saved world (the complete-100 save holds 7 of them, run
+  20261124-183504); no non-persistent marker kind is known, and a removal before every save of his is not proven (the save
+  guard's detection is best effort, with a 3 s cap). So his game never adds one: `[pmap] host: partner marker off on the host:
+  the game's user markers are saved with the world, so a marker on his map would be kept in his real save (...)`. A guest
+  with `host_save=0` (her own real save) gets none either.
+* **The 1 Hz step** (`pmap::Tick` from player_sync, `pmaprules::Decide`): her world played (no load / area change / fast travel
+  bit, Sam there, the pool readable), a live session with her world ready, the host's newest pose (STP1,
+  `sync::PartnerNewestPose`) under 5 s old, his fresh AREA (`scene::HostArea`) naming her open region with no section and the
+  pose newer than the area's start. Then:
+  * **add** (`the host is far`): from 80 m, with the game's own add `0x142F22C90` (its ground snap), into a route letter
+    with no marker of hers (E first, then D .. A; all five hers: none, logged), number 0, so the game's own remove of it never
+    touches her routes. `[pmap] guest: partner marker E0 (id n) placed at the host (x, y, z), D m from her, his pose S s old
+    (the host is far)`; once per link session one line in her game's own info log: "<host> is on your map: route E"
+    (`[pmap] guest: notice: "..."`).
+  * **move** (`the host moved`): he is 3 m (flat) from it and the last place was 1 s ago: the same add into the same slot (the
+    game replaces the slot's marker: one marker, never a second). Logged at most every 10 s with a count.
+  * **remove** (the game's own remove): under 50 m (his name tag shows him; shown again from 80 m), his pose stale, he is not
+    on her map (another region, a section, an area change), no live session, a save of hers pending (best effort), or the
+    switch off for now (`partner_map 1 0`). `[pmap] guest: partner marker E0 removed: <why> (the host D m from her)`.
+  * The marker gone without a remove of ours (same world): within 250 m the game removed it as reached (hidden below that
+    distance + 20 m from then on); farther, she removed it on her map (the third time within 2 min pauses it for 2 min).
+  * A marker in our route within 1 m of our last place after a load of hers is taken back, not doubled.
+* **Her sandbox save.** Her auto and manual saves are refused on the guest (round 36); a quick save lands in her dummy folder,
+  which the session wipes at each start. The marker is also removed while a save of hers is detected.
+* **The compass.** The game's own user markers show on her compass and in the world; nothing of ours draws them.
+* **Not built.** MKR1 shared route pins (her pins on his map would be stored in his real save: same rule; log-only, an open
+  item). An overlay pip / edge arrow / compass strip (custom UI: needs the user's choice).
+* **Debug action** `partner_map` (Dev tab, "Partner map" in debug-actions.md): 0 the status and every user marker in the pool;
+  1 <0|1> off / on for now on the guest.
+* **Proof** (docs/hidden-testing.md "Round 41 G59"): `20261204-171541-two-games-partner-map` PASS (81 steps, 100 s,
+  complete-100): the host 508 m away at Heartman's Lab, E0 placed with his pose 0.0 s old and "The host is on your map: route
+  E" on her info log 0.9 s after his teleport (the run's clock); her map shows the E marker at the lab; at the Doctor (354 m
+  further) it moved there 1.0 s after his teleport, 1.6 m from his pose, the pool 8 (her save's 7 + the one partner marker)
+  at every check; off for now / on again; Teleport to partner: removed (the host is near), her pool back to 7. The host's pool 7 at the start and the end,
+  his saves unchanged, 0 game-server writes, Steam stats guard on.
+
+### Pings (round 41, M7 G60)
+
+Native only (the user's rule): a ping is the game's own map marker. No overlay pin, chat wheel or text chat. Code:
+`native/mod/ping_relay.{hpp,cpp}` (from player_sync's tick, after partner_map), the pure part `ping_rules.hpp`
+(`st_ping_rules_tests`); the pool's read / add / remove in `dev_tools.cpp` (byte-checked, as "The host on her map"). No new
+ds.exe call site.
+
+* **Sending.** A player who places a user marker on the map (the map screen's route pins) pings that spot. Every 500 ms each
+  game reads its own user-marker pool; a marker that was not there at the last read of the same world and area goes to the
+  partner (`pingrules::DetectStep`; never the save's own markers: the first read, a new world or area, a failed read only
+  re-baseline; never the partner marker or the ping marker). At most one per 2 s. `[ping] host|guest: sent #n (seq s): this
+  player's new map marker C0 at (...), 60 m north of Sam, area a`.
+* **PNG1** (32 B, channel 6, `link::PopPing`'s own queue): "PNG1", kind (0 a map marker, 1 the debug action's test ping),
+  the marker's letter / number, flags, seq, the position, the area. Decode is strict (size, magic, kind, flags, the reserved
+  field, finite coordinates). Sent only to a game whose SCN1 HELLO has `kCapPing` (0x2000; `ping_relay=1` there; the HELLO needs
+  `cutscene_sync=1`). session.ini `ping_relay=0|1` (default 1; `[config] ping_relay=N`; the launcher does not write it).
+* **Who shows what** (`pingrules::GateOf`, logged once at start):
+  * **a `host_save=1` guest** (her sandbox world): one of her game's own user markers at the spot for 15 s. The game's add
+    `0x142F22C90` (its ground snap), number 0, in a route letter that holds no marker of hers and is not the partner marker's
+    (E first); her game draws it on her map, her compass and in the world with its distance. Removed with the game's own remove
+    `0x142F378B0` after 15 s, at once when the session ends or her game saves; a newer ping replaces it in the same slot.
+    `[ping] guest: ping marker E0 (id n) placed at (...), 0.0 m from the ping's spot, removed in 15 s` and one line in her
+    game's own info log: "<host> marked a spot 60 m north of you: route E, 15 s". A ping that comes while her world is not
+    played (a load, an area change, a fast travel) waits up to 30 s; one on another map is not placed ("... on another map").
+  * **the host**: no marker. His real save keeps every user marker (as partner_map: no non-persistent kind is known, a removal
+    before each save of his is not proven). `[ping] host: no marker on the host's map (his real save would keep it): the info
+    log only` and one line in his game's own info log, "<guest> marked a spot 60 m west of you". A `host_save=0` guest gets the
+    same (her own real save).
+* **The 'Hey' call:** relayed since round 42 by its own narrow path, with or without `voice_sync` ("The Hey relay" below).
+* **Debug action** `ping` (Dev tab, "Ping" in debug-actions.md): 0 the status and the pool; 1 <m east> <m north> a test ping.
+* **Proof** (docs/hidden-testing.md "Round 41 G60"): `20261204-174554-two-games-ping` PASS (64 steps, 91 s, complete-100). The
+  host's map marker 60 m north was sent 0.56 s after the game's add; the guest placed E0 0.00 m from his marker's spot 0.0 s
+  after it came, "The host marked a spot 60 m north of you: route E, 15 s" on her info log, her pool 7 -> 8; her map shows the
+  E marker north of Sam (`02-guest-map`); removed 15.2 s after it was placed with her map open, gone from the map
+  (`03-guest-map-after-15s`), her pool back to 7. Her marker 60 m west: the host's info log "Your partner marked a spot 60 m
+  west of you" (`04-host-infolog`), his pool held only his own test marker (0 ping markers). Saves unchanged, 0 game-server
+  writes, Steam stats guard on both.
+* **Not run:** a real player's pin on the map screen (the run's `dev_marker 1` is the game's same add plus its new-route
+  call), a ping during her load or area change, a `host_save=0` guest, her save or reload with a ping marker shown.
+
+### The Hey relay (round 42, the M7 G60 follow-up)
+
+The user's decision (2026-12-04): Sam's 'Hey' call (the pad's shout) is synced. When either player calls out, the partner's
+game plays the same shout from the partner body, positional, through the game's own voice path; with `voice_sync=0` (the mod's
+default) too; never twice when `voice_sync=1` already relays it; about one per 2 s; no icon, banner or info-log line (the
+user's native-UI rule: the voice is the signal, log lines only). Presentation only: neither save changes. Code:
+`native/mod/hey_relay.{hpp,cpp}` (from player_sync's tick, after `pvoice::Tick`, with the same frame), the pure part
+`hey_rules.hpp` (`st_hey_rules_tests`, 167 checks since round 45), `partner_voice`'s `PlaySituation` / `PlaySentenceRes` /
+`LastPartnerLine` / `SituationHas`,
+the scene CAPS message (`scene_rules.hpp` `kScnCaps`, `st_scene_rules_tests`). session.ini `hey_relay=0|1` (default 1;
+`[config] hey_relay=N`; the launcher does not write it).
+
+* **This game's shout** (byte-checked, logged and off when a check fails; the detours call the original first and only read):
+  the on-foot shout handler `0x1428C51F0` (the input function `kDSFunctionCommon_Shout` 0xE2) queues one of its shout
+  situations (a counter cycles a table of 4: `0x144BD1660`; 4 more in player state 0x6F: `0x144BD1680`; 12 with a gesture:
+  `0x144BD1600`; each a pointer table to the u32 situation hash) with `call 0x1427352E0` at `0x1428C54C8` (add rcx,0x4500;
+  jmp to the locked enqueue `0x1426A6330`): a detour on `0x1426A6330` takes the call whose return address is `0x1428C54CD`.
+  On a zipline `0x14285B750` queues situation `0x50E4B74E` with `call 0x142735300` at `0x14285BED2` (jmp `0x1426A63C0`): a
+  detour on `0x1426A63C0` takes the call returning to `0x14285BED7`. Only a shout the game really queued, on this game's own
+  Sam, is sent: `[hey] <role>: this player's shout #n: the call on foot, situation 0x62F7EBFD (0 of its table), queued by the
+  game`.
+* **HEY1** (channel 6, 20 B: flags, seq, the situation hash, the sender's ms clock): at most one per 2 s
+  (`... not sent: the last went 1.2 s ago (one per 2 s)`), only to a partner whose scene CAPS (SCN1 type 11, sent after every
+  HELLO; the HELLO's own caps word is full) says `kCap2Hey`. An older build or `hey_relay=0` on the partner: nothing is sent,
+  `[hey] <role>: shout #n NOT sent: the partner does not take HEY1 ...` (an older peer counts the CAPS message as one bad
+  SCN1, nothing else). Flags: from the host, Sam (this player's character is Sam), voice_sync (this game has `voice_sync=1`
+  and is Sam: its STS1 talk carries the same shout), dev (the sandbox dev op's shout).
+* **The partner's game** (`heyrules::Decide`): plays the situation with partner_voice's `PlaySituation`: one of that situation's
+  sentences in this game's own resident group (seq modulo the count) through `DSTalkComponent::PlaySentence` on the invisible
+  echo that player_sync keeps at the partner body's head: positional, the same gates as a partner line (paused, a menu, a
+  cutscene, loading, over 100 m), the line's own subtitle never dropped (the call's sentences are non-verbal: the game shows
+  none). `[hey] <role>: the host's shout (seq n, situation 0x..., the call on foot) played from the partner body: ...; 35 ms
+  after the shout`. Not played (one log line, nothing else): a duplicate, a hash this build does not know, under 1.5 s after
+  the last, a partner who is not Sam (his shout is Sam's voice, never from her body), and `voice_sync=1` on both games:
+  `not played here: voice_sync=1 on both games plays the same shout as the partner's talk (STS1)`; 2.5 s later the log says
+  whether his STS1 talk did play one of that situation's sentences within 3 s of the HEY1 (`... was heard once, as the
+  partner's talk (STS1)` or `... was NOT heard as the partner's talk ...`).
+* **A Fragile-suit partner (round 45, the user's decision (d) of 2026-12-05).** When the receiving game's own view of the
+  partner body is Fragile's porter suit (`realbody::SlotIsFragileSuit(partner)`; no new wire flag), her call plays Fragile's
+  radio line "Hey Sam." from her body instead (`heyrules::Verdict::fragile`, whatever the HEY1's Sam flag says: never Sam's voice
+  from her body; the duplicate, unknown and 1.5 s rate checks as before). Fragile has no call or situation line of her own, so
+  the line is loaded on demand: the SentenceResource `e2369193-9b86-eb43-9d75-4de548a3ce94` (voice `vr0040_frg`; its
+  LocalizedTextResource reads "Hey Sam." in English; found offline with `tools/re/ds_archive.py core --strings`) of
+  `localized/sentences/ds_lines_mission/lines_m00210/sentences`, through a StreamingRef {path, GUID} copied into the local
+  player's streaming manager (story_jump's MovieRef pattern: the String ctor `0x14190AA00` / dtor `0x14190AD20`, the
+  StreamingRef copy `0x141DDB460`, the release `0x141DE4320`, the manager's vtable `0x143C1DEC8` +0x10 = its register
+  `0x141DE3F30`; decompiled again, 5 byte checks at install, every call SEH-guarded; a failed check logs
+  `Fragile's line "Hey Sam." is OFF: ...`). The loaded object must be a SentenceResource (RTTI `0x144ADC440`) with that GUID; it
+  plays through `pvoice::PlaySentenceRes` (the same gates, emitter and `DSTalkComponent::PlaySentence` as the Sam shout, the
+  game's own subtitle) only while the partner body is still her suit. The reference is held 15 s after the last play (a second
+  call plays at once), then released (`[hey] host: Fragile's line released 15 s after its last play (played n, loads n, releases
+  n)`). A load that does not arrive within 10 s is released and the call not played; a call that waited over 5 s is not played;
+  3 failed loads (or any faulted call) turn the line off for the session; every failure is one log line and plays nothing. Her
+  own game still mutes her Sam's call (`self_voice=auto`: `[voice] counts: ... local player talks muted n`), and the host's
+  subtitle relay does not show his field line "Fragile: Hey Sam." on her game. The status (`hey 0`) adds `Fragile's line: on,
+  n call(s), n played, n not played, loads n, fails n, late n, releases n, held | not held`.
+* **The launcher's Local test** writes `voice_sync=1` on both games ("Hear your partner's voice", on by default): there the
+  host's shout reaches the guest as his STS1 talk and the HEY1 only confirms it; with the box off (`voice_sync=0`) the HEY1
+  plays it. Until round 45 a Fragile guest's call was never played on the host's game (her character is not Sam); now her
+  porter suit plays her own line (above). A partner who is not Sam and not drawn as her porter suit still plays nothing.
+* **Debug action** `hey` (Dev tab, "Hey" in debug-actions.md): 0 the status; 1 [n] a sandbox-only dev shout (the game's own
+  enqueue, as the shout handler calls it); 2 <0|1> test only: this player's shouts are sent as Sam's.
+* **Proof** (docs/hidden-testing.md "Round 42 G60 follow-up"): `20261204-220410-two-games-hey` PASS (68 steps, 93 s,
+  complete-100, the launcher's Local test ini). A: the host's dev shout (0x62F7EBFD) sent 13 ms after the game queued it (flags
+  0xF); the guest's STS1 played the shout's sentence from his body 1.59 m from her (PlaySentence = 1), her HEY1 came 41 ms after
+  the shout and was not played again (`voice_sync=1 on both games`), 2.5 s later `heard once, as the partner's talk`; no
+  `partner shout` on her game. B: her Fragile shout went out (flags 0x8) and the host did not play it (not Sam); sent as Sam
+  (test), the host played it from her body 1.53 m from Sam 35 ms after her shout (PlaySentence = 1). Saves unchanged, 0
+  game-server writes, the Steam stats guard on in both games.
+* **Proof, round 45** (Fragile's line): `20261205-212538-two-games-hey` PASS (77 steps, 198 s, complete-100, the launcher's
+  Local test ini, the guest in Fragile's porter suit). A unchanged (the host's shout heard once on her game as his STS1 talk).
+  B: her shout (flags 0x8) reached the host 42 ms after it; his game registered the reference, the SentenceResource loaded
+  after 0.05 s (ShowSubtitles 1, text yes) and PlaySentence = 1 on the talking entity 1.52 m from her body's root, 73 ms after
+  her shout; his game showed its own subtitle `Fragile: "Hey Sam."` (relayed to her, not shown there: a field line). Her own
+  game muted her Sam's call (`local player talks muted 1`). Her second call (sent as Sam, test `hey 2 1`) played the same line
+  from the held reference 25 ms after the shout (no second load, no Sam shout from her body); 15 s later the reference was
+  released (played 2, loads 1, releases 1); his status `2 played, 0 not played, 0 not Sam`. Saves unchanged, 0 game-server
+  writes, the Steam stats guard on in both games. Since the body view wins, round 42's Sam-shout play from her body (the
+  PlaySituation path, `hey 2 1`) is proven only by `20261204-220410`.
+* **Not run:** a load failure or timeout in a game (unit tests only), a Fragile partner in the leather jacket (not her porter
+  suit: plays nothing, as before), the pad's own call button (the run's probe pressed RS, LS and Y on the guest's pad: none is the call; the dev op
+  is the game's same enqueue), the zipline call, the 0x6F and gesture tables, the HEY1 play path from host to guest with
+  `voice_sync=0` (the launcherini test may not change `voice_sync`; unit tests only), two PCs (the delay is then unknown: two
+  clocks).
+
+### Far apart (round 41, M7 G61)
+
+Native only (the user's rule): one line in the guest's own info log per situation, no banner, no overlay; the distance stays the
+name tag's suffix. Code: `native/mod/far_apart.{hpp,cpp}` (from player_sync's tick, after ping_relay), the pure part
+`far_rules.hpp` (`st_far_rules_tests`, 85 checks); the vehicles' part `vshare::Regroup` / `GuestBinding` in vehicle_share.cpp.
+No ds.exe call site of its own (reads through game_api, `sync::PartnerNewestPose`, `scene::HostArea`).
+
+* **Who.** The guest of a `host_save=1` session, session.ini `far_notice=0|1` (default 1; `[config] far_notice=N`; the
+  launcher does not write it). The host gets no line (his enemies and vehicles are his own whatever her distance, and he has no
+  AREA of hers to tell another region from a long way): `[far] host: far notice off on the host`.
+* **The zones** (`farrules::Classify`, once a second): **far** when the host's fresh pose (under 3 s, received after his AREA
+  named his area) is beyond `enemy_mirror_radius` + 100 m (350 m by default) for 5 s; **another region** when his settled AREA
+  names another open region than hers for 20 s (the region follow, when on, lands her there in about 9 s first); **in range**
+  within `enemy_mirror_radius` (250 m) for 1 s. Undecided (the decided zone kept, the hold restarted): her own load / area change
+  / fast travel / setup, his fast travel (FAST), his area changing or a section (the scene notices say those), her in a linear
+  section, no fresh pose, the band between 250 and 350 m. `[far] guest: in range -> far: the host 439 m from her (...)`.
+* **The lines** in her game's own info log (`nativeui::Post`), stable texts (no live distance): "<host> is far away: enemies and
+  vehicles are not shared", "<host> is in the West: enemies and vehicles are not shared", and on the return "<host> is back in
+  range: enemies and vehicles are shared again". The same far / region line not again within 2 min (a flap across the edge is
+  quiet: `far (posted within the repost window: quiet)`); a back line only when a far / region line was the last one posted and
+  the last back line is 2 min old. The session's first decision says nothing when they start together (one far line when they
+  start apart). The session's end starts everything afresh.
+* **What 'not shared' means.** Enemies: the host sends his MULEs' frames at 10 Hz within her mirror radius only; beyond it her
+  mirrors are given back and her copies run their own AI (placed at his places within 1000 m). Vehicles: the shared identities
+  still flow (an ADD the host makes far from her is still mirrored: the run's truck), but a vehicle he drives or parks far from
+  her is only re-placed by the binding's next table (every 30 s before) and the drive frames work near the players only.
+* **The return.** On every far / region -> in range (posted or quiet): `vshare::Regroup` asks the host for his vehicle table on
+  the next settled tick (not at the next 30 s period; the wire reason stays 1, a host decodes 0..2 only), clears the re-place
+  cooldowns of his vehicles (one he moved while she was far is put on his spot by that binding) and logs the binding after the
+  answer (`[vshare] guest: regroup (...)`, `... regroup: the host's table came 0.1 s after the ask`). The enemy mirrors need
+  nothing new: his frames resume within her radius and they enter as always. 5 s after the return: `[far] guest: 5 s after back
+  in range: enemy mirrors n (m at the return); vehicles: shared, table n, bound n (...), re-placed n since, ...`.
+* **The v0.14 copies** (vehicle_sync=1..4, or the real ones off): a parked vehicle is reported while its owner stays within 250 m
+  of it, whatever the partner's distance; nothing to rebind there, unchanged.
+* **Debug action** `far_apart` (Dev tab, "Far apart" in debug-actions.md): 0 the state in the log.
+* **Proof** (docs/hidden-testing.md "Round 41 G61"): `20261204-180505-two-games-far-apart` PASS (62 steps, 160 s, complete-100).
+  Both at the MULE camp southwest of Lake Knot City (10 frozen mirrors). She went to the Craftsman: far decided 439 m away 7 s
+  after her goto (her 5 s load, then the 5 s hold), "The host is far away: enemies and vehicles are not shared" posted to her
+  info log; her mirrors were given back (n=0 while far). The host spawned a truck meanwhile (mirrored on her side while far).
+  Teleport to partner: her 10 mirrors were on again 0.0 - 0.6 s after the placement; the back line 1.9 s after it (on her info log
+  in `03-guest-back`); the host's table asked 2.0 s after it and received 0.1 s later (23 vehicles, 20 bound, nothing to
+  re-place); 5 s later 10 mirrors, 20 bound. Saves unchanged, 0 game-server writes, Steam stats guard on both.
+* **Not run:** another open region (needs `section_follow_area=0` and a cross-region move; complete-100 starts in area 200),
+  a vehicle the host moved far from her and re-placed by the regroup (the run's truck was mirrored while she was far), the
+  repost window in a game.
+
+### The host's death and Retry (round 38, G34)
+
+**Measured** (run `20261204-025829`, `two-games-enemy-camp-host-death`; the host killed with `dev_kill` at the MULE camp
+southwest of Lake Knot City, his last save a manual save on the highway 3 km away): `coop_session 7 1` said **no checkpoint**
+before and after that save (a save makes none; the game's death manager 0x142DD0370 retries at once only with one). His
+game: PlayerDied (gs bit 42) at once, Knot Space (bit 9) 4 s later, a 13 s death cutscene (the guest held by the cutscene
+hold, released after it), the Seam (Knot Space; his forward stick moved him 0 m), then 1.1 s after a pad A a loading screen
+(Loading, Setup, Resume Game) and he was back **at his last save's place, 3024 m away, with no load request**: no
+0x14362D750 call (no `[coop] host:` line at all), so as far as the mod can tell the same world (the enemy ownership state
+kept: a MULE truck still `owner guest` after it), 53.8 s in all. So a death without a checkpoint is a repatriation, not a
+save load: no save to follow (whether the game resets any mission state in it was not read). The guest got only the Knot Space banner (G33), her enemy hold and nothing after it: she stayed at
+the camp, 3028 m from him. A death with a checkpoint (an automatic Retry) or the Game Over screen's Retry was not met.
+Round 38 runs since (`20261204-033942`, `-034301`, `-035230`): his death's cutscene comes only with his input in the Seam
+(no stick, no cutscene in 60 s; a 5 s forward stick every 5.5 s started it after 3 tries, 26 s after Knot Space, both
+runs); it lasted 10.4 to 12.9 s; then the Seam again, and the third or fourth pad A (every 4 s) brought the loading screen;
+he was back 3024 m away at his last save's place 52 to 55 s after dying, the same as the first measurement.
+
+What the mod does now:
+
+* **The watch** (scene_sync `DownWatchTick`, log only, both games): `[scene] down #n: this game's Sam (his Sam) is down
+  (died (bit 42)) at (...)`, `[scene] down #n over after S s: this game's Sam is back D m from where he went down (moved;
+  now (...)); seen: died (bit 42) Knot Space (bit 9); this game loaded meanwhile (a Retry or a load)` (the loading screen
+  counts), and on the guest the host's from his AREA and pose: `[scene] down: the host is down (his AREA: Knot Space (bit
+  9))`, `[scene] down over: the host is back after S s, D m from where he went down (moved; now (...), G m from her); seen:
+  ...; her game loaded meanwhile | no load here; <what follows>`.
+* **His repatriation far away** (no load here, a jump over 200 m, she more than 30 m from him, `faint_regroup=1`,
+  host_save=1 and a live session: `scenerules::RegroupAfter`): G35's one-time regroup offer opens with its own text, "<host>
+  died and was repatriated 3.0 km away: hold F or the pad's X to join them (60 s)" (`... ; the regroup offer opens (his
+  repatriation)`, `[scene] regroup offer #n: '...'`); accepted, expired or closed exactly as after a faint ("A faint" above).
+  Not when her game loaded meanwhile (his Retry: the teleport below) or while another regroup runs.
+* **His Retry** (the hook sees index -2: the Game Over screen's Retry, or the death manager's automatic one): `[coop] host:
+  Retry (the in-memory checkpoint) ...` as before (the newest autosave of the world goes to her, approx), then `[coop]
+  host: repatriation (load #n): your Retry: the partner loads your newest autosave now and is teleported to you once you
+  are back in the world; your game's next save is offered to her (none is forced)`. Her banner while it runs: "<host>
+  retried from a checkpoint: you rejoin them (repatriation)". On her side, after the load: `[coop] guest: repatriation:
+  the host's Retry (save #n, <slot>, approx) is loaded: teleport to the host once he is back in the world (60 s at most);
+  ...`; the teleport waits 2 s, then for his STATE to say world with that load's counter and for his pose
+  (`coop::rules::RepatriationTpStep`): `[coop] guest: repatriation (the host's Retry): teleport to the host, back in the
+  world, at (...) (debug action #n: Teleport to partner)`; after 60 s his last known position (`... (his retry load did not
+  end within 60 s here: his last known position) ...`) or none (`... no position of the host within 60 s: no teleport`).
+  Review fix: the story follow's generic teleport (`... teleport to the host (debug action #n ...)`, 2 s after the load, to
+  any partner position) no longer runs while this one waits: it used to fire first, at his stale pre-retry position.
+* **His next save** after a Retry: back in the world, story follow is armed as a "repatriation" (`SectionArm::repatriation`;
+  `[coop] host: story follow: repatriation (load #n): back in the world after your Retry: the game's next save is offered
+  to the partner at once ...`): the game's next save (none is forced) is offered with no 20 s gap and whatever the story
+  (`[coop] host: story follow offer (<slot>, repatriation): load #n ...`), so the mission state of his retry (cargo,
+  timers) reaches her there; she verifies it and is teleported to him as after any story follow. The arm is taken once
+  per Retry (HostStoryTick `repat_done`; not in the world-change block: the hook sets the Retry's counter after the world).
+* **Hidden tests.** `coop_session 7 2` on the host without a checkpoint (the game ignores the request): the detection and
+  her path run as for a real Retry, and now `[coop] host: TEST: the Retry without a checkpoint is ignored by the game: you
+  stay in the world (load #n not pending)`, so his STATE says world again at once (before, it read "loading" for 180 s).
+* **Unit tests:** save_xfer_tests (the repatriation arm: armed whatever the story, no gap, not dropped by a cancelled
+  section entry, a save written before the arm is not its; `RepatriationTpStep` wait / go / late / give up), scene_rules_tests
+  (the repatriation offer's text and flag).
+* **Proven by a run** (`20261204-035230-two-games-enemy-camp-host-death` PASS, docs/hidden-testing.md "Round 38 G34 /
+  G37"): his real death (no checkpoint) and repatriation 3024 m away; her `down over: ... no load here; the regroup offer
+  opens (his repatriation)` and the offer "The host died and was repatriated 3.0 km away: ..."; `scene 10` accepted after
+  12.5 s, placed 3028 m, her check 0.0 m from him. The offer takes the accept only once his wake-up cutscene is over (the
+  presses before it were dropped: OfferIn.can; 12.5 to 15.5 s in two runs), so a real player holds F / X again then.
+* **Not proven by a run:** his Retry with a real checkpoint (none was met), the repatriation teleport and the
+  "repatriation" story follow offer: they moved to their own scenario, `two-games-host-retry` (on the highway, `coop_session
+  7 2`; the camp refuses every save, refusal 0x2), which has not run yet (the round's run budget went to the death run).
+
+### The partner's status (round 38, G36): reverted
+
+Reverted at the user's request (2026-12-04): native UI only; the nametag shows the name only. Round 38 had put the partner's
+health, blood, stamina, battery and boots under the name tag (a bar and a line, an 8-byte block on STN1) and a "<partner>
+is down / in the Seam / back" banner; all of it is gone (the tag, the banner, the STN1 vitals bits, `vitals_rules.hpp`, the
+`name_tags 4` / `5` ops). The partner's down moments keep their own banners (G31 DOWN, G33, G35). STN1 is the v1 frame again
+(flag bit 0 only); a mixed build is refused at HELLO anyway. The old proof run `20261204-022352-two-games-partner-status`
+stays protected as history; its scenario is retired.
+
+### The host's orders relayed to the guest (round 39, G40 phase 1)
+
+The host's orders in progress and the order pieces his Sam carries reach the guest's game as ORD1. Nothing is drawn for
+them: the "Host's orders" panel of round 39 was reverted at the user's request (2026-12-04: native UI only; the orders
+panel is gone, ORD1 stays for logs and follow). Her own game's order list already holds the host's accepted orders after
+each follow (she plays a copy that follows his saves), so the game's own order UI is where she sees them. ORD1 stays: it
+carries the follow-wait flag (G42, her "Waiting for <host> to save" notice), the world progress (G44, her follow verify),
+the order list (G45 mission hold, G46 timers) and the `[orders]` log lines. Read only on both games: nothing in either world
+changes (guest orders and order cargo are later milestones: M9 relays her orders, M6 makes order cargo host-owned).
+
+* **The host** (`order_relay=1`, default; needs `cutscene_sync=1`; native/mod/order_relay.cpp): once a second while in a world
+  he reads his orders in progress (`story::ReadNow`, the G29 record) and the baggage pieces his Sam holds that belong to an
+  order (the baggage manager's array: `+0x80 == 1` held by Sam, `+0xB0` the order, the list item's NameCode `+0x34`; the same
+  byte-checked sites as the actor census). He sends ORD1 (order_rules.hpp: version, flags, the episode, the done CRC, up to 6
+  orders {id, Order No., main / sub}, up to 16 pieces {NameCode, order id}; 16 + 8n + 8m bytes, link channel 6) on a change
+  and once a second, only to a guest whose SCN1 HELLO says `kCapOrders` (0x100): an older build gets none (its link would
+  hand ORD1 to its combat consumers as a bad message). Logs: `[orders] host: N/N byte checks ok; the order pieces Sam carries
+  are read`, `[orders] host: the guest takes ORD1: ...`, `[orders] host's own: Order 5 (main, id 60), Order 6 (sub, id 65);
+  pieces Sam carries: 6: 0x516B8D6D (id 60) x6` (on a change), `[orders] host: sent ORD1 #n (B bytes): ...` (on a change).
+* **The guest** (`order_relay=1`): `[orders] host: Order 5 (main, id 60), Order 6 (sub, id 65)` on each change of the list
+  (`none` when nothing is in progress, `no story state` while he is not in a world), `[orders] host's pieces: ...`, `[orders]
+  guest: the name of id 60: "..."` (once per order while she is in a world; her story tools' line says `order names on`):
+  her log only. A bad ORD1 is dropped with `[orders] guest: a bad ORD1 dropped`.
+* The order name: the mission resource's DescriptionText (a DSMissionDescription in place at `+0x50`) has MissionName, a
+  `Ref<LocalizedTextResource>`, at `+0x8`: the name is `[res + 0x58]` (+0x20 the text, +0x28 its length). Five byte checks
+  in the story tools (the two RTTI attribute entries `0x144DC7800` / `0x144DD55F0` with their type, offset and name; the RTTI
+  names DSMissionResourceBase, DSMissionDescription, LocalizedTextResource); a mismatch turns off only the names (`order
+  names OFF`): her log then shows ids only.
+* Proof: `two-games-host-orders` (docs/hidden-testing.md "Round 39 G40"): `20261204-043243` PASS (with the panel, before
+  the revert); after the revert see docs/hidden-testing.md "Round 39 G40 revert"; round 40 below. Not covered: Sam's pieces
+  changing (pick-up / drop), an order failed, more than 6 orders, `order_relay=0`, a peer without `kCapOrders`.
+
+### The host's orders in her native order list (round 40)
+
+Native UI only: the host's order choices reach her game's own order list, markers and info log; nothing is drawn by the mod.
+
+* **The show / hide mirror** (`order_track_mirror`, session.ini, default 1; the guest; needs `order_relay=1`). The cuff's
+  order list lets a player hide an order (its destination marker and HUD line go away). ORD1 now carries that bit for each
+  order (the game's getter 0x1433423D0: DSMissionInfo `+0x30` bit 19; the order's byte `+7`: bit 0 hidden, bit 1 "read",
+  a decoder refuses hidden without read). Her copy of the order (the same id; she follows his saves, so his accepted orders
+  are in her list) is set with the game's own setter 0x143344CE0 when the bits differ, at most once per 500 ms tick, 3 tries
+  a minute per order. Only when the order is in progress here too (`+0x2C` state 4), and only what the cuff itself allows:
+  never a main order (the resource's `+0x46` kind 0: the cuff's toggle refuses those) and never one whose "never toggled" bit
+  4 is set. The setter (Ghidra: callers only the cuff toggle 0x1431F9D10 and the HUD's unhide 0x14281B110) sets the bit and,
+  when "hidden or not active" changed, rebuilds the destination list itself (0x1433E1270, under its own SRW lock): safe on
+  the game thread outside the cuff UI. Byte checks: the getter, the setter (159 bytes, the rel32s wildcarded) and the
+  refresh, plus two RIP targets (the MissionSystem global 0x147C0AFF8, the refresh); a mismatch turns the mirror off, a
+  fault in the call turns the setter off (`[orders] the hidden setter faulted`). Logs: `[orders] guest: order list show /
+  hide: 5/5 byte checks ok; the hidden bit read, the setter on (her orders follow his)`, `[orders] track: Order 6 host
+  hidden=1 guest hidden=0 -> set (id 65); now hidden=1; destination markers (type 9): a -> b`, a recount 2 s later; a
+  non-set outcome (`not in progress here`, `a main order`, `never toggled`, `given up`) once per change. The host only reads.
+* **Order notices** (her info log, the game's own localized items): `Order undertaken: "<name>."` (0x2E4BD2BB) when an
+  order appears in the host's list after she is in the world, `Order completed: "<name>."` (0x3D1B214F) when one she saw in
+  progress leaves his list completed (ORD1 flag `kFlagDone` 64: the host lists up to 4 ids whose state went to 4 when they
+  left his list, for 30 s). The name is her own game's (her language); a "<host> undertook" text line was not used: it would
+  be English only, and the order becomes hers too with the next follow. The orders running at her join are a baseline and
+  post nothing; more than 2 new at once is a load (nothing posted); the seen / done ids live across reconnects (32 each), so
+  a reconnect posts nothing again. Logs: `[orders] guest: order notices on: the host's orders already running are not posted
+  (...)`, `[orders] guest: notice Order undertaken: "..." (the host's Order 39, id 320) (queued for the info log)`, then the
+  `[nativeui] post` / `held` lines of "Native UI".
+* **host_save=1 guest only** (round 40 review; `orderrules::MirrorGate` / `NoticeGate`, `st_order_rules_tests`): the mirror
+  and the order notices act only when her game runs the host's save. A host_save=0 guest plays her OWN real save: the setter
+  would write his show / hide into her save, and his orders are not hers, so both stay off whatever `order_track_mirror`
+  says (his orders are still logged). One line at start-up: `[orders] guest (host_save=0): her order list follows his show
+  / hide: off (host_save=0: she plays her own save); his order changes in her info log: off (host_save=0: ...)`; a
+  host_save=1 guest logs `on` / `on` (or `off (order_track_mirror=0)` for the mirror).
+* **The G46 timers** (see "Order timers"): her native timer follows his (`timer_sync`) and waits for his end
+  (`timer_hold`): log lines plus at most one info-log line; nothing drawn.
+* Status / test op: `order_track` (docs/debug-actions.md "Order track").
+* Proof: `two-games-host-orders` (docs/hidden-testing.md "Round 40: orders in her native order list"), runs
+  `20261204-093939` and `20261204-094441` PASS: the host hid and showed Order 6, her copy followed each within a second, and
+  its diamond destination marker left and came back on both screens; her info log reads 'Order undertaken: "Escape the
+  Battlefield."' for Order 39 (`02a-guest-undertaken.png`). The marker count the log gives (the user-marker
+  pool's type 9) stays 0: that pool does not hold mission destinations; the screenshots are the marker proof. Not covered:
+  'Order completed' in a run (unit tests only), the bit across her save and reload, a main order (the cuff cannot hide one).
+
+### Native UI (round 40)
+
+The user's rule (2026-12-04): native game UI wherever possible; the mod draws nothing in the player's face but the
+partner's name tag (name only). The mod's notices go through the game's own **info log**, the short text lines at the
+left of the screen that the cuff keeps a history of (native/mod/native_ui.{hpp,cpp}, the pure part in native_ui_rules.hpp,
+`st_native_ui_rules_tests`). Proven solo, then in two-games runs: the co-op banners now post through it as events ("Notices
+as info-log lines" below). Still to come: G12 leave / drop notices, G48 subtitles.
+
+* **API** (any thread): `nativeui::Post(utf8)` queues a line of text through the game's passthrough item `0x3F549218`,
+  whose localized text is `{0}`; `nativeui::PostLocalized(hash, arg)` one of the game's own localized items with one
+  string argument (`native_ui_rules.hpp kItems`: `0x2E4BD2BB` 'Order undertaken: "{0}."', `0x3D1B214F` 'Order completed:
+  "{0}."', `0x67FE6160` "{0} has delivered your cargo.", `0x5975A4C8` "{0} completed.", `0x1482BA31` "Connection with {0}
+  has strengthened."). The text is converted to UTF-16 (controls to spaces, spaces collapsed, `{` `}` to `(` `)` so it is
+  never a format slot, bad UTF-8 to U+FFFD, at most 120 units with "..." and never a split surrogate pair).
+* **Game thread only:** the queue (16 lines, an SRWLOCK) is drained by `nativeui::Tick` from player_sync's tick (after
+  `debug::OnTick`), one post a tick at most: the game's WString allocator and the manager's lock are used from the game
+  thread only, never from the link thread.
+* **Limiter** (`rules::Limiter`): the same line (item + text, FNV-1a key) within 10 s is dropped (`[nativeui] dropped (the
+  same line within 10 s): ...`); at most 3 lines in 2 s and 300 ms between two, the rest wait in the queue; a line queued 15 s
+  ago is dropped (`dropped (queued N s ago ...)`).
+* **The HUD's hold:** the HUD computes a suppression mask each frame (`0x14308EF90`; mask at mgr `+0xFD8`, the first reason
+  at `+0xFE0`): bit 1 is the timed hold the Continue's episode title sets (`0x1430917C0`), bit 5 comes from the mission flags
+  `0x267` / `0x5087`, bit 6 from area 600, bits 13-15 other states. An item shows under reason n only when its show byte n
+  (item `+0x38 + n`, 16 bytes) is set; `{0}` has mask `0x8001`. A line posted under a reason that hides its item still lands in
+  the ring but never shows (run 1 below), so `Tick` keeps it in the mod's queue (`[nativeui] held: the HUD's suppression 0x2
+  (reason 1) hides item 0x3F549218 (show mask 0x8001): ... waits in the queue`, once a line) until the reason clears or the
+  line is 15 s old. Which reasons a cutscene, the private room or Game Over set is **not measured**.
+* **The call** (mirrors the game's own caller `0x142DDF06B`): `0x1430929F0(mgr, u32 hash, FmtArg* a0, a1, a2, a3)`, mgr =
+  `*(UISystem + 0x48)`, UISystem = the global `0x147C00128`, read directly (its getter `0x1430125A0` raises the game's fatal
+  error when null; the global's address is checked as the getter's RIP target at `0x1430125B9`). FmtArg is 0x18 bytes: `+0`
+  u64 number, `+8` u8 type (0 none, 2 int, 6 string), `+0x10` WString. a0 = type 6 with a WString built from UTF-16
+  (`0x14191CA20`; `0x14191C9E0` is not UTF-8: it widens bytes and treats 0x01 as an escape) and copied in with `0x14191CAF0`;
+  a1..a3 = the shared empty string (`0x14191CAA0`); every WString is released after (`0x14191CAD0`). The call looks the hash
+  up in the info-log table (mgr `+0x20`: `+0x20` i32 n, `+0x28` item**; item `+0x20` hash, `+0x28` the localized text, `+0x34`
+  duration, `+0x38` the 16 show bytes; a missing hash makes the game post "Not found info log table item [{0}]", so the mod
+  refuses a hash it does not find), formats the text, takes the manager's lock (`+0xFD0`) and pushes the line into the
+  100-entry ring (`0x143084D10` on mgr `+0x28`, 0x28 bytes an entry: `+0` WString, `+8` hash, `+0x18` time, `+0x20` flags 1 in
+  use / 2 handed to the HUD / 4 done, `+0x24` show mask; the total count at mgr `+0xFC8`).
+* **Safety:** 9 byte checks at Install (the post, the manager getter `0x14307A4F0`, the UISystem getter and its global, the
+  ring push, the four WString functions, the game's own `{0}` caller `0x142DDF05A`); before every post the manager, the lock,
+  the table (1..8192 items) and the item are read and checked; the call runs under `__try`. A failed check, an unreadable
+  manager or a fault turns the notices off for the run with one line (`[nativeui] notices OFF: ...`), never a crash.
+* **The manager's lock** (round 40 review; Ghidra: the post takes `mgr + 0xFD0` with TryAcquireSRWLockExclusive, else
+  AcquireSRWLockExclusive, before the table lookup / format / push, and releases it only on its normal return): a fault
+  caught inside would leave it held and the game's next info-log post (312 callers) would block forever. So the mod posts
+  only when the lock word reads 0 (else `[nativeui] busy: the info log manager's lock (mgr + 0xFD0) is held ...: "..." waits
+  in the queue`, retried next tick), and after a fault a word still held after ~20 ms is released with
+  ReleaseSRWLockExclusive before the notices turn off (`[nativeui] the game's info log call faulted: the manager's lock
+  (mgr + 0xFD0) was left held: released ...`). The game thread is the only poster, so a word free before the call and held
+  after the fault is the mod's; a reader's short hold is waited out, not released.
+* **Switch:** session.ini `native_notices` (default 1; `[config] native_notices=1`); `0` logs `[nativeui] notices off
+  (native_notices=0)` and `Post` returns false. Start line: `[nativeui] notices on (native_notices=1): 9 byte checks ok; ...`.
+* **Logs:** every post `[nativeui] post: <item> 0x<hash> "<text>": ring count a -> b, newest slot s item 0x<hash> "<the
+  ring's text read back>"; the HUD's suppression 0x<mask> (reason r)`.
+* **Debug action** `dev_infolog` (docs/debug-actions.md "Dev infolog"): `0` the status, `1 [n]` a test line, `2 <0..4>` a
+  localized line, `3 [n]` the same line twice.
+* **Proof** (docs/hidden-testing.md "Round 40: the native info log"): `20261204-083614-native-infolog-solo` PASS (final code) and `20261204-083347-native-infolog-solo` PASS (before the hold logic). Not proven: a post during a cutscene,
+  the private room or Game Over, the 15 s stale drop, the burst wait, `native_notices=0`, a byte-check failure. The co-op
+  events: "Notices as info-log lines" below.
+
+### Notices as info-log lines (round 40)
+
+The co-op banner box at the top centre is gone for players: each banner is now an **event**, one line in the game's info
+log when the situation starts (and one when it ends where that helps), through `nativeui::Post` above. The pure part is
+native/mod/notice_rules.hpp (`st_notice_rules_tests`, 161 checks).
+
+* **The event rule** (`rules::Channel` / `Step`): a situation is keyed by its stable text (FNV-1a). A new text posts once;
+  the same text never again while it lasts, nor within 30 s of its last post (`kRepostMs`; a flapping situation posts once:
+  `[notice] <channel>: "<text>" again within 30 s: not posted again`). Its end text (where it has one) posts when the
+  channel goes quiet, only if the situation lasted 1 s (`kEndMinMs`); a new situation in its place posts itself instead. The
+  texts carry no live counters (no seconds left, no %, no distance): the countdowns stay in the log and the F9 menu.
+  native_ui's own limiter (the same line within 10 s, 3 lines in 2 s, the HUD's hold) still applies on top.
+* **Channels** (coop_session.cpp `NoticeEvents`, game thread, after BuildView; `NoticeTick` with host_save=0): `session`
+  (the host-held save session: guest and host chains), `scene` (the partner's cutscene / section / down / faint and the
+  regroup offer, scene_sync's `View::event` / `event_end`) and `story` (host_save=0 "Your story differs ..."). Each logs
+  `[notice] <channel> started|ended: "<text>" (queued for the info log)` (or `(log only: the native notices are off)` /
+  `(not queued: the queue is full)`), next to native_ui's `[nativeui] post: ...`.
+* **The texts.** Guest: "Connection to <host> lost: reconnecting" / "Connection to <host> is back", "<host> is at the title
+  screen", "Syncing story with <host>: their save loads when you are clear" / "... loads in 10 s", "Waiting for <host> to
+  save: you follow their story then", "<host> retried from a checkpoint: you rejoin them", "<host> loaded another save: you
+  follow them", the lock's "Deliveries count on <host>'s game; relay comes later" (and its start / terminal texts), the
+  order hold "<host> leads this order ..." (now also wired: ordertimers' timer note), and the late-join offer below. Host:
+  "<partner> is joining: sending your save", "Your partner joins at your first save", "Saving so <partner> follows your
+  story", "<partner> follows your story at your next save", "<partner> is in your world", "<partner> connected: they join when
+  you start the game", "Your save could not be sent to <partner>: <why>". Scene: "<name> is in a cutscene" (held: "...: you
+  wait until it ends (at most N s)" with the fixed cap, kept: "...: you keep playing"; held cutscenes end with "<name>'s
+  cutscene is over: you go on"), the sections ("<host> is in a flashback (WW1)"; the return countdown as "<host> is back in
+  the open world: you go on shortly"), "<host> is in Knot Space", "<host>'s game is over", her faint / down texts, and the
+  regroup offer without its "(N s)". Failures keep one line: "Game versions differ: A vs B. Update both games." and "Co-op
+  save session stopped: <reason>" / "Co-op save session off: ...".
+* **Log only** (still in the F9 menu header as `Notice: <banner>` and in the log; nothing reaches the info log; pure
+  diagnostics a player cannot act on): host_save=0's "Co-op features OFF ..." (round 40: no banner and no seconds; the log
+  line `[coop] notice shown: co-op features OFF: ...` and the F9 menu's `OFF: ...` status only), the boss watch's "enemy
+  sync off" (boss_watch.cpp), the ride's health guard / landing shield / Use Vehicle "off" notices (ride_together.cpp), the
+  shared vehicles' "follower off" / "smooth follower off" (vehicle_drive.cpp), the partner tackle's "off" notice
+  (partner_tackle.cpp).
+* **Info-log lines outside the session chain** (round 40 review; once per situation): the save guard off on a running
+  session (save_guard.cpp, once a session): "Co-op: a save while you ride as a passenger may record Sam at the seat" (or
+  "Co-op: riding as a passenger is off on this game"), with `[save] notice: Save guard off: <why>. ...`; the textures not
+  extracted (texture_share.cpp, once a session): "Co-op: Fragile's colours arrive slowly until your textures are extracted
+  (...)" / "...: quit and press Extract textures in the launcher"; the texture budget (once per 10 min window, each side):
+  "Co-op: your newest Fragile texture edits reach your partner in a few minutes" / "Co-op: your partner's newest Fragile
+  texture edits arrive in a few minutes".
+* **Offers.** The regroup offer (G35) and the **late-join offer** each are one line naming the hold key. The late-join
+  offer ("You joined while <host> was playing: hold F or the pad's X to teleport to them") now takes F or the pad's X held
+  0.8 s (`scenerules::kRegroupHoldMs`, the regroup offer's keys; the pad not on the Local-test host's window) while she is in
+  the world, no load runs, no cutscene and no scene hold: `[coop] guest: Teleport to host accepted (<key> held S s; debug
+  action #n: Teleport to partner)`. The F9 menu's Teleport to host stays.
+* **Elsewhere.** The ride prompt: one line "Hold X / F to ride with <name>" when the ride becomes possible (no %), for a
+  new vehicle / partner at once, else once per approach (the prompt closed > 30 s and not within 60 s of the last post:
+  `notice::rules::PromptPost`, `[ride] prompt line posted: "..."`); the ride /
+  vehicle / tackle results ("Off the ...", "Too fast to get off", "No answer from the driver", "Summoning ...") post once each
+  (their `Say`). 'Keep playing' stays an F9 button. The boss health posts only at thresholds: "<host>'s <boss>: 75% / 50% /
+  25% health left" and "...: defeated" (`rules::HealthSteps`: the first reading is a baseline, a rise posts nothing;
+  `[boss] health step N%: "..."`; the puppet Higgs's life line the same with `boss_puppet_life_line=1`). BT events
+  ("A BT senses your partner", "Your partner was caught by a BT", ...) post as lines, at most one per 8 s
+  (`[bt] toast: "..." (to the info log)`); the BT catcher's toast once, without its health.
+* **Switches** (session.ini): `overlay_banners` (default 0; 1 draws the old banner box too, developers only; `[config]
+  native_notices=1 overlay_banners=0 startup_hint=0`), `startup_hint` (default 0; the Local test's windows keep it),
+  `bt_markers` (now default 0: the BT world marks off, the BT lines say it). The name tag (name only) is unchanged.
+* **The one custom screen left: the guest's full-screen waiting panel**, the documented emergency fallback only. It shows
+  only when the game's own title cannot carry the session (the native title's byte checks fail, `coop_test_title_off=1`, or
+  the title label cannot be used at run time: then without an input block); with the native title it never shows. See
+  "The guest's waiting screen, fallback only" in section 5. Every other notice is an info-log line, the F9 menu or the log.
+* **Proof** (docs/hidden-testing.md "Round 40: co-op notices as info-log lines"): `20261204-090934-two-games-guest-lock` PASS
+  and `20261204-091121-two-games-host-down-banner` PASS; the screenshots show the line at the left and no box. Built, not run:
+  the late-join hold, the ride prompt, the boss steps, the BT lines, the cutscene start / end lines, most host-side texts.
+
+### Order cargo is the host's (round 40, M6 G50)
+
+The guest (host_save=1) plays a copy of the host's world. Every load of his save (her late join, a story follow, a rejoin, a
+repatriation) puts a copy of everything his Sam carried at save time on her Sam, his order cargo too (probe R2). The cargo
+model the user chose: she keeps her own pack (equipment, materials, her non-order cargo); **order cargo is the host's** (drawn
+on his partner body on her screen), so her copy of it goes.
+
+* **When:** once per load of the host's save (`coop::LocalWorldSerial` changes), 4 s after her world is ready
+  (`coop::WorldReady`; a load in between restarts the wait). `cargostrip::Tick` in player_sync's tick (game thread).
+* **What:** the baggage manager's array (`[0x147BF4968] +0x20 + i * 0x240`: `+0x21` the state, `+0x28` the
+  DSGameBaggageListItem, `+0x80 == 1` held by Sam, `+0xB0` the order). Each held piece is classified by
+  `cargorules::Classify` (cargo_rules.hpp, `st_cargo_rules_tests`): list item attribute (`+0x3A`) not 0 = personal, kept; a
+  gear case (`+0x3B` 2 weapon, 4 equipment, 10 cart, 12 ladder) = kept; no order link = kept; attribute 0 with an order link
+  = **order cargo**. A piece whose list item is not read is kept (never strip what is not understood).
+* **The strip:** the game's own script export `DeleteBaggage(u32 id)` (thunk `0x142CD1460` -> `0x142CD6D40`, registered in
+  `0x142C06C30` as `DSBaggage2Manager_sExportedDeleteBaggage`). It pushes a type 2 request (`+4 -1` by id, `+8` the slot
+  index) onto the manager's request array (`+0x46D9F0`, dev_give's push `0x142C2A9C0`, no lock: game thread only). The
+  manager's update `0x142C95530` finds the piece by the id's low 13 bits (`0x142C95B2B`), takes it only when `+0x21` is 1, 2
+  or 8 (`0x142C95B66`; `cargorules::DeleteTakesState`), and in the type 2 branch (`0x142C961C2`) takes a held piece off its
+  holder (`0x142C50150`) and queues its entity for deletion (`0x142CA00D0`). Called under `__try`.
+* **strip_order_cargo** (session.ini, the guest's; the launcher's Debug option "Remove your copy of the host's order cargo",
+  on by default, written for every host_save guest): `1` strip (default), `2` lock (left on her Sam; the guest lock G41
+  refuses its delivery), `0` off (the duplicate is only logged: the control run). The host and a host_save=0 guest never strip.
+* **The checks:** 2.5 s after the strip a census proves the order pieces gone and every other piece kept (one retry with
+  DeleteBaggage when a piece is still there). 3 s and 15 s after it, her copy of each affected order is read
+  (`story::MissionInfoOf`): a strip that takes it out of progress (state 4 / 0x800 -> anything else,
+  `cargorules::StripBroke`) is logged `BROKE`, and that order's cargo is **locked, not stripped**, for the rest of the session
+  (`cargorules::Decide`). Point 11's run: Order 2 stays at state 4 (the strip does not break her copy of the order).
+* **The player sees:** one line in her game's own info log for a pass that stripped or locked anything: "`<host>` carries
+  the order cargo" (locked: "...; your copy is locked"), through coop_session's notice chain (8 s; `[notice] session started`
+  and `[nativeui] post`). Nothing is drawn (native UI only).
+* **Byte checks** (`cargo_strip.cpp`; a mismatch is `[cargo] byte check FAILED: ...`): the baggage array 5 (order_relay's
+  sites and the manager global); DeleteBaggage and its consumer 10 (the thunk and its target, the body's request, the push site
+  with the manager global and the push target, the consumer's lookup, state test and type 2 branch with its delete target).
+  The delete path failing = order cargo is locked instead of stripped; the array failing = no pass (logged).
+* **Logs:** `[cargo] guest: load #N (her world ready): her Sam carries n piece(s), k of them order cargo; strip_order_cargo=1
+  (strip)`, one line per piece (`#idx: 0x<NameCode> attr a case c vol v order id state s: <verdict> -> stripped|locked|kept|LEFT
+  (the duplicate)`), `after the strip ...: the order cargo gone k/k, everything else kept m/m (ok)`, `her order id 20 after the
+  strip (+3 s): state 4 -> 4 (still running)`, `[coop] guest: order cargo note "..." (her info log)`.
+* **Debug action** "Order cargo" (`order_cargo`; docs/debug-actions.md): `0` status and a census, `1` the pass now.
+* **Proof** (docs/hidden-testing.md "Round 40 G50"): `20261204-131359-two-games-order-cargo` PASS (point 11: Order 2's morphine
+  `0x2A49BC9E`, order 20, stripped; the Porter Boots kept; Order 2 still in progress; her cargo menu shows nothing on her back)
+  and the control `20261204-131920-two-games-order-cargo-off` PASS (the morphine left on her Sam).
+* **Not proven:** the body bag (Order 3, id 30) and bombs (no post-pickup seed exists:
+  `two-games-order-cargo-bodybag` is written for later); a story-follow or repatriation load in a hidden run (the pass runs on
+  every serial change; the run proves the late-join load); a real two-PC session.
+
+### Her own kit across loads (round 42, M8 G62)
+
+Every load of the host's save (a story follow, her late join, a rejoin, her Game Over's reload, a repatriation) gives her Sam
+a copy of what his Sam carried at save time, so her own gear (what she was given, picked up, threw or built with) reverted to
+his. The user's cargo model: she keeps her own pack, only order cargo is the host's. Now her **kit** is put back after each
+load (guest_kit.cpp; pure part kit_rules.hpp, `st_kit_rules_tests`).
+
+* **Her kit:** the pieces on her Sam (`+0x80 == 1`) whose NameCode is on dev give's allow list (give_rules.hpp: weapons,
+  throwables, tools, equipment, boots, supplies, the late unlocks) and that are not the host's (`cargorules::HostOwned`: order
+  cargo, body bags, bombs). Never story cargo, never materials or her other cargo (counted as "other pieces", logged).
+* **The snapshot:** every 2 s once her world's own restore settled (logged when it changed: `her kit changed (load #N)`), and
+  right before coop_session's in-world load call of a host save (`guestkit::BeforeLoad`: `snapshot before the load
+  (story_follow)`). A read that finds no kit piece while the snapshot has some is not taken (`kitrules::SnapshotPlausible`).
+  Her first world in a game has no snapshot: it becomes the snapshot (`no snapshot yet`).
+* **The pass:** once per load (`coop::LocalWorldSerial`), 5 s after her world is ready and once G50's strip settled
+  (`cargostrip::PassSettled`, at most 20 s): `kitrules::Compute(snapshot, her Sam now)`. Each missing piece is added through
+  the game's own `CreateAndAddBaggageToPlayer(code, slot 1 = on Sam)` (dev give's script export, thunk `0x142CD1440` ->
+  `0x142CD6A60`; at most 24 a load, 4 a tick, each code's list item looked up first through `GetBaggageListItemByName`
+  `0x1433C8CE0` and its RTTI checked). Each surplus **consumable** (a grenade or throwable, a ladder, an anchor, a PCC, a repair
+  spray, a blood bag, a spare magazine: `kitrules::Consumable`) is removed through G50's verified `DeleteBaggage`
+  (`cargostrip::KitDelete`: the slot re-read, held by Sam, the same code, a state the consumer takes), newest first. A surplus
+  weapon, equipment piece or pair of boots stays (logged `= <name> xN kept`). 3 s later (and once more at +5 s) a census
+  proves her kit back: `after the restore (load #N, +3.0 s): ...; 0 surplus kept (ok)`, else `NOT restored`.
+* **guest_kit** (session.ini, the guest's; the launcher's Debug option "Keep your own gear when the host's save loads", on by
+  default, written for every host_save guest): `1` restore (default), `2` logged only (the control), `0` off. Only on the
+  host_save=1 guest whose saves are redirected (`kitrules::Gate`): never on the host, never on a real save.
+* **Byte checks** (guest_kit.cpp; `[kit] byte checks: CreateAndAddBaggageToPlayer and the baggage list lookup 12/12 (ok)`):
+  the thunk and its body, the push site and its target, the manager global's load, the lookup's global and jump (7 sites, 5 RIP
+  targets). A mismatch turns the adds off (`[kit] byte check FAILED: ...`); the removes need cargo_strip's DeleteBaggage checks.
+  Every game call is on the game thread under `__try` (a fault turns the adds off for the run).
+* **The player sees:** nothing new; her cargo menu shows her gear again. No UI (`[kit] ...` log lines only).
+* **Debug action** "Guest kit" (`guest_kit`; docs/debug-actions.md): `0` status and a census, `1` snapshot now, `2` the pass now.
+* **Proof** (docs/hidden-testing.md "Round 42 G62"): `20261204-184827-two-games-guest-kit` PASS (story-pack point 11): she was
+  given a sticky gun and 2 hematic grenades, the host 2 blood bags; after his story save's follow load (load #2) G50 stripped his
+  morphine, then her pass added the 3 pieces through CreateAndAddBaggageToPlayer and deleted the 2 surplus blood bags through
+  DeleteBaggage; at +3.0 s her kit was back (Porter Boots, Sticky Gun x1, Hematic Grenade (Lv. 1) x2, 0 surplus) and 0 order
+  cargo on her Sam; the host kept his morphine. Host saves unchanged, 0 game-server writes.
+* **Not kept:** ammo counts, PCC charges and boots / gear wear (a piece comes back new); materials, chiral crystals and her other
+  (non-allow-listed) cargo; her kit across sessions (no kit file: the coop-guest folder is fresh each session). Not run in a
+  hidden run: a late join or rejoin load, her Game Over's reload, the guest_kit=2 control, a real two-PC session.
+
+### The host pays for what she spends (round 42, M8 G63)
+
+The guest plays a copy of the host's world, so every load of his save gave her back what she had paid at a structure's
+terminal: his chiral crystals and the material pieces his Sam carried. Unlimited materials. The user's decision
+(2026-12-04): **the host pays**. Each payment she makes is debited once from his stock in his game, never below zero; no
+free refill, no guest wallet (res_ledger.cpp; pure part ledger_rules.hpp, `st_ledger_rules_tests`).
+
+* **What counts as her payment:** the terminal's contribution commit (`0x142CF98E0`, Upgrade Structure / a road) and the
+  repair commit (`0x142D32AA0`), read in world_share's AddOwn / AddRepair detours right after the game's own call, only from
+  those commits' call sites (the return addresses `0x142CF996D` / `0x142D32B97`; a story script's SetConstructionLevel and the
+  dev tool's MATS are not her inventory). The amounts are the commit's int32[6] (crystals, resins, metals, ceramics,
+  chemicals, special alloys); the material pieces it consumes are the request's list (`+0x70` / `+0x78`, repair `+0x48` /
+  `+0x50`: pointers to the baggage manager's slots), read before the game takes them off her Sam: each piece's baggage index,
+  NameCode (list item `+0x34`), material (item `+0x40`, a `DSGameRawMaterialtListItem`, its `+0x48` index) and amount (slot
+  `+0x100`, f32), checked against the amounts (`PiecesMatchAmounts`). A PCC she builds with counts only with `guest_kit=0`
+  (her held PCCs before / 1.5 s after her own new build): with `guest_kit=1` her PCCs are her own kit (G62) and never
+  refill, so the host does not pay for them (`a PCC build: her PCCs are her own kit ... the host does not pay`).
+* **The spend record:** LDG1 on channel 6 (`ledger_rules.hpp`): an id (her game's nonce + a sequence number), the kind, the
+  amounts and up to 8 pieces; 44-172 bytes. Sent only to a host whose SCN1 HELLO says `kCapLedger` (`0x4000`), resent every
+  3 s and on each new link session until he answers (`kResendMs`; 32 open at most). Her log: `[kit] guest: spend #1, a
+  contribution: chiral crystals 32 (her chiral crystals now N), 0 piece(s) -> the host pays` (the count is read in her next
+  tick, before the menu's own crystal deduction lands).
+* **The host pays** (game thread, his world ready, never during a save): each id **once** (`ledgerrules::Applied`, 256 ids
+  with their answers for the game's life). Chiral crystals through the game's own `AddChiralCrystalCount(-n)` (the script
+  export `0x1426E6530`; `CrystalDebit`: what he has, the rest the shortfall), his count read before and after. Material /
+  PCC pieces through G50's verified `DeleteBaggage` (`cargostrip::KitDelete`) of the pieces HIS Sam carries
+  (`MatchPieces`: the same baggage index, NameCode and amount first - her world loaded his save, usually the very piece -,
+  then the same NameCode and amount, then smaller pieces of that NameCode; a larger piece is never taken: no over-debit, the
+  rest is short), checked 2 s later. Log: `[kit] host paid for <name>: spend #1 (a contribution): she spent chiral crystals
+  32; he paid chiral crystals 32 (his chiral crystals 18753 -> 18721; 0 piece(s) deleted ...); short nothing; session total
+  1 spend(s): paid chiral crystals 32, short nothing`. He answers (LDG1 ack: applied / seen / off / refused, paid, short, his
+  crystals after); a resend gets the same answer and **no second debit** (`spend #1 from <name> seen before (a resend): not
+  debited again`).
+* **The host's save:** his next save carries the debit, so after her next load her stock equals his: `[kit] guest: after
+  load #2 her chiral crystals 18721, the host's after spend #1 18721: equal (her stock follows his)`. This is M8's one
+  sanctioned change to the host's real save: only through the game's own consume paths, once per spend id, never below
+  zero, logged on both games. A dev / test spend (flag `dev`, `resource_ledger 2`) is applied only while his saves are
+  sandboxed (else `refused`).
+* **resource_ledger** (session.ini, both games; the launcher's Debug option "The host pays for what the guest spends", on by
+  default, written for every host_save host and guest): `1` the host pays (default), `0` off (her spends refill at her next
+  load, as before). Only with host_save=1 (`ledgerrules::Gate`), the guest's spends only while her saves are redirected. An
+  old host (his HELLO without `kCapLedger`): `[kit] guest: the host's game does not take the resource ledger ...: what she
+  spends is NOT paid by the host`, logged once; nothing is debited. Needs world_sync=1 and world_contrib=1 (the detours).
+* **Byte checks** (res_ledger.cpp; `[kit] ledger byte checks: the commits' requests and pieces 10/10 (ok);
+  AddChiralCrystalCount ok`): the two AddOwn / AddRepair call sites (`lea rdx, [rsi + 0x54]` / `[rdi + 0x2C]`), the two list
+  reads, the request builder's material read and its getter `0x14343BA30`, the amount read (`vaddss ..., [rsi + 0x100]`),
+  the two commits' vtable slots (`0x143DE11C0` / `0x143DE7218` + 0x18), and AddChiralCrystalCount with its player-system
+  global. A mismatch: `[kit] ledger byte check FAILED: ...`; the pieces off (amounts only) or the crystal debit off.
+* **The player sees:** nothing new; the host's crystals and materials go down by what she paid. No UI (`[kit] ...` lines).
+* **Debug action** "Resource ledger" (`resource_ledger`; docs/debug-actions.md): `0` status, `1` resend the newest
+  answered spend, `2 <n>` a test spend of n crystals, `3` the material pieces Sam carries (round 45).
+* **Road devotes (round 45, M10 G80 phase B):** her devote at an auto-paver is a spend of kind `road` (5) that carries the
+  paver; the host applies it to his paver first and pays only what it took, or refuses it (nothing debited, the reason in the
+  answer, her native line). Section "Roads and signs".
+* **Proof** (docs/hidden-testing.md "Round 42 G63"): `20261204-192259-two-games-host-pays` PASS (complete-100, the first run): she
+  paid 32 chiral crystals through the game's upgrade UI; the host's game debited 32 once (18753 -> 18721, his status read
+  before and after); her debug resend was answered `seen before` and his count stayed 18721; after his story save and her
+  story-follow load her crystals were 18721, equal to his. Real saves unchanged, 0 game-server writes.
+* **Not proven in a game:** material pieces (the piece read, match and DeleteBaggage debit: unit tests and byte checks only;
+  complete-100's terminal run pays crystals), a repair, a PCC build with guest_kit=0, a shortfall, an old peer, two PCs.
+
+### The partner's BB (round 42, M8 G64)
+
+Each game reads its own BB and the partner's game shows it **only as the partner body's pod look** (the pod prop's light):
+no panel, icon, banner, text or tag extra (the user's native-UI rule). Nothing is written to either game's BB
+(bb_state.cpp; pure part bb_rules.hpp, `st_bb_rules_tests`).
+
+* **What is read** (four times a second, read only, fault-free reads): Sam's DSPlayerParamComponent `[Sam + 0x54C0]` (its
+  RTTI checked): the stress `+0x4334` against its maximum `+0xFB0` (1000 on complete-100), the game's own danger flag `+0x433C`, at
+  max `+0x7F71 0x10`, rising this frame `+0x45DD 0x20`. "BB working": the pod (inventory `[Sam + 0x54C8] +0x4D48`, an entity
+  with a DSBBPodComponent) and its blacked-out bit (inventory `+0x4C81 0x08`, what the player system's update sets for the
+  game's SetBBPodBlackRequested at `0x1426D6426`). The probe (`bb_state 1`, run on both games of the gate run) read: stress
+  0 / max 1000, danger 0, `+0x7F71 0x00`, `+0x45DD 0x02`, `+0x7F70 0x01`, flags `0x5D..0x5F` 0 0 0, affection level 10
+  (points 255), inventory `+0x4C81 0x06` (pod black 0), the pod entity with its DSBBPodComponent, the system's stress-rate
+  slot -1 and black request 0; the real pod carries **no** light shader variables (so the sender sends the tier, not a
+  light).
+* **The state** (`bbrules::StateOf`): the percentage (0..100), the flags (valid, at max, danger, rising, pod, pod black,
+  working = a pod not blacked out) and a tier with hysteresis: calm, uneasy (from 35 %, back below 30), stressed (from 70 %
+  or the game's danger flag or at max, back below 65), not working (no pod or blacked out). Logged on a change: `[bb] host:
+  own BB: stress 24 % (calm), pod working`.
+* **BBS1** (channel 6, 32 B, its own tag: an older build drops it): `"BBS1"`, version 1, flags, pct, tier, seq, an optional
+  light (rgb + intensity). Sent only to a partner whose SCN1 HELLO says `kCapBb` (`0x8000`); a tier / flag change at once (at
+  most twice a second; the per-frame rising bit never sends), a 5-point move after 1 s, else every 5 s. The decoder is
+  strict (size, version, flags, ranges, reserved bytes). The receiver: `[bb] host: partner BB: stress 90 % (stressed), pod
+  working`; stale after 15 s without a frame (the pod keeps its last look).
+* **The pod look:** the partner body's pod prop (`gear::PartnerPodProp`: the prop of the partner body's BB pod item, or its
+  game entity with a DSBBPodComponent) gets the game's light shader variables, the emissive colour `0x0978E0A1` (3 floats) and the
+  intensity `0x2B11751D` (the vehicles' light variables), through gear_look's byte-checked `SetVehicleVars`, read back with
+  `ReadVars`: calm amber (1.00 0.55 0.15, 1.0), uneasy orange (1.00 0.30 0.05, 1.5), stressed red (1.00 0.04 0.02, 2.5), not
+  working dark (0). `[bb] host: partner pod look: stressed: applied (colour 1.00 0.04 0.02, intensity 2.50) on prop 0x...;
+  read back yes (1 colour, 1 intensity entries)`. partner_gear never sets a look on the pod prop itself.
+* **bb_state** (session.ini, both games; default 1, the launcher does not write it): `1` on, `0` off (nothing read or sent,
+  no kCapBb). Any co-op role (host_save=0 too: only reads and a light on a prop).
+* **Byte checks** (`[bb] host: byte checks: the BB reads ok (7 of 7), the stress set (debug) ok`): the snapshot's read
+  `0x142728CD2` (`[Sam + 0x54C0] +0x4334`), the stress setter `0x1427E4050` (`+0xFB0`, `+0x7F71`, `+0x4334`), the BB update's
+  `+0x4338` / `+0x433C` store `0x1427F7DAA`, its `+0x45DD` read / store `0x1427F729E` / `0x1427F72C0`, its at-max set
+  `0x1427F761B`, the pod-black apply `0x1426D6426` (`[Sam + 0x54C8] +0x4C81 |= 8`); for the debug stress set only,
+  SetBBStressByRate `0x1426E7210` with its player-system global `0x147BE7980`. A mismatch: `[bb] byte check FAILED: ...: the
+  BB state is not read` (nothing sent but an unknown state).
+* **kAgitOnHost** (bt_mirror_rules.hpp; the round 31 Stage-5 gate, run the other way round in `two-games-bt-gazer-bb`): the
+  host mirrored the guest's gazer with the agitation pair for 33-40 s and his own BB stress stayed flat through the 21 s
+  mirror leg in all three runs (rise 0, no danger, no rising sample); every stress step (+10..12 %, and the "Lou's stress
+  level" notice in a control shot) followed a fall from the (-1026, 40) ledge (health down 70-140). Verdict "no effect":
+  **kAgitOnHost stays true**. The round 31 notice was most likely the same ledge (the old gazer scenario put the guest there);
+  that run's logs are gone.
+* **The player sees:** the partner's pod light changes colour and brightness with the partner's BB. Nothing else.
+* **Debug action** "BB state" (`bb_state`; docs/debug-actions.md): `0` status, `1` probe, `2 <s> <leg>` watch, `3 <pct>` a
+  sandboxed guest's stress set, `4 <0|1>` send the real pod light, `5 <mirror on>` the gate verdict.
+* **Proof** (docs/hidden-testing.md "Round 42 G64"): `20261204-195619` / `-200016` / `-200306-two-games-bt-gazer-bb`: byte checks 7/7 on both, BBS1 both ways (20+ frames, 0 bad),
+  the calm look applied and read back on both games' copies of the partner's pod; her stress set to 90 % (her sandbox) gave
+  the host `partner BB: stress 90 % (stressed)` and the stressed look (read back yes) in 0.2 s, back to calm at 0 %.
+* **Not proven:** that the cinematic pod prop's material shows these variables (the read-back proves the values are on the
+  prop; the shots from behind / above never framed her pod); a blacked-out pod or the game's danger flag in a run (unit
+  tests only); a real BB stress source on the guest (her `dev_god 2` kept her stress at 0 next to the gazer); an old peer;
+  two PCs. Story-driven BB changes on the host still reach her world only with the next follow load.
+
+### The private room and the partner (round 42, M8 G65)
+
+While a player is in the private room the partner's game shows **no body** for that player and posts **one** line in its own
+info log, "<name> is in the private room" (native only: no nametag tag, banner or icon; the user's native-UI rule). Nothing
+is posted on leaving: the body simply comes back. Same code in both games (player_sync.cpp; pure part room_rules.hpp,
+`st_room_rules_tests`).
+
+* **In the room** (`roomrules::InRoom`): the game state (current or requested, `game::ReadGameState`) has PrivateRoom (bit
+  3), DirectIntoPrivateRoom (bit 30) or StayPrivateRoom (bit 39) and not FastTravel (bit 12: a fast travel goes through the
+  destination's room and is the fast travel's reason, G57). Seen in runs: `PrivateRoom|bit35` at the B press, `PrivateRoom|Cutscene`
+  for the entry, `PrivateRoom|bit39` (0x8000000008) in the playable room. Logged `[room] this player is in the private room
+  (game state ...): hidden poses to the partner` / `[room] this player left the private room after N s ...`.
+* **The wire:** the hidden poses the cutscene rule already sends (kPoseHidden, no kPoseValid) carry the new flag
+  `kPoseRoom` (`0x20`, pose_wire.hpp): `[room] sending hidden poses with the private room's flag (kPoseRoom 0x20) ...`. An
+  older build drops them like any pose without kPoseValid (it sees a cutscene). The room hides even with
+  `partner_cutscene_hide=0`.
+* **The partner's game:** a hidden pose with kPoseRoom starts a visit (`roomrules::OnPose`): `[room] partner in the private
+  room (visit #N): its body is taken away`; the body is removed after 0.2 s of hidden poses as for a cutscene (`[sync]
+  partner in the private room: body removed (hidden poses for 0.2 s)`). After 1 s in the room the line is queued through
+  nativeui (the game's own info log): `[room] notice: "Your partner is in the private room" (queued for the info log) (visit
+  #1, line #1)`. The name is the link's peer name, else "Your partner" (on the host) / "The host" (on the guest). Once per
+  visit; a new visit within 60 s of the last line posts nothing (`[room] notice not posted (...)`); a room pose followed by a
+  live pose within 1 s posts nothing. A load's hidden poses without the flag keep the visit (the way out, a fast travel
+  from the room's terminal).
+* **Leaving:** the first live pose ends the visit (`[room] partner out of the private room after N s: its body may come back
+  in 0.3 s (no line posted)`): the respawn waits 0.3 s (`kBackSpawnMs`) instead of the cutscene's 1 s, and the body is placed
+  at the newest pose (the pose ring snaps on a jump over 25 m). Measured: `[room] partner body back N s after its first live
+  pose out of the private room, at (...), D m from its newest pose`, or `[room] partner body NOT back 15 s after ...`.
+* **partner_room_hide** (session.ini, both games; default 1, the launcher does not write it): `0` sends and honours no room
+  flag (the cutscene rule alone, as before). Logged `[config] ... partner_room_hide=1` and `[sync] partner_room_hide=1: ...`.
+* **Room gains:** the shower's EX grenades are items and G62's kit restore keeps them (EX Grenade No. 0 / 1 / 1+ / 2 are on
+  its allow list, give_rules.hpp); rest and BB time are not items and are not kept across her next follow load.
+* **The way out (G57's scripted room exit):** not found. The room's prompts follow the camera (a sweep of the right stick:
+  Examine Figures on B, Use Sink, Use Toilet, Fragile Jump on A at the umbrella, Examine Equipment Rack, Check on Lou,
+  Customize Backpack); no exit prompt was seen. Injected pad input does not act on them: A tapped and held 1.5 s at
+  "Fragile Jump", and B tapped, D-pad left / right, LT, RT, LS, View held 3 s (plus round 33's View, A, B held, Y, X, RB, LB,
+  D-pad up / down, Start) all left her in `PrivateRoom|bit39`. RE (bounded): the player-action enum (table at
+  `0x143E384D0`) names ExitPrivateRoom `0x4C` / DirectExitPrivateRoom `0x4D` (and UseShower `0x4E` .. WatchFigure `0x5A`),
+  EDSPrivateRoomEventType (`0x143DCFC18`) ExitRoom 0 / DirectExitRoom 1 for the room's event graphs; the flow requests
+  through the flow manager `0x147C0D6C0` (`0x143410F10` record 1, called from Sam's state code `0x142762654` /
+  `0x142762F53`, likely the room entry; `0x14341F760` record 8 FastTravel) gave no callable exit. No dev_tools op added.
+* **Proof** (docs/hidden-testing.md "Round 42 G65"): `20261204-204535-two-games-room-hide` PASS: the guest held B on South
+  Knot's pad beside the host; the host's game took her body away 0.2 s after the first room pose, queued "Your partner is
+  in the private room" 1 s later, once, and showed no partner body (status `partner=0 state=none`, shots h01 / h02) for the
+  whole stay (about 100 s).
+* **Not proven:** the body back after a room exit (no scripted exit; the 0.3 s respawn and the measurement are built only),
+  the host in the room (same code, run with the guest only), the line on screen in a shot (the log shows it queued; the
+  shots were taken 40 s later), a fast travel from the room's terminal, two PCs. The host's own game still resets enemy
+  ownership when he enters the room (not addressed here).
+
+### The Player tab's Heal and time rows (round 42, M8 G66)
+
+The debug menu (F9) is on by default in real sessions. In a host_save session its Player tab's **Heal** is off on the
+host's real save (his health is what his save keeps); the guest's sandbox copy keeps it. **Time of day** and **Freeze
+time** stay off on any real save (the round-30 rule) and are also off on the guest while weather sync applies the host's
+sky (`bt_weather=2`, the default): her own clock would fight his forecast rows. **Teleport to partner** works for both. An
+off row is drawn disabled with its reason as its text (the dev menu is developer tooling, not player UI); the refused action
+logs the same reason. The rule is `player_tab_rules.hpp` (debug-actions.md "The Player tab in a co-op session"). Proof
+`20261204-210627-two-games-player-rows` (hidden-testing.md "Round 42 G66"). A time sync between the games (G115) is not built.
+
+### World cargo (round 43, M9 G68)
+
+Cargo on the ground (dropped, placed, thrown, spilled, lost) used to exist only in the world it lay in. Now each game sends
+the pieces lying near its Sam to the partner, whose game draws them as collision-off props, and the host keeps one cargo table
+for the session with exactly one owner per piece. Presentation and bookkeeping only: neither save changes (the census reads,
+the props are the mod's own entities, the table lives in memory). Code: `native/mod/world_cargo.{hpp,cpp}` (from player_sync's
+tick, after `bbstate::Tick`), the pure part `world_cargo_rules.hpp` (`st_world_cargo_rules_tests`, 109 checks), the props
+through partner_gear's `MakeBagProp` (the same bag_model entity her carried cargo uses), link channel 6 (`link::PopWorldCargo`),
+the scene CAPS bit `kCap2WorldCargo` (2; `scene_rules.hpp`, `st_scene_rules_tests`). session.ini `world_cargo=0|1` (default 1;
+`[config] world_cargo=N`; the launcher does not write it). Off unless `host_save=1` and a co-op role.
+
+* **The census** (`[wcargo] <role>: census #n sent: k piece(s) on the ground within 120 m of this Sam, complete (m in use in
+  this world)`): once a second the baggage manager (`[0x147BF4968]`, 7832 pieces of 0x240 B from +0x20) is scanned in 256-slot
+  chunks for pieces in use, on no holder (+0x90 0), not held (+0x80 != 1), with an entity of their own (+0xD8 >= 0). The
+  nearest 24 within 120 m go out as one BAG1 census (type 1; 36 B + 36 B per piece, at most 900 B): NameCode, the game's
+  model (the chooser `0x142C5AD70`'s mirror), position, rotation (a quaternion from the +0x50 rows), the contents' condition
+  (`0x142CD1FE0`; unknown when that getter's bytes differ), flags (held, order, from this Sam, owner host / guest). Sent on a
+  change (a piece moved over 0.2 m, came or went), at least every 5 s.
+* **CAPS**: only to a partner whose scene CAPS (SCN1 type 11) says `kCap2WorldCargo` (the host's caps2 is `0x7` with the Hey
+  relay and the hand-over). An older build: nothing sent, nothing drawn from it, `[wcargo] <role>: the partner's build does not take BAG1 (no
+  kCap2WorldCargo in its scene CAPS): nothing is sent to it, nothing drawn from it` (logged once, 10 s after the partner came).
+* **The props**: each piece in the partner's census within 150 m of this Sam is made as a collision-off bag_model prop
+  (hidden, woken, collision off, placed, shown; collision re-checked every 1 s; the model rep checked at 1.5 s; read back at
+  1 s: `[wcargo] guest: prop of the host's piece #837 NameCode 0x486B35A7 sid 14 (NormalMiddle) read back at (...): 0.000 m
+  from where the host's game has the piece (within 1 m)`). Never a real piece in this world. A piece that lies in this world
+  too (a save both loaded: the same NameCode within 1.5 m) is not drawn twice (`... lies in this world too (the same piece):
+  no prop`). A prop goes when its piece leaves the partner's census, lies over 150 m away, the census is over 15 s old, or the link goes.
+* **The host's cargo table** (96 entries): one entry per piece with a session id (sid; the slots and actor ids differ between
+  the two worlds: pieces are matched by NameCode and position, within 1.5 m), where it lies (the host's world, hers, both),
+  and exactly one owner: nobody (on the ground), the host, the guest. His census and his table are merged before each send,
+  so his BAG1 carries each piece's sid and owner. His own pick-up claims a piece for him (`picked up by the host: owner the
+  host`); a grant to her is revoked by it (`the guest's grant is revoked (the host picked it up: exactly one owner, the one
+  who holds it)`). Lost cargo lies on the ground like any other piece and goes in the same table (from this Sam: flag only).
+  A reload of either world starts its slots over (logged); the link going takes her pieces out and revokes her grants.
+* **Pick-up arbitration** (BAG1 request type 2, 32 B; answer type 3, 20 B): a guest pick-up of a host piece is a request; the
+  host's table answers it (granted, taken by the host / the guest, gone, unknown, refused, revoked), resent requests get the
+  same answer. A grant needs G69's hand-over (`wcargo::SetGrantHandler`: true when the hand-over carries it out; "Hand-over"
+  below: his order cargo on the ground); any other request is refused (`refused: a grant is not possible (the hand-over does
+  not carry this piece now: G69)`) and her game posts one line in her own info log (`nativeui::Post`): "The host's cargo
+  cannot be handed over yet" (the host's name when the link has it).
+* **Review fixes (round 43)**: the host keys his 16 answered requests on the link session too (`Claim(..., gen)`, the
+  generation `link::PopWorldCargo` gives) and drops them when her session goes (the link, her world reloaded: `ResetWorld` of
+  her world, a new link session: `a new link session (a -> b): the answered requests of the last one are dropped`); her
+  request ids carry a per-process nonce (bits 16..30, `wcargorules::RequestNonce` / `NextRequestId`), so a rejoined guest's
+  ids never get the previous session's answers (an older host keys on the id alone: the nonce covers it). One clock: every
+  time stamp in world_cargo, the hand-over, the vehicle cargo, the delivery, the MULE theft and the store guard is the tick's
+  (`link::NowMsPrecise`); an unanswered request goes again after 3 s, not every tick. Her game ignores a second answer to a
+  request it has answered (`the host's answer to request #N again (...): already answered, ignored`: no second info-log line,
+  no second hand-over step). "On his Sam / on the ground / in his shared vehicle" for a request is a LIVE read of his piece
+  (`wcargo::LiveWhere`: `+0x80` held, its `+0x90` holder slot's `+0` carrier type and `+0x28` carrier, the carrier matched
+  against the live shared vehicles' carrier components now; Sam's carrier, type 1, wins; byte check `0x142CA050D`, the slot
+  removal that reads both); vehicle_cargo's 1 Hz census is only a hint (`the last census had it in his shared vehicle; read
+  now: on his Sam (the live read decides)`). Proof: `20261205-040245-two-games-handover`, `20261205-040452-two-games-world-cargo`.
+* **The API for G69** (`world_cargo.hpp`, game thread): `SetGrantHandler`, `SetAnswerHandler`, `RequestPickup(sid, code,
+  pos, &req_id)`, `ReleaseGrant(sid, why)`, `TableEntry(sid, &entry)`.
+* **Not done**: no in-game trigger for her pick-up of a prop (the debug op only); a real grant (G69, "Hand-over") only for
+  his order cargo; the props are not tinted; lost cargo is not told apart beyond "from this Sam".
+  No banner, pin or marker for the pieces (the user's native-UI rule): the props themselves and log lines.
+* **Byte checks** (Install; a mismatch: off for the game run, `[wcargo] byte check FAILED: ...`): `0x142CD1380` (the manager
+  global, and its RIP target `0x147BF4968`), `0x142CA898B` (the array's end), `0x142CD9107` (+0x80 held, +0x90 holder),
+  `0x141FFF050` (+0xB0 mission), `0x142CA8F10` (+0x38 place), `0x142CD1F60` (list item +0x28, case +0x3B), `0x142C364EB`
+  (+0xD8 entity index), `0x142C5AD70` (the model chooser); optional `0x142CD1FE0` (the condition).
+* **Debug action** `world_cargo` (Dev tab, "World cargo" in debug-actions.md).
+* **Proof**: `20261204-224851-two-games-world-cargo` and `20261204-225129-two-games-world-cargo` PASS (docs/hidden-testing.md
+  "Round 43 M9 G68").
+
+### Hand-over (round 43, M9 G69)
+
+One of the host's pieces carried by the guest. The trigger is G68's pick-up request (her prop of his piece lying on the
+ground; today the debug op `world_cargo 2`, a native pad trigger is open): the host's table asks the hand-over
+(`wcargo::SetGrantHandler`), which grants only **order cargo** (`handover_rules.hpp` `KindOf` / `DecideGrant`: an order id, a
+delivery case, not story cargo, not Personal) lying on the ground in his world, to a guest whose scene CAPS says
+`kCap2Handover` (4; the host's caps2 is `0x7` with the Hey relay and world cargo, `0xF` with the delivery since G67). Code: `native/mod/handover.{hpp,cpp}`
+(from player_sync's tick, after `wcargo::Tick`), the pure part `handover_rules.hpp` (`st_handover_rules_tests`, 175 checks),
+BAG1 types 4 HAND (28 B, host to guest) and 5 PROXY (32 B, guest to host) on world_cargo's link channel 6. session.ini
+`handover=0|1` (default 1; `[config] handover=N`; the launcher does not write it). Off unless `host_save=1`, a co-op role and
+world cargo on; the guest only on redirected saves (`automation::SavesRedirected`).
+
+* **The never-lose scheme**: the mod never deletes, moves or makes a piece of the host's. His piece stays on the ground where
+  it lies in his world; the hand-over changes only the table's owner (the guest) and gives her a proxy in her sandbox. A crash,
+  a link drop or a save on his side at any moment keeps his piece exactly once in his world, so his next save has it once.
+  His census marks it `granted to the guest`; her prop of it is removed while she carries the proxy (`PropFor` `carried`).
+* **Her proxy**: the game's own `CreateAndAddBaggageToPlayer` (`guestkit::GiveToSam`, the byte-checked dev_give path) with his
+  NameCode; the new slot is the highest held slot of that NameCode not on her Sam before; its contents life `+0x34` and
+  coating `+0x30` then set to his piece's (the game's getters `0x142CD1F90` / `0x142CD1FE0` byte-checked first; else the
+  proxy keeps the game's default condition, logged). Her census names it with his piece's sid (the table binds it, nothing
+  drawn twice); partner_gear draws it on her partner body on his screen like any carried piece (the game's own model). Her
+  own pack stays hers: the proxy is never her kit (guest_kit skips it) and G50's strip keeps it (`a granted proxy of the
+  host's piece (G69)`); when the grant ends the hand-over deletes it.
+* **The grant ends** on: the link going (or the partner no longer saying kCap2Handover), her world loaded again (her death's
+  reload, a follow load: the proxy goes with her world), his own pick-up of the piece, her proxy gone from her world, no proxy
+  made within 12 s (4 tries), the session's end, a revoke from his table. Her proxy is deleted with the game's `DeleteBaggage`
+  (`cargostrip::ProxyDelete`): `[hand] guest: proxy of the host's piece sid 1 (NameCode 0x2A49BC9E, her slot #34): removed
+  from her world with the game's DeleteBaggage (the link went ...)`. The host's hold logs the return **exactly once**
+  (`Holds::GiveBack` returns true only the first time) with a count of that NameCode in his world: `[hand] host: piece sid 1
+  (NameCode 0x2A49BC9E) returned to the host (the link went): exactly once (this hand-over's return 1 of 1, 1 in all); ...
+  his piece lies where it lay; in his world: 1 piece(s) of that NameCode (0 on his Sam, 1 on the ground, 0 elsewhere)`.
+* **Her drop, pick-up, delivery**: her proxy's state goes back to the host (PROXY made, failed, gone, removed, dropped,
+  picked up, left with her world); a drop or pick-up of the proxy in her world is logged on both sides and the grant stays;
+  gone (delivered, disposed, lost) ends the grant and his piece is his again where it lies. The proxy has no order id, so a
+  terminal does not take it as his order (G67's DLV1 is the delivery path).
+* **Native UI only**: one line in each game's own info log (`nativeui::Post`) at the hand-over ("The host handed you the
+  cargo" / "The guest carries your cargo", the partner's name when the link has it) and at the return ("The cargo went back
+  to the host" / "The guest no longer carries your cargo"). No banner, no pin, no marker.
+* **Not done**: his piece still lies visible in his world while she carries the proxy (hiding it needs the entity's RE; it is
+  his and stays his); no native pad trigger for her pick-up of a prop and no dedicated give action (needs the user's choice);
+  equipment, materials and story cargo are not proxied (needs the user's choice: her use of a proxy kit item spends nothing of
+  his); a death reload and two PCs not run.
+
+### Deliveries (round 43, M9 G67 + G74)
+
+The guest delivers a piece of the host's order cargo that she carries as a G69 proxy; his order completes in HIS world, through
+his game's own delivery path, exactly once per delivery id. Code: `native/mod/delivery.{hpp,cpp}` (from player_sync's tick, after
+`handover::Tick`), the pure part `delivery_rules.hpp` (`st_delivery_rules_tests`, 125 checks: the gate, the wire, the host's
+decision, the ledger, her pending requests, the watch), BAG1 types 6 DLV1 request (32 B, guest to host) and 7 answer (28 B) on
+world cargo's link channel 6 (`wcargo::SetDeliveryHandler`). session.ini `delivery=0|1` (default 1; `[config] delivery=N`); off
+unless `host_save=1`, a co-op role and the hand-over on; the scene CAPS bit `kCap2Delivery` (8; caps2 `0xF` with the Hey relay,
+world cargo and the hand-over): to an older build nothing is sent (`[dlv] guest: ...: the host's game does not take the
+delivery (scene CAPS without kCap2Delivery: an older build ...`). 10 byte checks (`kSites`): the evaluation, the terminal's request builder, its point filter, the post, the request
+reset, the result screen's order success (two modes), the leave's two list resets and its deletion of the pieces taken; any
+failure: `[dlv] <role>: <name> (0x..) byte check FAILED: delivery OFF`.
+
+* **Her side**: a detour on the game's delivery evaluation `0x1433B28E0` (guest only; every read and write under `__try`) takes
+  each order entry holding one of her proxies out of the delivery (+0x40 / +0x44 cleared): nothing of it is consumed and her
+  sandbox's order does not complete; her other deliveries go through. Her game then asks the host's with a delivery id of hers
+  (piece sid, NameCode, her point, the condition) and one line in her own info log ("<host>'s game delivers this cargo"); her
+  resends count link time only (`[dlv] guest: ... asked of the host's game`, `... already waits for the host`).
+* **His check** (`dlvrules::DecideDelivery`): his ledger first (a delivery id answered before is answered again from its record:
+  `again (her try N): answered from his ledger, NOT run again`), then his G69 hold of that sid carried by her, the same NameCode,
+  his order running, his piece where he put it, the order's destination point (`not at a terminal` when it has none: Order 2's
+  morphine and Order 6 at the story pack's points are taken by a scene of their own). He answers `accepted` at once.
+* **His delivery**: the terminal's own request builder `0x1433BD3B0` at the order's point with his piece, every other order's entry
+  taken out, the evaluation `0x1433B28E0` (marks the piece delivered, completes the order) and the post `0x1433B5ED0`, the reset
+  `0x1428BA220`. His piece must be the order entry's only piece: other pieces of his in it refuse it `wants more` (a dev request on
+  a sandboxed hidden-run host selects them too: they are delivered with hers); pieces of that order elsewhere in his world refuse
+  it `cargo elsewhere` (the order's completion deletes every piece of the order). It waits while his own game holds a delivery
+  open (`waits: his game holds a delivery of its own open`).
+* **The terminal's end**: the evaluation leaves the delivery open in the mission system's lists (MS+0x81520 the completed orders,
+  +0x81530, +0x81540 the orders whose cargo is to be deleted), and the save processor `0x14341C350` drops every save while any is
+  not empty (`0x1434204B0`; found in run `20261205-005437`: every save `not issued: the game's processor dropped it`). So the host
+  ends it the way the terminal does: the result screen's order success `0x1433B79D0` (`0x1433B8C80` in the other mode; its
+  success event runs in the mission system's own update), the leave's resets `0x1433A1760` / `0x1433A1500`, and, once the
+  order's completion queued its cargo, the leave's deletion `0x1433B55E0` (never while an undelivered piece of the order is in
+  his world: `the terminal's leave NOT run: N piece(s) of his order not delivered would be deleted by it`).
+  `[dlv] host: delivery #ID: ended as the terminal ends one: run; ...`, `the terminal's leave run 0.0 s after the delivery (his
+  order's taken pieces deleted, the order's cargo queue emptied); the lists now: counts 1 0 0 0 0 0`.
+* **The answer**: `completed` when his order's state says so (`his order 60 (...) is COMPLETED in his world`), else `delivered`
+  after 20 s; his hold ends exactly once (`[hand] host: ... the hand-over ends exactly once: her delivery took it`, nothing goes
+  back); her proxy is deleted with the game's DeleteBaggage on the final answer. A refusal or a failure leaves both worlds
+  unchanged and her proxy on her (one line in her info log with the reason).
+* **Never lost, never twice**: the mod never deletes or makes his piece; only his game's delivery consumes it, after his ledger
+  recorded the id; a resend is answered from the ledger; his hold of the piece ends at the delivery, so a new id for it is
+  refused. A link drop before his answer: she asks again when the link is back. Not run: a link drop mid-delivery, a crash
+  between his delivery and her answer (the ledger is in memory; by then the piece has left his hold, so a resend is refused).
+* **The save**: his real save changes only through the game's delivery and success path (the sanctioned effect (a)); his
+  game made its own quick save right after the order's completion in the proof run; his next save carries it and her next
+  follow load brings it.
+* **G74**: after his final answer, one line in each game's own info log: "<guest> delivered the cargo for <host>'s order"
+  (`nativeui::Post`; the hidden runs have no names: "The guest delivered the cargo for the host's order"). The mod writes no grade
+  field. Skipped (native-UI rule): the RES1 summary box, the co-op result banner, any delivery banner.
+* **Review fixes (round 43)**: (1) a dev request (`delivery 1` / `2`, `kReqDev`) runs on his game only where his own dev requests
+  would (vehicle_share's rule: `dev::HostRefusesGuestDev()` gives no reason and `automation::SavesRedirected()`); otherwise it is
+  refused before anything else with the final `dev_on_real_save` (never retried; his world unchanged, her proxy kept, her one
+  refusal line): a guest with `dev_tools=1` cannot complete his real order or take his real piece from anywhere. (2) A real
+  request names her terminal's point and her entry's order; his game refuses another point than his order's delivery point
+  (`wrong_point`, dev requests name the order's own point and are not checked) and another order than his piece's
+  (`wrong_order`), both final. Her detour now takes an entry out only when the entry's order key (+0) is her proxy's order
+  (`dlvrules::EntryActFor`) and sends that order; a proxy in another order's entry (her own sandbox order) is only deselected
+  there (`sat in another order's entry ... only deselected`), so that order keeps its own delivery. A faulting filter skips the
+  evaluation while she carries a proxy. The new whys are appended to the answer's wire (`kWhyLast`); an older guest drops such
+  an answer as bad and gives up after 120 s (her proxy kept). (3) Her real terminal path: his HAND now carries his piece's
+  cargo slot of its order (the cargo id at DSBaggage2 `+0x18` is the order id with the slot in bits 48..53; `handrules::
+  CargoSlotOf` / `CargoIdOf`; the old pad byte, an older guest ignores it) and, with the delivery on and only in her sandbox,
+  her made proxy becomes that cargo (`+0xB0` the order key, `+0x18` the cargo id; skipped when another piece of her world is that
+  cargo): `[hand] guest: proxy of piece sid N (her slot #n): made his order 60's cargo slot 5 in her sandbox (order key 0 -> 60,
+  cargo id 0xFFFFFE0000000044 -> 0x500000000003C, +0xC0 0)`. Her terminal's own builder `0x1433BD3B0` then lists it in her
+  order's entry (it matches an order's cargo by `+0xB0` and `+0x18`, RE'd this round), her evaluation reaches the detour, the
+  detour takes the entry out and asks his game. G50's strip and G62's kit pass know a proxy by its slot and NameCode
+  (`handover::IsProxy`), not by its order, so they keep it; the G41 lock still refuses her main / sub order successes. Proof
+  `20261205-042007-two-games-delivery` PASS (strict: `COMPLETED in his world`, `answered completed`, his status `1 completed, 0
+  delivered`, her `the host's game completed`; her order 60 `not completed` in her world after his completion until his save is
+  loaded, then state 4 in both; no guest-lock refusal; no refusal answered). Not run: the `dev_on_real_save`, `wrong_point` and
+  `wrong_order` refusals (unit-tested, st_delivery_rules_tests 154 checks; st_handover_rules_tests 194).
+* **Debug action** `delivery` (docs/debug-actions.md): 0 status (with the mission system's lists), 1 her request without a
+  terminal (dev), 2 her own terminal path for her proxy (dev, her sandbox), 3 an order's point and state (`3 0`: every running
+  order), 4 her last request again with the same id.
+* **Proof**: `20261205-010608-two-games-delivery` PASS (story point 13, Order 5 'Rare Metal Delivery', point 105): his rare metal
+  put down and handed to her, her dev request, his game delivers it (his 5 carried ones joined: a dev request; the entry is a
+  partial one), order 60 completed in his world, the game's own quick save and his forced autosave both written, the G74 lines,
+  the resend answered from his ledger, his world and hers 0 rare metals, loaded with her following: still completed; host saves
+  unchanged, 0 game-server writes, the Steam stats guard on. `20261205-010822-probe-delivery-orders` PASS: the story pack's
+  orders, kinds and points.
+* **Not done**: the terminal UI and the pad not driven (her terminal path reaches the detour since the review fix, through the dev
+  op `delivery 2`, which runs her game's own builder and evaluation; the game's menu around them is not driven); the old proxy
+  id's entry in the baggage manager's cargo-id lookup (`+0x46D340`, filled lazily) may stay after the retag (a temporary id,
+  `0xFFFFFE...`; not seen to matter); a real request for a one-piece order at a terminal
+  point; one DLV1 per piece (no grouping; the hand-over holds up to 4). Standard orders she takes herself complete only in her
+  sandbox (refused by the guest lock for her main and sub orders); crediting the host for them, likes, grades and connection
+  credit: needs the user's choice (HOST PAYS).
+
+### Vehicle cargo (round 43, M9 G71)
+
+A shared vehicle's cargo is the host's: his census of each shared vehicle's DSBaggage2 carrier is the truth, the guest's sandbox
+copy of that carrier is cleared of his pieces and draws them as collision-off case props. Code: `native/mod/vehicle_cargo.{hpp,cpp}`
+(installed from dllmain after `delivery::Install`, ticked from player_sync after `delivery::Tick`), the pure part
+`vehicle_cargo_rules.hpp` (`st_vehicle_cargo_rules_tests`, 101 checks: the gate, the VCAR wire, the vehicle frame, the memo of
+her copies, the clear / prop / move verdicts, the unload pick, the send cadence). session.ini `vehicle_cargo=0|1` (default 1;
+`[config] vehicle_cargo=N`); on for a host or guest of a `host_save=1` session with the world cargo on (`[vcargo] <role>: vehicle
+cargo on (...)`). The launcher writes none. No custom UI: one line in her game's own info log for a refusal.
+
+* **The host's census** (1 Hz): every shared vehicle (`vshare::SharedUnits`, live) -> its `DSBaggage2CarrierComponent` (`+0x48`
+  the vehicle, `+0x50` the carrier) -> slots (`+0x10` count, `+0x18` array) -> stacks (`+0x18` / `+0x20`) -> pieces. Each piece
+  read (state, list item NameCode / attribute / case, place, rotation, order) is bound in world_cargo's table
+  (`wcargo::PlaceVehicle`: a session id, `vehicle` = the vehicle's host id; a ground census never makes it "gone"; it leaves the
+  table's host world when it leaves the carrier, `wcargo::LeftVehicle`). Both games' ground census (`ReadNear`) skips a piece in a
+  shared carrier (`SetCarrierSkipFn`), and the host's live "held" read of it is 0 (it is not on his Sam).
+* **VCAR** (BAG1 type 8 on the world cargo's channel, `vcargorules::EncodeVcar`): up to 4 vehicles with cargo, 32 pieces, each
+  piece's place in its vehicle's frame (mm, a quaternion), its session id, NameCode, model, case, slot type, flags (granted to
+  her, order cargo, Personal). Sent on a change and every 5 s, only to a partner whose scene CAPS says `kCap2VehicleCargo` (16;
+  caps2 0x1F); an older guest is sent nothing (`the partner's build does not take VCAR ...: nothing is sent to it`).
+* **Her copy cleared**: the first time her census sees each bound shared vehicle in a world (per world serial), the pieces in her
+  copy of its carrier (his save's) go into a memo; each is deleted with the game's DeleteBaggage through
+  `cargostrip::CarrierDelete` (only with redirected saves; only while its `+0x80` flag is set and its holder slot's carrier is
+  that one, which is when DeleteBaggage takes it out of the slot; her proxies are kept; up to 3 tries, then a take of it is
+  refused). A world load starts a new memo.
+* **Her props**: from the newest VCAR (15 s fresh), each listed piece of a vehicle her census has bound is drawn as a collision-off
+  `bag_model` prop at its place in her copy of the vehicle, moved with it every tick (not when granted to her and her proxy is
+  here, not while her uncleared copy of it is still in the carrier). vehicle_sync's own cargo props of that vehicle are cleared
+  while VCAR lists a piece in it (`vehicle_cargo draws the host's cargo (G71)`).
+* **Unload** (her request): `vehicle_cargo 2 [k] [vehicle]` (and the same request any pick-up sends) asks the host for that
+  piece's session id through world_cargo; his hand-over grants a piece in his shared vehicle as it grants one on the ground
+  (`handover`'s grant handler: `wcargo::LiveWhere`, a live read of the piece's holder carrier: a piece he has just unloaded
+  onto his Sam is his, whatever the last 1 Hz census said); a grant gives her the G69 proxy; his piece never leaves his truck.
+* **Load refused**: the store guard's detour on the cargo menu's move asks `vcargo::MoveCheck`: a load of a piece handed over to
+  her (a proxy) into a shared vehicle returns the game's own refusal 3 (`Co-op: cargo handed over to you cannot be loaded onto the
+  host's vehicle. Nothing was loaded.`), a take of his uncleared piece from her copy returns 3 (`Co-op: this cargo is in the
+  host's vehicle. Ask for it to be handed over. Nothing was taken.`); the same line not again within 10 s. A real load of her
+  proxy into his carrier is not built: no sanctioned game path puts a piece into his carrier on his real save (needs the user's
+  choice).
+* **Never lose, never duplicate**: his piece never leaves his vehicle's carrier for her (his real save only changes by his own
+  play); her proxy is sandbox-only and ends through G69's returns (link loss, session end, her death, his take); her copy of his
+  piece is deleted, never kept beside a prop.
+* **Proven** (`two-games-vehicle-cargo`, round 43): caps2 0x1F both ways, VCAR exchanged, both censuses read the shared truck's
+  carrier (his: `1 shared vehicle(s) read, 0 with cargo`; hers: her copy bound, 0 pieces), her proxy's load into his truck
+  refused (3, nothing moved, the line queued in her info log). **Not proven**: a piece in his truck (no safe call loads one in a
+  hidden run: the cargo menu's move `0x142D1A590` on a truck's Default slot (carrier type 3, slot 0) runs only the vehicle
+  branch's capacity check `0x142CE30A0`, returns 0 and nothing moves; its PassengerSeat (69) refuses 3), so the props, the
+  clearing and the unload grant from a vehicle are built, unit-tested, not seen in a game.
+
+### Lockers, posts and recycling (round 43, M9 G70 + G72 phase 1)
+
+Her private locker, the shared locker, a postbox's contents, a MULE post's (camp) loot and the terminal's recycling belong to each
+world: in the host_save=1 guest's sandbox a take copies the host's stored cargo (a duplicate), a store is lost at her next reload,
+a recycle adds materials to her terminal only. Phase 1 refuses them in her sandbox. Code: `native/mod/store_guard.{hpp,cpp}`
+(installed from dllmain after `delivery::Install`), the pure part `store_guard_rules.hpp` (`st_store_guard_rules_tests`, 83
+checks: the gate, what a slot is, a move's verdict, the lines, the throttle). session.ini `store_guard=0|1` (default 1;
+`[config] store_guard=N`); on only for the guest of a `host_save=1` session (`[store] guest: store guard on (2/2 byte checks ok;
+...)`); the host hooks nothing (`[store] host: store guard off (the host: his lockers and posts are his own world's)`). Nothing is
+sent: no wire message, no scene CAPS bit (an older partner build is not involved).
+
+* **The detour**: the cargo menu's move `0x142D1A590` (list*, dst slot*, extra*) -> reason; 0 moved, 3 refused (the function's
+  own early-outs return 3: the model's `+0x11B9` bit 6, a MULE post as the destination, the player's state). Only the cargo menu
+  (DSUIDeviceBaggageMenuFunction, model `[0x147BF5148]`) calls it: its take / store / swap actions `0x14317F100` /
+  `0x14317FBF0` / `0x1431822D0` / `0x143184AF0` through the single-piece wrapper `0x142D1A710`, the swap `0x142CF6B00`. The list:
+  `+0` i32 n, `+0x10` the pieces (DSBaggage2*). A slot: `+0` its carrier type, `+1` its slot type (EDSBaggage2CarrierType /
+  SlotType); a piece: `+0x90` its slot. Every read under `__try` (a fault leaves that move to the game, counted, logged once).
+* **What is refused** (`sgrules::Classify`): a move into or out of her private locker (slot type 0x13 Private, carrier 7
+  Terminal; carrier 0x11 PrivateRoomStorage), the shared locker (0x14 Public / 0x15 PublicReceived), a postbox (carrier 6), a MULE
+  post or a MULE's own pack (carriers 9 / 8), and any move onto the terminal shelf's recycle slot (0x1E TerminalShelfDonation,
+  carrier 0xE TerminalShelf) or the Bridges donation slot (0x1F): the terminal's Recycle (its top menu's Top_Recycle, the screen
+  `0x14341D180`, which enters the same cargo menu) puts the pieces there, and the terminal turns that shelf into materials when
+  the menu closes (`0x1433BBEA0`, then the material upload `0x142C6D470`, whose OTGC write the online gate already drops). Not
+  touched: her Sam, her vehicles, the ground, the terminal's order / supply / commit shelves (G67 / G68 / G69), a piece taken back
+  off the recycle shelf.
+* **The line**: one line in her game's own info log per refusal (`nativeui::Post`): "Co-op: the private locker belongs to the
+  host's world. Nothing was taken." / "... Nothing was stored.", "Co-op: the shared locker ...", "Co-op: this postbox ...",
+  "Co-op: MULE loot belongs to the host's world. Nothing was taken.", "Co-op: recycling belongs to the host's world. Nothing was
+  recycled."; the same box and kind not again within 5 s (the menu tries a move more than once per press). No banner, no panel.
+  `[store] guest: refused a take (private locker; 1 piece(s), #0 NameCode 0x40323CD4; to carrier 1 slot 1): nothing moved (...)`.
+* **The host**: never touched; his game installs no hook (his status `refused 0`).
+* **Debug action** `store_guard` (docs/debug-actions.md): 0 status, 1 the census of this game's cargo by box with a fingerprint
+  over Sam and the private locker (the later ones compare with the first), 2 `<kind>` the guest: a refused move through the
+  game's own menu move (through the detour; real pieces and slots when her world has them, else stand-ins, logged).
+* **Proof**: `20261205-015608-two-games-store-guard` PASS (complete-100, `two-games-store-guard`): five moves through the game's own menu move, each with a real
+  piece and a real slot: a take from her private locker (piece #0, carrier 7 slot 0x13 -> Sam's backpack), a store into it (a
+  piece on her Sam -> carrier 7 slot 0x13), a recycle (-> the terminal shelf's recycle slot, carrier 0xE slot 0x1E), a take from a
+  postbox (carrier 6 slot 0x14), a take from a MULE post at the camp SW of Lake Knot City (piece #135, carrier 9 slot 0x13); each
+  returned 3, the piece did not move, her census fingerprint unchanged; the five lines reached her game's own info log ring
+  (`[nativeui] post: ...`); his census after: Sam and private locker unchanged since his first, his status `refused 0`; host saves
+  unchanged, 0 game-server writes, the Steam stats guard on. Also `20261205-014847-two-games-store-guard` and `20261205-015355-two-games-store-guard` PASS (the same steps; the first's MULE
+  piece was on a MULE itself, carrier 8; the second checked the host's fingerprint).
+* **Not done**: the pad-driven menu (her terminal's Private Locker / Recycle screens, a postbox, a MULE post opened by hand) is not
+  driven: the moves go through the same function the menu's actions call, by the debug op. Cargo picked up off the ground in a
+  MULE camp (not the menu) and a downed MULE's cargo taken in the field are not refused. Phase 2 (host-authoritative lockers and
+  posts through G68's table) not started. Crediting the host for her recycling or letting her store into his locker: needs the
+  user's choice (HOST PAYS). Skipped (native-UI rule): the roadmap's refusal banners (info-log lines instead).
+
+### MULE cargo theft (round 43, M9 G73)
+
+A MULE of the host's that grabs the guest steals one of her hand-over proxies (G69) the way the game robs Sam: his piece goes into
+his MULE post in his world, her proxy is removed. Her own pack is never stolen into his world (log only). Inside his camps her
+sandbox's MULEs (host-owned mirrors) never move her cargo into a MULE or a MULE post. Code: `native/mod/mule_theft.{hpp,cpp}`
+(installed from dllmain after the store guard, ticked from player_sync after `vcargo::Tick`), the pure part `mule_theft_rules.hpp`
+(`st_mule_theft_rules_tests`, 90 checks: the two gates, the hold and post picks, the decision order, the camp flag, the THEFT
+wire, the lines). **The theft needs the user's confirmation; off by default:** session.ini `mule_theft=0|1` (default **0** since
+the round 43 review fix; `[config] mule_theft=N`; set on both games; the launcher never writes it) turns it on for a host_save=1
+session (the host also needs the hand-over). Off: no grab detour for it on the host, a MULE's grab at her body changes nothing in
+his world (log only: `[mtheft] host: MULE theft off (mule_theft=0, the default: opt-in, ...) (a MULE's grab at her body changes
+nothing in his world: log only)`), the dev op answers `no theft: the MULE theft is off`, and the guest says no `kCap2MuleTheft`.
+The guest's suppression in his camps is independent and stays on by default: `mule_guard=0|1` (default 1, `[config]
+mule_guard=N`; her sandbox only, it never touches his world). The scene CAPS bit `kCap2MuleTheft` = 32 (caps2 `0x3F` with the
+theft on in both games, `0x1F` by default): an older or theft-off guest gets no THEFT, so nothing is stolen (`no theft: the
+partner's build does not take THEFT`). No custom UI: one line in each game's own info log.
+
+* **The trigger (host):** enemy_phit's grab detour (MeleeAttackEventInstance start 0x1424BAA70) is put in on the host for this; a
+  grab engaged at her partner body queues the theft step for the next tick. The dev op `mule_theft 2` runs the same step (a
+  simulated grab; any live MULE post, not only one within 800 m).
+* **The decision** (`mtrules::Decide`, in this order): on, the byte checks, in the world, a carried proxy of hers (none: her own
+  pack, log only), the partner takes THEFT, the cooldown (15 s, and no move in flight), his piece read with the hold's NameCode,
+  his piece on the ground and movable (state 1, 2 or 8), a live MULE post (construction point type 20, its carrier slot 0x13 read
+  as carrier 9 / slot 0x13, its GGUUID read), the reach.
+* **The move (host):** the game's own script export AddBaggageToDeliveryPoint(piece id, slot 0x13, the post's GGUUID) (thunk
+  0x142CD1350 -> 0x142CD6270): it queues a type 1 request on the baggage manager ([0x147BF4968] +0x46D9F0); the manager's update
+  0x142C95530 finds the construction point with that GGUUID ([cp +0x300] +8 / +0x10), takes the piece off any holder and adds it to
+  the point's carrier slot (0x142C7DBD0). The module waits (5 s at most) until it sees the piece in the post's slot; then the hold
+  ends as stolen (`handover::EndForTheft`: no give-back, the table's grant released), BAG1 THEFT (type 9, 30 bytes: sid, NameCode,
+  post id, post position) goes to her, and his info log says "A MULE stole your cargo from <guest>: it is in a MULE post". Not seen
+  in time: `did NOT go through`, nothing else changes, the hand-over goes on.
+* **Her side:** THEFT deletes her proxy with the game's DeleteBaggage (`handover::ProxyStolen`) and her info log says "A MULE stole
+  <host>'s cargo from you: it is in their MULE post". A lost THEFT: her census check (the grant ended) or a link drop removes it.
+* **Her camps:** a byte-checked detour on the game's baggage can-move check 0x142CD2390 (the cargo menu 0x142D1A590 and the MULE
+  pack code 0x142AA48E0 / 0x142AA4980 ask it before they move; 0x142CD21D0 is the same under the baggage lock) returns the game's
+  own refusal (reason 3 in [0x147BF4950], return 0) for a move into a MULE (carrier 8) or a MULE post (carrier 9) while any of her
+  enemies is a host-owned frozen mirror (enemy_sync; held 5 s after the last). Every read under SEH; a fault leaves the check to
+  the game. Her own moves elsewhere are never touched.
+* **Never-lose:** the mod never makes or deletes a piece of his; his game moves it once; the hold ends only after the move is seen.
+  A failed move changes nothing; a late one (after 5 s) leaves the piece once, in his post, and the hold returns as G69 does. A link
+  drop during the move returns the hold (her proxy deleted); no THEFT follows. A crash or a save at any moment finds his piece once
+  (on the ground or in the post). The move is the one change to his real save here (his piece from the ground into his post); it is
+  what the gap asks for, but it is outside G67 / G69 / G63: it needs the user's confirmation, so it is off by default
+  (`mule_theft=1` on both games turns it on).
+* **Review fix (round 43):** the theft was on by default with no gate on the real-grab path; it is now opt-in (`mule_theft=0`
+  default; `mtrules::GateOf`), the guest's suppression got its own switch (`mule_guard`, `mtrules::GuardGateOf`, default 1: her
+  sandbox only), and the guest takes THEFT (says `kCap2MuleTheft`) only with `mule_theft=1` on her side too. The status line says
+  both: `[mtheft] status (<role>: <theft gate>; suppression <guard gate>; byte checks ...)`. `mule_theft` / `mule_guard` are
+  allow-listed scenario `ini` keys (also on top of `launcherini`).
+* **Proof:** `20261205-043657-two-games-mule-theft` (story pack, point 11; `ini mule_theft=1`; PASS, 127 steps): her suppression
+  check (`mule_theft 3`) refused (3, the piece did not move); `mule_theft 2`: his morphine #34 (state 1) into MULE post #540 (303 m
+  from her) after 15 ms, the post 0 -> 1 piece, his world 1 piece (0 on Sam, 0 on the ground, 1 elsewhere), the hold ended once
+  (stolen), THEFT sent, her proxy deleted, both lines queued; E: his count 1 (elsewhere), hers 0, the hand-over status `1 stolen`,
+  a second `mule_theft 2`: `her own pack ... (log only)`, both status lines (thefts 1, refused 0, moves failed 0; her refused moves
+  1, THEFT rx 1, 1 stolen); F: his forced save after the theft (F1, autosave0) loaded in the world, the guest followed (save #2):
+  his morphine still exactly once, elsewhere (in the post); saves unchanged, 0 game-server writes, the Steam stats guard on. (The
+  first build's run `20261205-033214` proved D only.) The default-off path is unit-tested (the gates) and read in the code; no run
+  with `mule_theft=0` was made for it.
+* **Not done:** a real MULE grab at her body never engages (her capsule on layer 10, a MULE's melee filters layer 0x1D) and no enemy
+  test op forces one. Whether her sandbox MULEs' own theft goes through 0x142CD2390 is not seen in a game. Her own pack: log only.
+  After his save loads, her sandbox copy of his post holds her copy of the piece (her count after F: 1, elsewhere); a pick-up of it
+  in her sandbox is not tested.
+  Skipped (native-UI rule): none needed (info-log lines).
+
+### Bots (round 44, M10 G75)
+
+Buddy bots and delivery bots (Director's Cut) are saved in each world, so in a host_save=1 session her sandbox runs its own copy of
+every bot of his save: a bot out of its hangar would follow HER Sam in her world, and a bot she dispatches would run in her world
+only. Code: `native/mod/bot_share.{hpp,cpp}` (installed from dllmain after `mtheft::Install`, ticked from player_sync after
+`mtheft::Tick`), the pure part `bot_rules.hpp` (`st_bot_rules_tests`, 85 checks: the gate, the hold bits, the dispatch rule, the
+owner, BOT1, the match, the extrapolation, the place error). session.ini `bot_sync=0|1` (default 1, `[config] bot_sync=N`; on for
+role host / guest with host_save=1 only). The scene CAPS bit `kCap2Bots` = 64 (caps2 `0x7F`): the host sends BOT1 only to a guest
+that says it; an older guest gets nothing (`[bots] host: the guest does not take BOT1 (no kCap2Bots ...): nothing sent`). No
+custom UI: one line in her game's own info log.
+
+* **The census (both games):** the game's actor registry (`enemy::CensusRegistry()`, +0x440 / +0x448 groups) is walked for
+  DSDeliveryBotGameActor (vtable 0x143DC2790; a full walk every 10 s, else only the cached bot groups). A bot is read by id (+0x08)
+  and locator GUID (locator +0x18, GUID at +8), its place (+0x28: pos 3 doubles, rot at +0x40), a88 (+0x88: bit0 hidden, bit1
+  asleep), state (+0x24, 2 realized), player riding (+0x152), dock (+0x154: Hangar / LaunchBay / Undocked / Invalid), AI mode
+  (+0x299: Follow / Return / Delivery; previous +0x29A) and riding AI (+0x29B). "Out" = in use and not in the Hangar. The owner of
+  a bot out in Follow mode is the Sam it follows (the sender's).
+* **The hold (guest, her sandbox only):** while linked, every bot of her world that is out is held hidden and asleep with the bot's
+  own SetHidden (vt+0x48, 0x142B6C970) and the actors' SetSleeping (vt+0x50, 0x1422F7FE0); only the bits not already set are set
+  and recorded, and only those are cleared again when the link goes, her world reloads, or bot sync turns off
+  (`released n bot(s) of her world (<why>)`), and only on the same in-use actor (a new actor: our bits forgotten). So no bot of
+  her world follows her Sam or runs a route while linked (the status counts `wrong_sam found n, after hold n`).
+* **Her dispatch (guest):** a bot that comes out of her hangar after her world settled (3 scans) within 150 m of her Sam is her own
+  dispatch: `her bot id .. came out of her hangar ... while linked: her dispatch is REFUSED (held hidden and asleep in her sandbox)`
+  and ONE line in her game's own info log per link session (nativeui::Post: "Bot dispatch is on hold in co-op: the bots belong to
+  <host>'s world"). The terminal / cargo dispatch path is not hooked: the bot is refused when it appears (hold-on-appear).
+* **BOT1 (host):** 5 times a second the host's bots that are out (nearest first, at most 8, within 1500 m) go to the guest on link
+  channel 6: a 16-byte header (`BOT1`, version 1, count, seq, the sender's clock) and 96 bytes a bot (GUID, id, AI mode, riding
+  mode, dock, flags: riding / owner = sender / realized / GUID, pos, rot, velocity); an empty frame once a second. He changes
+  nothing in his world (`BOT1 #n: k bot(s) out` and a line a bot when the set changes).
+* **The mirror (guest):** her copy of each bot in BOT1 is matched by GUID (any dock), then by the id it matched before, then the
+  nearest out copy within 25 m (`her bot id .. mirrors the host's bot id .. (ai .., owner ..): shown, asleep, posed at his place`;
+  a bot with no copy is logged once, not drawn). A mirror is shown (hidden bit cleared), kept asleep and posed every tick at his
+  place extrapolated by his velocity (at most 500 ms ahead, never behind) through the game's actor teleport 0x1422F8D90. Her copy
+  still in her hangar is first placed at his bot and launched with the game's own launch 0x142B93E80 (realize 1: dock Undocked,
+  state 2), as his game does. A frame older than 2 s: the mirror goes back to the hold. The place error (her mirror against his
+  next frame) is logged (`bots 3`: p50 / p95 / max).
+* **Byte checks:** 16 (the class vtable, its +0x10 / +0x18 / +0x48 / +0x50 entries, the bot field reads 0x142B9E192 / 1D2 / 212 /
+  290, SetHidden, SetSleeping, the transform setter, the actor teleport, SetAIMode 0x142B94320, the launch 0x142B93E80); a failed
+  group turns its part off with a line (`... byte check FAILED`). Every game call is SEH-guarded (a fault: logged, the bot left as
+  the game had it).
+* **Proof:** `20261205-052729-two-games-bot-follow` PASS (complete-100, both on the road by Mountain Knot City): her dev dispatch
+  REFUSED with the info-log line (a88 0x3 held); the host's dev call launched his bot (Follow, Undocked, state 2); he walked 51 m,
+  it followed; her held copy mirrored by GUID at the same place; place error p50 0.06 / p95 0.48 / max 1.00 m (112); wrong_sam
+  after the hold 0; 0 faults; saves unchanged, 0 game-server writes, the Steam stats guard on. `20261205-052411-two-games-bot-follow`
+  PASS: her hangar copy launched and mirrored (p95 0.65 m).
+* **Not done:** BotRiding (the partner seated on a bot via PartnerSeatAt), bot cargo through M9's cargo table, the 32-joint bot
+  pose (posed by its transform only), her bot visible to the host (her dispatch is refused instead), the dispatch path itself
+  (cargo she loaded on a refused bot stays on it until unlink). After unlink her mirrored copy stays out (Undocked) and follows her
+  Sam as her own world's bot. Not run: the release on unlink, an older peer, several bots, a bot already out at link time.
+  Skipped (native-UI rule): the roadmap's refused-dispatch banner (one native info-log line instead).
+
+### Floating carriers (round 44, M10 G76)
+
+Floating carriers are saved in each world (17 in both complete-100 worlds), so in a host_save=1 session her sandbox has its own
+copy of every carrier of his save: before this round one pulled in her world stayed at its home in his. Code:
+`native/mod/carrier_share.{hpp,cpp}` (installed from dllmain after `botshare::Install`, ticked from player_sync after
+`botshare::Tick`), the pure part `carrier_rules.hpp` (`st_carrier_rules_tests`, 109 checks since round 45: the gate, the cart ids, the puller
+chain's root, the hold, the identity match, the ownership steps, CAR1, the send rate, the extrapolation, the place error, the dev
+tow). session.ini `carrier_sync=0|1` (default 1, `[config] carrier_sync=N`; on for role host / guest with host_save=1 only). The
+scene CAPS bit `kCap2Carriers` = 128: CAR1 goes only to a partner that says it; an older build gets nothing (`the partner does not
+take CAR1 (no kCap2Carriers ...): nothing sent`). No UI.
+
+* **The census (both games):** the actor registry is walked for DSCartGameActor (vtable 0x143D5F5F8, every 50 ms over the cached
+  groups, a full walk every 10 s); the entity (DSHoveringCartEntity, vtable 0x143D5FED0) is `[actor+0x68] - 0x20`: puller id
+  +0x77C, the cart behind it +0x774, each entity's own id +0x314 and parent +0x70. A carrier's home is its first place after the
+  world load (`carriers 1`: id, state, place, home, puller, hold, owner).
+* **Identity (G28 first):** a partner's carrier is ours when the actor id is a cart id (`(id & 0x1FE000) == 0x12000`) and the
+  homes agree within 2 m (or our copy sits at the partner's home); three pairs of carriers share one spot, so the id decides; an
+  origin home (G28's stray cart at 0,0,0) never matches (`the guest's carrier 0x012011 matches ours (id + home; home 0.00 m apart)`).
+* **The hold:** the root of the puller chain (the root walk 0x14264EAD0's rule, at most 8 carts) is our Sam: `pulled by Sam`; our
+  Sam's parent is the carrier: `ridden by Sam`; the root is a shared vehicle: `towed by a vehicle` with its host id (the hitch
+  state; the frame carries it). The world that holds it owns it.
+* **Ownership (the VOWN pattern, a host-validated request):** the host owns every carrier. The guest's CLAIM (her world holds one
+  she does not own) is granted (`granted (epoch n)`) unless his own Sam / vehicle holds his copy (`DENIED (host holds)`; not
+  claimed again for 3 s); her RELEASE 2 s after her hold ends, at rest; his BACK when her frames stop. Nothing of his save changes
+  through it: his copy is only posed.
+* **Stale views (round 45, a review fix):** the host takes a carrier back when the partner leaves his world (a new link session
+  forgets her world; her world load) and his world reload forgets every record (host, epoch 0), so her view could stay "hers at
+  epoch N" for good: his drops of her frames, her RELEASE ignored, his epoch-0 frames dropped by her, no re-claim. Now (rules
+  `GuestOnHost`, `HostOnReleaseMsg`, `HostOnGuestFrame`, `GuestReleaseGiveUp`): his take-back on the partner's absence sends BACK
+  (his epoch) the first tick she is back (`BACK to the guest after the take-back she did not hear (epoch n)`); her FRAME or RELEASE
+  of a carrier he owns is answered with BACK and his epoch, at most once a second a carrier (`BACK again`); a RELEASE of one she
+  owns is taken at any epoch; CAR1 rides the reliable ordered channel, so she takes his GRANT / BACK at any epoch (a lower one is his
+  reload: `her view was stale`) and his FRAME unless she owns it at that very epoch (`the host's frame of carrier .. (epoch 0;
+  hers was 3): the host's again`); her RELEASE is tried at most 5 times (`try n`), then she takes it as his at the next epoch
+  (`RELEASE of carrier .. unanswered 5 times`: an older host). An older peer: the same messages; an older host never answers, which
+  her cap covers; an older guest takes his BACK only at a newer epoch (the link-drop case). Dev op `carriers 6 0|1` (the host,
+  hidden runs) stands in for his reload / a link drop: a real outage keeps the link session, so it shows neither.
+* **CAR1 (SVM1 type 53):** the owner sends its held or moving carriers 15 times a second, then 3 rest frames once a second: a 20-byte
+  header (`CAR1`, kind, sender, world, clock, seq) and 100 bytes a carrier (id, hold, flags moving / rider, the towing vehicle's
+  host id, epoch, home, place, rotation, velocity).
+* **The mirror:** the other world's matched copy is posed every tick at the frame's place (extrapolated by its velocity, at most
+  300 ms) with the actor teleport 0x1422F8D90 and held asleep (SetSleeping vt+0x50; only the bit we set, released 3 s after the last
+  frame: `mirror of carrier .. ended ... moved n m while mirrored ...; place error ...`). A partner's carrier with no copy here is
+  logged once and not drawn.
+* **Byte checks:** 12 (both classes by their RTTI getters, the root walk, the set-puller store 0x14265A3C9, the actor vtable getter /
+  setter, the teleport, the sleep setter, the cart attach 0x14265A260 and the vtable entries); a failed group turns its part off
+  with a line. Every game call is SEH-guarded.
+* **Proof:** `20261205-061726-two-games-carrier-pull` PASS (complete-100, the road by Mountain Knot City): her dev deploy put carrier
+  0x012011 3 m beside her Sam; the game's cart attach made her Sam its puller; CLAIM granted (epoch 1); his copy matched by id + home
+  and mirrored; she walked 47.8 m and it moved 46.5 m in both worlds; place error p50 0.00 / p95 2.29 / max 3.22 m (198); saves
+  unchanged, 0 game-server writes, the Steam stats guard on. Round 45: `20261205-192138-two-games-carrier-pull` PASS (the same A-C, 46.6 m in both
+  worlds; place error p50 0.00 / p95 2.37 / max 3.50 m) plus step D: his `carriers 6 0` -> `BACK again` to her epoch-3 frame, she
+  took his epoch-0 frame and was granted epoch 1 within 0.2 s; his `carriers 6 1` -> BACK (epoch 2) the next tick, granted epoch 3;
+  her RELEASE (epoch 3, try 1) answered (epoch 4).
+* **Limits of that proof:** "deploy" is a stand-in (her world's saved carrier teleported beside her: a fresh deploy would have no copy
+  in his world). The game's own pull moved it 0.0 m: the attach sets the puller, but the drag needs the player's pull state, so the
+  move came from 32 dev tow steps (put 2.5 m behind her whenever over 4 m away), counted apart in the log; the p95 / max are those
+  steps.
+* **Not done:** cargo props on a carrier (STM1), the partner placed relative to a carrier while riding (and the slope ride), the trike
+  tow run (the hitch is read and sent, not run), a drawn copy for an unmatched carrier, collision-off on the posed copy (no switch on
+  a real carrier; it is held asleep instead), a pull by the game's own controls.
+
+### Vehicle battery (round 44, M10 G83)
+
+Each world drained or charged its own copy of a shared vehicle's battery. Code: `native/mod/vehicle_battery.{hpp,cpp}` (installed
+from dllmain after `carshare::Install`, ticked from player_sync), the pure part `vehicle_battery_rules.hpp`
+(`st_vehicle_battery_rules_tests`, 61 checks: VBT1, the decision, the handoff rule, her charge once per change). session.ini
+`vehicle_battery_sync=0|1` (default 1) and `vehicle_battery_guest_charge=0|1` (default 1 since round 45; `[config]
+vehicle_battery_sync=N vehicle_battery_guest_charge=N`; the launcher writes neither); on for role host / guest with host_save=1 only. The scene CAPS bit `kCap2VehicleBattery` = 256
+(caps2 0x1FF with every round-44 part on); an older build gets nothing (logged). No UI.
+
+* **The battery (verified in Ghidra):** entity +0x898 is the battery object: +0x08 current (f32), +0x0C maximum (f32), +0x48 flags
+  (bit 0: notify pending); the game's notify 0x142F5A260. A write sets the current value, sets bit 0 and calls the notify, as the
+  race reset's full charge (0x142D6EE21) does. Both sites are byte-checked; every call is SEH-guarded (a fault turns the copy off).
+* **Who sends (VOWN):** the owner of a shared vehicle (`vdrive::OwnerOf`) sends VBT1 (SVM1 type 54) once a second for its vehicles
+  within 600 m (nearest 16), and the old owner sends once at each ownership change: the host at his grant
+  (`handed to the guest (VOWN epoch n): our battery ..`), the guest at her handback.
+* **Who applies:** the other world writes the same fraction of its own maximum when it differs by more than 0.5 % and its VOWN view
+  agrees (an older epoch dropped, a newer one waits, our echo ignored): `battery from the host (periodic|handoff, VOWN epoch n):
+  a % -> b % ... applied`.
+* **Her charge reaches his world (the user's decision, 2026-12-05):** the battery belongs to the vehicle and the host's world is
+  authoritative, but charging is free (generators), so it is not a HOST PAYS item: while she owns a host vehicle (VOWN), her
+  battery applies in his world both ways, her rise included (`battery from the guest (periodic, VOWN epoch n): a % -> b % ...
+  applied (her charge, once)`). Only from the VOWN owner at the agreed epoch, only for his shared vehicles (`FindByHostId`), never
+  above his own maximum, and ONCE per change: the host keeps her last applied fraction per vehicle and epoch (`GuestMemo`, cleared
+  at each world load), so the same value again is never written twice (`was applied already ...: not written again`; the status's
+  `her charge applied n (again skipped n, refused n)`). `vehicle_battery_guest_charge=0` (opt-out) keeps the round-44 rule: her
+  rise is log only (`her charge is not applied in his world (vehicle_battery_guest_charge=0, opt-out)`), her drain applies.
+* **Proof:** `20261205-061927-two-games-vehicle-battery` PASS (complete-100, the save's truck 0x020005): his dev op drained it
+  100 % -> 20.0 %; his periodic took her copy to 20.0 %; she got on, his grant (epoch 1) sent the handoff (20.0 %, hers already);
+  she read 20.1 % as its owner; saves unchanged, 0 game-server writes, the Steam stats guard on. Round 45: `20261205-195623-two-games-vehicle-battery`
+  PASS (the same steps, then D: she owned the truck at epoch 1 and her dev op charged it in HER sandbox 20.1 % -> 60.0 % (the
+  game's notify); his world applied her periodic once, 20.1 % -> 60.0 % (902.9 -> 2700.1 / 4500, `(her charge, once)`); both
+  games then read 60.0 % (2701.0 / 4500 each); his status `her charge applied 1 (again skipped 0, refused 0)`, `same 9` for her
+  later sends; saves unchanged, 0 game-server writes, the Steam stats guard on).
+* **Not done:** a charge by the game's own path (a generator / garage while she drives: the dev op stands in for it); her handback
+  after a real drive; the unit's stored battery (unit+0x154)
+  read 0.000 for the truck and is not written (the live object is what the game shows); a vehicle out of 600 m is not sent.
+
+### Garages and online vehicles (round 44, M10 G82 + G84 + G85)
+
+The garages were per world (her store could take the host's vehicle out of her world while his kept it; her garage stock was never
+compared) and other players' online vehicles (request flag 0x800) were dropped on both games. Code: `native/mod/garage_share.{hpp,cpp}`
+(installed from dllmain after `vbattery::Install`, ticked from player_sync), the online admission in `vehicle_share.cpp` /
+`vehicle_wire.cpp` (`Gate::admit_online`), the pure part `garage_rules.hpp` (`st_garage_rules_tests`, 63 checks: PARK, the census
+CRC and compare, the slot commit's store test, the store decision, the online admission). session.ini `garage_sync=0|1`,
+`garage_guard=0|1` and `vehicle_online_share=0|1` (all default 1; `[config] garage_sync=N garage_guard=N vehicle_online_share=N`); on
+for role host / guest with host_save=1 only. The scene CAPS bits `kCap2Garage` = 512 and `kCap2OnlineVehicles` = 1024 (only the guest
+sends the online bit: in the proof run the host read caps2 0x7DF from her and she read 0x3DF from him); an older build gets
+nothing (logged). No UI but one native info-log line.
+
+* **The parking manager (verified in Ghidra):** "DSParkingMenuInfo" [0x147BF5798]: the facility id +0x38 (-1: no garage served),
+  the commit mode +0xC8, 9 slots of 0x58 bytes at +0xD0 (state byte, 2 = parked; the vehicle record at +8, kind = rec0 & 0xF; a
+  flag +0x4C; the out unit id +0x50, 0x1FFFFF none), the menu's copy of them at +0x478, the lift unit +0x460. The store counterpart
+  of 0x142D5CB20 is the script export **StoreVehicleToParking** 0x142D6EEA0 (thunk 0x142D6DC80, registered in 0x142D205A0
+  "DSParkingMenuInfoSymbols"): mode 0 the lift vehicle goes down (0x142D421D0 to the garage floor, 0x142D567B0 repair and charge,
+  unit +0x19C |= 0x10); mode 1 the slots are committed (0x142D33260: a store where a slot not parked is parked in the menu's copy with
+  +0x4C clear, a take-out through 0x142D5CB20; 0x142D32560 moves the cargo and releases the unit). Six sites are byte-checked.
+* **Census (G82, the STATE join check):** both games read the manager and the shared vehicles' live units per kind (and those with
+  the in-garage bit) once a second; the host sends PARK (SVM1 type 55) when it changes and every 30 s; the guest compares:
+  `[garage] guest: census vs the host: EQUAL|DIFFER (units ...; slots ...)` with both censuses. The slots are compared only when
+  both managers serve the same facility (outdoors the facility is -1: counts only).
+* **Store guard (G82, guest):** a StoreVehicleToParking whose lift unit is bound to one of the host's vehicles
+  (`vshare::BoundHostIdOfLocal`) is refused in her sandbox while the real sharing is in effect (mode 1: only a commit that stores):
+  the export returns 0 without the game's store, `[garage] guest: StoreVehicleToParking refused ...` and one native info-log line
+  "Garage storing is on hold in co-op: this vehicle belongs to <host>'s world." (at most every 5 s). Her own vehicles store as
+  without the mod. The host-validated store request is NOT built: the host's game has no path that stores a vehicle into a garage
+  his Sam is not using (the manager serves only his current facility), so the guard is the interim. The roadmap's "greyed out"
+  garage UI: skipped (native-UI rule).
+* **Fabricate / repair / recycle:** not located as separate garage paths this round (repair and charge are part of the store, 0x142D567B0);
+  they stay per world (her sandbox) and are listed open.
+* **Online vehicles (G85):** the host's enqueue admits requests with flag 0x800 (`vwire::Gate::admit_online`) while
+  `garagerules::AdmitOnline` holds: `vehicle_online_share=1` and no partner known yet or the partner's CAPS has
+  `kCap2OnlineVehicles` (`[vshare] host: other players' online vehicles admitted|dropped (...)`); his diff announces each with ADD
+  (`ADD truck 0x.. (..., ONLINE (another player's))`); the guest mirrors it by id as LOCAL in her sandbox (`ADD from the host: ...
+  ONLINE (another player's; mirrored as LOCAL in our sandbox)`); her own online requests stay dropped. An older guest: the host
+  drops them as before (logged). Round 45: the admission line is logged on each change of `garagerules::AdmissionState`. It reads
+  `admitted (no partner known yet)` at start-up and `admitted (the guest mirrors them)` once her CAPS arrived. No hidden run gets a
+  runtime online request from the game: the producers `0x1434B3C20` / `0x1434B4660` place other players' vehicles from server data.
+  So the dev op `garage 4 [kind] [m]` (host; dev tools and redirected saves only) shapes the game's own spawn request like
+  theirs (`OnlineShapedFlags`: `0xC0A`, category 2) at the enqueue, before the gate. The save's online vehicles never pass the
+  enqueue: they come through the persistence loader. Before round 44 the guest already mirrored them by exact id as LOCAL; round 44
+  added only the `ONLINE` tag to the log lines.
+* **Long trips (G84, round 45):** proven (run `20261205-224132-two-games-long-trip` PASS). The user decided on 2026-12-05 that the long trip gets a longer hidden-run
+  time limit instead of a split run: a scenario's `timeout` may now be up to 1200 s and the game's lifetime cap follows it
+  (`testenv_core.hpp` `RunLifetimeSeconds` / `StepsSeconds`; every run without such a line keeps 360 s; one `waitlog` still waits
+  360 s at most). New, test-only:
+  * `vehicle_drive 22 <x> <y>` (hidden runs with the save redirect): the truck the host drives goes there in hops of the game's
+    vehicle teleport onto the static ground, its life kept whole (a test mover in a sandboxed world). Each hop: 11 bearings x 60 /
+    45 / 30 / 15 / 8 m; never more than 8 m lower than the truck stands (a 38-45 m drop in one hop ruined the truck at once in
+    the first and third runs: the game's fall damage; 10-18 m drops survived), never deeper into a 300 m keep-out around a BT
+    field or the Terrorist Camp Northwest; the gentle hop (grade 0.25, the landing's own slope 0.35, four probe rays) with the most
+    progress, else the best progress for its steepness; the truck tilted to the ground it lands on; 15 hops without 5 m nearer
+    ends it (stalled) (`vwire::TripChoose` / `TripKeepout` / `TripSlope` / `TripStall`, st_vehicle_wire_tests).
+  * `vehicle_drive 25 1`: the next trip goes through route 1's 76 via points (one the truck cannot stand on is skipped after 6 hops) (Mountain Knot City's road rebuilder to the
+    Incinerator West of Lake Knot City, 4.1 km). The route comes from the ground itself: scenario `long-trip-survey` (solo,
+    `vehicle_drive 23 600 20`: the topmost static ground every 20 m on five 1.2 km squares, run
+    `20261205-215809-long-trip-survey`), then the shortest path on that grid whose every 40-60 m step climbs or falls at most 0.2
+    m per m, 310 m clear of the keep-outs. bt209 fills the valley north of Mountain Knot City and a ridge rises east of it: the
+    path goes west of bt209, over a pass between it and the camp, down to the lowland north-west of the camp and east along the
+    valley to the incinerator.
+  * `vehicle_share 10 [tol] [1|2]` (reads only): one unit per id within tol. The guest compares her units with the host's table;
+    the host marks his units' places before his save (`1`) and compares after his reload (`2`) (`vwire::CompareById`). The mark
+    holds only what his save writes: the game's own entry writer (0x142F7CF20) asks 0x142F70020 first, which drops an unowned
+    world vehicle (flags & 0x1800 == 0x1000 without bit 31) more than 150 m from the player. Six such trucks / trikes at Mountain
+    Knot City were not in his world after the reload in run `20261205-221303` (his own roadster there, bit 31, was): the game's
+    own rule, not a mod loss. Those units are logged and left out of the compare.
+  * Scenario `two-games-long-trip` (complete-100, the launcher's Local test files, `timeout 1200`): the host drives the save's
+    truck along route 1 to within 25 m of (-370, 2170), 2.1 km from where it started and 2 km from the guest, gets off, marks, logs
+    the persisted entry, forces a save (`save_guard 1 4`), reloads it (`save_guard 3`); the guest follows; both compare per id
+    (0.5 m, no duplicate, nothing missing).
+  * Runs: `20261205-205155` FAIL (the straight line over a 700 m ridge; a 45 m drop down its far side ruined the truck).
+    `20261205-205941` FAIL (the follower swung +-60 deg around a steep waypoint for 300 s). `20261205-213728` FAIL (leg 1 arrived
+    after 281 s of +-40 deg swings, its truck sliding 20-55 m back down the slopes it was put on, level; on leg 2 a 38 m drop
+    ruined the truck at once and its detours had crossed bt209's keep-out, whose field went live). Fixed as above.
+    `20261205-221303` (the survey route): the trip ARRIVED (116 hops, 290 s, 1.0 m from the target, the largest drop 7.9 m), the
+    save, his reload and her follow passed; his per-id compare said DIFFER: the six unowned vehicles above, missing after the
+    reload; the far truck was 0.09 m from its mark. `20261205-222306`: ARRIVED again (108 hops, 250 s), the mark left those units
+    out, but an area-100 trike the writer also refused came back from its own area's record (extra 1). `20261205-223049`: the trip stalled on the grid's zig-zag up the pass (its vias on 1.1 slopes): those vias became three
+    points the truck stood on in the runs before, and a via not 5 m nearer in 6 hops is now skipped (logged). `20261205-223509`:
+    ARRIVED (105 hops, 240 s), his compare EQUAL, but the action's result text cut the line before `extra` (the log line is now
+    written whole). **Proof:** `20261205-224132-two-games-long-trip` PASS (83 steps, 353 s of the 1200 s limit): ARRIVED 0.9 m
+    from (-370, 2170) after 105 hops in 243 s (0 vias skipped, the largest drop 7.9 m), 2069 m from the start; the truck's
+    persisted entry at the far place (0.00 m); forced save `finished ok`; his reload and her follow (RESULT for load #2 ok); his
+    per-id compare EQUAL (17 reference, 17 ours, worst 0.15 m; 5 units the save does not write left out, 1 back from another
+    record); hers EQUAL (18 / 18, worst 0.00 m); the truck at (-369.05, 2169.83) in both `vehicle_dump 3`. Saves unchanged, 0
+    game-server writes, the Steam stats guard on in both games. vehicle_real_native stays 0; the guest-parks-far case of the
+    roadmap's test (her driving away) is not run.
+* **Proof:** `20261205-073817-two-games-garage` PASS (complete-100, the launcher's Local test files; 92 s): 6/6 byte checks in both games; the host's online
+  admission line; his PARK; her census EQUAL (roadster 1, truck 16, trike 5, none in a garage; facility -1, slots not compared); her
+  trike summon (REQ, his ADD 0x01E001, her exact-id mirror): EQUAL again at trike 6 and 23 units in use, 23 bound in both dumps; her
+  store test refused the shared trike with the native line, his passed (his own garage); saves unchanged, 0 game-server writes, the
+  Steam stats guard on. `20261205-073315-two-games-garage` (failed at a `waitnew` that should be `waitlog`, fixed): the host announced 9 online trucks
+  from the save (`ONLINE`) and she mirrored all 9: her census went DIFFER (truck 10) -> EQUAL (truck 16). Round 45 review: 073817
+  did not prove G85's admission. Its wait matched the start-up line, and the counters read admitted 0. The 9 trucks of 073315 went
+  through the save load and the exact-id mirror that existed before round 44. `20261205-193424-two-games-garage` PASS proves it with
+  step D. The host's `garage 4 2 12` request went `0x0004 -> 0x0C0E`, `ADMITTED (online admitted 1)`, then `ADD truck 0x020000
+  (our spawn, entry, ONLINE (another player's))`. The guest logged `ADD from the host: ... mirrored as LOCAL` and an exact-id mirror
+  OK (a complete truck 0.01 m from his spot). `vehicle_dump 3`: 24 units, 24 bound in both games. Saves unchanged, 0 game-server
+  writes, Steam stats guard on.
+* **Not done:** the host-validated store request (no remote store path); fabricate / recycle not found; the store guard on the real
+  garage menu (hidden runs cannot drive it: proven through `garage 3` only); the slot compare inside a garage; a runtime 0x800
+  request made by the game itself (only the dev-shaped one; her gate dropped 2 of her own in 073817); the host's admitted dev
+  unit has no actor (state 0, life -1000: the request carries no online handle; a real producer's does), so his world holds an
+  unbuilt unit while her mirror is a complete truck; G84's long trip.
+
+### Roads and signs (round 44, M10 G80 + G81)
+
+Her world had the host's roads only when some later save happened to reach her; signs were not looked at. Code: the census
+and the dev op in `native/mod/world_share.cpp` (`ReadPavers`, `RoadCensusLog`, `ReadSigns`, `SignCensusLog`, `DevRoad`, the
+public `wshare::Roads`), the road watch in `coop_session.cpp` (`RoadMix` folded into `KeysOf`, `HostRoadEdge` beside
+`HostOrderEdge`), the pure part `native/mod/road_rules.hpp` (`st_road_rules_tests`, 59 checks: completion, the summary and its
+CRC, the key's mix, the tracker's baseline and edges, the sign key and census). session.ini `road_follow=0|1` (default 1;
+`[config] road_follow=N` on its own line). No new message and no caps bit: the road reaches her through the story follow's
+own save. No UI.
+
+* **The auto-paver (verified in Ghidra and by the run):** a Stage construction point of type 36 (category 14,
+  DSRoadRebuilderConstructionPoint) with levels: its update 0x142CEBE50 moves the others' share (cp+0x524) in with AddOthers,
+  so materials raise its level like any contributable structure. On story point 13 all 52 pavers stand at level 1 of 2; level
+  2 is the built road. Road id cp+0x520; cp+0x5ED is the road's wear (0 unbuilt, 1 kept, 2 worn: the highway manager's
+  fraction 0x142E66FA0 below config +0x4A4), not its completion. The highway manager `[0x147BFA148]` (+0xA0 count, +0xA8
+  0x1C-byte entries keyed by road id and area: +0xC percent, +0x15 set) is logged per road, read only. Byte checks (group
+  roads: off -> only the road census, the road watch and the dev op are off): 0x142D3F230, 0x142CEC0AE, 0x142CEC0C1 and the
+  RIP targets of the highway manager.
+* **The host's road watch:** with story_follow=1 and road_follow=1 the host's 1 Hz story probe reads the pavers
+  (`wshare::Roads`, SEH-guarded: a fault turns it off with one line). The first read of each world is its baseline (`[coop]
+  host: roads (world #n): N auto-pavers, C complete (crc ...); a newly completed one arms the story follow (road_follow=1)`;
+  a trigger taken before it is re-based). The pavers seen complete in the world are kept (only added to: a paver the live list
+  drops for a moment is no change) and their CRC folds into the story key's major part, so a newly completed paver arms a
+  NORMAL story follow (never the low-priority one of the world progress) and, with story_follow_quicksave=1 and a partner
+  linked, the follow save: `[coop] host: road completed (auto-paver id N, road R, level L): story follow armed; follow save:
+  the game is asked for its own autosave at your next safe point`. Her world gets the road by loading that save.
+* **The guest:** nothing new is drawn. She gets the story follow's own native info-log lines (ORD1's follow wait, then
+  "Syncing story with the host: their save loads when you are clear"); the roadmap's road banner is not built (native-UI
+  rule).
+* **Her road contribution (G80 phase B; round 45, the user's decision (b) 2026-12-05: roads work like structures under HOST
+  PAYS):** session.ini `road_contrib=0|1` (both games, default 1; `[config] road_follow=N road_contrib=N`; needs
+  resource_ledger=1 and host_save=1; `[kit] road contributions (host|guest): ...` at start), the scene CAPS bit `kCap2Roads` =
+  4096 (scene_rules.hpp). Her devote at an auto-paver's terminal (the terminal commit's AddOwn on a type-36 point, seen by
+  world_share's AddOwn detour) is ONE spend of the resource ledger (section "The host pays for what she spends"): LDG1 kind 5
+  (`road`) with the amounts, the material pieces the commit consumed and the paver's id, road id and place; sent until the
+  host answers, applied once per spend id (a resend is answered "seen before"). The host's game, on the game thread, applies
+  it to HIS paver of the same Stage id (`wshare::HostRoadDevote`; the guards of road_rules.hpp `DecideDevote`: the same road
+  id within 5 m, not removing, not built, no level-up running; `ClampDevote`: only what it still needs for its last level)
+  through the game's own AddOthers (the silent "others contributed" bucket, as a W2 MATS: no stats, likes or telemetry,
+  nothing online), then the game's Status -> QueueLevelUp (the game's own level-up builds the road, and phase A's road watch
+  arms the follow); then he pays what his paver took through the ledger (his carried pieces of the same NameCode via
+  DeleteBaggage, never below zero, the shortfall logged, his order cargo and hazards never taken; ledger_rules.hpp
+  `TrimToApplied`: an excess his paver did not need is not paid). `[world] host: the guest's road contribution (spend #n) on
+  auto-paver id P road R level L/M: applied ..., excess ...; his paver invested A -> B, status S` and the usual `[kit] host
+  paid for ...: spend #n (a road contribution...)`. **Refused** (his game does not take them now, no paver of that id, another
+  road / place, built, a level-up running, nothing needed, a dev devote while his saves are real, a fault): nothing is applied,
+  nothing debited, the reason rides in the answer (byte 7), and her game posts ONE native info-log line `Road contribution not
+  taken by <host>'s world: <reason>`; an older host (no kCap2Roads) gets nothing: her devote is not sent and not paid, the
+  same line. Her own paver keeps her devote until the follow brings his (her sandbox; her save is never the host's). The
+  answer carries his paver's numbers after the apply; after her next load her game logs `[kit] guest: after load #n her
+  auto-paver id P invested ... level L/M, the host's after spend #n ...: equal (her paver follows his)` (or DIFFER). Test ops:
+  `world_sync 20 <id | 0> [material 1..5, default 2 metals]` on the guest (sandboxed saves, dev tools / hidden runs: the pieces
+  of that material she carries that fit what the paver still needs, taken off her Sam with DeleteBaggage, her paver's
+  AddOthers, sent as a dev road spend: the host applies a dev spend only while his saves are sandboxed); `world_sync 21 <n>`
+  (hidden runs, host: refuse her next n devotes as "his game does not take road contributions now"); `dev_cargo 11
+  <material> [n]` (the game's own raw material piece); `resource_ledger 3` (the material pieces on Sam). Nothing is uploaded
+  (every OTGC write is dropped on the guest; AddOthers sends nothing on the host).
+* **The sign census (G81):** the online sign manager `[0x147C12F10]` (+0x28 count, +0x30 DSNetSignboard* array; vtable
+  0x143EDCF50; +8 place, +0x74 kind: 0 own, 1 online, 2 others' from the save; +0x80 type), read only (byte checks 0x14346A1CA,
+  0x143464A76 and their RIP targets; group signs). `[world] sign census: N signs (own W, online O, saved S), crc ...` at each
+  world's load, at a new link session, every 10 minutes (with the Net census) and on `world_sync 19`; the CRC covers the own
+  and saved signs on a 1 m grid with their type, so both games' lines compare (online ones differ per game).
+* **Proof:** `20261205-065601-two-games-road-follow` PASS (story-pack point 13, the launcher's Local test files): both games
+  logged 52 auto-pavers, 0 complete; the host's `world_sync 20 0` took paver 2051 (road 165989191) from level 1 to 2 in 0.8 s;
+  his watch armed the follow and the follow save (autosave0 offered 3 s later); she followed (verified) and her census then read
+  `52 auto-pavers, 1 complete, 1 worn, crc 0x3DE2214A`, the host's own line. The sign census read crc 0x512B9440 in both games
+  (own 1, saved 9; online 18 / 19 differ). Saves unchanged, 0 game-server writes, the Steam stats guard on in both games. The
+  first run `20261205-064939-two-games-road-follow` passed too (the same steps, before the sign kinds were renamed).
+* **Proof (phase B, round 45):** `20261205-202251-two-games-road-devote` PASS (story-pack point 13, the launcher's Local test
+  files; complete-100 has all 52 roads built): both Sams were given one metals piece (NameCode 28921446, 200); her dev devote of
+  200 metals at auto-paver 2051 (road 165989191, level 1/2): his paver invested 0/0/0/0/0/0 -> 0/0/200/0/0/0 through the game's
+  AddOthers; he paid metals 200 (1 piece deleted, exact match; gone from his Sam 2 s later); her resend answered seen before
+  (applied once, paid once); her next devote refused by `world_sync 21 1`: nothing applied or debited, her native line posted;
+  after his story save and her follow load her paver read 0/0/200/0/0/0, equal to his (her refused 200 went with the load);
+  saves unchanged, 0 game-server writes, the Steam stats guard on in both games.
+* **Not done:** phase B through the real paver terminal UI (the detour path is built; the dev op stands in), a devote that
+  completes a road, an older host and a shortfall (unit tests only); the sign mirror and the guest's sign request (G81's W1 pattern): not
+  built; the roadmap's `two-games-sign-gate` (a sign she places: 0 writes) is blocked: no sign can be placed by the mod or a
+  hidden run yet (the create call 0x1434660F0 takes the menu's resource objects; the pad path is unknown). The roadmap's
+  ride-truck along the road before and after was not run. A road built in a hidden run reads "worn" at once (its highway
+  entry is not set without the server).
+
+### Structure leftovers (round 44, M10 G77 + G78 + G79)
+
+The catapult's landed pods were in no world but the launcher's, six structure types had never been built in a run, and W4
+left four leftovers (a refused build lost her tool, a both-at-once pick-up gave two items, decay never ran, the contributor
+list). Code: `native/mod/world_share.cpp` (`GuestPodsTick`, `ToolsTick`, `GuestRefund`, `PickGainTick`, `GiveBackGain`, the
+pods' ADD path, `world_sync 30 / 31`, `dev_build_remove 0 2`), the pure part at the end of `native/mod/world_rules.hpp`
+(`ToolOf`, `ToolFor`, `FindGone`, `FindNew`, `RefundFor`, `BothPickedUp`, `GuestPodIsHers`, `PartnerPrinter`;
+`st_world_leftover_tests`, 60 checks since round 45's `GuestPodWho`), the scene CAPS bit `kCap2WorldPods` = 2048 (scene_rules.hpp; an older build gets no
+pods, logged once on the host). session.ini (each on by default, `[world] round 44: ...` and `[world] cargo pods: ...` at
+start): `world_pods`, `world_partner_printer`, `world_refund`, `world_pickup_one`. No new UI: two native info-log lines.
+
+* **Cargo pods (G77, partly built):** the host's landed pods (type 37, category 15) are now a tracked type: ADD sends them
+  like any structure, and her copy is created empty (the stored-cargo list +0x670 is never copied: the contents stay his).
+  Her own pods (her launches) stay in her world only: never sent, kept from the digest's removal, one line in her log and
+  one native info-log line ("Catapult pods stay in your world in co-op: ..."). Round 45 (review fix): a pod is hers only
+  with positive evidence (`GuestPodWho`): her enqueue's pod branch saw it, or it was first seen after this world's first
+  snapshot and was not in the world-load census. Never hers: a pod of the world-load census (the copied save: her log
+  says `cargo pods at world load (the copied save, the host's): N`), one bound / a mirror waiting to bind / judged his
+  before, one whose host id was in his digest / ADD / REM or whose bucket equals his last SUM's. Not judged on a census
+  the binding predates. (A digest binds only the buckets that differed, so "not bound" alone never meant "hers".) Her GBUILD of a pod type is refused by the rules (never created
+  in his world). **Found:** an empty dev-built pod (`dev_build 37`) is removed by the game at once (the removal bits within
+  0.1 s, gone within 2 s: `world-pod-probe-solo`), so it is never ADDed; a pod mirror needs a real launch with cargo, which
+  a hidden run cannot drive. **Not built:** refusing her launch itself (her pod stays hers instead), the flight drawn as a
+  prop, the pod's contents as host-owned cargo (M9's table).
+* **The never-run types (G78):** catapult (12), jump ramp (44), chiral bridge (41), bridge 30 m (31), bridge 45 m (34) and
+  safe house (3) through `dev_build` on the host: each ADD, mirrored in her world by the host's id ('loaded'), equal
+  counts, level 1 -> STATE, DUR (the catapult 359975 -> 596 s in her world) and REM manual (the dismantle animation in
+  hers). Not run: reload per type, the PCC UI build of each, a jump-ramp vehicle run, the chiral bridge's runtime state.
+* **The printer (G79):** `world_partner_printer=1` (the default) keeps the host's print slot for her builds: the run
+  without it (`world_partner_printer=0`, opt-in) showed her structure starts its build-up (0x0EF9630C) but never reaches
+  level 1 in his world. With it her dev shelter reached level 1 in 26 s. "Mirror without the printer queue" is therefore
+  not the default: the queue is what drives the build-up.
+* **Refund (G79):** with each census (500 ms) her game reads her build tools (PCC, ladder and climbing anchor pieces, by
+  NameCode); a held build keeps the snapshot from before it. When the host refuses it (REJ), the tool that fits the type and
+  is now missing goes back to HER Sam (`guestkit::GiveToSam`, her sandbox), once per request id; ambiguous or unknown = no
+  refund. A dev build took no tool (`nothing to give back`). Nothing reaches the host's world or save. With guest_kit=0 the
+  host's PCC ledger debit is not credited back (needs the user's choice: host pays). `world_sync 30 n` (hidden runs, host)
+  refuses her next n builds for the test.
+* **Both picked up at once (G79):** her pick-up's evidence is the new ladder / anchor piece her game gave (the newest
+  census snapshot that lacked it, within 15 s). When the host's REM `pickup` arrives for a structure she had already asked
+  to remove (her REMREQ sent, her copy gone), the host kept his item and she gives back the piece her game gave
+  (`cargostrip::KitDelete`, her sandbox): one item in all. Built and unit-tested, not run.
+* **Decay (G79):** `dev_build_decay <id> 0` (DUR 0 reaches her), then `dev_build_remove 0 2` (the removal bits, as the
+  game's own collapse sets them): the host classes it `decay` and her copy goes (`REM ... decay: removed gid ... (removal
+  bits)`). Found: durability 0 alone posts only 0x02A2C700 (arg 0) and the game did not remove the shelter within 40 s.
+  Evictions are still not run.
+* **Contributors (G79):** `[world] host: contributor: <name> built / contributed to / repaired hid N (...) (log only, no UI
+  row)`. A UI row is skipped (native-UI rule).
+* **Proof:** `20261205-185411-two-games-world-structures` PASS (complete-100, the launcher's Local test files, 171 steps):
+  all of the above; saves unchanged, 0 game-server writes, the Steam stats guard on in both games.
+
+### Enemies: the per-GUID id table and her reinforce guard (round 45, M11 G87 + G88)
+
+In the open world a mirror is bound only when the host's enemy of that actor id has the same GUID in her world
+([enemy-sync.md](enemy-sync.md) 34). The host sends his census's {actor id, GUID} pairs (IDMP on the reliable combat channel) at
+the link start, on each census change and every 30 s; she judges each id (bound / host only / moved / collide), adopts his print
+once her table is complete, and releases any mirror whose verdict changes. Host-only enemies are logged only (no marker: the
+native-UI rule). While her sync is on in the open world, her sandbox's own reinforcement calls (`RequestMuleReinforce`,
+`RequestReinforceForEachRoute`) are refused (byte-checked MinHook detours; off with a log line when a check fails). The scene CAPS
+bit `kCap2EnemyIdtab` = 8192 (caps2 `0x3FFF`); an older peer gets no table (logged) and the equal-print gate applies as before.
+session.ini `enemy_idtab=0|1` and `enemy_reinforce_guard=0|1` (both default 1; `[config] enemy_idtab=N enemy_reinforce_guard=N`);
+the launcher writes neither. Debug action `enemy_sync 10` ([debug-actions.md](debug-actions.md)). Hidden test
+`two-games-enemy-demens` (Demens, G88; runs `20261205-231448` and `20261205-231931` PASS).
+
+Round 45 review fix: her adopted print is the ENEMY key only (her enemy beacon and SCB1 headers, and enemy_combat / enemy_phit
+HIT, RES, OUT, PLACE, PHIT: `esync::GateView::key_guids`). Every other "same world" check (bt_sync KILL, bt_void VOID2, odradek
+scans, including the host's gates on his real save) uses each game's OWN print again (`GateView::guids`). She adopts only with at
+least 1 pair and 50 % of the host's pairs and of hers bound (kept down to 25 %), and never while his world has moved on without
+hers: his beacon now carries his world load counter (SEH1 bytes 16..19, 0 before; an older build ignores them), and once his
+counter (or, from an older host, his print) differs from the one she adopted in her current world, the adoption is dropped and
+refused until her own world changes (her follow load). Proof: `two-games-enemy-demens` `20261206-024901` PASS (the moved-world
+test `enemy_sync 10 3`), `two-games-bt-kill` `20261206-025116` PASS.
+
+The host decides every death (round 45, M11 G90; [enemy-sync.md](enemy-sync.md) 35). His dead enemies go to her as CORPSE (SCB1
+type 14: lying, carried, hidden, unloaded, gone, alive again; where it lies) and her mirror stays a corpse lying where his lies,
+posed with his lying frame (kept from his SEP1), frozen again lying when she comes back to it, hidden while he carries it, given
+back hidden once his is hidden, unloaded or gone (incinerated, voided, removed). His corpse's necrosis voidout reaches her as the
+blast only; never a crater on her side. The scene CAPS bit `kCap2EnemyCorpse` = 16384 (caps2 `0x7FFF`); an older peer gets no
+CORPSE (logged). session.ini `enemy_corpses=0|1` (default 1); the launcher writes none of the keys here. Debug action `enemy_sync
+11` ([debug-actions.md](debug-actions.md)). Hidden test `two-games-enemy-corpse` (run `20261205-235925` PASS).
+
+She kills every enemy (the user's decision, 2026-12-06; round 47 M13 D1, [enemy-sync.md](enemy-sync.md) 35.4).
+`enemy_hits_lethal=1` and `boss_hits_lethal=1` are the defaults: her lethal rounds on a host-owned enemy are applied on the host
+until his OUTCOME dead, and the kill counts as his, in his save. Her kill of an enemy SHE owns (ownership by proximity) happens
+in her world; the host keeps her SEN1's dead verdict until the enemy comes back to him (her newest frame may lose it when her
+copy unloads) and then kills his copy with the game's outcome setter (k 3), once; his corpse then goes to her as above, and her
+own corpse becomes a mirror of it only once his copy is dead too (never a corpse posed from a live MULE). The opt-outs act only
+with `enemy_hits_lethal=0`: her lethal round is refused with ONE native info-log line the first time ("Co-op: lethal rounds have
+no effect on enemies here (non-lethal weapons work)"; G89), `enemy_owned_lethal_guard=0|1` (default 1) drops her lethal rounds on
+the enemies she owns (her world never makes a corpse of its own) and `enemy_hits_lethal_stagger=0|1` (default 0) sends them as
+non-lethal staggers. Hidden tests `two-games-enemy-own-lethal` (run `20261206-101234` PASS) and `two-games-enemy-own-lethal-off`
+(run `20261206-101527` PASS, `enemy_hits_lethal=0`). A real weapon kill is not run (no hidden-run op equips a lethal weapon on
+her).
+
+Tie-ups hold and carried down MULEs (round 45, M11 G91 + G100; [enemy-sync.md](enemy-sync.md) 36). A tied MULE got up after
+about 21 s because the game's restraint gauge decays for the camp's MULE types; the owner now fills the gauge once and keeps it
+full for `enemy_tie_keep` s after a tie-up by the partner (session.ini, default 60, 0 = the game's own decay; whether 60 should
+stay the default is the user's choice), then the game's own decay runs. A bola HIT (attack 0x102 within 60 m) counts as her
+tie-up's fallback evidence. The host's knocked-out, asleep or tied MULEs go to her as CORPSE entries flagged `kCorpseDown`:
+her mirror is hidden while his Sam carries one and shown at the drop. Her pick-up of a host-owned mirror is refused, with ONE
+native info-log line per session ("Co-op: this MULE is the host's; it can't be carried here"). The scene CAPS bit
+`kCap2EnemyCarry` = 32768 (caps2 `0xFFFF`); an older peer gets no down entries (logged). session.ini `enemy_carry=0|1` (default
+1, needs `enemy_corpses`); the launcher writes neither key. Debug actions `enemy_restrain <id> 3`, `enemy_sync 12`
+([debug-actions.md](debug-actions.md)). Hidden test `two-games-enemy-restrain-real` (run `20261206-003427` PASS).
+
+Round 45 (M11 G92 + G93 + G97, [enemy-sync.md](enemy-sync.md) 37): her melee, rams and thrown cases on a host mirror go as HITs
+classed by source (a ram ONE HIT per 800 ms; a thrown case hers within 40 m; rams are lethal by their entries: applied with the
+default `enemy_hits_lethal=1` since 2026-12-06, refused with 0). The PHIT relay also carries a MULE's push 0x15E, the ElectricZone 0x17B and grabs (a held escape:
+MulePush 0x170 on her Sam) to a partner whose scene CAPS says `kCap2EnemyMelee` = 65536 (caps2 `0x1FFFF`); an older peer gets
+none of them (logged once). On HITRES her game logs the hit feedback, and the mirror she hit is posed first on the host's frames
+(no local stagger, no HUD marker yet). session.ini `enemy_melee_more=0|1` and `enemy_hit_feedback=0|1` (both default 1); the
+launcher writes neither key. Debug actions `enemy_hit_send <attack> -1|-2|-3`, `enemy_tgt 14 9 <attack | 0>`. Hidden test
+`two-games-enemy-melee` (run `20261206-010709` PASS). Review fix: her Sam's push 0x15E on a mirror is her body against it, not a
+punch: always dropped, never a HIT (`erules::PushAttack`; review 2: not even in her punch's frame), so brushing a
+mirror never shoves the host's MULE; her pad X lands as 0x117 (run `20261206-032042` PASS: one press, applied on the host).
+
+Round 45 (M11 G94 + G95 + G98, [enemy-sync.md](enemy-sync.md) 38): the co-op pause policy. A game in its pause menu, the cuff
+map or a system pause (a load too) sends the stop state on its poses (`kPoseStopped`; a 2 Hz keepalive while its Sam sleeps in
+a menu), and the partner's body stays while it is fresh. While the guest's game is stopped (up to `enemy_pause_keep_s`,
+default 120), her camps stay hers: no take, no silence, range or proximity back. The game that waits gets ONE native info-log
+line per stop ("Co-op: your partner paused: the fight near her waits" / "Co-op: the host paused: the enemies near you wait").
+Ownership is still reset by a host save, and 'pause both' is not built (the user's choice). Her world's alert of a camp the
+host owns (its CP phase Caution or above, every member a frozen mirror of his, her Sam within 150 m) goes to the host as SCB1
+ALERT to a partner whose scene CAPS says `kCap2EnemyAlert` = 131072 (caps2 `0x3FFFF`); the host raises his members to at most
+Caution. A partner's replayed rounds make no AI noise in this world (`shots_replay_noise=0`). session.ini
+`enemy_pause_keep_s`, `enemy_camp_alert=0|1` (default 1), `shots_replay_noise=0|1` (default 0); the launcher writes none of
+them. Debug action `enemy_sync 13` ([debug-actions.md](debug-actions.md)). Hidden test `two-games-enemy-pause` (run
+`20261206-015208` PASS).
+Round 45 (M11 G99, [enemy-sync.md](enemy-sync.md) 39): MULE trucks. A host MULE truck the guest sees driven by its MULE (the V3
+follower) is tested against her Sam by the same vehicle-hit path as the partner's vehicles (the MULE slot, attack 0x157): her own
+game decides the hit and knocks her down natively; the host gets a log-only STH1 ram report (crash 2) when his scene CAPS says
+`kCap2TruckRam` = 262144 (caps2 `0x7FFFF`); an older host is sent nothing (logged once). The ram is never lethal by the mod
+(a lethal ram needs the user's choice). A MULE that gets out of a V3 truck on the host is seen out by its position clear of the
+truck (the host's stale in-vehicle flag no longer holds it), and her seated mirror leaves the truck by the new `seat_exit`
+lease verdict (clear of her truck, or after a 3 s exit wait). A parked MULE truck she drives is a shared vehicle (VOWN owner
+guest), followed in the host's game and kept shared when she gets off. session.ini `enemy_truck_rams=0|1` (default 1; the
+guest, with `vehicle_mule_v3=1`); the launcher does not write it. Debug actions `vehicle_hit 3`, `vehicle_hit 13 [m] [right]`.
+Hidden tests `two-games-truck-ram` (run `20261206-022239` PASS) and `two-games-truck-board` (run `20261206-022105` PASS).
+
+### Throws (round 46, M12 G101)
+
+Throwables are seen on the other screen. Each game watches the throwables its world initializes with one MinHook detour on
+DSThrowable's MsgEntityInit handler `0x14292CB20` (byte-checked with the class's message table entry `0x144BDF3B0` -> thunk
+`0x14294E5A0`, DSJavelin's own init calling it at `0x142DFB849`, the ejector's weapon id write at `0x14291A85F` and GetThrower
+`0x1435FCDB0`; a failed check logs `[throw] ... NOT watched: <why>` and nothing is sent). The detour calls the original and only
+notes the object; the game thread reads it fault-free: its class (DSThrowable, or DSJavelin: a MULE's spear), `+0x430` the
+EDSWeaponId, `+0x431` the ammo byte, `+0x358` the thrower (- 0x20). Sent (THR1 on the reliable combat channel 6, 52 B, every
+100 ms in flight and 500 ms lying still, then an end): this game's Sam's throws (grenade, hematic, electric, smoke, EX, launcher
+shells) and, in the world that runs them, its enemies' spears and grenades (an enemy: a Humanoid that is not a player, or an
+entity with `DSNpcWeaponComponent` / `DSMuleComponent`; never a frozen mirror; on the guest only an enemy she owns); within
+200 m of this Sam; at most 8 tracked. Only to a partner whose scene CAPS carries `kCap2Throw` (0x80000, caps2 `0xFFFFF`); an
+older peer gets none (logged per throw).
+
+The receiver draws each as a collision-off cutscene prop of its model (partner_gear's `w_grenade`, `w_blood_grenade`,
+`w_electric_grenade`, `w_smoke_grenade`, `w_multi_rod` for a spear; EX grenades, shells and enemy grenades use a stand-in,
+logged) placed every tick at the newest sample moved on by its velocity (`Predict`, at most 0.15 s ahead), hidden at the end
+(`ended (burst|lost)`). Props come from a pool (loaded on first need or by `throw_sync 2`, kept 120 s); their collision is
+checked every second. Nothing on the receiver creates a throwable, an explosion, smoke or damage: area damage stays in the
+thrower's world. Her grenade's blast on a frozen mirror of a host MULE is named hers by the HIT capture's throw rule
+(`throwrules::ThrowOurs`: a player throwable's attack with no attacker of hers in the context, her newest throw within 15 s and
+30 m of the mirror; ElectricZone 0x17B only after an electric throw) and goes through the existing HIT relay; the host applies it
+once (the HIT's dedupe) through the game's own path. A blast whose attack does damage (the lethal grenade 0x0D: 2000) goes through
+with the default `enemy_hits_lethal=1` (since 2026-12-06) and is refused with 0; the electric grenade 0x11 (damage 0, stun 750)
+is applied.
+
+session.ini `throw_sync=0|1` (default 1, `[config] throw_sync=N`; the launcher writes none). Debug action `throw_sync`
+([debug-actions.md](debug-actions.md) "Throw sync"); capture test `enemy_hit_send <attack> -4`. No icon, banner or marker (the
+native-UI rule). Code: `native/mod/throw_sync.{hpp,cpp}` (from player_sync's tick after `shots::Tick`), the pure part
+`native/mod/throw_rules.hpp` (`st_throw_rules_tests`), the queue in link (`PopThrow`), the props through
+`gear::BeginPropByKey` / `gear::AdoptLooseProp`. Hidden test `two-games-grenades` ([hidden-testing.md](hidden-testing.md)).
+Not built: the burst's explosion effect on the receiver (the Explosion entity is built from an ExplosionResource; RE leads
+`0x1435FA650`, the throwable's MsgTriggerProjectileExplosion, and the ejector `0x14291A750`), a real smoke throwable on the host
+for her smoke (so his MULEs still see her through her smoke), the bola rope (DSBolagunRopeEntity), sticky bullets
+(DSStickyBulletEntity), rockets and thrown cargo in flight (separate classes, not watched). Round 47 (M13 G111): the DSShell
+class (the war sections' launcher and airplane shells) is watched by a second detour and replayed from the host only: see "War-section
+gimmicks".
+
+### Held items the receiver does not own (round 46, M12 G102)
+
+Her kit drifts from his (G62 keeps her own), so before this round the partner's hands looked empty whenever the receiving
+game had no weapon entity of the item: the held clone (docs/real-partner-body.md section 31) is made from the receiver's own
+copy of the item's DSWeaponEntityResource, and `held::Create` logged `not in our own inventory`. Now, for a weapon resource
+the partner's STR1 names (path + GUID) that this game does not own:
+
+* **Streamed by GUID** (`held_stream=1`, the default): the receiver loads the item's own DSWeaponEntityResource through the
+  game's streaming manager exactly as the Hey relay loads Fragile's line (a StreamingRef `{path, GUID}` copied into the local
+  player's manager: the String ctor / dtor `0x14190AA00` / `0x14190AD20`, the StreamingRef copy `0x141DDB460`, the release
+  `0x141DE4320`, the manager's register `0x141DE3F30` through vtable `0x143C1DEC8` +0x10; all byte-checked once, a mismatch logs
+  `[gear] held items: byte check FAILED for the stream (...)` and the class fallback below is used). The loaded object must be
+  a DSWeaponEntityResource with the asked GUID; the held clone is then made from it as from our own (no DSWeaponEntity is ever
+  made; the same filtered components and handler swap). A loaded reference is kept for the game run (the clones' resource;
+  at most 8 items); a load that does not finish in 20 s is released and asked again after 60 s (`heldrules::StreamStep`).
+  Our own copy is still preferred (exact, then another level of the same item).
+* **Class fallback prop** (the stream off, its checks failed, timed out, or the clone refused; or `held_stream=2`): the
+  item is drawn as the cutscene prop of its class (`heldrules::ClassOf` / `FallbackPropKey`: a handgun-sized gun, the sticky
+  and maser guns too, as `w_hand_gun`; a long gun or a launcher as `w_assault_rifle`; a grenade as `w_grenade`); a tool or an
+  unknown item gets none (a gun in place of a ladder would mislead). `[gear] prop n '<path>' (<class>): no held clone here
+  (...): drawn as its class fallback prop 'w_hand_gun'`.
+* **Logs:** `[gear] held items: streaming '<path>' xxxxxxxx... by GUID (an item we do not own): StreamingRef registered (#n)`,
+  `[gear] held items: '<path>' streamed in 0.00 s: DSWeaponEntityResource <p> (kept for this game run)`, `[gear] held clone
+  <e> (Entity, representation EntityRep) of resource <p> (streamed by GUID: an item we do not own)`; `gear 26` (status) adds
+  the stream's counters and slots.
+* **The maser gun's classification** (the other half of G102): each game's shots module logs, for every item its Sam held,
+  the rounds captured through the bullet system's Enqueue and sent while held (`[shots] our hand weapon '<name>' (weapon id
+  N, <class>) put away after t s: n round(s) captured, m sent while held: <verdict>`; `shots 0` adds the hand weapon and the
+  maser tally). Result (run `20261206-044552`): the maser gun (weapon id 90), fired with LT + RT and infinite ammo (its arc
+  and HUD `Maser Gun 29/102` on her screen), put **no** record through the Enqueue in 9.2 s, while the assault rifle's slot
+  (the control) captured and sent 6 rounds; so shot sync does not draw the maser's discharge on the other screen (its
+  effect is the weapon's own `DSElectricDischargeComponentResource`, dropped from the clone). The coating spray's mist does
+  go through the Enqueue (10 records, attack 0) and is never sent (shot sync's filter).
+
+session.ini `held_stream=0|1|2` (default 1, `[config] held_stream=N`; the launcher writes none). Debug: `gear 26 5 <0|1|2>`
+(the mode), `gear 26 4 <0|1>` (hidden runs only: our own resources ignored, every clone streamed). No icon, banner or marker
+(the native-UI rule): the item itself in the partner's hand. Code: `native/mod/held_items.{hpp,cpp}` (the stream),
+`partner_gear.cpp` (`HeldBegin`, `SetPropFor`'s fallback, `held_fb`), `shot_sync.cpp` (`NoteHandWeapon`), the pure part
+`native/mod/held_rules.hpp` (`st_held_rules_tests`). Hidden tests `two-games-held-stream` and `two-games-maser-shots`
+([hidden-testing.md](hidden-testing.md)). Not built: drawing the maser's discharge (or the sticky gun's shot, a
+DSStickyBulletEntity, G101's list) on the other screen; a held clone's own pose for a streamed item matches our own
+clones' (its skeleton's joints), not checked frame by frame.
+
+### BTs that sense the partner (round 46, M12 G103 + G104)
+
+Each world runs its own BT gameplay for its own Sam, and ds.exe's gazer update (FUN_142995210) measures the local player only:
++0x204 is the distance to FUN_14283EC70()+0x270 and the NEAR bit 0x1000 is set at 0x142995C6A (state 0, +0x204 within the
+trigger radius [+0x388]+0x98, no 0x400000). So no gazer of the host's ever sensed the guest's body, and a mission's scripted
+field that exists only in his world was invisible to her. bt_sense (`native/mod/bt_sense.{hpp,cpp}`, a BT feature module on
+bt_sync's BTS1 relay; the pure part `native/mod/bt_sense_rules.hpp`, `st_bt_sense_rules_tests` 122 checks):
+
+* **Sensing (G103, both roles, 4 Hz, reads only):** each of this game's gazers (bt_sync's census) against the partner's body
+  with the game's own rule (`sense::Sense`: state 0 or 2, not dead (flags 0x8 or health <= 0), not skipped by +0x1B4
+  0x400000, her body within the trigger radius; released beyond it + 2 m). A rise / fall is logged (`[bt] sense: host: rise
+  #n: this game's gazer loc L (field F name) senses the partner's body d m from it (trigger, state, flags), you D m from it;
+  its realized copy reacts here (bt_mirror)`). While one senses her (bt_sync 2), the entry goes to bt_mirror as a local
+  entry (`mirror::LocalSense`; a fresh GZST2 entry of hers for the same gazer wins), so the realized copy reacts exactly as
+  for her GZST2 (docs/enemy-sync.md 26.8): the agitation pair, kind, the turn toward her body, FOUND / catch / caught dropped
+  (no hunt, no catch, no GameOver). The host posts ONE line in his game's info log (`A BT senses <guest>`, at most one per
+  30 s). Nothing else of the host's real save changes: the mirror's cosmetic writes are read back on release.
+* **HGZ (the host only; BTS1 type 17, channel 6; 32 + 24 B per gazer, at most 8):** once a second while any (at once on a
+  new rise), his live gazers within 60 m of her body, the nearest first (field, locator, place, "senses her", his own NEAR,
+  realized, distance), then one message with n 0 and the end flag. Sent only to a guest whose scene CAPS carry
+  `kCap2BtSense` (0x100000; kCap2Known `0x1FFFFF`; the BTS1 hello's u16 caps are full); an older build gets nothing.
+* **Her side:** each entry is compared with her own census by field + locator: `live in your world too` or `NOT in your world
+  (host only)`. A "senses her" rise posts ONE line in her info log (`A BT in <host>'s world senses you`, 30 s), unless her own
+  copy of that gazer senses her too (its NEAR bit within its trigger + 10 m): her game warns her itself then.
+* **Host-only gazers (G104 short term):** while any is listed, a host-only episode: ONE info-log line per episode (`BTs in
+  <host>'s world near you, not in yours: route D`) and, on a host_save=1 guest with `bt_sense_marker=1`, ONE of her game's
+  own user markers (the map's route pins, through dev_tools' byte-checked pool / add / remove, as the ping and the partner
+  marker; a route letter none of her markers uses) on the nearest one, moved once it is 10 m off (at most once a second),
+  removed 5 s after the last host-only gazer, on a load, link loss, a save of hers or the session's end. The ping relay never
+  sends it (`bt::sense::OurMarker`). Never on the host or a real-save guest (user markers are saved with the world).
+
+session.ini `bt_sense=0|1` (default 1; needs bt_sync), `bt_sense_marker=0|1` (default 1); `[config] bt_sense=N
+bt_sense_marker=N`. Debug: `bt_sense 0` (status and the sensing records), `bt_sense 1 [m]` (hidden runs, the host: a test
+host-only entry, loc 7E570001, m north of her body, once a second for 10 s, then the end). No custom UI (the native-UI rule):
+the roadmap's toast and banner are the info-log lines; the host-only gazer is the game's own user marker. Hidden test
+`two-games-bt-sense` ([hidden-testing.md](hidden-testing.md)): `20261206-051339` PASS. Not built: a hunt on both from the
+host's sensing (round 47 built the host's half: "A real hunt from her body" below); mirror copies of host-only gazers in her world (spawning a gazer is not
+reverse engineered); the long-term relay of scene activation facts; the game's own Odradek / BB warning on her side for a
+host-only gazer (no call found). Not run: a real mission-only field (story points 10 / 11).
+
+### A real hunt from her body (round 47, M13 D3)
+
+The user's decision (b) of 2026-12-06: when a gazer of the HOST's world senses her body (the rules above), his world starts its
+own real hunt, as if that gazer had found a Sam. Built in bt_sense (`HuntPass`, the pure part `sense::HuntDecide`,
+`HuntEpisodeStep`, `HuntOpenArea` in `bt_sense_rules.hpp`; `st_bt_sense_rules_tests` 199 checks):
+
+* **The game's own path (RE):** the gazer's action handler FUN_1429C49D0, case FOUND (hash 0x6221E6CB, compare at
+  0x1429C4BCF), takes the local player's place (FUN_14283EC70 +0x270), posts an announce event when no hunt is up, then calls
+  the hunt start FUN_1429B8D60(hm, pos, gold, arg) with hm = [0x147BECBD0] (args loaded at 0x1429C4ECC, call at 0x1429C4EFA:
+  gold = [comp+0x108]+0xAC, arg = [[comp+0x110]]+0xCF & 1). FUN_1429B8D60 takes hm+0x128's lock; with no area up,
+  FUN_1429B9180 builds one from the mode's prefab (init FUN_1429BEB50) and hm+0x140 holds it; with one up it only moves it.
+* **The call:** the host calls FUN_1429B8D60 itself at her body's place with the sensing gazer's own gold / arg (read from its
+  DSGazerComponent, checked against the actor), under SEH. Byte checks before the first call (5 sites: the prologue, the
+  FOUND argument block, the FOUND hash compare, two rip targets: `[bt] sense: host: hunt start byte checks 5/5 ok`); a failed
+  check or a fault turns the hunt off for the session with one log line. The FOUND case's other steps (the announce event,
+  comp+0x50, the group-8 broadcast 0x7989539c) are not called.
+* **When (`HuntDecide`):** a gazer senses her body 5 s in a row (or the mirror dropped its own FOUND), at most one start per
+  sensing episode (the first sensing to 10 s after the last), at most one per 60 s, only with no hunt up (hm+0x140 empty) and
+  the hunter manager ready; never in a load, cutscene, carry, game-state hold (bits 9 12 13 14 15 22 26 29 34 42), a section,
+  nightmare, Frange or boss area (open areas 0-400 only), in another area than hers, while she is down / dead / loading / fast
+  travelling / in trouble with her own world's BTs, while he is hunted, with the host within the gazer's trigger + 5 m (his own
+  gazer decides then), nor for a real-save guest. A why-not line on change: `[bt] sense: host: hunt from her body (episode
+  #n): not now: <why>`.
+* **Logs:** `sensing episode #n: ...`, `HUNT START #n from her body (episode #m): gazer loc L (field F name) found her: <why>
+  (...); the game's own hunt start FUN_1429B8D60 at her body (x, y, z) gold g arg a returned 0x.., hm+0x140 0x0 -> 0x..: the
+  hunt runs in this world`, his info-log line `BTs found <guest>` (native UI), then `hunt #n from her body: down after t s`.
+* **Her side:** HGZ's new flag kHfHunt (4) while his hunt from her body is up, sent only to a guest whose CAPS say
+  `kCap2BtHunt` (0x2000000; kCap2Known `0x3FFFFFF`; an older decoder refuses an unknown flag, so an older guest gets none):
+  `[bt] sense: guest: the host's world hunts at your body (#n ...)` and one info-log line `BTs in <host>'s world found you`.
+  His HUNT (bt_hunt) is meant to reach her as tar through bt_tar, as for any hunt of his.
+* **Her body is never pulled:** the crowd's grab, the hands and a catcher's bring act on FUN_14283EC70 (the local player, his
+  Sam) only; her drawn body has no game object those paths take.
+* **What the runs showed (honest):** the game ENDS that hunt itself after 0.3 s. The crowd targets the local player (crowd
+  +0x140 empty -> FUN_14283EC70); the hunter tick FUN_1429E29E0 flags a target outside the crowd radius (+0x278 around +0x260)
+  and a flagged crowd with no members is ended through FUN_1429B9660. Both legs of `two-games-bt-sense-hunt` (the host 47 m
+  and 30 m from the gazer, 50 m and 16 m from her body) logged `down after 0.3 s (hm+0x140 none: the game ended it)`, so no
+  HUNT and no tar reached her, and the start re-realized the sensing gazer once (the mirror off "state != 2", back 1 s later).
+  A hunt that lasts needs his Sam within the crowd's reach of her body, which the trigger + 5 m guard almost excludes. Round 48
+  (below) makes it last.
+* **The hold (round 48, the M13 D3 carry-over; `HoldStep` in `bt_sense_rules.hpp`, `st_bt_sense_rules_tests` 241 checks):**
+  RE: the hunt's crowd component keeps its target as an ACTOR ID at comp+0x140 (FUN_1429BEB50 copies it from the start's argument
+  block, which FUN_1429B8D60 fills with the actor registry's vt+0x40: the local player's id, 0 in the runs). The crowd tick
+  FUN_1429E29E0 reads it each tick (0x1429E2A71): a type-0 id is the player (his Sam or his vehicle: the grab gauge, the hands,
+  the "hunters at Sam" counts); it looks the id up in the registry (FUN_1422FA980 at 0x1429E2E62) and sets comp+0x228 ("the
+  target is outside the radius +0x278 around +0x260", 0x1429E2EFD) only for an id the registry resolves; the decision
+  FUN_1429E5D50 ends a crowd whose +0x228 is set with no members through FUN_1429B9660 (0x1429E6C34). The crowd's own constructor
+  (0x1429B44F0) and the registry ([0x144AF1150]) use 0x1FFFFF as "no actor". So the host writes 0x1FFFFF over the player id
+  while her body is within the crowd's reach (the radius, at least 20 m, + 5 m): the crowd then hunts round its own place (the
+  area entity's transform: her body's place, where it started), the player-only steps are skipped and the radius end cannot
+  fire. One u32 the game reads as an id (masked, compared, refused by the registry lookup first), never as a pointer; written
+  only over the exact player id the game wrote at the start (read first, type 0), on a plain or gold crowd (kind 0 / 1 / 2), and
+  read back. Option (b), her partner body as the target id, is not possible: her body is a cutscene-actor entity, not an actor
+  of the registry. 9 byte checks before the first write (`[bt] sense: host: hunt hold byte checks 9/9 ok`: the tick's read and
+  type test, its registry load and call, the radius read, the +0x228 store, the decision's end test, the constructor's
+  0x1FFFFF, the registry's no-actor value); a failed check or a failed write turns the hold off for the session.
+* **The hold lets go** (the player id written back while comp+0x140 still holds 0x1FFFFF, then the game's own rules decide: his
+  Sam outside the radius ends it, inside it stays his own hunt) when she leaves the crowd's reach, is down, her pose is over 3 s
+  old, she is in another area, after 2 min (her drawn body is never caught, so nothing else would end it), on a link drop or the
+  partner gone, with `bt_sync 0`, at an emergency stop. A load drops it without a write (the crowd goes with the load); so does
+  the game ending the hunt or writing another target. Logs: `hunt #n from her body: its crowd listed at +t s: kind k, target
+  actor 0x.. (type 0: the player), radius r m, ...`, `HOLD on at +t s: its crowd (kind k) targets 0x.. (the player) -> 0x1FFFFF
+  (no actor): it hunts round its own place; ...`, `HOLD off after t s (<why>): its crowd's target 0x1FFFFF -> 0x.. (the player
+  id, as the game wrote it); the game's own rules decide now`, `HOLD dropped after t s (<why>): no write`; the watch line adds
+  the target, +0x228 and `hold on|let go|off`.
+* **The 3 s rule (round 48):** his info-log line (`BTs found <guest>`) and HGZ's kHfHunt (so her `BTs in <host>'s world found
+  you`) go out only once the hunt has lasted 3 s (`hunt #n from her body: it has lasted t s (held round her body | not held):
+  the info-log line now, kHfHunt to her`); a hunt the game ends sooner logs only `hunt #n from her body: started and ended by
+  the game after t s (...): no info-log line, no kHfHunt`.
+* **What the round 48 run showed** (`20261206-120809-two-games-bt-sense-hunt` PASS): hunt #1 (his Sam 47-55 m from her body)
+  held at +0.00 s (the crowd listed in the start's own tick, kind 0, target 0x0), up 13.3 s with radius 3 -> 15 m, members 0-1,
+  +0x228 0 throughout; her side: `partner hunt UP`, bt_tar's record in at her body, `Sam in it (+0x844 0.507)`, `+12.3 s: Sam
+  inside yes ... +0x844 0.985`, her kHfHunt line and info-log line at 3 s; she went west: `HOLD off after 13.2 s (she left the
+  crowd's reach)`, the game ended it 0.14 s later, her CLEAR. Hunt #2 (his Sam 16 m from her): kind 1, held, radius 3 -> 30 m,
+  still up and held at +14.4 s when the run ended. Saves unchanged, 0 game-server writes, the Steam stats guard on.
+
+session.ini `bt_sense_hunt=0|1` (default 1, the launcher writes none; 0 is the opt-out); `[config] ... bt_sense_hunt=N`;
+round 48: `bt_sense_hunt_hold=0|1` (default 1; 0 is round 47's start only: `[bt] sense: host: hunt hold on|off (...)`).
+`bt_sense 0` adds `[bt] sense: hunt from her body: on|off; starts n, fail f, episode #e ...; last: <why>; lasted 3 s n, short s;
+hold on|off (checks ok|FAILED|not run): holds h, let go l, dropped d, fail f[, held now]`. Hidden test
+`two-games-bt-sense-hunt` ([hidden-testing.md](hidden-testing.md)); `two-games-bt-sense` now sets `bt_sense_hunt=0` (its
+sensing-only proof). No custom UI: the info-log lines only.
+
+### Catcher fights after a capture (round 46, M12 G105)
+
+Each world runs its own catcher AI (there is no lever that freezes one), so a shared open-world catcher fight is shared by
+LIFE (design35b S3b "link"): the host's catcher is the real one, hers follows it. bt_catlink (`native/mod/bt_catlink.{hpp,cpp}`,
+a BT feature module on bt_sync; the pure part `native/mod/bt_catlink_rules.hpp`, `st_bt_catlink_rules_tests`, 321 checks in round 47;
+docs/enemy-sync.md 26.9):
+
+* **The host** takes her relayed hits on his catchers (BHT1, class catcher_base 5 or quad 4, with `kBhtMeasured`; boss_share's
+  BHT1 drain hands these classes over). Each hit seq is applied once (a 64-entry ring), gated by `catlink::HostGate`: the link
+  on, a live record of that key with its DSCatcherBaseComponent, not dismissed, at most 10 hits a second, the amount capped to
+  25 points or a quarter of max. His life is written as `max(life - d, 1)` with `boss_hits_lethal=0` (the opt-out: a relayed
+  hit never ends his catcher; his own hit does). With `boss_hits_lethal=1` (the default since 2026-12-06) a hit that would end
+  it is written down to 0.01 only and the game's own apply finishes it ("Her hit may finish his catcher" below). It is then read back, and the result goes back to her as a BHT1 with the HitR bytes. The only
+  writer of life +0x13C in ds.exe is the apply 0x142A68DA0; the catcher update reads it and never writes it.
+* **Her side** (a host_save=1 guest only; her sandbox world). At 2 Hz, her catcher records are paired with his (bt_catcher's
+  CATCH view: key, class, place, hp %) by class and place, never by key (`PairCatchers`: same class, within 60 m, nearest
+  first, one to one; `KeepPairs` keeps a valid earlier pair, so three catchers in one place never swap partners). Her paired
+  catcher's life follows his (clamped to [1, max]). Her hits on it are measured inside a byte-checked detour on the apply (life
+  raised to max, the game's own apply, the drop read, life and the ratio step +0x2C4 put back) and relayed as BHT1 kind 3. When
+  his catcher leaves her view (or the link drops, or the partner goes), her paired one retreats once through the game's own
+  single-target DsNotify 0x3DC0213F (`FUN_142A6CF20(cm, key, &hash, 0, 0)`, as the catcher command 1 does for all of them):
+  GONE, with no mission notify and no stat. She never writes to the game server (G01).
+* **One-sided** (his catcher, none in hers: the common case when only he was caught): there is no pair, and nothing changes in
+  her world (her marker and edges stay bt_catcher's). A puppet catcher for her screen is NOT built (no catcher cutscene body is
+  known; M13 G106). Round 47 built it: see "Catcher types, the boss census and the one-sided puppet" below.
+
+session.ini `catcher_link=0|1` (default **1** since 2026-12-06, the user's decision; 0 is the opt-out. The types it takes by
+default are `catcher_link_types`' default, quad, the only type a two-game run proves; the Titan and the story catchers stay
+opt-in. Needs `bt_sync` and `bt_catcher`; off for a host_save=0 guest); `[config] ... catcher_link=N`. The scene
+CAPS bit `kCap2CatcherLink` (0x200000; kCap2Known `0x3FFFFF`) says a game takes it; her relayed hits go only to a host that
+says so. Debug: `catcher_link 0` (the status and every catcher record), `1 <amount> [n]` (the host or solo: direct test
+applies), `2 <amount> [n]` (the guest: measured test hits, kind 4), `3 <cmd>` (hidden runs: the game's catcher command
+FUN_142A928C0), `4` (the guest: her paired catchers retreat), `6 [attack] [amount]` (the guest, round 47 D2: a real game
+DamageInfo on her paired catcher through the game's OnHit, measured by the detour), docs/debug-actions.md "Catcher link". There is no custom UI (the
+native-UI rule): log lines only. Hidden test `two-games-catcher-link` ([hidden-testing.md](hidden-testing.md)):
+`20261206-054245` PASS (three Quads paired, three relayed hits 100 -> 85 on the host's catcher, her follow to 85, the
+single-target retreat, 0 writes).
+
+Not built: the one-sided puppet; design35b's guards 1-3 (drop her grab, block the crater, drop DEFEAT / ANNIHILATE). G01 already
+blocks her server writes, the follow keeps her life at 1 or above so her own hits cannot defeat her copy, and a grab is her own
+sandbox gameplay. Proven since (round 47): the automatic retreat when his catcher ends (`two-games-catcher-puppet`), and a real
+game hit in her world measured by the detour and relayed (`two-games-catcher-finish`, D2 below; a hit handed in by `catcher_link
+6`, not her own thrown weapon). Decided 2026-12-06 (the user): `catcher_link` on by default; `boss_hits_lethal=1` (her relayed
+hits may end his catcher, below).
+
+### Her hit may finish his catcher (round 47, M13 D2)
+
+With `boss_hits_lethal=1` (the default; the user's decision 2026-12-06) her relayed hit may be the one that ends the host's
+catcher, and the game ends it, never a raw write. RE (docs/enemy-sync.md 26.9): the apply 0x142A68DA0 (reached by the gate
+0x142A25A60, `add rdx,0x20; jmp`) is the only writer of life +0x13C: `life = max(life - hit, floor)`, the floor 0.01 unless the
+parsed info flags (+0x2C) have 0x80 and not 0x2000 (then 0; FUN_1429F0E60 sets 0x80 when the attack resource +0x90 bit 6 is
+clear: the hematic attacks). At 0 the apply sets the killed flag 0x200, records the death hit (+0x538 place, +0x550 part) and
+posts the health message 0x25B051A2 (ratio 0) to the entity; the catcher's handlers start the death action, whose anim event
+0x3F3 posts DEFEAT 0x4C8F5A9D through FUN_142A1C0E0. A raw 0 skips all of it (no killed flag, no death action, no DEFEAT).
+
+* **The host.** A hit that would end his catcher (`HostPlanOf`: life - d <= 0.01) writes his life down to 0.01 only (as before),
+  then his next ticks hand one real hematic DamageInfo to the catcher's entity through `ecombat::BossApply` (the game's OnHit, its
+  damage queue, the gate, the apply): her own attack first when it was a hematic one (BHT1 now carries it), else 0x168
+  (BloodGrenadeBlast), then 0x0E; amount 100, no owner (a blast's damage falls off from its owner's place, FUN_14298C7E0: an
+  owner far away gives 0), at the catcher's record place. Up to 3 tries 1 s apart; the game's own apply takes it to 0 and runs
+  its death and DEFEAT. Keyed by the record key and component; cleared on every load. Log: "[bt] catlink: host: his Quad 0E001
+  finish: game hit #1 (attack 0x168, 100) handed to the game's own damage path (OnHit)", "... FINISHED by the game's own apply
+  (life 0.00 after 1 game hit(s), 34 ms; her hit #6): its death and DEFEAT are the game's", else "... finish ended: ..." (his
+  catcher went first) or "... NOT finished: ..." (3 tries spent: it stays at 0.01, logged; a later relayed hit answers
+  "finish_spent"). While a finish runs, further hits answer "finishing". The pure part: `HostPlanOf`, `FinishNext`,
+  `FinishAttackOf` in bt_catlink_rules.hpp.
+* **It needs** `enemy_hits` on the host for BossApply (on by default in two-game play with enemy_sync; solo needs `ini
+  enemy_hits=1`); off, the game hit is not delivered and his catcher stays at 0.01 ("not delivered", logged). No new ds.exe
+  call site: the delivery is enemy_combat's byte-checked BossApply path; a fault stops it.
+* **The Titan** (`titan` in `catcher_link_types`, opt-in): with `boss_hits_lethal=1` her hit at his Titan's phase floor is
+  handed to the game's own damage path the same way, at most once a second (`TitanGameHitDue`), and the Titan's own update
+  decides its phases and its end: "[bt] catlink: host: Titan 0E001 at its phase floor (life a): her hit #n handed to the game's
+  own damage path (attack 0x168, d): delivered" (HitR "game_hit"). Built and unit-tested only (no seed reaches a Titan).
+* **Her side.** Her measure detour now reads the attack id of her hit (DamageInfo +0x28 -> its resource) and relays it ("her
+  hit #1 on her Quad 0E001: 4.17 measured (attack 0x168; her life 100.0 kept), relayed ..."); the host's first finish try uses
+  it. Her paired catcher follows his life to 0 by itself (the game's death); her pair ends ("unpaired ... (hers is gone)").
+* **`boss_hits_lethal=0`** keeps the old floor: `max(life - d, 1)`, never a finish.
+
+Debug: `catcher_link 6 [attack] [amount]` (the guest with host_save=1, hidden runs only since review M13d: a real game
+DamageInfo, default 0x168 / 1.0, no owner, on her first paired catcher through the game's OnHit; "real test hit #n ...:
+delivered"), and the op 0 line "[bt] catlink: finishes (action): boss_hits_lethal=1; started n, done n, gone n, spent n; game
+hits n (not delivered n); Titan game hits n; guest real test hits n, detour calls n, measured n relayed n". No custom UI (no
+boss bar for her: skipped, the native-UI rule). Hidden tests ([hidden-testing.md](hidden-testing.md) "Round 47 M13 D2"):
+`two-games-catcher-finish` `20261206-104925` PASS (the defaults with no ini line; two real game hits in her world measured
+(4.17, attack 0x168) and applied on the host as kind 3 (100 -> 95.8); her test hits to 0.01; the host's game hit; FINISHED in 34
+ms; the game's own DEFEAT notify 0x4C8F5A9D 10.6 s later; her partner DEFEAT; her pair ends; saves unchanged, 0 game-server
+writes, the Steam stats guard on) and the solo `boss-catcher-finish` (`20261206-104248`: every finish step passed; it failed
+only on an optional DEFEAT notify step, since dropped, as that hook is a two-game hook). Not proven: a blood grenade or a blood
+bullet thrown by her own Sam (no hidden-run op throws one), the Titan game hit, any story catcher.
+
+### Catcher types, the boss census and the one-sided puppet (round 47, M13 G106 / G107)
+
+The catcher link above now knows every catcher type and draws the host's catcher on her screen when her world has none of its
+class near her. The pure part is in `native/mod/bt_catlink_rules.hpp` (`st_bt_catlink_rules_tests`); the puppet is
+`native/mod/bt_catpuppet.{hpp,cpp}`; the census is in boss_sync.
+
+* **Types.** A catcher record's type+1 names it: 1 Octopus, 2 Quad, 3 Whale, 4 Titan, 5 Ghost (`TypeOf`). session.ini
+  `catcher_link_types=` a list of `octopus quad whale titan ghost all none` (default **quad**, the only type a two-game run has
+  proven). The link pairs and takes only these types (the host refuses the rest: HitR "its type is not in the host's
+  catcher_link_types"). A Titan is never paired: its life is its own ([DSCatcherTitanDamageComponent+0x880]+0x50 /
+  +0x54); with `titan` in the list the host takes her hits on it by its own link (round 47 G108, "The Titan link" below).
+* **The census (design35b S3-0).** boss_sync's 1 Hz census lists this world's catcher records after Cliff and Higgs (read only:
+  class quad / titan / catcher, id = key, life from `CensusLifeOf`: the base component +0x13C / +0x138, the Titan's damage
+  component, else the record's percent). "[bt] catlink: census: record 0E001 Quad (type 1): components base, quad damage; life
+  100.0 / 100.0 (base +0x13C)" once per record, and the census line "quad:0E001:100/100 (Quad record, base +0x13C)". The entries
+  go out in BST1 only to a partner whose scene CAPS say `kCap2LinkCensus` (0x400000; kCap2Known `0x7FFFFF`); an older partner
+  gets none (logged once). Cliff / Higgs modes, the banner, the buff and the boss watch skip them. Per host catcher both games log
+  "[boss] link mode pair|puppet|local|host_only id ... (host ..., guest ...)". session.ini `boss_link_census=0|1` (default 1).
+* **The one-sided puppet** (the guest with host_save=1, `catcher_puppet=1`, the default; needs the link). His catcher with
+  none of its class within 60 m of it in her world (and not paired) gets a cutscene body of its type: Quad
+  `ds/entities/cinematics/demo_ctq_main_def`, Octopus `demo_cto_main_knot`, Titan `demo_ctt_main_def_new` (found in the
+  packfiles; no Whale or Ghost body is known, so those stay log only). The body is loaded through the real-body path, adopted as a
+  loose prop (no AI, no controller, collision off), placed at his catcher's place facing her Sam, and shown only after
+  `holo::SpawnAlive`. At most 2, within 300 m of her (kept to 350 m), stable 2 s before a load, removed 1.5 s after the reason
+  ("the host's catcher is gone", "paired with hers now (the link)", "one of hers of its class is near (her own fight)", "her Sam
+  is beyond 350 m"); every world load orphans them without a game call. It is a body only: it does not move, attack or take hits
+  (her test path is `catcher_link 2`). Log: "[bt] catpuppet: puppet #n: the host's quad 0E001 has none in her world (177 m from
+  her Sam): body demo_ctq_main_def loading", "puppet quad shown for the host's ...".
+* **Only in the same area** (round 47 F0, review lesson 10). CATCH carries his catchers' places in his world's coordinates with no
+  area, so the guest's pass compares them with hers only while both games are in the same area: `AreaMatchOf` (bt_catlink_rules.hpp)
+  takes her area and his from his scene AREA (`scene::HostArea`) and his BST1 (`bosssync::PartnerArea`), each when fresh; either
+  naming another area is "the host is in another area", neither known is "the host's area is unknown". Then no pair forms and the
+  pairs held end without a retreat ("unpaired ... (the host is in another area)"), no puppet is picked and the bodies up are removed
+  ("puppet quad for the host's 0E001 removed: the host is in another area"), and both games' census says "guest in another area"
+  instead of comparing places. The change is logged once: "[bt] catlink: guest: the host is in another area (hers a, his b by his
+  AREA, c by his BST1): no pair, no puppet, no place compared" and back "... the same area (...): his catchers' places are compared
+  with hers again".
+
+Debug: `catcher_link 5` (the puppet status and this world's census records), docs/debug-actions.md "Catcher link". Hidden
+tests ([hidden-testing.md](hidden-testing.md)): `boss-probe-catcher` `20261206-063103` PASS (the census: 3 Quads, base +0x13C,
+100/100) and `two-games-catcher-puppet` `20261206-062813` PASS (host-only Quad in BST1, link mode host_only then puppet, the
+body shown 177 m from her, her test hits 100 -> 90 on his catcher from the one-sided state, her bring pairs and removes the
+puppet, his catcher gone -> her paired catcher told to retreat by itself: the automatic retreat left open in round 46 is
+proven; saves unchanged, 0 game-server writes).
+
+Not built or not proven: a real hit of hers through the detour; hits on the puppet; the Octopus / Whale / Ghost life at run time
+and any story catcher (G107: no seed reaches Order 16, 46 or 68; the story tar mirror and the Whale's bomb replay wait on one);
+design35b guards 1-3. No custom UI (no boss bar for her: the native-UI rule). Needs the user's choice: other types in
+`catcher_link_types`. `boss_hits_lethal` is decided (default 1 since 2026-12-06, the user's decision; 0 is the opt-out; with it
+her hit may finish his catcher through the game, "Her hit may finish his catcher" above), and so is `catcher_link` on by default
+(2026-12-06).
+
+### The Titan link (round 47, M13 G108)
+
+The Titan fights (Higgs part 1, Order 64, m610, area 400; Amelie's Beach, Order 69, m650, area 600; the DC rematch 20610) are a
+catcher fight: the life and the phases live in DSCatcherTitanComponent + DSCatcherTitanDamageComponent, Amelie rides the Titan
+(DSCatcherTitanAmelieComponent only forwards hits on her as a DsNotify; she has no life) [r35-amelie]. No freeze lever exists and
+her world has no mission (so no Titan of her own): the host's Titan is linked by LIFE only. Opt-in: `titan` in
+`catcher_link_types` (both games; not in the default). The pure part is `native/mod/bt_catlink_rules.hpp` (TitanTakes,
+TitanPhaseOf, TitanHostApply; `st_bt_catlink_rules_tests`), the module bt_catlink.
+
+* **The host's apply.** A relayed BHT1 class titan (bt_catlink now takes the class from boss_share's drain) on his Titan record:
+  the same gate as a catcher hit (once per hit seq, 10 a second, the amount capped to 25 points / a quarter of max, a test hit
+  only in a hidden run or with dev tools on a sandbox save), then his Titan's own life `[DSCatcherTitanDamageComponent+0x880]+0x50`
+  (max +0x54) is written as `TitanHostApply`: life - d, never across its current phase entry, never below 1 (0.01 with
+  `boss_hits_lethal=1`), read back. The phase rule copies the game's own health update 0x142A5EC50: the ratio life / max picks
+  an entry of the phase table `[dmg+0x8A8]` (+0x20 count, +0x28 the entries; entry +0x20 lo, +0x24 hi); when a hit would move the
+  ratio into another entry, its strict path puts the life back to min(lo x max + 100, life before). A relayed hit always takes
+  that path: hers fill the current phase down to its floor, only his own hits and his mission's script cross it ("her hit #n on
+  titan ...: applied (life a -> b) (held at the Titan's phase floor)"; a filled phase answers "his Titan is at its phase floor",
+  BHT1 result lethal). Byte checks (their own line, "[bt] catlink: Titan byte checks 5/5 ok; the Titan apply ok"): the update's
+  prologue, its read of [dmg+0x880] (0x142A5ECB4), the phase-table read with life +0x50 / max +0x54 (0x142A5F944), the
+  phase-floor write (0x142A5FBCC) and its 100.0f (0x143B93074). A failure turns only the Titan off. With `boss_hits_lethal=1`
+  (round 47 D2) a relayed hit at the phase floor is not dropped: it goes to the game's own damage path (BossApply, no owner, at
+  most 1 a second) and the Titan's own update decides ("Her hit may finish his catcher" above; built, not run).
+* **Her side.** Her test hits (`catcher_link 2`) on his Titan (his nearest catcher in her view) go only to a host whose scene CAPS
+  say `kCap2TitanLink` (0x800000; kCap2Known `0xFFFFFF`): else "test hit for the host's Titan ... NOT sent ... (kCap2TitanLink)"
+  and nothing is sent. "[bt] catlink: guest: the host takes the Titan link (scene CAPS kCap2TitanLink)" when it arrives. Her
+  screen draws his Titan's one-sided puppet (`demo_ctt_main_def_new`, the Titan's cutscene body; its model ctt_main_def lists
+  Amelie's meshes, mesh_amelie_lx, so no separate Amelie body is planned; whether the body shows her is not seen yet; Amelie's own
+  cutscene bodies exist too, `demo_aml_body_new` and others, unused) placed at his record at 2 Hz, as the Quad's. A Titan is never paired
+  (its life is not the base +0x13C the pair follows and measures): when her world has one of its own (never seen) the census says
+  "local".
+* **The m650 scenes** (the packfiles, `tools/re/ds_archive.py grep`): the mission `ds/mission/main_sub_mission/00650`
+  (mission_scenes_00650, scn_00650_script), its cutscene sequences `sqn_00650_demo_cs09s00030` ... `cs09s00510` (Ep 13's cs09:
+  00030, 00050, 00080, 00090, 00100, 00200, 00250, 00405-00450, 00500, 00510), `cs67s10000`, `cs98s00100 / 00200`, the walk and
+  weather sequences (`sqn_00650_amelie_walk`, `amelie_beach_weather_02`), the fake credits `sqn_00650_fake_credit_term01-05`, the
+  game over `scn_00650_amelie_gameover`, the beach effects, strands, drift ice and flying humans, and the launcher presets
+  `m00650_020_start`, `030_mid01`, `040_mid02_vsamelie`, `050_mid03_atsambeach`, `050_mid04_ameliesong`. No Titan resource sits
+  in 00650's own folders (m610's is `scn_00610_titan_resource`, its rematch `scn_00610_nightmare`, both in `_l400_area04`). The
+  cutscene follow of these rows is not built (G48 / G58).
+* **Not reachable in a hidden run yet.** Route T-A (story point 12, `story_order 1 69`: id 650, the episode set 2 -> 13, attempt 4)
+  stops in the private room: `story_area 600` is refused ("Sam is not free: PrivateRoom"; no scripted room exit, G65; run
+  `20261206-065202-boss-probe-titan`). Route T-B (`boss-probe-titan-rematch`: point 14, `story_area 1400`, `story_order_id 1
+  20610`: attempt 4, BossBattle 1, `story_scene 1 20610`) runs the order but no Titan spawns: Sam stands in an empty nightmare
+  4 at (0.1, 6.6, -15.7), no catcher record, no Titan component in the census at +5 / +15 / +30 s (run
+  `20261206-065410-boss-probe-titan-rematch`). A seed inside Episode 9 or 13 (G26) is needed.
+
+Hidden test: `two-games-titan-link` `20261206-065750` PASS (both games "Titan link on", caps2 0xFFFBDF / 0xFFFFDF carry
+kCap2TitanLink both ways, "the host takes the Titan link", the changed host apply still takes her two test hits on his Quad
+100 -> 95 -> 90 once each, the Quad's puppet as before; saves unchanged, 0 game-server writes, the Steam stats guard on).
+Not proven: anything on a live Titan (the apply, the phase floor, the puppet body of the Titan); not built: her measured hits on
+a Titan (her world has none to hit; the puppet takes no hits), the tar-sea mirror (bt_tar=2 mirrors a hunt's tar circle; the
+fight's tar sea waits on a seed to measure), the Titan's part breaks from her hits (design35b X5: a queue entry in the host's own
+update would carry them; the direct write does not), the guard against her own Titan's annihilation (X4: no Titan of hers
+seen). No custom UI (no boss bar). Needs the user's choice: `titan` in the default `catcher_link_types` (the user decided it stays
+opt-in until a live run proves it). `boss_hits_lethal` is 1 by default since 2026-12-06 (the user's decision; 0 is the opt-out).
+
+### The Higgs story fight for her puppet (round 47, M13 G109)
+
+The Higgs story fight (Order 65, m615, Episode 9, and its DC rematch) with her puppet Higgs (on by default, `boss_puppet_classes=higgs`).
+Details and the RE: [enemy-sync.md](enemy-sync.md) section 33 "Round 47: the story fight".
+
+* **No phase hides the puppet.** His phase byte 3 is a one-update reset to the mission's initial phase (not a fight phase); the
+  puppet stays shown in every phase (dead, hidden or out of the feed still hide it). Phase 4 (his rounds in her world) stays not
+  built (the user).
+* **The tar.** In his tar phase (his phase 2) her world gets a tar disc at his place (r 30 m, `boss_puppet_tar_m`, 5..100) through
+  bt_tar's one tar record and its gate (a sandboxed guest only), so her Sam wades as his does. `boss_puppet_tar=0` turns it off;
+  `bt_tar=0` too. The disc is a stand-in for the tar sea's real shape [I].
+* **The fistfight** (his gs bit 34, carried in his BST1 entry): the puppet stays shown beside his Sam's partner body (the pair),
+  even while she is held behind his cutscene; the tar is off; her hits on the puppet are not armed (`boss_puppet_fight_hits=1` arms
+  them; default 0, the user's choice).
+* **Keys** (the mod ini, both read on the guest): `boss_puppet_tar=1`, `boss_puppet_tar_m=30`, `boss_puppet_fight_hits=0`;
+  `[config] boss_puppet_tar=1 boss_puppet_tar_m=30.0 boss_puppet_fight_hits=0` and `[bpup] story fight (round 47): ...` at start-up.
+* **Nothing new is sent and nothing touches the host's save**: the fistfight bit rides the BST1 he already sends; her tar is in her
+  own world only.
+* **The tar never sticks** (round 47 F0, review lesson 11). bt_tar drops a partner's HUNT while the boss tar is up; the boss tar now
+  counts as up only while its view is boss_puppet's and fed (`BossTarHolds`, bt_tar_rules.hpp): no feed for 3 s (the view expires)
+  ends it ("[bt] tar: boss tar: down (its view expired without a CLEAR, episode n): a partner's HUNT is taken again"), a load ends
+  it ("boss tar: down for the load"), and boss_puppet sends its CLEAR when it stops feeding while the tar is up (a puppet fault:
+  "[bpup] tar mirror off (#n): the puppet is off"). A CLEAR carries the view's own place, so a stale place never keeps it up.
+* **Proven** with `boss_puppet 5` standing in for his frames (run 20261206-072913-two-games-boss-puppet-story, PASS). A real m615 fight is not reached in a
+  hidden run: test hits take his life to 0 but his phase stays 0 (needs a seed past m610, G26).
+
+### Cliff to his defeat (round 47, M13 G110 / G114)
+
+The shared Cliff (WW1 500, WW2 510, Vietnam 520; `boss_shared_classes=cliff`, the default) now holds through his defeat. Details:
+[enemy-sync.md](enemy-sync.md) section 31 "Round 47: to his defeat".
+
+* **Only the host's Cliff dies.** Her hits are relayed (BHT1) and applied on his Cliff through the game's own handler and life
+  function (`ecombat::BossApply`): his escapes at 3/4, 1/2 and 1/4 of his life and his death `0x142FBCB20` (+0x1F4 = 2) run in his
+  world by the game's own rules. Her copy never takes damage of its own (the Cliff applier detour) and its life is never below 1.
+* **The defeat hold (the guest).** When his frames say defeated (SBS1 `kSbsDead`, state 2), her frozen copy is held to the
+  section's end: placed on his body while his frames come, its HUD gauge (the game's own Cliff gauge, posted as the game posts it)
+  set to 0, its own life kept at 1 (so her world never runs his death, the section's defeat or a BeatBoss), hidden through his own
+  vt+0x48 once his frames stop for 3 s, and never released for the frames' stop or the pair's end. Only her area change or unload,
+  the link's loss (then it is given back as before) or 5 minutes end it. The boss watch counts the hold as a fresh mirror (no B1 /
+  B2 fallback on it).
+* **The freeze-hide fix.** Cliff's profile now has the hidden follow (Higgs had it): after the freeze her copy hides and shows with
+  the host's Cliff (his own vt+0x48 `0x142FC58B0`, the boss lever's checked slot); a release shows a copy the follow had hidden.
+  In WW2 his escapes did not hide him (+0x88 bit 0 stayed clear), so the follow had nothing to do in the runs.
+* **`boss_hits_lethal`** is 1 by default since 2026-12-06 (the user's decision: she can kill every enemy; her kills count as the
+  host's in his save): her hit can be the final one; the host applies it once per hit seq as any relayed hit. `boss_hits_lethal=0`
+  is the opt-out: her relayed hits never take him below 1 (the hit gate refuses them at life 1, the lethal guard caps the rest)
+  and his own hits finish him. Neither changes the host's save beyond his own fight.
+* **Test hits** (`boss_hit`, `boss_hit_send`, a kind-4 BHT1 the host takes) need a hidden run or dev tools on a sandboxed save
+  (`dev::RealSaveRefusal`), on both games. `boss_hit_send` takes an amount ([debug-actions.md](debug-actions.md)).
+* **Native UI only:** no boss bar or banner of ours. Her screen shows her copy and the game's own Cliff gauge (0 at his defeat).
+  Skipped (native-UI rule): the roadmap's guest boss bar.
+* **Logs:** the host `[boss] share: host's cliff XXXXX defeated (state 2, life 0/21000, phase 0): SBS1 carry the dead flag (her copy
+  is held, never killed there)`; the guest `[boss] share: her Cliff XXXXX defeat hold (the host's XXXXX is defeated: state 2, life 0):
+  held to the section's end, her gauge 0, her copy's own life a -> 1 (never killed here: no defeat, no BeatBoss in her world)`,
+  `... gauge a -> 0 (the host's defeat; her copy's own life stays 1)`, `... hidden (the defeat hold: no frame of the host's XXXXX for
+  3.0 s): vt+0x48 called`, then `released (the area changed|the world unloads; ...)`.
+* **What a hidden run reaches.** A section entered with `story_area` has no mission in either world ("a linear world entered this way
+  has no mission"): after his defeat no end cutscene, no BeatBoss and no section end came in 170 s (run 20261206-075143), so the
+  end cutscene's follow cannot be run there; the proof leaves by `story_area -1`. His max life in WW2 is 21000 (WW1 14000); each of
+  his three escapes holds his phase (+0x1FC) at 3 for a few seconds, and the host refuses her hits then (`phase 3`).
+* **Proof:** `20261206-080545-two-games-boss-defeat-ww2` PASS (WW2, `boss_hits_lethal=1`: an opt-in at the time of the run, the
+  default since 2026-12-06; [hidden-testing.md](hidden-testing.md)
+  "Round 47 M13 G110 / G114"). Not proven: Vietnam and WW1 to the defeat (the same code; not run), a defeat by his real rounds
+  (shots 4's steered aim takes the partner body in a two-game run), the opt-out `boss_hits_lethal=0` to his defeat, the end cutscene
+  followed or held (no mission in a `story_area` section; needs a seed inside Order 54 or 67, G26), the hidden follow during an
+  escape (WW2's escapes do not hide him).
+
+The WW2 and Vietnam cutscenes (from `tools/testenv/cutscenes.txt`, the story catalogue; the research catalogue has no demo-scene
+rows for them, so the cut follow cannot bind them and holds her behind the host's cutscene as for any uncatalogued network):
+
+| order (mission) | area | episode | cutscene | SequenceResource GUID |
+|---|---|---|---|---|
+| 54 (m500, WW2) | 510 | 7 | cs05_s00900 | 103d6d74-9163-8048-baa8-6ed64d055d03 |
+| 54 (m500, WW2) | 510 | 7 | cs05_s01100 | 2f922578-7884-e34f-9134-11229e6eef8a |
+| 54 (m500, WW2) | 510 | 7 | cs05_s01200 | 591b8f81-2083-924c-9e21-0120f91d3184 |
+| 54 (m500, WW2) | 510 | 7 | cs05_s01300 | 54f22d22-9516-5a47-94cd-1963131014ab |
+| 67 (m630, Vietnam) | 520 | 11-12 | cs08_s00500 | 2b2602c6-6cd7-f24f-847d-7ba4092606e9 |
+| 67 (m630, Vietnam) | 520 | 11-12 | cs08_s00510 | 4a48d803-8d53-7741-8f4c-1f298c6471b5 |
+| 67 (m630, Vietnam) | 520 | 11-12 | cs08_s00900 | 5ed745cd-252b-f540-8286-e30675e6d488 |
+| 67 (m630, Vietnam) | 520 | 11-12 | cs08_s01000 | c2e6b5a0-3015-c944-9c83-c39407434114 |
+
+WW1 (order 39, m320, area 500) has demo-scene rows (cs04_s00300 / 00500 / 00600 in area 500, 00750 / 00800 back in area 200).
+Which WW2 / Vietnam cut ends the fight is not known (no run reaches the mission's end).
+
+### War-section gimmicks (round 47, M13 G111)
+
+WW1 (area 500), WW2 (510) and Vietnam (520) run their mission content in each world: each spawns its own soldiers (mirrored
+since round 34), its own shell launchers (`DSShellLauncherGameActor`), airplanes (`DSAirplaneGameActor`) and fixed guns
+(`DSFixedGunGameActor`), and before this round her world's launchers fired at her and hurt her locally. Now:
+
+* **The census (both games, read only).** Every 5 s in a war section the actor registry is walked (the enemy census's
+  byte-checked registry, ReadProcessMemory only) for those three classes (each by its exact vtable, its GetRTTI getter and RTTI
+  name checked); one line at the first and when the counts change: `[war] <role>: census (WW1, area 500): launchers 37 (enabled 7,
+  bursting 0, aimed at this Sam 0), airplanes 13, fixed guns 3`. A launcher actor (size 0x100; its update `0x142DFEC00`, vtable
+  `0x143E032E0` slot +0xE8): +0xB8 shots left, +0xBC enabled, +0xBD a burst under way, +0xC4 target mode (0 the entity ref at +0xC8,
+  1 the point +0xE0). In WW1 the 7 enabled launchers stand 40 m from the mission start and fire mortar shells (`DSMortarShell`) at
+  their points every 2-5 s; each world enables its own set (the ids differ).
+* **Her launchers frozen (a host_save=1 guest).** One byte-checked MinHook detour on the launcher's fire `0x142DF9460` (it makes the
+  DSShell from the locator's resource, aims it and adds it to the world; its one caller is the update at `0x142DFEE8B`; checks: the
+  fire's and the update's prologues, that call, the class and its vtable slot, the update's reads of +0xBD / +0xB8 / +0xC4 / +0xC8;
+  a failure logs `[war] ... hooked: no - <why>` and nothing is frozen). While she is in the same war section as the host (his fresh
+  AREA; `warrules::FreezeOf`) the detour does not call the original: no shell is made in her world, the launcher's update goes on as
+  before (its shots counted down). Held until she leaves the section (the host leaves first; her follow comes a few seconds later).
+  The host's fires always run (counted). Lines: `[war] guest: her launchers frozen in WW1 (entry #n; the host is in WW1 too)`,
+  `launcher fire held #n (launcher XXXXX: no shell made in this world)`, `her launchers stay frozen in WW1: ... held`, `her launchers
+  released: ...`; a fire in her world while not frozen: `a launcher fired in her world #n`.
+* **The host's shells on her screen.** throw_sync's second detour on DSShell's MsgEntityInit `0x142DFB8E0` (the message table entry
+  `0x144C72370` -> thunk `0x142E00610`; DSMortarShell and DSPoisonGasShell run it too; checked apart, a failure turns only the war
+  shells off) notes each shell with the launcher whose fire runs on that thread (`war::FiringLauncher`; an airplane's bomb names its
+  airplane as thrower +0x358). The host's shells within 400 m of his Sam stream as THR1 `Kind::war_shell` (kind 10, flags host +
+  enemy) to a guest whose scene CAPS say `kCap2WarShells` (0x1000000, caps2 `0x1FFFFFF`; an older peer gets none, logged); her
+  world's own shells are never sent. She draws each as the `w_grenade` stand-in prop (collision off) along the streamed arc; the
+  blast and its damage stay in his world. The tracker holds 16 throws (was 8), the receiver 16 (was 12), the prop pool 16. Logged at
+  most one shell per 2 s (a test burst's always): `[throw] host: war shell #n: a DSMortarShell from launcher XXXXX at (...): tracked,
+  sent to the guest`, her `the host's #n began: war shell`, `prop 'w_grenade' shown`, `ended (burst) ... its prop drawn`.
+* **Not frozen:** her airplanes' bombs (made inside the airplane's update `0x142DFEEE0` and a bomb action `0x142E100E0`; no separate
+  lever reversed) and her fixed guns (manned by her soldiers' mirrors); her airplanes dropped nothing in the WW1 runs. Her census
+  counts them; her own DSShells are counted in `throw_sync 0` (`this world's own`). Not built: the soldiers' wave entries 20-60 m
+  apart (the roadmap's second half of G111), the mortar / napalm / tower gimmicks of WW2 and Vietnam (not censused: no actor class of
+  their own was found; their shells are DSShells and go through the same replay), the shell's blast effect on her screen.
+* session.ini `war_gimmicks=0|1` (default 1, `[config] throw_sync=N war_gimmicks=N`; the launcher writes none; the replay needs
+  `throw_sync=1`). Debug action `war_gimmicks` ([debug-actions.md](debug-actions.md) "War gimmicks"): 0 the status and census, 1 a
+  test burst on the nearest launcher (hidden runs or sandboxed dev tools). No icon, banner or marker (the native-UI rule); neither
+  save changes. Code: `native/mod/war_gimmicks.{hpp,cpp}` (from player_sync's tick after `throws::Tick`), the pure part
+  `native/mod/war_rules.hpp` (`st_war_rules_tests`), the shells in `native/mod/throw_sync.cpp` / `throw_rules.hpp`
+  (`st_throw_rules_tests`). Proof: `20261206-084847-two-games-war-gimmicks-ww1` PASS ([hidden-testing.md](hidden-testing.md)).
+
+### Story content and rematches (round 47, M13 G112 / G113)
+
+The story content beyond the follow runs in each world. Heartman's lab (m510), the tar belt (m590), the last order (m660) and
+the Ruined Factory (m800 / m810 / m820) are open-world missions. Section follow never moves her for them, and their scripts
+(the hourglass, the doors, the cuts) run in the world they belong to. The DC rematches (20xxx / 25xxx) are orders the host
+starts in his world. This round adds a catalogue and a watch, gives her one native line for his starts, and adds the
+post-game return:
+
+* **The catalogue (`contentrules::kItems`; 6 story items, 12 rematches).**
+  * Story items:
+    * m510: Order 55, Episode 8, area 200.
+    * m590: Episode 8, area 200; its order number is not known.
+    * m660: Order 70, Episode 14, area 100.
+    * m800: area 100; its order number is not known.
+    * m810: Order 78, area 100.
+    * m820: Order 79, area 100.
+  * Rematches:
+    * Octopus: 20130 / 25130.
+    * Quad: 20430 / 25430.
+    * Titan: 20610 / 25610 (20610 is area 1400, nightmare 4).
+    * Higgs: 20615 (area 600).
+    * Whale: 20640 / 25640.
+    * Cliff: 25320 (WW1, 500), 25500 (WW2, 510), 25630 (Vietnam, 520).
+* **The packfile's scripts for these missions (ds_archive).** Listed here as the starting points for a later mirror. None is
+  hooked.
+  * m510 (`_l200_area02`): `sqn_00510_hourglass_control`, `graph_00510_start_timer`, `graph_00510_give_iine_01..24`,
+    `scn_00510_demo_door_control`, `sqn_00510_demo_cs06s00200/00300/00350`, `sqn_00510_heartmanroom`,
+    `sqn_00510_heartman_cubemap_control`, `scn_00510_weather_change`.
+  * m590 (`_l200_area02`): `sqn_00590_demo_cs06s00500/00900`, the crater chiral walls `scn_00590_crater_chiralwall_01/03/04`,
+    `scn_catcher_area_effect`, the radio scenes `scn_m00590_radio_*`, `scn_nms_00590_bt218_script`. Also
+    `sqn_00590_demo_cs06s01100` in `_l400_area04`.
+  * m660 (`_l100_area01`): the cuts `sqn_00660_demo_cs10s00100..00700`, `cs11s00100`, `cs99s00405`, `cs99s01100`; the scenes
+    bb_labo, crematorium, hospital and oval office; `scn_00660_transition_privateroom`.
+  * m800-m820 (`_l100_area01`): radio and music. m810 has the cuts `sq_cs56_s50100 / s50105`; m820 has `sq_cs56_s50110..50150`.
+  * The nightmare rematches: `ds/mission/nightmare_mission/*`, plus the base-area scenes `scn_00130_nightmare`,
+    `scn_00430_nightmare`, `scn_00610_nightmare` and `scn_00640_nightmare`.
+* **The watch (both games, read only).**
+  * Once a second it reads the host's orders in progress: on the host, his own story probe (`story::ReadNow`); on the guest,
+    his ORD1 (`orders::HostOrders`).
+  * The first read in each world is the baseline (`in progress (at the first read)`, never a notice).
+  * Each start or end is one line: `[content] host: your rematch started: id 20615 (Order 65, no episode, area 600): the Higgs
+    rematch (20615), Higgs, base 615; co-op path here: puppet (her puppet Higgs driven by his frames ...)`. The guest's line reads
+    `guest: the host's rematch started: ...`.
+* **The co-op path (`contentrules::ProfileOf`, from this game's session.ini).** It reuses the per-class profiles; nothing new
+  spawns:
+  * Cliff: `shared` (boss_share).
+  * Higgs: `puppet` (boss_puppet_classes has higgs, the default).
+  * The Octopus and the Quad: `catcher pair` (catcher_link=1 with the type in catcher_link_types), plus `or her puppet`
+    (catcher_puppet=1).
+  * The Whale: `catcher pair` only (it has no body).
+  * The Titan: `titan link` (titan in catcher_link_types).
+  * Otherwise: `his world only`.
+* **Her one native line (a host_save=1 guest).**
+  * For the host's start of a catalogued item, after 4 s (`kNoticeDelayMs`, so that a puppet's or a shared boss's feed is live),
+    one line goes in her game's own info log through `nativeui::Post`. For example: `The host started the Higgs rematch (20615):
+    you see the boss there and your hits count`.
+  * The line is not posted while she is in his synced fight (`bosssync::GuestInSyncedFight`; Round 35's rule for the boss-battle
+    banner). The boss is in front of her, and the game's HUD hides its info log in a boss battle. In run
+    `20261206-092310` the line was held there and dropped after 15 s.
+  * Log: `[content] guest: notice #n: "..." (queued for the info log | not posted: you are in his synced fight ... | log only:
+    a host_save=0 guest)`.
+  * No banner, box or marker (the user's native-UI rule).
+* **Frange (area 700).** The spectator line is G58's: with frange_follow=0 (the default) she stays where she is, with one native
+  info-log line, `<host> is in Frange (the firing range): you stay here`. Nothing new was built for Frange.
+* **The post-game return (the host, postgame_follow=1, default; a host_save=1 session).**
+  * The watch sees his staff roll (EndingStaffRoll, gs bit 52) start and end.
+  * At the first 5 s after the end that is out of the private room, cutscenes and loads (`contentrules::PostGameTick`; given up
+    after 30 min; a new world drops it), it calls `coop::HostPostGameReturn`. coop_session then arms his story follow whatever
+    the story (`SectionArm::postgame`, "post-game return"). With story_follow_quicksave=1 it also asks his game for its own
+    autosave.
+  * Her existing story follow then loads that save and teleports her to him.
+  * The follow save's safe point now also waits out gs bits 51 (MemoriesOfCliff) and 52 (EndingStaffRoll).
+  * Lines:
+    * `[content] host: the staff roll started (roll #1)`
+    * `the staff roll ended (roll #1): the post-game return comes at the first 5 s ...`
+    * `post-game return #1 (5.0 s after the staff roll ended): your story follow is armed ...`
+    * `[coop] host: story follow: post-game return (...): armed whatever the story ...`
+    * `story follow offer (autosaveN, post-game return): load #n`
+  * The mod writes nothing; his game decides, writes and may refuse its save.
+* **Not built (no seed, no RE):**
+  * The hourglass and door mirror of m510, the factory doors and the maser unlock: the scripts above are the starting points.
+  * Re-enabling her handcuff menu after Heartman's lab: no mechanism that turns it off was found.
+  * A cut follow or demo-scenes rows for these scenes: they need the root networks and play-fact GUIDs.
+  * Nightmare arrival points: area_change_locators has none, so the follow uses his last on-foot pose.
+  * Her rematch boss beyond the existing paths (only the order watch is proven for the rematches).
+  * The real staff roll: only the stand-in was run; there is no Episode 14 seed (G26).
+* **Settings and code.**
+  * session.ini `section_content=0|1` and `postgame_follow=0|1` (both default 1; `[config] section_content=N postgame_follow=N`;
+    the launcher writes neither).
+  * Debug action `section_content` ([debug-actions.md](debug-actions.md) "Section content").
+  * Code: `native/mod/section_content.{hpp,cpp}` (player_sync's tick after `orders::Tick`), the pure part
+    `native/mod/content_rules.hpp` (`st_content_rules_tests`), the arm in `coop_session.cpp` (`HostPostGameReturn`).
+  * No ds.exe call or hook of its own. Neither save changes.
+* **Proof:** `20261206-092009-two-games-postgame-follow` PASS (the stand-in roll; the post-game return 5.0 s after it; autosave0;
+  her story follow verified) and `20261206-092817-two-games-rematch-content` PASS (the Higgs rematch on both games; her line
+  posted with the HUD's suppression 0) ([hidden-testing.md](hidden-testing.md)).
+
+### The host's clock of day (round 48, M14 G115; also G116 and G118 findings)
+
+Each game's clock of day runs from its own load, so the two skies drift apart, and a mission's time set reaches the guest only
+with the next save she follows. Built in bt_clock (`bt_clock.cpp`, a BT feature module on bt_sync's BTS1 relay; the pure part
+`bt_clock_rules.hpp`, `st_bt_clock_rules_tests` 109 checks):
+
+* **The clock (RE):** `GameWorldTimeState` = `[GameModule+0x58]`: `+0x20` f32 hours, `+0x28` i32 day, `+0x2C`
+  EnableDayNightCycle, `+0x2D` the script's own hold (the SetTimeOfDay event `0x1435720E0` reads both), `+0x30` f32 seconds left
+  of a scripted transition (`SetTimeOfDay 0x143631F90`'s transition path writes it). SetTimeOfDay's instant path (transition 0)
+  treats a set to an earlier hour as "forward to tomorrow": it adds 24 h and rolls the day (`+0x28` += 1). `0x14362CFF0` copies the
+  hours, `+0x38` and the cycle in from a record (a load's, inferred). With the cycle on the clock runs at about 0.013 h per real second (47 game
+  minutes per real minute, measured in the proof run); the complete-100 seed starts at 12:00 with the cycle off.
+* **The host:** reads his clock at 4 Hz (reads only), tracks its own rate and its jumps (a step more than 2 game minutes off its
+  own run: his set, a rest, a mission's set) and sends **WXCLK** (BTS1 type 18, 40 B: hours, day, flags cycle / held / transition /
+  played, the WX beat's play state, his area, his rate, his change counter and the age of his newest change) every 5 s and at once
+  (at most one a second) on a jump or a change of his cycle flag, only to a guest whose scene CAPS carry **kCap2Time**
+  (`0x4000000`; the BTS1 hello's u16 is full). To an older guest nothing is sent (`[bt] clock: host: WXCLK NOT sent ...`, once per
+  link).
+* **The guest** (a sandboxed one: host_save=1 or a hidden run; a guest on her own real save compares and logs once a minute,
+  never writes): every 250 ms, `clock::Decide`: the host's sample moved on by his rate for its age (a paused, loading, held or
+  cycle-off clock stays put); when she is more than **2 game minutes** off, one step (at most one per 3 s), only while her world is
+  played (no cutscene, menu, pause, load), no scripted transition runs on either side, and both games are in the same area (both
+  known). A step forward goes through the game's own `SetTimeOfDay` (instant; the day rolls past midnight); a step back writes the
+  hours (`game::StepTimeOfDayBack`, one day less when it crosses midnight). In step, her day counter follows his (`Act::day`,
+  `game::SetDayCounter`), never within 6 game minutes of midnight on either clock. Her cycle flag follows his while she follows;
+  her own value is kept and written back when the following stops (link lost, partner gone, stale 12 s, EmergencyStop; a load reads
+  her save instead and the kept value is dropped). 1.5 s after each step one check line (`within 0.05 h in 5 s: yes|NO`); every
+  30 s while in step one `in step #n` line (both clocks, both days, the drift, the steps so far).
+* **Her own time set:** the F9 Player tab's time rows (Time of day, Freeze time, the Dev page's Dawn / Noon / Dusk / Night) are off
+  on the guest while time sync is on (`player_tab_rules.hpp` `kTimeSyncReason`: "off on the guest while time sync follows the host's
+  clock (time_sync=1)"); with weather sync at level 2 (the default) the weather reason shows first, as round 42's run reads it.
+  Like G66's weather rule it is read from session.ini at boot.
+* No new ds.exe call site: SetTimeOfDay, the time state's vtable / RTTI and the event's `+0x2C` / `+0x2D` reads are game_actions'
+  byte checks (`kFeatTime`); a failed check turns bt_clock off (`[bt] clock: off: the time of day's byte checks failed`). No UI.
+  Neither save is written by it beyond her sandbox's clock. session.ini `time_sync` (default 1; needs bt_sync; the launcher writes
+  none). Logs: `[bt] clock: ...`; the 60 s `[bt] r31 status: clock: ...` line has its counters.
+* **Proof:** `20261206-124739-two-games-time-sync` PASS (docs/hidden-testing.md "Round 48 M14 G115"). Not run: the 10-minute
+  drift soak (a 30 s stretch with both clocks running and no step was), a mission's own time set or a rest on the host, a guest
+  on her own real save, an older peer, two PCs.
+
+**Scripted mission weather (G116, RE only).** The forecast job FUN_142E183F0 builds each row's effective values (`+0x2C` eff[32])
+from its base (`+0x0C`), its forced block (`+0x4C` mode, `+0x50` progress, `+0x54` seconds: while the mode is non-zero the slots
+inside its window become rain 2; inferred from the decompile) and its bits (`+0x58`: bit 1 dry spots turn rain to 1, bit 2 forces 1 to 2). WX already copies the
+host's **eff** into her base and clears her forced block and bits 0 / 2, so every forced weather that acts through the rows
+(`weather_after_whale_battle` if it is one) reaches her with WX as it is. What WX does not carry: a change outside the rows (a
+WeatherSetup swap that changes the slot or the region mask: WX then holds with "another slot" / mask, logged; `ResetWeather`
+`0x141ACAF10` sets `ws+0x3A0 = 1`). No event relay was built: the runtime probe needs an Episode 12 seed before Order 68 (G26), which
+does not exist yet.
+
+**Music (G118, RE only, nothing built).** No music code in native/mod. Leads: `MsgMissionBgmPhaseChanged` (RTTI `0x144DD9FF0`),
+`MsgDSUpdateBgm` (`0x144C63350`), `DSBgmComponent` (`0x144C235B0`), `DSBgmManagerResource` (`0x144C7E170`); the DC music player's
+exported node functions: `DSGetMusicPlayerPlayingMusicId` `0x143420D20` reads `[[[[[0x147C0D6D0]+0x20]]+0x48]+0x18]+0x20` (a cheap
+read), but `DSOpenMusicPlayerTrack` (`0x143420E20` -> `0x143421840`) only sets a track's flag bits (an unlock, a save change), not a
+play: no play path for 'listen together' was found. The scripted cue relay, her combat BGM from "engaging her" and 'listen
+together' (opt-in only: undecided by the user) all need the BGM system's RE first.
+
+### Likes from the guest (round 48, M14 G123; also the G117 pickup finding)
+
+Her world is a copy of the host's save, so the online gate drops her likes manager's sendLike (W2: it would go out with her
+account for his world) and the host never learned of her like. Built in like_relay (`like_relay.{hpp,cpp}`; the pure part
+`like_rules.hpp`, `st_like_rules_tests` 192 checks; the message in `scene_rules.hpp`):
+
+* **The message:** **LIKE** (SCN1 type 12, 20 B: a session-unique u32 id, u16 likes 1..99, u8 flags game / test, u32 her send
+  time). Sent only to a host whose scene CAPS carry **kCap2Like** (`0x8000000`); a host that does not take it (an older build,
+  `like_relay=0` there): nothing sent, one `[like] guest: n like(s) NOT sent: the host does not take LIKE ...` line.
+* **The guest:** in the gate's sendLike drop (`online_gate.cpp` H_like, role 2 only) `NoteGameLike` reads how many likes the
+  dropped record carried, as the sender's own lookup `0x142E0BEB0` reads it: the likes manager's queue `{i32 n at +0, entry* at
+  +8}`, entries 0x70 bytes, `+0x10` given, `+0x14` sent, `+0x18` in flight; likes = given - sent - in flight, only when given - sent
+  > 0 (fault-free reads, at most 512 entries). Because the gate drops the sender, the game never advances the entry's sent / in
+  flight fields and the entry stays cumulative (its automatic-like path `0x142E0722D` adds to `+0x10` and `+0x18` and queues the
+  key again), so the guest remembers per key (64 keys, the least recently used replaced; `likerules::NewLikes`) the count it
+  already reported and sends only the growth (M14 review: a manual 5 then an automatic like on the same structure is 5, not 10).
+  They wait in an outbox and go out summed, at most one LIKE a second.
+* **The host:** each LIKE is taken once per link session (its id); the likes are summed and shown at most every 2 s, only while his
+  world is played (no menu, cutscene, load; after 60 s waiting they are dropped, logged). Shown with the game's own presentation:
+  * **the like counter pop:** the HUD record the game's like add `0x142E07580` builds (0x20 bytes: the counter before = the likes
+    manager's `+0x18` + `+0x20`, the likes added, merge key -1, the settings value `[mgr+0x1480]+0x38`, item -1, three bytes)
+    queued with `0x143092810` on the HUD at `[UISystem+0x68]` (UISystem through `0x1430125A0`). The HUD queue: count `+0x420` (at
+    most 0x20; a full queue drops the record), read index `+0x424`; the like widget `0x143093B50` shows the records in order and
+    `0x143087190` clears the queue once the read index reaches the count. A waiting record with the same merge key and display
+    time left takes the likes instead.
+  * **Sam's ReceivedLike line** through the game's voice path (`audioprobe::TestSituation`, situation 0 ReceivedLike), at most
+    every 30 s.
+  * **once a session one native info-log line:** "Likes from <partner> are shown on your counter; your own like count does not
+    change." (`nativeui::Post`; no banner: the user's native-UI rule).
+  * Nothing is added to his likes manager: it is only read, before the pop and 3 s after (`counter after the pop: n unchanged, n
+    changed` in the status). Nothing goes to his save or the game server.
+* **Byte checks:** show side 0x142E4EF17 (the manager global load), 0x142E07580, 0x142E0775E, 0x142E077A1, 0x143088D60,
+  0x143092810, 0x1430125A0 and the rip targets (the manager global, the like add's calls, the UISystem global at 0x1430125B9);
+  send side 0x142E14886, 0x142E0BED4, 0x142E0BEF0, 0x142E0BF4E and the lookup's rip target. A failed check turns that side off
+  with one `[like] <role>: byte check FAILED: ...` line (a host off does not say kCap2Like); every game call is SEH-guarded (a fault
+  turns the show path off).
+* session.ini `like_relay` (default 1; the launcher writes none). Logs `[like] ...`; debug action `like_relay`
+  ([debug-actions.md](debug-actions.md) "Like relay").
+* **Proof:** `20261206-131847-two-games-like-relay` PASS (docs/hidden-testing.md "Round 48 M14 G123"): her test like -> his `[like]
+  rx 1 (..., 23 ms after she sent it): taken`, the pop queued (the counter 476762 + 1, HUD queue 0 -> 1), ReceivedLike check 1
+  queued 1 (Sam's "Feels good." in screenshot 01), the info-log line (screenshot 02, with the native like counter showing +1 over
+  476762), the likes manager's counter 476762 3 s after both pops; two more summed as `rx 2`, no second ReceivedLike or info-log
+  line; saves unchanged, 0 game-server writes, the Steam stats guard on. **Not run:** a real like of hers through the gate's drop
+  (her game sees the host's mirrored structures as her own, so it gives no like to them; a like reaches the drop only for another
+  player's structure, which a two-game local run does not have: the read path is byte-checked, not run; the highway likes her game queues while she drives
+  go the same way, also not run), the HUD queue full (0x20),
+  an older peer, two PCs.
+
+**Pickups (G117, RE only, nothing built: blocked).** The collectible manager is `DAT_147BF5F68`. A `DSCollectibleLocator`'s spawn
+`FUN_142D7F0C0` builds one record per instance (its world transform as doubles, a GUID from `FUN_141E28100(locator, out, i)` and a
+crc32 of it) and registers it with `FUN_142D7F4C0(mgr, rec)` in the container at `mgr+0x2DD98` under the lock at `mgr+0x31CF0`
+(id at `rec+0x48`, type byte at `rec+0x54`). The player's pickup handler `FUN_1428E8490(handler, ?, event 0..3)` takes on event 3;
+`handler+0x50` is the collectible's runtime object (type byte `+0x12`, id `+0x60`, `FUN_142D81420`); crystals go in through
+`FUN_142789D80` (equipment item type 0x15; info-log items 0x130849FA / 0x5492DEE5); the type tests are `FUN_142D82880` (4..0xB,
+0xC..0xD), `FUN_142D828A0`, `FUN_142D82AF0` (3, 0x15..0x16), the value `FUN_142D83380(mgr, rec, 0)`; `FUN_1428E5E50` only releases
+a reservation; `DSCrystalEntity` (RTTI `0x144C5A610`, vtable `0x143DEC128`) has no pickup logic of its own. Not found: the
+"collected" state the save keeps (where a taken record is marked) and a path that hides one record in her world, so no pickup
+table was built: hiding his pickups needs that state decoded first, and none of the seeds has a known crystal cluster position for
+the proof. Her pickups as requests the host collects: no safe grant path (the game's own collect on the host needs his Sam at the
+item), so they would be refused with one native info-log line; crediting the host with her pickups is the user's choice
+(BALANCE is HOST PAYS).
+
+### Link security and Steam invites (round 48, M14 G24 + G25 + G125)
+
+The DST1 code was the only credential, UDP mode sent the host's save readable (authenticated by the link's HMAC, not
+encrypted), the raw log showed peer IPs and SteamIDs, and the Steam invite code (rich presence, Join Game) had no callers.
+
+* **Pinning (G24, `pin_guest`, default 1; a Steam host):** `stcoop::link::SessionConfig::pin_first_peer`. The first guest
+  endpoint (her SteamID) that commits a link session is pinned for the hosting session (the host game's life, the code's life):
+  `[link] guest pinned: steam:...1234 is the only guest this hosting session takes (pin_guest=1)`. A HELLO from any other account,
+  even with the right code, is answered with a K_hs-authenticated **REJECT pinned** (reason 7) after its MAC and build checks:
+  `[link] refused a second guest steam:...5678 with the right code: ...` (at most one line per 10 s; `SessionStats::pin_refused`
+  counts all). Her guest game logs `[link] rejected: pinned (verified=1) - this host already took another partner this session
+  (the host restarts the game to take a new one)` and retries every 5 s like any reject. She herself reconnects as before (also
+  after the host lost her). The UDP link does not pin (an address and port change on a reconnect); its credential stays the
+  secret. `pin_guest=0`: the old way (a second guest may take the free slot once the first is lost).
+* **Channel 4 sealed in UDP mode (G24; always on with the UDP transport, no setting):** every STX1 message (the save transfer) is
+  sealed with **AES-256-GCM from Windows CNG** (`stcoop/link_seal.hpp`, `native/net/link_seal.cpp`; no cipher of our own):
+  * keys: `SessionKeys::seal_g2h` / `seal_h2g` = Kdf(K_psk, "seal-g2h" / "seal-h2g", Ng || Nh): fresh for every link session (both
+    nonces random), one per direction, never logged; the CNG key objects are destroyed at the next session;
+  * nonce: the direction tag ("G2H1" / "H2G1") then a u64 counter from 0 that only goes up (a counter is never used twice, also
+    when the message was not queued); AAD "STSEAL1" + the channel;
+  * a sealed message = counter (8) | ciphertext | tag (16): 24 bytes more, so STX1's CHUNK is now at most **984** data bytes
+    (was 1000; 8 + 6 + 984 + 24 = 1022 fits the reliable channel's 1024; a static_assert in save_xfer.hpp);
+  * the receiver opens a message only with a counter above the last one it opened; one that does not open is dropped and
+    counted (`[link] channel 4: a sealed message (n B) did not open (bad_tag|replay|...)`); a message that cannot be sealed is
+    never sent in the clear (`... could not be sealed ...: not sent in the clear`);
+  * Steam mode: not sealed by us (Steam Networking encrypts its own traffic). Both games run the same build (play mode refuses
+    another build), so no capability is needed. Lines: `[link] UDP: the save transfer (channel 4) is sealed ...`, per session
+    `[link] channel 4 (the save transfer) sealed with AES-256-GCM (CNG) for session N`, `first sealed message sent / opened`.
+* **Redaction (G24, `log_redact`, default 1):** every line of `stranded_together.log` goes through `redact::RedactLine`
+  (`native/mod/redact_rules.hpp`, the launcher's policy): a SteamID64 (a 17-digit run starting 7656119, or any individual
+  SteamID64, `(id >> 32) == 0x01100001`, so the newer `765612...` accounts too) keeps its first 7 and last 4 digits (`7656119XXXXXX1234`),
+  a public IPv4 address its first two parts (`81.2.x.x`; loopback, private, 100.64/10 and 26/8 addresses are shown), a DST1 code
+  becomes `DST1-<redacted>`. The link formats its peers masked at the source (`steam:...1234`, `a.b.x.x:port`); the launcher's
+  status page shows `steam:...1234` as "Steam player ...1234" as before. The first line after the config shows it working: `[mod]
+  log redaction on (log_redact=1): a SteamID 7656119XXXXXX7930 and a public address 203.0.x.x read here as written`.
+  `log_redact=0` (a developer's own two-PC debugging) writes them as they are, with one line saying so.
+* **Steam invites (G25, `steam_invite`, default 1; the Steam transport; `steam_invite.{hpp,cpp}`, the rules in
+  `steam_invite_rules.hpp`):**
+  * **The host's rich presence:** `status` "Stranded Together: hosting co-op" / "... in co-op (host)"; `connect` =
+    `+stranded_join <code>` (round 49, M15 G130: the code ends in `#<version>`, this build's numeric version, as the
+    launcher's Host code; `link::BuildJoinCode`) **only while the host waits for its first guest** (no guest pinned, not
+    connected): a Steam friend
+    sees "Join Game". Rich presence is visible to every Steam friend and the code is the credential, so `connect` is taken down
+    as soon as the first guest is pinned or connected (and with the pin no other account gets in anyway). A guest shows
+    `status` "Stranded Together: in co-op (partner)" only. Checked once a second on the game thread, set only on change:
+    `[invite] rich presence: status '...', connect set (...) | removed (...) | none`. Steam clears it when the game exits. The
+    whole-mod emergency stop (a per-frame tick fault) clears both keys at once (`invite::EmergencyStop`; `[invite] emergency
+    stop: rich presence cleared ...`), since Tick never runs after it.
+  * **Join Game when her game is not running:** Steam starts ds.exe with `+stranded_join <code>` on its command line. The mod's
+    start-up thread (before session.ini is read, before any hook) writes `stranded_together/join-request.txt` (line 1 the invite
+    string, re-formatted from the parsed code with the host's `#<version>` kept (round 49, G130), line 2 `utc_ms=<now>`; it
+    holds the secret like session.ini, never logged) and starts `StrandedTogether.exe`; then
+    that game ends at once (`TerminateProcess`, nothing opened yet): a co-op guest needs the launcher's set-up (her sandbox save
+    folder, session.ini) first. Lines `[invite] Steam Join Game for steam:...1234: the code went to the launcher ...` and
+    `[invite] Steam Join Game: this game closes now ...`. Without the launcher in the game folder (or when it does not start) the
+    game goes on as a plain start and the file waits 5 minutes for the launcher.
+  * **Join Game while a co-op game runs:** steam_owner registers the 337 GameRichPresenceJoinRequested callback
+    (`[steam] GameRichPresenceJoinRequested (337) callback registered`); `ParseJoinRequest` is strict (the exact prefix, one
+    token, the code's host = the friend who was clicked). A guest already joined to that host: nothing to do; her own code:
+    ignored; otherwise the code goes to the launcher the same way (at most one per 10 s) and one native info-log line says
+    "Steam Join: the code is in the Stranded Together launcher. Quit the game, then press Join there." (no banner: the native-UI
+    rule). A plain game (no co-op session) runs no mod code, so it ignores Join Game: quit it first, then Join Game starts it as
+    above.
+  * **The launcher:** polls `join-request.txt` once a second while no session runs, takes it once (deletes it; stale after 5
+    minutes or a bad code: deleted, `join_request=refused reason=...` in launcher.log) and opens Play > Join with the code in the
+    field (`LauncherModel::take_join_request`); the player still presses Join ([launcher.md](launcher.md) "Steam Join Game").
+* **Voice chat (G125, docs only):** the mod has none of its own (voice_sync relays the game's own lines); players talk over
+  Discord or Steam voice chat ([launcher.md](launcher.md) "Talking to each other").
+* session.ini `pin_guest`, `log_redact`, `steam_invite` (each default 1; the launcher writes none):
+  `[config] pin_guest=1 log_redact=1 steam_invite=1`.
+* **Tests:** `st_link_security_tests` (151 checks): AES-256-GCM through CNG against the GCM spec's test cases 13-16, the channel
+  seal (counters, replay, tampering of each part, direction, another session's keys, another channel, sizes, gaps), the seal key
+  schedule, pinning with one host and two guests (REJECT pinned while she is connected and after she is lost, her reconnect, the
+  old behaviour without the pin, both ends' seal keys equal crosswise), the redaction and the invite rules (presence, join
+  decisions, join-request.txt, the command line Steam builds, the 337 payload); `st_launcher_core_tests` (join-request.txt parse,
+  the real model taking it once, stale and bad ones deleted); `st_save_xfer_tests` with the 984-byte chunk.
+* **Proof:** `20261206-135440-two-games-link-seal` PASS (docs/hidden-testing.md "Round 48 M14 G24"): both games `[link] UDP: ...
+  sealed`, the session's seal started on both, the host's first sealed message sent (82 B -> 106 B), hers opened (106 B -> 82 B)
+  and the other way, the host's 1762768-byte save in 1792 sealed chunks, `received ... in 4.9 s (351 KB/s), sha256 equal,
+  checkpoint.dat valid` (an unsealed run took 5.4-6.6 s), she reached the world; no "did not open" line, no full SteamID64 in
+  either log, the redaction sample masked; host saves unchanged, 0 game-server writes, the Steam stats guard on for both.
+  **Not run (needs two PCs and two Steam accounts):** pinning over Steam (a second account refused), the rich presence on a
+  friend's list, Join Game with the game closed (Steam's command line -> the launcher's Join) and with it running (337).
+
+### Partner activity, the tag's gates, lifts and doubles (round 48, M14 G121 + G122 + G124 + G129)
+
+The user's native-UI rule holds throughout: nothing here draws a panel, banner, pip or tag suffix. The partner's activity is
+logged (and, opt-in, one line in the game's own info log); the name tag is only ever hidden; a partner body is only ever
+taken away or swapped for another real body; the partner's name before a subtitle goes through the game's own subtitles.
+
+* **The activity code (G122, `pose_wire.hpp` `Activity`, `presence_rules.hpp`):** every pose carries the sender's dominant
+  activity in STP1 flags bits 8..11: photo mode (6), the system pause (1), the pause menu (2), the cuff map (3), a terminal (4),
+  the cargo menu (5), the weapon selector (7), a radio call (8), else playing (0). Photo mode comes first: the game holds
+  SystemPause while it is open (run 20261206-144444). While the sender's Sam sleeps in a menu the 2 Hz keepalive goes for any
+  activity now (with kPoseStopped only when stopped); it never has kPoseValid, so an older build drops it as before, and a live
+  pose's extra bits are ignored by it. The receiver logs `[sync] partner activity: <name> (on its live poses|its keepalive)
+  (#n)` and `... playing again after <name>` once no pose carried it for 1.5 s. session.ini `partner_activity_notice=1`
+  (default **0**, needs the user's choice) also posts one line in the game's own info log once one activity (not the weapon
+  selector, not a radio call) lasted 30 s: `<name> is in the map` (loc_rules.hpp, the game's language where translated). The
+  roadmap's tag suffix ('Host - map') and its 30 s banner are skipped (native-UI rule). Ours: `[sync] our activity: <name> (sent
+  to the partner on the poses, code n)`.
+* **The tag's own gates (G122, `nametags.cpp`):** the tag hides, with its own reason, for photo mode (`[tags] hidden: photo
+  mode`), the weapon selector (WeaponSelector, bit 7: `hidden: the weapon selector`) and the game's own HUD hide (bits 44 / 45),
+  before the stop mask's gate (photo mode also stops the game). Photo mode has no game-state bit: the photo-mode object
+  [0x147BFCFC0] +0x10 (its update 0x142F12900 is called with it from 0x14263BE17; the toggle 0x142F11D10), two byte checks
+  (`[tags] photo mode read from [0x147BFCFC0]+0x10 (2 byte checks ok)`; on a mismatch the tag is not hidden for it, one line),
+  `[tags] photo mode ON|off`.
+* **The lift (G121, `presence_rules.hpp` `LiftHold`, player_sync):** going down, the game sets PrivateRoom (requested) at the B
+  press on the terminal's pad, before the lift moves, so the room's hidden poses (G65) take the body away on the partner's game
+  before it sinks: proven now with the host riding down while the guest stands beside him (no body below the floor, no tag).
+  Coming up, the lift brings Sam up after the room's state has gone: the hold keeps the room's hidden poses (kPoseRoom) going
+  while Sam rises in place (more than 0.25 m/s up, less than 1.5 m away from where it began), until he has not risen for 0.5 s,
+  walks off or 15 s are over: `[room] lift hold #n: ...` / `[room] lift hold #n ended (<why>) after <s> s, Sam rose <m> m: live
+  poses again`. The way up has no scripted room exit (round 42), so the hold is built and unit-tested only. **Facility gates
+  and doors** (kept open while the partner is inside the gate volume): not built, no RE of the gate component yet.
+* **The partner's lines with the name (G124, `partner_voice.cpp`):** with `voice_subtitles=1` a partner line's subtitle shows as
+  `<name>: <line>` through the same request (0x14361A6C0), with a LocalizedTextResource of the mod's in place of the line's own
+  (sub_relay's layout: the vtable 0x143C1E730 byte-checked at the hook's install, the line's GUID, a refcount the game never
+  brings to 1, the prefixed bytes, **the line's own subtitle mode**: the game's subtitles option still decides). The game's text
+  bytes are UTF-8 (the text read 0x141DEBD70 decodes them with 0x141918FF0, whose step 0x141919200 is a UTF-8 decoder), so a
+  CJK name shows in the game's own subtitle font. The name: the partner's STN1 name, else what its tag says ("Host" / "Guest";
+  echo: our own). One of 16 resources, reused at least 20 s apart, claimed with a compare-exchange (the hook may run on any
+  thread); none free: the line shows without the name. `[pvoice] the partner's name before its subtitle: on (...)`, `[pvoice]
+  subtitle with the partner's name: "<text>" (#n)` (the first 20), the counts line `kept (n with the name, n slots busy, n no
+  name, n unreadable)`. **The launcher** writes `voice_subtitles=1` by default with the voice (Debug options: "Show your
+  partner's lines as subtitles (with their name)", settings key `voice_subtitles`; off writes nothing, the mod's default stays
+  0). Text emotes for a silent Fragile partner: skipped (native-UI rule: custom text over the body).
+* **The mod's lines by the game's language (G124, `loc_rules.hpp`, native_ui.cpp):** the game's written language is read every
+  2 s ([0x14577D3F0] +0xB0 through GetWrittenLanguage 0x1435882E0 = `mov rcx, [..]; mov rax, [rcx]; jmp [rax+0xB0]` and the
+  getter 0x141A12F50 `mov eax, [rcx+0xB0]; ret` on the text-language manager, vtable 0x143BA6488; byte-checked, read, never called): `[nativeui] the game's written language: <name> (<n>); the mod's notices use
+  <lang>`. The co-op notices' formats (notice_rules.hpp: cutscene, link, story-follow, version and session lines; room_rules.hpp;
+  the activity notice) come from one table: English, and Japanese for every line (each translation keeps the English line's
+  conversions in order, unit-tested); any other language reads English. session.ini `notice_language=auto|en|ja` (default auto).
+  The title label stays ASCII (coop_rules SafeHostName). The host's name reaches the guest's title in the handshake now: a
+  game that sends no pose (the title, a load, a menu) sends its STN1 name alone once a second (`[tags] our name sent alone`).
+* **CJK names on the tag (G124, overlay_font.cpp, game_font.cpp):** when the partner's label needs them, the game's own fonts
+  are read from the installed game (memory only, a worker thread) and merged into the tag's ImGui font after the menu font:
+  Japanese `interface/fonts/ds/sstjpproregular.core` (kana and Han), Simplified and Traditional Chinese
+  (`mxiangheheiscprobook`, `mxiangheheitcbook`; Han after Japanese), Korean `seolsansbook`, Arabic `sstarabic`: `[tags] the
+  game's Japanese font 'SSTJpPro Regular' (7170 glyphs, ...) merged into the tag font`. A font that cannot be read leaves those
+  glyphs as boxes (one line).
+* **NPC doubles (G129, `npc_double.cpp`, `presence_rules.hpp` `DoubleGuard`):** once a second, while a real partner body is
+  shown whose character is a story NPC (the body path's code after `demo_`: not Sam, the porters, the guard or the medic), the
+  receiver walks the World's entity list (World::AddEntity byte-checked, as the census) for an entity within 40 m of the
+  partner body whose resource location names the character (a token match: `fgl` in `.../demo_part_fgl_body_holo_new`), is
+  shown (entity flag 0x2: a terminal keeps a stack of character holograms at one spot and shows one at a time, run
+  20261206-151055) and is not the mod's own (the hologram stand-in, refused ones too, or a part of it). One within 30 m turns
+  the guard on: the partner shows as the porter body (FollowPeerCharacter respawns it) until none has been within 40 m for 5 s;
+  a new world or 10 s without a partner body resets it. `[double] guard on (#n): a story NPC of the partner's character ('fgl')
+  <m> m from the partner body: <location> (entity <p>)`, `[double] guard off after <s> s ...`. session.ini
+  `npc_double_guard=0` turns it off. Only this game's view of the partner changes: nothing is sent or written.
+* **Tests:** `st_presence_rules_tests` (232 checks: the activity code's dominance and bits, the watch and its notice, the tag's
+  gates, the lift hold, story codes, location tokens, the guard's hysteresis), `st_loc_rules_tests` (377 checks: every
+  translation's conversions, the language parse, UTF-8 encode / cut / prefix, the font bits), `st_launcher_core_tests`
+  (voice_subtitles written, parsed, saved, only with the voice).
+* **Proof:** `20261206-152013-presence-echo` PASS: the 'Tag テスト' tag drawn with the game's Japanese font (shot 01), photo mode
+  ON -> tag hidden, activity photo mode (6) (shot 03: no tag), START -> activity map (3), the subtitle `Tag テスト: ...got it
+  tough!?` in the game's own subtitles (shot 05). `20261206-151738-two-games-presence` PASS (the launcher's Local test files): his
+  map -> her `partner activity: map`, then `playing`; her config `voice_sync=1 voice_subtitles=1` from the launcher's file and his
+  line in her subtitles as `Host: ...got it tough!?`; on his game a test double 10 m from her Fragile body -> guard on, her body
+  the porter body, guard off 5 s after the test double went, her Fragile body back; he rides the South Knot lift down: his
+  game's room hidden poses from the B press, her game took his body away (shots g10-g14: no body, no tag, the pad empty).
+  Saves unchanged, 0 game-server writes, the Steam stats guard on. **Not run:** the weapon selector (RB held did not open it at
+  the Mountain Knot or the South Knot pad), the lift hold coming up (no scripted room exit), a real story NPC double in
+  gameplay (no seed with Fragile in gameplay known), a Japanese game's notices, Korean / Chinese / Arabic names.
+
+### The partner's look: dirt, wet, the skeleton's light (round 48, M14 G120 + G128 + G86)
+
+Presentation only, no UI of the mod's (the user's native-UI rule): the partner body itself changes, nothing is drawn over it.
+Code: `native/mod/partner_look.{hpp,cpp}` (`plook::`), the rules in `native/mod/look_rules.hpp` (`BuildLook`, `Significant`,
+`SendDue`, `ToVars`, `VarsMatch`, `ForceLights`; `st_look_rules_tests`), the message in `native/mod/scene_rules.hpp` (`LookMsg`,
+`EncodeLook` / `DecodeLook`, SCN1 type 13, 54 B; strict: a field without its flag must be 0). session.ini `look_sync` (default
+1; the launcher writes none); debug action `look_sync` ([debug-actions.md](debug-actions.md) "Look sync").
+
+* **What is read** (fault-free, byte-checked once: `[plook] <role>: look_sync=1; byte checks: the look reads ok`): Sam's paint
+  amounts through the game's own exported getters (DSPlayerSystem GetBloodAllPaintValue 0x1426E68E0 / GetMudsAllPaintValue
+  0x1426E69D0 / GetTarAllPaintValue 0x1426E6C60: the paint object [Sam + 0x54F0], blood +0xA920, tar +0xA924 + 0xA92C, mud
+  +0xA928 + 0xA930 + 0xA934), his suit battery (inventory [Sam + 0x54C8] +0x4810 / +0x4814, the refill 0x1427E1010 checked), and
+  from his porter suit's ArtPartsShaderVariableComponent (ArtPartsData +0xF0; 107 parts): the skeleton's light (colour
+  0x0978E0A1, intensity 0x2B11751D on the BatteryEmission / EmissionHeavy / EmissionSupport parts 33 / 39 / 51), the battery
+  gauge (0x43FC0EA7, part 13, battery / 10) and the timefall wear (0x32D5AE44, all parts).
+* **What is sent:** LOOK at most 4 times a second, at once on a significant change (battery 2 %, gauge 20, paint 5 %, wear 1 %,
+  any light change) and every 5 s, only to a partner whose scene CAPS carry kCap2Look (0x10000000); a partner without it is
+  logged once. `[plook] <role>: our look sent #n: battery .. % (gauge ..), skeleton light lit|DARK|none: part 33 (r g b) x I ...,
+  timefall wear .., paint blood .. mud .. tar ..` (` (test)` on a test look).
+* **What is shown:** the skeleton's light and the gauge go onto the partner's skeleton pieces (her exo carrier on the host's
+  screen, the Sam body's own parts on hers) with gear_look's byte-checked shader-variable set, only on a 107-part porter suit,
+  and are read back (`the partner's look on the exo carrier|body <p> (a new|a repeated apply #n): n variable(s) set; read back
+  yes|NO; ...`); re-checked every 2 s. The game's own values go across as they are: a skeleton her game shows dark shows dark
+  on his. The wear is put on as well; a look from an older link generation is dropped.
+* **Wet:** nothing to send. The game's rain wetness is a global shader constant (WeatherSystem "Wetness", the frame constants at
+  0xDC) that every character material reads, the partner body's included; WXBEAT makes the weather the same (the probe echo in
+  rain: both wet).
+* **Dirt, mud, tar, blood:** logged only. The game paints Sam through his mesh-paint textures (DSPlayerPaintEffectComponent); no
+  path to put the amounts on the partner body was found.
+* **Odradek scan marks (G86):** the host's scan already reaches her as the game's own scan (O3, `odradek_sync`: her wave
+  restarted with its survey step at his origin, steps 0x7F), so her game draws its own ground and footprint marks around him.
+  No result marks are sent and no overlay mark is drawn.
+* **Not built:** the terrain stamp / snow trench at the partner's feet (SnowInteractionSystem's follow-position functions found,
+  not wired), the particles on the hidden bones, the glide bit plus a prop, the hologram device (RTTI and strings only). Her game
+  did not darken its own skeleton light at battery 0 within 4 s in the run, so a drained battery shows as the gauge and the
+  0 % line, not a dark skeleton, unless her game darkens it.
+* **Proof:** `look-probe-echo` (run 20261206-154536) and `two-games-look` (run 20261206-161536; [hidden-testing.md](hidden-testing.md)
+  round 48 G120 / G128 / G86). Saves unchanged, 0 game-server writes, the Steam stats guard on.
+
+### Difficulty between the two games (round 48, M14 G126; also the G127 and G119 findings)
+
+No UI of the mod's (the user's native-UI rule): a mismatch is one line in the game's own info log on each game, never a banner.
+Code: `native/mod/settings_match.{hpp,cpp}` (`setmatch::`), the rules in `native/mod/settings_rules.hpp` (`BuildSets`, `SendDue`,
+`Compare`, `NoticeStep` / `NoticeText`, `FollowDecide`, `TestTarget`; `st_settings_rules_tests`), the message in
+`native/mod/scene_rules.hpp` (`SetsMsg`, `EncodeSets` / `DecodeSets`, SCN1 type 14, 16 B, strict), the line in
+`native/mod/loc_rules.hpp` (English and Japanese, with the difficulty names). session.ini `settings_match` (default 1) and
+`difficulty_follow` (default 0); the launcher writes neither. Debug action `settings_match` ([debug-actions.md](debug-actions.md)
+"Settings match").
+
+* **Where the game keeps it (RE, ds.exe DC):** the player profile DSPlayerProfile (`[0x147BE6A48] + 0x260`, the getter
+  0x142DD4170) holds its byte settings in an array at +0xA0 indexed by EDSPlayerProfileValueType (enum descriptor 0x144C66A40);
+  `GameDifficulty` is value 6 (the key `"GameDifficulty"` of profile\game_settings.cfg), read by 0x142DC8EC0. The values are
+  EDSDifficulty (0x144C73E20): 0 Very Easy, 1 Easy, 2 Normal, 3 Hard, 4 Very Hard. The game's difficulty getter 0x142E1EF10 (65
+  callers: damage, the BT hunters, enemies) returns a forced value first when `[0x147BF83C0] + 0x614` is set (`+0x615`), else the
+  profile's (above 4 reads Normal); 0x142E1EFC0 reads the profile's only. Each game plays its own player's profile: the guest's
+  sandbox profile is hers, not the host's. 5 byte checks plus the three RIP targets; a failed one turns the module off with one
+  line (`[settings] <role>: ... byte checks: the difficulty reads OFF - byte check FAILED: ...`).
+* **What is sent:** our difficulty (read twice a second, read only) as SETS to a partner whose scene CAPS carry kCap2Settings
+  (0x20000000): at once on a new link and on a change, then every 10 s. A partner without the bit (an older build or
+  settings_match=0) is logged once and gets nothing. `[settings] <role>: our difficulty: Very Hard (profile byte 4)`, `our
+  difficulty changed #n: a -> b`, `SETS sent #n: ...`, `the partner's difficulty rx #n: ... (its changes n)`.
+* **The compare:** what each game plays by (the forced value when the game forces one). Every change of the result is logged on
+  both games: `[settings] <role>: difficulty compare: ours Easy, the partner's Hard: MISMATCH|the same`. A mismatch that has
+  lasted 3 s posts ONE line in the game's own info log on each game (`nativeui::Post`): "Difficulty differs: you play on Hard,
+  the host on Easy. Shared fights use each game's own setting." (the host's names "your partner", or the partner's name; Japanese
+  when the game is). The same pair stays quiet while it lasts; a new pair posts again, at most one line per 20 s; a passing
+  mismatch (both players changing within seconds, the follow's round trip) posts nothing. `[settings] <role>: mismatch line #n
+  queued for the info log: ...`; a match after a line: `the difficulties match again (no line posted)`. The line waits for a
+  played world (the title has no info log). The partner's SETS are dropped with its link session (`the partner's difficulty
+  dropped (...)`).
+* **difficulty_follow=1 (opt-in, default 0: the user's choice is open; the roadmap's "optionally lock the guest's option"):** on a
+  sandboxed guest (host_save=1) only, her sandbox profile's difficulty byte is set to the host's (his profile value) when they
+  differ, at most once per 2 s, read back (`[settings] guest: difficulty follow #n: Easy -> Very Easy (the host's); read back
+  yes`); her own change is set back the same way (the lock); off for the session after 3 failed writes; not while her game forces
+  a value. When the host's SETS go (the link, the partner gone) or the follow is turned off, her own value is put back if the
+  follow's is still there (`difficulty follow stopped (...): her own Easy back`). Never on the host, never on a real-save guest
+  (host_save=0: compare and line only). The byte is written in memory only (the profile's dirty flag at `[0x147BE6A48] + 0x69D`
+  is not set).
+* **Not covered:** the options menu's own change was not driven in a run (the test op writes the same profile byte the menu
+  stores); the game's forced value (+0x614) was never seen set; other settings (aim assist, the auto likes) are not compared:
+  they do not change shared rules. Two PCs not run.
+* **Proof:** `two-games-settings` (run 20261206-164534; [hidden-testing.md](hidden-testing.md) round 48 G126). Saves unchanged,
+  0 game-server writes, the Steam stats guard on for both games.
+
+**G127 (rankings, DC racing, the firing range, Bridge Link): RE notes, nothing built.** Rankings, race and strand writes of the
+guest are failed locally by the online gate (G01, M1: a host_save=1 guest's OTGC writes are failed at the request send; `urn:otgc_put_ranking_records` is a write by its verb `put`, world_rules.hpp `OtgcWriteName`), so her sandbox races and
+ranks without touching the server. The DC races are one mission resource, `ds/mission/race_mission/race_mission` (its
+DSMissionResourceBase objects carry `MissionId`, `IsAutomation`, `IsBestRaceRecord`; the track is
+`levels/worlds/_l200_area02/leveldata/gl_ld/gl_ld_common/race/race`, the system graph `ds/mission/system/race/race_mission_system`);
+the firing range is `ds/mission/frange_mission/*` with `ds/mission/system/firing_range/firing_range_mission_system`. Their mission
+ids were not decoded (no RTTI type JSON for the packfile reader's field decode), and the race's start / countdown / result path in
+ds.exe is not reverse-engineered, so the co-op race start (one countdown on both games, the race car as a shared vehicle) and the
+time compare are not built. The time compare would be native info-log lines; the Bridge Link overlay row is skipped (native-UI
+rule).
+
+**G119 (wildlife): not built.** The roadmap's approach is "the mirror pattern within 60 m, if ever wanted": cosmetic, and the
+user has not asked for it (needs the user's choice).
+
+### The host's cargo drawn with its own model (round 40, M6 G54)
+
+The other half of the cargo model: the host's order cargo is drawn on his partner body on her screen (and hers on his),
+now each piece with the model the game itself picks, not an approximate cutscene case
+(docs/real-partner-body.md 39.10).
+
+* **Setting** `session.ini cargo_exact` (default 1; with `waist_cargo` on). Each game's STC1 frames carry
+  `kGearCargoExactCap` while it can draw them; the other game sends every carried piece (back, arms, hips, hands; deliveries,
+  Delicate, ToxicGas, barrels, the weapon cases and the ladder) as `kExact | model` only then. An older build never sees the
+  flag and keeps getting round 20's values. Case 13 (Delicate) is drawn as Normal by size either way (it was never drawn).
+* **Fallback:** a model the receiver refused for the session (or `bag_model` off) is drawn as v0.7's cutscene case of the
+  same model, where one exists.
+* **Logs** (native UI only: nothing on screen): `[gear] our carried cargo: n piece(s) sent as the game's own baggage model to
+  a partner that draws them all (kGearCargoExactCap): back a, arms b, hips c, hands d: <models>`; the receiver's
+  `[gear] baggage model ... of the config's model 30 ('PoisonGas')`; `gear 36 2`'s `cargo_exact 1 (...)` line; `gear 36 8
+  <0|1>` switches it.
+* **Proof** (docs/hidden-testing.md "Round 40 G54"): `20261204-135740-two-games-cargo-exact` PASS (complete-100; dev_cargo's Normal M and
+  ToxicGas cases on the host drawn on the guest's screen as models 2 NormalMiddle and 30 PoisonGas, all 7 then 19 pieces
+  as their own model; her stills match his own).
+* **Not proven:** cargo on the arms or hands (no way to put it there in a hidden run; complete-100's arms hold equipment);
+  Delicate (no non-Personal case 13 item exists); the body bag (G51).
+
+### The cargo's condition across the two games (round 40, M6 G55)
+
+Each world still judges its own cargo's wear (falls, timefall, shots); what is new is that each side now knows the other's
+(docs/real-partner-body.md 39.11).
+
+* **Setting** `session.ini cargo_cond` (default 1; the launcher does not write it). Each game's STC1 frames carry
+  `kGearCargoCondCap` (flag bit 7); to a partner whose frames carry it, each carried piece's contents life (`+0x34` over the
+  list item's ContentsDurability) and coating (`+0x30` over CaseDurability) go in a versioned trailer after the items, one
+  byte each (half-percent steps, 0xFF unknown). The reads are the game's own `GetContentsLifeRate` / `GetCoatingLifeRate`
+  (byte-checked; a mismatch: no condition is read or sent). An older build never gets the trailer.
+* **Shown:** log only (native UI only: no overlay mark, no banner). The damaged texture variant on the partner's drawn piece
+  is not done: no damage shader or variant of the baggage models is known (open).
+* **Logs:** `[gear] the partner's frames carry the cargo condition flag and carry its cargo's condition (ours sent, theirs
+  taken)`; `[gear] partner cargo condition: n piece(s) in this layout, k worn`; one line a piece that moves 5 % or more
+  (or reaches 0): `[gear] partner cargo condition: piece #23 (NormalMiddle): life 100.0% -> 60.0%, coating 100.0% -> 60.0%`;
+  `gear 36 2` adds ` life 60% coat 60%` to each partner piece; `gear 36 10 <0|1>` switches it.
+* **Rain spots:** `session.ini bt_rain_cargo` (default 1, as before). 0: a mirrored rain spot (real timefall here) is held
+  while this game's Sam is within its radius + 110 m (or his distance is unknown), so it never wears his cargo
+  (docs/enemy-sync.md 26.2).
+* **Shot replays** never wear cargo: a replay's hit on a cargo-class receiver is dropped at the bullet, the aimed test's
+  control included (docs/enemy-sync.md).
+* **Proof** (docs/hidden-testing.md "Round 40 G55"): `20261204-142624-two-games-cargo-cond` PASS (complete-100; the host's
+  dev_cargo Normal M case worn to 60 % then 25 % with `dev_cargo 7`; the guest's log: `life 100.0% -> 60.0%`, then
+  `60.0% -> 25.0%`).
+
+### The host's story cargo: the body bag, bombs, living cargo (round 40, M6 G51-G53)
+
+What these are (the cargo catalogue, `dev_cargo 5`, runs `20261204-135740` and `20261204-145740-two-games-cargo-story`): **DSBaggage2 pieces with a
+list item**, not attached entities. The body bag is case 6 (10 list items, volume 4+, 45-55 kg); living cargo is case 16
+(7 items, volume 2, contents byte 6, 27-30 kg); a bomb is the contents byte 3 (2 items, case 1 volume 3, 80 kg).
+`cargorules::StoryOf(case, contents)` names the kind.
+
+* **Drawn on the partner with the game's own model** (docs/real-partner-body.md 39.12): the body bag is a new exact model 31
+  (`cargorules::kBodyBag`, `ModelName` "DeadBodyBag"): the game's chooser draws case 6 from its config's
+  `DeadBodyBagModelResources` (`+0x250` count, `+0x258` the array, entry 0; the branch at `0x142C5AE80` byte-checked when a
+  body bag is first made). The sender sends it as `kExact | 31` (0x9F) to a partner whose frames carry `kGearCargoExactCap`;
+  an older receiver's `ExactModel` refuses 31 (draws nothing, as before). A bomb of volume 3 is 22 BombBarrel and living
+  cargo 3 NormalLarge, both through G54's path unchanged.
+* **Her copy (G50's strip):** a piece with an order link is order cargo as before. New: a body bag or a bomb with no order
+  link is `Verdict::hazard`, host-owned too (stripped / locked like order cargo): her copy would be a second corpse or a
+  second bomb timer in her world. Living cargo with no order stays hers. This widens the user's "only ORDER cargo is
+  host-owned" for these two kinds only; `strip_order_cargo=2` (lock) or `0` (log) still apply. Her census line names the
+  kind: `#n: 0x... attr 0 case 6 vol 4 order 30 state 2 body bag: order cargo -> stripped`.
+* **Relayed in ORD1** (`kFlagCargo` 0x80, a trailer of up to 4 pieces: NameCode, order, baggage slot, kind, state; only to a
+  guest whose SCN1 HELLO says `kCapCargo` 0x800; `link::kOrdersMax` 304 -> 356): the host tracks each story piece his Sam
+  has held (`orderrules::CargoTrack`): carried (held), put down (in its slot, not held), gone (its slot empty or another
+  piece: the game deleted it: tar, the sea, the incinerator, a delivery that consumes it). A gone piece rides ORD1 15 s;
+  more than 2 going at once is a load and is forgotten. The guest logs each change (`[orders] host's story cargo: bomb
+  911769584 (#1117, order 0) carried`) and, for a gone body bag or bomb, her game's own info log gets one line, "<host>
+  disposed of the bomb" / "... of the body bag" (`nativeui::Post`; a host_save=0 guest: log only; once per piece for the
+  game's life). Living cargo is log-only. No overlay element.
+* **The bomb's timer:** the mission timers already ride ORD1 (G46 `kFlagTimers`, held / synced by order_timers.cpp), so
+  the nuke's timer reaches her if 00270 uses a mission event timer (not verified: no bomb seed).
+* **Proven** (docs/hidden-testing.md "Round 40 G51-G53"): `20261204-145740-two-games-cargo-story` (complete-100, failed on its second dispose
+  only, a dev_cargo bug since fixed): living cargo given to the host was relayed carried, drawn on his back on her screen,
+  deleted and relayed gone; a bomb given to him was drawn on his partner body as `model 22 ('BombBarrel')` and relayed
+  carried. **Not proven:** the body bag on a partner (the give does not put it on Sam: run `20261204-145322-two-games-cargo-story`), the
+  'disposed' line in her info log (the run stopped before the bomb's dispose), the strip of a real body bag / bomb copy
+  after a load (no post-pickup or bomb seed: two-games-cargo-body-bag and two-games-cargo-bomb are written, not run), the
+  nuke's timer, real disposal (tar, incinerator), Mama / the artist (whether they are case 16 pieces is not verified).
+
+### Steam networking (round 49, M15 G131 + M2 G07 / G09 / G10 / G11 / G15)
+
+* **Send rate and buffer (G07).** session.ini `steam_send_rate_min_kbs` (default 256), `steam_send_rate_max_kbs` (1024) and `steam_send_buffer_kb` (1024; 0 = Steam's default, at most 65536) are set at Global scope through ISteamNetworkingUtils004 SetConfigValue (slot 16; SendBufferSize 9, SendRateMin 10, SendRateMax 11; Int32) when the transport starts, before any session of ours sends: `[net] steam=config; send_rate_min=262144; send_rate_max=1048576; send_buffer=1048576; result=ok` (a refused value is marked `(refused)`; no Utils: `send=not_set; reason=no_utils`; a fault in the call: the transport's fault path). `[config] steam_send_rate_min_kbs=.. steam_send_rate_max_kbs=.. steam_send_buffer_kb=..` in every game. Rules: `stcoop::lab::SanitizeSendConfig` (max raised to min, buffer at least 64 KB).
+* **Pending bytes and pacing (G07).** The transport reads the peer session's quick status (GetSessionConnectionInfo's third argument, SteamNetConnectionRealTimeStatus_t, 0x78 bytes; offsets in steam_net_abi.hpp, decoded with range checks; guard bytes after 0x78: a touched guard turns the quick read off for good with `steam=quick; off; reason=guard`) every 250 ms: ping, quality, Steam's send-rate estimate, pending unreliable / reliable bytes, KB/s in and out. `SteamTransport::pending_bytes()` = the ring's depth plus Steam's pending bytes. On Steam the link's reliable burst (the save transfer) is paced from it: `PacedReliablePackets(cap, pending)` (48 KB pending: at most 4 packets a tick; 128 KB: 1). LimitExceeded (25) from SendMessageToUser is counted as `send_limit`.
+* **Restart after a fault or a resolve timeout (G10).** A failed acquisition (Steam not ready, not logged on, resolve timeout) or a fault inside steamclient no longer ends co-op for the run: the link's restart thread stops the transport, re-arms the Steam owner (`steam::RetryAfterFailure`; a fault also clears the process-wide fault latch) and starts it again after 5, 10, 20, 40 s, then every 60 s (`RestartDelayMs`). A fault restarts at most once a run (`kMaxFaultRestarts`); a second fault stays off (`[link] steam transport: no restart after a second fault inside steamclient ...`). Lines: `[link] steam transport <why>: restarting it in N s (restart #n)`, `[link] steam transport restarted (#n): waiting for Steam`, `[link] steam transport back after n restart(s): the link runs again`. link-status.json `state` is `retrying` meanwhile; the launcher says "Waiting for Steam". Unit-proven (`TestRestart`); a hidden run cannot fault steamclient on purpose.
+* **The host's code is kept (G09).** The launcher keeps the host secret in launcher-settings.json `host_secret` (never logged; Collect logs redacts the JSON value): Host gives the same code every time, so a guest's saved code works again after the host's game crashed or restarted. **New code** on the Host tab (not while a game runs) drops it; the next Host makes a new one (launcher log `host_code=new|kept|renewed`).
+* **The version in the code (G11).** New codes end in `#<version>` (the launcher's numeric version, `JoinCodeVersion("0.52.0+git-..") = "0.52.0"`): `DST1-.....-CC@<SteamID64>#0.52.0`. The version is outside the checksum; old codes (no `#`) still parse everywhere; an older launcher does not parse a new code (both need the same version anyway). The Join tab refuses a code of another version before the game starts ("Your partner hosts with Stranded Together X, you have Y ..."). A bad suffix: "The part after # is not a version number".
+* **Rejection reasons (G11).** When the host's game refuses the guest (bad_code, build_mismatch, proto_mismatch, busy, pinned, role_mismatch, mode_mismatch), the guest's game says it once a run per reason in the game's own info log (`nativeui::Post(netstats::RejectText(..))`, e.g. "Can't join: different Stranded Together versions (update both)"; `[link] rejection told in the game's info log: '...' (build_mismatch)`), the guest's title label says the short form (`RejectTitle`, at most 46 characters), and the launcher's status says the same reason.
+* **Diagnostics (G15).** Every 10 s while the link runs: `[link] stats 10s: connected over udp|steam, rtt N ms, jitter N ms, loss N.N %, retransmits N.N/s, tx N.N KB/s (frames .., world .., speech .., vehicle .., save .., assets .., combat ..), rx N.N KB/s` and on Steam `; steam route relay|direct, pending N B, send rate N B/s, ping N ms, quality N, send_fail N (limit N), ring_full N, paced ticks N, restarts N`. link-status.json gains `"net":{loss_permille, jitter_ms, retransmits_per_s, tx_kbs, rx_kbs, kbs:{per channel}, connecting_s, reject, restarts, paced}` and on Steam `"steam":{pending, send_rate, ping_ms, quality, send_fail, send_limit, send_config}`. The launcher's in-game page shows one quality line ("Loss 0.2 %, jitter 3 ms, up 12.0 KB/s, down 2.1 KB/s"); a guest still connecting after 60 s (`ConnectingTooLong`) gets "Still connecting to ..." with a checklist (host past the title, the newest code, the same version, Steam online / the LAN address).
+* **One-PC proofs of the Steam path.** `tests/steam_transport_tests.cpp` (`st_steam_transport_tests`, 500 checks): ref-ddt's transport and accept-policy tests ported (identity, gates, route, callbacks, ring, accept policy, guest filter, slots, release, fault, resolve failure, shutdown, host accept, poll rate, the connection leg, end to end through a fake steamclient, dispatch), plus DST1 vectors and the version suffix, the send config, the quick status, LimitExceeded, pacing, the restart and the diagnostics rules. In the real game: the **Steam selftest** debug op (steam_selftest.cpp; docs/debug-actions.md) on the user's logged-in Steam client, one account: (P) an in-process `CreateSocketPair` (no network loopback) with two of our transports on the connection leg; (M) SendMessageToUser to our own SteamID: **steamclient delivers it within one process** (result 1, received at once); (E) so two of our transports on the **Messages leg** (the link's real leg) run end to end through our own SteamID on test channels 0x5355 / 0x5356: handshake, frames, reliable messages in order, every message released, the quick status read. Not possible on one PC: two processes on one account (one identity, Steam has no second endpoint to route to; the network-loopback socket pair would bind UDP and is not needed); relay vs direct routes, NAT, real loss, the send-rate clamp's effect on a real route, reconnect after a host relaunch over Steam: two PCs and two accounts.
+* **Hidden proof**: `two-games-link-stats` (`20261206-185010-two-games-link-stats` PASS).
+* **The two-PC test** (round 49, M15 G134 = M2 G06's checklist): [friend-test.md](friend-test.md), the step-by-step
+  script for the first session on two PCs (install, Host / Join over Steam relay then direct, the timed save transfer,
+  story follow, riding, a camp, a delivery, link pulls, both quit paths, a host crash and rejoin, Collect logs on both
+  PCs) with pass criteria, the log lines to read and what one PC could not prove.
+* **Under loss and jitter (round 49, M2 G08).** The -net profile (docs/hidden-testing.md: each direction +100 ms, jitter 0..60 ms, 3 % loss in bursts of 2; a round trip of 200..320 ms, UDP lab impairment in hidden runs) passes join + save transfer + ride, the story follow save, a 20 s and a 75 s link pull with their reconnects, camp ownership and the delivery hand-over with no change to any time rule. Measured: the 1.76 MB save received in 25.2-28.0 s (about 68 KB/s; 9 s on loopback), her follow of his order start 20.2 s (17.9 s unimpaired), the link back 0.2-0.4 s after a pull ends, camp owner changes 1 a minute at most (no flip-flop). The save transfer is bound by the reliable channel's window (32 messages of 1 KB in flight, about 32 KB per round trip; st_net_tests simulates it: 38 s at a 400-520 ms round trip, over the 30 s gate there). Camp changes are counted per camp (`[enemy] camp .. -> guest|host (...); change #n, k in the last minute`, ` (FLIP-FLOP)` above 2; `enemy_camp 0`'s `own changes N, most in a minute M`; erules::CampChangeWindow). Not covered: the Steam path's own lag and loss (Steam's FakePacketLag / FakePacketLoss config values are not used: on one PC our two transports meet through one SteamID, which is no real route).
 
 ## 6. Byte checks (coop_session.cpp `kSites`)
 
@@ -681,7 +4089,8 @@ turns all three off), in a linear section (`scenerules::LinearArea`; kept while 
 | 0x142624A70 | title load | `40 56 41 54 41 57 48 81 EC 90 00 00 00 48 8B 05` | host detection; guest load call |
 | 0x142624C80 | converted load | `40 56 48 81 EC 80 00 00 00 48 8B 05 A0 C3 93 02` | host detection; guest gate |
 | 0x1426393E0 | new world (New Game) | `48 89 5C 24 18 48 89 6C 24 20 56 57 41 54 41 56 41 57 48 83 EC 30 80 B9` | host detection; guest gate |
-| 0x14362D750 | in-world load request | `48 89 5C 24 20 88 54 24 10 55 57 41 54 41 55 41 56 48 83 EC 30` | host detection |
+| 0x14362D750 | in-world load request | `48 89 5C 24 20 88 54 24 10 55 57 41 54 41 55 41 56 48 83 EC 30` | host detection; guest redirect |
+| 0x1433FE6FF, 0x142DCACC6, 0x142636A1A, 0x143420087, 0x14263F98F | its callers (Game Over Continue, checkpoint Retry, pause / Game Over Load, mission retry, the load's follow-up): each `call 0x14362D750` (target checked) | `E8 ?? ?? ?? ??` | guest redirect (round 38, G32; optional) |
 | 0x143635630 | slot name resolver | `40 55 53 56 57 41 55 41 56 41 57 48 8D 6C 24 F9 48 81 EC A0 00 00 00` | host detection |
 | 0x14190AD20 | Decima string release | `40 53 48 83 EC 20 48 8B 19 48 8D 05` | host detection |
 | 0x14327B1A0 | title menu start flow (OnStartGameFlowImpl) | `40 53 48 83 EC 20 48 8B D9 E8 F2 73 D9 FF BA 12 75 ED 63` | guest gate |
@@ -694,7 +4103,7 @@ turns all three off), in a linear section (`scenerules::LinearArea`; kept while 
 
 The session needs "both" plus host detection (host) or the gate, the refresh and (outside hidden runs) the load calls
 (guest). A failure there turns the session off for the run: `[coop] host-held save session OFF (...): this game build
-differs (... byte check failed)` and a banner "Co-op save session off: ..." for a minute (then in the F9 menu header).
+differs (... byte check failed)` and one line in the game's info log "Co-op save session off: ..." (round 40: the banner box is the developer view only, overlay_banners=1; the reason stays in the F9 menu header).
 The guest's load calls in hidden runs, QuitGame and the test guard are optional (fallback / stay in the world / test op
 refused). The Steam calls of `steam::QuerySelfId` are steam_api64 exports by name (GetProcAddress), not game addresses. The smoke run: `17 byte checks, all ok`
 on both games (the test guard was added after it).
@@ -755,7 +4164,8 @@ current world now (host);
 `0x142DCAC60` makes it: `0x14362D750(session+0x2A0, 4, -2, 2, 5, -1, 1)` while `0x14362B4A0` says a checkpoint exists
 (host, hidden runs; the -1 argument is a guess, the caller passes its own); `7 1` only asks whether a checkpoint exists
 (always ok, for polling); `7 2` makes the request even without one (the game itself ignores a -2 / reason 5 request
-without a checkpoint, so only the host's detection sees it); 8 `<0|1|2|3>` (guest, hidden runs) 3: the game's own title
+without a checkpoint, so only the host's detection sees it); round 38: on a guest with the redirect on, 7 is her Retry as
+the redirect sees it (`TEST: retry`: the host's save loads instead, then the teleport); 8 `<0|1|2|3>` (guest, hidden runs) 3: the game's own title
 menu comes back (title_wait restores it), no panel, no input block, so the gate alone holds the title; 1 / 2 hide the
 fallback panel / lift its input block too (with the native title there is no panel: "the native waiting title is on");
 0: all as before; 9 `<type> <index>` a slot stands in for a New Game's first save: it is dropped from the New Game
@@ -763,6 +4173,16 @@ baseline, so the read-only 1 Hz poll offers it (host, hidden runs; nothing is wr
 
 The overlay draws the co-op screens only with its swapchain-creation hooks (like the name tags); with a host-save
 session the overlay is installed even with `debug_menu=0`.
+
+### Logs, session header and crash dumps (round 49, M15 G132 + M2 G13)
+
+* **Rotation** (`native/mod/log.cpp`, names in `log_rules.hpp`): at start the last run's `stranded_together.log` becomes `stranded_together.prev.log` (the older ones `.prev2.log`, `.prev3.log`; the 4th goes). The current log is first renamed to `.rotating`; when that fails (a second ds.exe of the Local test holds it) nothing rotates. A log over 64 MB is closed, rotated and reopened with `[log] continued: ...`. Never truncated otherwise.
+* **Session header**: `[session] ---- session header (round 49, M15 G132) ----`, then the mod build, pid, folder and the rotation count; `role <r>, host_save <n>, transport <t>, one_shot <n>, <k> session.ini key(s)`; `session.ini (i/n): ...` (every key; secrets `<redacted>`, names `<name, N chars>`, paths `X:\Users\<user>`, IDs and addresses as the log redaction writes them); `Windows a.b build c, GPU <name>, RAM <MB>, <n> logical CPUs`; an end line. Once linked: `[session] peer: mod build <b> (ours <b>: the same|DIFFERENT), link protocol <n>`, `[session] peer: scene hello caps 0x<caps>, role <r>`, `[session] peer: caps2 0x<caps2>`.
+* **Minidump** (`native/mod/crash_dump.cpp`): no handler of its own. seh_guard's byte-checked H_Veh detour of the game's first VEH (`0x141A19B30`) first hands a fault inside a mod guard to that guard (as before); any other code the game reports (`log_rules.hpp GameReportsCode`) calls `crash::OnFatal` before the game's handler runs. A writer thread made at start (256 KB stack) writes `crash\crash-<yyyymmdd-hhmmss>-<pid>.dmp` (MiniDumpNormal + thread info + unloaded modules; dbghelp from System32) as `.partial`, renames it when complete, and a `crash-...txt` note (the code, module+offset, the AV's address); the faulting thread waits at most 20 s. Once per run, the newest 3 kept. Nothing during the process exit (RtlDllShutdownInProgress: the round 49 hidden run saw ds.exe report a first-chance fault in its own exit after WM_CLOSE, exit code 0; the writer is gone by then), only a count in the status. A hidden run's dumps go to `automation\out\crash` (collected with the run, the real mod folder unchanged). Lines: `[crash] minidumps on: ...`, `[crash] minidump written: crash\<name> (<KB> KB): <what>`, `[crash] minidump NOT written: <why>`.
+* **Debug action Crash test** (`action crash_test <op>`, Dev tab; docs/debug-actions.md): 0 status; 1 the next per-frame tick faults (a null write inside the tick's guard: the emergency stop path); 2 a test minidump (`-test.dmp`, no exception; at most 3 a run). 1 and 2: hidden runs, or dev tools on a sandboxed save only.
+* **Collecting**: the launcher's Tools > Collect logs, `StrandedTogether.exe --collect-logs`, or `stranded_together\Collect-Logs.bat` when the launcher does not start (docs/launcher.md "Collect logs"). The launcher's crash card after a new (non-test, non-empty) dump or a newer error.txt; no message in the game (native-UI rule).
+* **Hidden proof**: `two-games-crash-test` (`20261206-180202-two-games-crash-test` PASS).
+* **Debug action Steam selftest** (`action steam_selftest <op>`, Dev tab; docs/debug-actions.md): 0 the last verdict; 1 the one-PC proofs of the Steam path on their own thread (in a UDP game too). Hidden runs, or dev tools on a sandboxed save only. See "Steam networking (round 49 ...)".
 
 ## 8. Hidden tests (tools/testenv/scenarios)
 
@@ -784,6 +4204,10 @@ is profile-only already), foreground, one at a time:
 | `two-games-hostsave-version` | `@guest ini coop_test_build=...`: both sides report the difference (the guest's title label, the host's banner with both builds; the guest's builds in its log), RESULT version, nothing written |
 | `two-games-story-follow` (`-SeedSaves story-pack`) | round 32 D: the fake story change and the sandbox `story_save 1`: the reason 6 offer `load #2, world #1`, STORY before it, the guest's gate (clear for 3 s), the load, `in the host's world #1 again (save #2)`, verified, the teleport; no `a new world` on the host |
 | `two-games-story-follow-gate` (`-SeedSaves story-pack`) | round 32 D: the guest's cuff menu (the pad's START) open when the save arrives: `story follow waits (HandcuffDevice\|PauseMenu\|SystemPause)`, nothing loaded for 10 s, the menu closed (A for the OK of a notice over the map, then START), `clear again`, the load after 3 s clear (not the wait cap), verified |
+| `two-games-story-cap` (`-SeedSaves story-pack`) | round 39 G43: `story_follow_wait_s=10`, her cuff map open when the save arrives: `past the 10 s wait cap, but a load never cuts into HandcuffDevice`, nothing loaded for 20 s more, the map closed: `clear again`, the 10 s countdown and its banner, the load 10 s later `(the wait cap and its 10 s countdown; still clear)`, verified |
+| `two-games-guest-gameover` (launcher ini) | round 38 G32: her Retry right after a fresh load (`coop_session 7 2` on the guest: the host's save she is in loads instead, teleport); a real Game Over (`dev_gameover`), pad A on its screen: the Load page's request redirected to the host's save that waited for her, teleport, no stuck screen |
+| `two-games-road-devote` (`-SeedSaves story-pack`, launcher ini) | round 45 G80 phase B: her dev devote of metals at the nearest unfinished auto-paver goes to the host as a road spend; his paver gets it (AddOthers) and he pays it from his carried metals once; a resend is seen before; a refused devote changes nothing in his world and posts her native line; after his save and her follow load her paver equals his |
+| `two-games-road-follow` (`-SeedSaves story-pack`, launcher ini) | round 44 G80 + G81: both games' road and sign censuses (`world_sync 18 -1`, `19 1`); the host's dev road completion (`world_sync 20 0`) arms a normal story follow and the follow save (`road completed (auto-paver id N ...): story follow armed; follow save: ...`); she follows and her road census reads complete; 0 game-server writes |
 | `guest-refuse-unredirected` | the supervisor's `guest unredirected` directive: the guest's session.ini has `host_save=1` and no redirect; exit `0x53540006` and `sandbox-refused.txt` within 15 s (summary `guest_refused_as_expected`) |
 
 Checks on every run (supervisor): real tree unchanged, 0 cloud uploads, restore complete; the guest's scratch diff

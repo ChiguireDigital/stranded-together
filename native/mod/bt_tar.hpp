@@ -36,5 +36,11 @@ void Status(char* out, std::size_t cap) noexcept;         // one line for the BT
 // The test HUNT goes through EncodeHunt / DecodeHunt into this module's view only (nothing is sent). False with the reason in
 // msg when refused (bt_tar 0, not a hidden run, stopped, a test or a partner HUNT already up, no local player).
 bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// Round 47 (M13 G109, boss_puppet's tar mirror; docs/enemy-sync.md section 33 "Round 47: the story fight"). Game thread. The
+// host's Higgs in his tar phase felt here as tar through this module's one record and its gate (FeelGate: bt_tar >= 1, never on
+// a real-save guest, the load / ride / menu holds): up, a disc of `radius` m centred at `pos` (fed while up: no feed for 3 s ends
+// it as a quiet HUNT); false, its CLEAR. Never mixed with a partner's HUNT or the bt_sync 12 test that holds the view (false:
+// not taken, counted). True: taken.
+bool BossTar(bool up, const double (&pos)[3], float radius, double now_ms) noexcept;
 
 }  // namespace st::bt::tar

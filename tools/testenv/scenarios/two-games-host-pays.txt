@@ -1,0 +1,90 @@
+# Round 42 M8 G63 (docs/coop-session.md "The host pays for what she spends"): the guest pays 32 chiral crystals at a structure
+# through the game's own upgrade UI (the real terminal commit 0x142CF98E0, as two-games-world-contrib-ui), and the HOST pays
+# for it: her spend record (LDG1, kCapLedger) reaches his game, which debits his 32 crystals once through the game's own
+# AddChiralCrystalCount and answers; a resend of the same spend is answered "seen before" and debits nothing; after his story
+# save and her story-follow load her crystals equal his. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-host-pays -SeedSaves complete-100 -GuestSeed profile-only -Id g63-pays
+# The launcher's Local test files (host_save=1, dev_tools=1): the launcher writes resource_ledger=1 into both files. Every
+# save is the sandbox's (the real saves unchanged, no game-server write). Nothing is drawn: log lines only.
+# covers: host-pays world-sync story-follow
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 10 \[world\] world sync ON \(host\).*contributions shared
+waitlog 30 \[config\] resource_ledger=1
+waitlog 30 \[kit\] resource ledger \(host\): the host pays for what the guest spends
+@guest waitlog 30 \[config\] resource_ledger=1
+@guest waitlog 30 \[kit\] resource ledger \(guest\): what she spends is sent to the host
+@guest waitlog 120 \[world\] guest: snapshot #1 complete: bound [0-9]+, created 0, removed 0, replaced 0
+@both goto mknot-road
+wait 4000
+@guest action dev_build 9 0 3
+@guest waitlog 10 \[world\] guest: local build type 9 \(watchtower\) held, request #[0-9]+ sent
+waitlog 10 \[world\] host: the guest's build #[0-9]+: created hid [0-9]+ type 9 \(watchtower\) offline 1
+@guest waitlog 10 \[world\] guest: build #[0-9]+ confirmed as hid [0-9]+
+wait 4000
+log G63: BEFORE (his and her chiral crystals; the host takes the ledger)
+action resource_ledger 0
+waitnew 10 \[kit\] ledger status \(host\): resource_ledger=1 \(the host pays\); the guest takes it yes; 0 spend\(s\) paid.*his chiral crystals [0-9]+
+@guest action resource_ledger 0
+@guest waitnew 10 \[kit\] ledger status \(guest\): resource_ledger=1 \(the host pays\); the host takes it yes; 0 spend\(s\) sent.*her chiral crystals [0-9]+
+log G63: SHE PAYS 32 CRYSTALS THROUGH THE GAME'S UPGRADE UI
+@guest pad X 150
+@guest wait 2000
+@guest pad START 1500
+@guest wait 2500
+@guest pad A 150
+@guest wait 2500
+@guest pad A 150
+@guest wait 1500
+@guest pad DPAD_RIGHT 2500
+@guest wait 1000
+@guest pad A 150
+@guest wait 1500
+@guest pad A 3000
+@guest wait 2500
+@guest screenshot 01-guest-paid
+@guest waitlog 10 \[world\] guest: our contribution on hid [0-9]+ \(watchtower\) 32/0/0/0/0/0 -> MATS #[0-9]+
+@guest waitlog 10 \[kit\] guest: spend #1, a contribution: chiral crystals 32 \(her chiral crystals now [0-9]+\), 0 piece\(s\) -> the host pays
+log G63: THE HOST PAYS (once)
+waitlog 15 \[kit\] host paid for .*: spend #1 \(a contribution\): she spent chiral crystals 32; he paid chiral crystals 32 \(his chiral crystals ([0-9]+) -> [0-9]+; 0 piece\(s\) deleted.*short nothing; session total 1 spend\(s\): paid chiral crystals 32, short nothing
+@guest waitlog 15 \[kit\] guest: spend #1 answered by the host: applied: paid chiral crystals 32; short nothing; his chiral crystals now [0-9]+
+@guest pad B 150
+@guest wait 1000
+@guest pad B 150
+@guest wait 1000
+@guest pad B 150
+@guest wait 1500
+action resource_ledger 0
+waitnew 10 \[kit\] ledger status \(host\): resource_ledger=1 \(the host pays\); the guest takes it yes; 1 spend\(s\) paid: chiral crystals 32; short nothing; 0 resend.*his chiral crystals [0-9]+
+log G63: A RESEND OF THE SAME SPEND (must not debit again)
+@guest action resource_ledger 1
+@guest waitnew 10 \[kit\] guest: spend #1 resent \(debug action\)
+waitlog 10 \[kit\] host: spend #1 from .* seen before \(a resend\): not debited again \(his chiral crystals [0-9]+\)
+@guest waitlog 10 \[kit\] guest: spend #1 answered by the host: seen before \(not debited again\): paid chiral crystals 32; short nothing; his chiral crystals now [0-9]+ \(a resend's answer\)
+action resource_ledger 0
+waitnew 10 \[kit\] ledger status \(host\): .*1 spend\(s\) paid: chiral crystals 32; short nothing; 1 resend\(s\) answered seen before; 0 refused; 0 fault\(s\).*his chiral crystals [0-9]+
+log G63: HIS STORY SAVE, HER FOLLOW LOAD: HER STOCK FOLLOWS HIS
+action story_follow 9
+waitlog 10 \[coop\] host: story changed \(episode -?[0-9]+, [0-9]+ completed, done crc 0x[0-9A-F]{8}, TEST: faked\)
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #[0-9]+, world #1
+@guest waitnew 60 \[coop\] guest: story follow: in the host's world #1 again
+@guest waitlog 60 \[kit\] guest: after load #[0-9]+ her chiral crystals ([0-9]+), the host's after spend #1 \1: equal \(her stock follows his\)
+@guest action resource_ledger 0
+@guest waitnew 10 \[kit\] ledger status \(guest\): .*1 spend\(s\) sent: chiral crystals 32; answered 1: the host paid chiral crystals 32; 0 open
+@guest screenshot 02-guest-after-follow
+nolog \[kit\] ledger byte check FAILED
+@guest nolog \[kit\] ledger byte check FAILED
+nolog \[kit\] host: spend #[0-9]+(: .*(faulted|not read|not deleted)| from .*refused)
+@guest nolog \[kit\] guest: .*(DIFFER|dropped|lost|not sent)
+nolog \[world\].*FAULT
+@guest nolog \[world\].*FAULT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

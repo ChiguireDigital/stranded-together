@@ -4,7 +4,7 @@
 //
 //   st_testenv_supervisor --probe <st_testenv_probe.exe> --run-dir <dir> [--seconds N]
 //   st_testenv_supervisor --game-dir <dir> --mod <winhttp.dll> --scenario <file> --run-dir <dir>
-//                         [--timeout-s N (<=360)] [--saves <dir>] [--seed-saves <dir>] [--no-steam-check] [--keep-audio] [--no-game-stdout]
+//                         [--timeout-s N (<=1200)] [--saves <dir>] [--seed-saves <dir>] [--no-steam-check] [--keep-audio] [--no-game-stdout]
 //                         [--no-mod] [--no-ui-limits] [--steam-env] [--no-isolation] [--guest-seed full|profile-only]
 //                         [--places <places.txt>] [--hold]
 //   (--places: the named places of the scenario's "goto <name>"; --hold: a held session -- after the scenario the run takes
@@ -58,11 +58,10 @@ namespace te = st::testenv;
 
 namespace {
 
-// Hard cap on the game's lifetime, final screenshot, quit and kill included.
-constexpr unsigned kMaxRunSeconds = 360;
-// Part of the cap kept for the end of a run (final screenshot, quit, exit, kill):
-// the scenario's steps get at most kMaxRunSeconds - kShutdownReserveSeconds.
-constexpr unsigned kShutdownReserveSeconds = 45;
+// The run's time limits (testenv_core.hpp "run time limits"): the steps limit is min(--timeout-s, the scenario's
+// "timeout", default 360 s); the game's lifetime cap (final screenshot, quit and kill included) is
+// te::RunLifetimeSeconds(limit): 360 s, or a longer scenario's own limit up to 1200 s.
+using te::kMaxRunSeconds;
 
 // ------------------------------------------------------------------ output
 HANDLE g_log = INVALID_HANDLE_VALUE;
@@ -1080,6 +1079,10 @@ bool RunStep(Run& r, const te::Step& s) {
                     const bool sent_ok = ModCommand(r, s.command, &d, s.target);
                     ++sent;
                     if (!sent_ok) {
+                        // A refused command can itself write the awaited line (round 39: "refused by the guest lock"):
+                        // look once more before failing.
+                        if ((ok = LogMatches(r, re, &detail, s.target, from)) || !Watch(r, 300) ||
+                            (ok = LogMatches(r, re, &detail, s.target, from))) break;
                         detail = "command failed: " + d;
                         break;
                     }
@@ -1131,7 +1134,7 @@ bool RunSteps(Run& r) {
 }
 
 // ---- held sessions (--hold): after the scenario, step files from <run>\inbox until "end" (docs/hidden-testing.md "Held sessions").
-// Every rule of a run holds: the same time limit (the steps' share of the 360 s cap), the same safety checks (Watch), the same end
+// Every rule of a run holds: the same time limit (the steps' share of the run's lifetime cap), the same safety checks (Watch), the same end
 // (final screenshot, quit, restore). The client's heartbeat: <run>\inbox\alive touched at least every 60 s (Send-TestStep.ps1 does).
 constexpr ULONGLONG kHoldHeartbeatMs = 60000;
 
@@ -1187,7 +1190,7 @@ void Hold(Run& r) {
             std::string err;
             const bool parsed = te::ParseScenario("role " + r.scenario.role + "\n" + text, &sc, &err, &r.places);
             if (parsed && (!sc.quickstart.empty() || !sc.ini.empty() || !sc.host_ini.empty() || !sc.guest_ini.empty() || !sc.launcher_ini.empty() ||
-                           sc.low_graphics || sc.guest_unredirected || sc.timeout_s != 360))
+                           sc.low_graphics || sc.guest_unredirected || sc.timeout_s != te::kDefaultRunSeconds))
                 err = "a held session's steps cannot set start / ini / graphics / timeout / launcherini / guest (the run is set up already)";
             if (!parsed || !err.empty()) {
                 Out("held session %s: REFUSED: %s", te::Narrow(base).c_str(), err.c_str());
@@ -1436,7 +1439,7 @@ int RunGame(Args& a) {
                         te::Narrow(r.run) + "\n" + te::IsoNow() + "\n" + (a.hold ? "held session\n" : "run\n"));
     Out("game %s, mod %s, scenario %s (%zu steps, role %s, steps limit %u s, game lifetime cap %u s)", te::Narrow(r.game).c_str(),
         te::Narrow(r.args.mod).c_str(), te::Narrow(a.scenario).c_str(), r.scenario.steps.size(), r.scenario.role.c_str(),
-        std::min(limit, kMaxRunSeconds - kShutdownReserveSeconds), kMaxRunSeconds);
+        te::StepsSeconds(limit), te::RunLifetimeSeconds(limit));
 
     // ---- saves: hashed and backed up BEFORE anything else changes
     if (!te::BackupSaves(save_root, r.run, &err)) {
@@ -1664,8 +1667,8 @@ int RunGame(Args& a) {
     ULONGLONG hard_end = 0;
     if (deployed && CreatePrivateDesktop(r.o) && CreateJob(r.o, a.ui_limits)) {
         const ULONGLONG launch = GetTickCount64();
-        hard_end = launch + kMaxRunSeconds * 1000ull;
-        r.deadline = launch + std::min(limit, kMaxRunSeconds - kShutdownReserveSeconds) * 1000ull;
+        hard_end = launch + te::RunLifetimeSeconds(limit) * 1000ull;
+        r.deadline = launch + te::StepsSeconds(limit) * 1000ull;
         started = Launch(r.o, r.game + L"\\ds.exe", L"", r.game, true, a.game_stdout ? r.run + L"\\game-stdout.txt" : std::wstring());
     } else {
         Out("setup failed (deploy/seed/desktop/job): restoring");
@@ -1808,7 +1811,7 @@ int RunGame(Args& a) {
     // ---- collect
     const std::wstring got = r.run + L"\\game";
     te::EnsureDir(got);
-    for (const wchar_t* n : {L"stranded_together.log", L"session.last.ini", L"link-status.json"})
+    for (const wchar_t* n : {L"stranded_together.log", L"stranded_together.prev.log", L"session.last.ini", L"link-status.json"})
         CopyFileW((r.mod_dir + L"\\" + n).c_str(), (got + L"\\" + n).c_str(), FALSE);
     for (const wchar_t* n : {L"saves-redirect.txt", L"saves-redirect-failed.txt", L"exit-trace.txt", L"settings.cfg"})
         CopyFileW((r.mod_dir + L"\\automation\\" + n).c_str(), (got + L"\\" + n).c_str(), FALSE);
@@ -1830,7 +1833,7 @@ int RunGame(Args& a) {
     if (r.g.on) {
         const std::wstring gg = r.run + L"\\guest";
         te::EnsureDir(gg + L"\\game");
-        for (const wchar_t* n : {L"stranded_together.log", L"session.last.ini", L"session.ini", L"link-status.json", L"sandbox-refused.txt"})
+        for (const wchar_t* n : {L"stranded_together.log", L"stranded_together.prev.log", L"session.last.ini", L"session.ini", L"link-status.json", L"sandbox-refused.txt"})
             CopyFileW((r.g.dir + L"\\" + n).c_str(), (gg + L"\\game\\" + n).c_str(), FALSE);
         for (const wchar_t* n : {L"saves-redirect.txt", L"saves-redirect-failed.txt", L"exit-trace.txt"})
             CopyFileW((r.g.dir + L"\\automation\\" + n).c_str(), (gg + L"\\game\\" + n).c_str(), FALSE);

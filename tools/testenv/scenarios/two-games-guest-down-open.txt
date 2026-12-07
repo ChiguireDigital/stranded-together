@@ -1,0 +1,75 @@
+# Round 38 (M4 G31, docs/coop-session.md "The guest down in the open world"): the guest dies in the open world and is back
+# beside the host: she loads the host's newest save (or his story save already on its way) and is teleported to him. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-down-open -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed), the default down_rejoin=1. Both on the
+# highway west of Mountain Knot City (area 200, the guest 4 m beside the host).
+# A. dev_kill on the guest (her health to 0 through the game's health setter): down (PlayerDied, then the Seam); after 6 s
+#    she asks for the host's newest save (SCN1 DOWN ask #1); the host shows "<guest> is down" and offers his newest save as a
+#    story follow (load #2, his world stays #1) even though she has it; it loads in her Seam; she is teleported to him.
+#    Pass: the teleport within 30 s of the kill, and her position after it (log_positions) within ~20 m of his.
+# B. A fake host story change and the host's save; dev_kill on the guest as its story-follow offer goes out: his story save
+#    reaches her while she is down and loads in her Seam within 25 s (she asks nothing: it is on its way); then the teleport.
+# Pass: every step; no FAULT lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: section-follow story-follow
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] down_rejoin=1
+@guest waitlog 5 \[config\] down_rejoin=1
+waitlog 5 \[scene\] down rejoin on: the guest's DOWN shows
+@guest waitlog 5 \[scene\] down rejoin on: down 3 s in the open world
+waitlog 30 \[coop\] host: story follow on
+goto road-holo
+@guest goto -1444.20 403.10 0
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+wait 3000
+@both action log_positions
+# ---- A. the guest dies in the open world
+log GUEST: DEV KILL (A)
+@guest action dev_kill
+@guest waitlog 5 \[dev\] kill #1: Sam's health [0-9.]+ -> 0\.0 / [0-9.]+ \(the game's health setter 0x1427400F0\): he dies
+@guest waitlog 10 \[rescue\] down: she is down \(.*\) in the open world \(Central\) for [0-9]+ s: her game is moved on
+@guest waitlog 10 \[rescue\] down: she is down \(.*\) in the open world \(Central\) for [0-9]+ s: asking the host for his newest save \(ask #1, try 1\)
+waitlog 5 \[scene\] the guest is down \(
+waitlog 5 \[scene\] the guest asks for your newest save \(ask #1
+waitlog 5 \[coop\] host: the partner is down \(ask #1\): offering your newest save as a story follow \(load #2, world #1\)
+screenshot 01-host-guest-down
+@guest waitlog 30 \[coop\] guest: story follow: teleport to the host \(debug action #[0-9]+: Teleport to partner\)
+@guest waitlog 1 \[coop\] guest: story follow: loading the host's save #2 after [0-9.]+ s: she is down in the open world \(KnotSpace\)
+@guest waitlog 1 \[coop\] guest: story follow: in the host's world #1 again \(save #2\)
+wait 3000
+@both action log_positions
+@guest screenshot 02-guest-back
+screenshot 02-host-guest-back
+waitlog 15 \[scene\] the guest (is up again|'s down state went stale)
+@guest waitlog 25 \[coop\] guest: story follow verified \(episode
+# ---- B. a host story save on its way while she is down
+wait 5000
+log HOST: A FAKE STORY CHANGE AND A SAVE; GUEST: DEV KILL (B) AS ITS OFFER GOES OUT
+action story_follow 9
+waitlog 10 \[coop\] host: story changed \(episode -?[0-9]+, [0-9]+ completed, done crc 0x[0-9A-F]{8}, TEST: faked\)
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #3, world #1, episode
+@guest action dev_kill
+@guest waitlog 5 \[dev\] kill #2: Sam's health [0-9.]+ -> 0\.0 / [0-9.]+ \(the game's health setter 0x1427400F0\): he dies
+@guest waitlog 25 \[coop\] guest: story follow: loading the host's save #3 after [0-9.]+ s: she is down in the open world \(KnotSpace\)
+@guest waitnew 60 \[coop\] guest: story follow verified \(episode
+@guest waitnew 40 \[coop\] guest: story follow: teleport to the host \(debug action #[0-9]+: Teleport to partner\)
+wait 3000
+@both action log_positions
+@guest screenshot 03-guest-back-b
+@guest nolog \[rescue\] down: .*asking the host for his newest save \(ask #[2-9]
+nolog \[coop\] host: the partner is down \(ask #[2-9]
+nolog \[coop\] host: load #4
+nolog \[coop\] host: story follow: a new world
+@guest nolog \[coop\] guest: story follow MISMATCH
+nolog \[(scene|coop|dev)\].*FAULT
+@guest nolog \[(scene|coop|dev|rescue)\].*FAULT
+@guest quit
+wait 3000
+quit

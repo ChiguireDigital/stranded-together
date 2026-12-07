@@ -1,0 +1,59 @@
+# Round 38 (M4 G34, docs/coop-session.md "The host's death and Retry"): the host's Retry as the repatriation, on the highway
+# (the MULE camp refuses every save, run 20261204-025209). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-host-retry -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed). Both on the highway west of Mountain Knot
+# City (area 200, the guest 4 m beside the host).
+# R. His Retry (coop_session 7 2: the checkpoint Retry request 0x14362D750 with index -2, reason 5; with no checkpoint the
+#    game ignores it and he stays in the world: the mod's detection and the guest's path are the same as for a real Retry):
+#    she loads his newest autosave (approx), is teleported to him once his STATE says world again (', back in the world,'
+#    or 60 s 'late'; never the generic story-follow teleport to his stale position), his game's next save is armed as
+#    "repatriation" (no 20 s gap); his manual save is offered as that, she loads and verifies it and is teleported to him.
+#    Gate: her within 20 m of him (log_positions after each teleport), the story verified after his first save.
+# Pass: every step; no FAULT; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: host-save story-follow
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[coop\] guest: in-world load redirect ON
+waitlog 30 \[coop\] host: story follow on
+goto road-holo
+@guest goto -1444.20 403.10 0
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+wait 3000
+@both action log_positions
+# ---- R. his Retry
+log HOST: RETRY (G34)
+action coop_session 7 2
+waitlog 10 \[coop\] host: repatriation \(load #[0-9]+\): your Retry
+waitlog 5 \[coop\] host: TEST: the Retry without a checkpoint is ignored by the game: you stay in the world
+@guest waitlog 90 \[coop\] guest: repatriation: the host's Retry \(save #[0-9]+, (auto|manual)save[0-9]+, approx\) is loaded
+@guest waitlog 70 \[coop\] guest: repatriation \(the host's Retry\): teleport to the host(, back in the world,| \(his retry load did not end)
+waitlog 60 \[coop\] host: story follow: repatriation \(load #[0-9]+\): back in the world after your Retry
+wait 2500
+@both action log_positions
+@guest screenshot 01-guest-repatriated
+@guest nolog \[coop\] guest: repatriation \(the host's Retry\): teleport to the host \(debug action
+# ---- his next save: offered at once as the repatriation's, loaded, verified, the teleport
+action story_save 1
+waitnew 30 \[story\] save here: written to manualsave[0-9]+
+waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+, repatriation\): load #[0-9]+
+@guest waitlog 90 \[coop\] guest: story follow verified \(episode
+@guest waitlog 30 \[coop\] guest: story follow: teleport to the host \(debug action
+wait 3000
+@both action log_positions
+@guest screenshot 02-guest-after-follow
+@guest nolog \[coop\] guest: .*no position of the host within
+@guest nolog \[coop\] guest: story follow MISMATCH
+nolog \[(scene|coop|dev)\].*FAULT
+@guest nolog \[(scene|coop|dev|rescue)\].*FAULT
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

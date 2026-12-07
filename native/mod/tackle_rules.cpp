@@ -97,6 +97,20 @@ Block Gate(const GateIn& in) noexcept {
     return Block::ok;
 }
 
+bool NpcTruckDrives(bool attached, bool frame_npc, double frame_age_ms, std::uint32_t driver_id) noexcept {
+    return attached && frame_npc && frame_age_ms >= 0 && frame_age_ms <= kRamFrameFreshMs && driver_id == 0x1FFFFFu;
+}
+
+Path PathForRam(bool has_mule_slot, bool direct_ok) noexcept { return has_mule_slot && direct_ok ? Path::direct : Path::none; }
+
+namespace {
+// The crash field's own rules: 0 / 1 any hit; kHitRam only the guest's report of a host MULE truck's direct 0x157 hit.
+bool CrashOk(const HitMsg& m) {
+    if (m.crash <= 1) return true;
+    return m.crash == kHitRam && m.from == 1 && m.kind == 2 && m.path == static_cast<std::uint8_t>(Path::direct) && m.attack == kAttackMule;
+}
+}  // namespace
+
 void SphereCentre(const double (&pos)[3], const float (&rows)[9], const float (&local)[3], float signed_speed, double (&out)[3]) noexcept {
     const double l[3] = {local[0], signed_speed < 0.0f ? -static_cast<double>(local[1]) : local[1], local[2]};
     for (int i = 0; i < 3; ++i) out[i] = pos[i] + l[0] * rows[0 + i] + l[1] * rows[3 + i] + l[2] * rows[6 + i];
@@ -155,7 +169,7 @@ void HitLimiter::HitSeen(double now_ms) noexcept {
 }
 
 std::size_t EncodeHit(const HitMsg& m, std::uint8_t* out, std::size_t cap) noexcept {
-    if (!out || cap < kMessageSize || (m.attack != kAttackMule && m.attack != kAttackPlayer) || m.from > 1 || m.kind < 1 || m.kind > 3 || m.path > 2 || m.crash > 1) return 0;
+    if (!out || cap < kMessageSize || (m.attack != kAttackMule && m.attack != kAttackPlayer) || m.from > 1 || m.kind < 1 || m.kind > 3 || m.path > 2 || !CrashOk(m)) return 0;
     if (!std::isfinite(m.speed_kmh) || !std::isfinite(m.health_before) || !std::isfinite(m.health_after)) return 0;
     if (vwire::WriteHeader(kSvmType, out, cap) != kSvmHeaderSize) return 0;
     std::uint8_t* b = out + kSvmHeaderSize;
@@ -186,7 +200,7 @@ bool DecodeHit(const std::uint8_t* in, std::size_t size, HitMsg& out) noexcept {
     m.speed_kmh = GetF32(b + 20);
     m.health_before = GetF32(b + 24);
     m.health_after = GetF32(b + 28);
-    if (m.from > 1 || m.kind < 1 || m.kind > 3 || m.path > 2 || m.crash > 1) return false;
+    if (m.from > 1 || m.kind < 1 || m.kind > 3 || m.path > 2 || !CrashOk(m)) return false;
     if (m.attack != kAttackMule && m.attack != kAttackPlayer) return false;
     if (!std::isfinite(m.speed_kmh) || !std::isfinite(m.health_before) || !std::isfinite(m.health_after)) return false;
     out = m;

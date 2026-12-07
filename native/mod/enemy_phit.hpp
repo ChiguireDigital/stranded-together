@@ -50,7 +50,9 @@ void Tick(const ecombat::TickIn& in, double now) noexcept;
 // the status only: no hook goes in mid-game outside hidden runs). Op 3 in any session with the key; 0..2 hidden runs only.
 // E2 (enemy_partner_melee; hidden runs only): 5 <m> the dodge test (the guest: each PHIT counts her as moved m more; 0 ends it),
 // 6 <attack> the local apply test (the guest: a PHIT of that attack from the newest enemy_look's MULE, applied as if received),
-// 7 the relay's status line, 8 <0|1|2> the apply mode for this run (-1 back to the key).
+// 7 the relay's status line, 8 <0|1|2> the apply mode for this run (-1 back to the key). Round 45 (M11 G93): 9 <attack | 0> the
+// host's forced strike (0: a grab) of the newest enemy_look's MULE (else the nearest realized MULE to her body) at her body, put in
+// the candidate ring as a detour would: the relay's own send path, gates and her apply.
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 // The mod's emergency stop (any thread): every detour passes through from now on.
 void EmergencyStop() noexcept;
@@ -59,6 +61,10 @@ void EmergencyStop() noexcept;
 void OnScb(const std::uint8_t* d, std::size_t n, std::uint32_t guids) noexcept;
 // E2 (any thread, atomics): the host relays now (its key, the guest's hello within 6 s, the link, a query detour in).
 bool RelayArmed() noexcept;
+// Round 45 (M11 G93; docs/enemy-sync.md 37): this game takes and sends the more strikes (enemy_melee_more with the relay on): a
+// MULE's push 0x15E, its ElectricZone 0x17B, a paired grab at her body relayed as a 'held' escape (her game: MulePush 0x170 on her
+// Sam). Scene CAPS kCap2EnemyMelee says it; the host sends them only to a guest that says it.
+bool TakesMore() noexcept;
 // E2 (any thread, atomics): `ctx` is the attack context of this game's own PHIT apply (within 2 s of it). enemy_sync's
 // MirrorAttackerFilter keeps such a hit on our Sam although its attacker is a frozen mirror (INTEGRATION, round 28 E2).
 bool IsOwnApply(std::uintptr_t ctx) noexcept;

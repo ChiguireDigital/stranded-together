@@ -8,12 +8,18 @@
 
 #include "launcher_entry.hpp"
 
+#include "core/core_install.hpp"
 #include "core/core_model.hpp"
+#include "core/core_paths.hpp"
 #include "core/core_textures.hpp"
 #include "core/core_update.hpp"
 #include "core/core_util.hpp"
 #include "launcher_join_code.hpp"
 #include "launcher_model_mock.hpp"
+
+#ifndef ST_LAUNCHER_VERSION
+#define ST_LAUNCHER_VERSION "0.0.0-dev"
+#endif
 
 namespace st {
 
@@ -54,6 +60,35 @@ int RunWriteSession(const ui::Options& o, std::string& report) {
 }
 
 int RunEndSession(const std::wstring& game_dir, std::string& report) { return core::RunEndSession(SessionFolder(game_dir), report); }
+
+// Round 49 (M15 G132): --collect-logs. The same zip as Tools > Collect logs, without the window (the role from the session files;
+// the summary says it was made here). Prints the zip's path and its entries.
+int RunCollectLogs(const ui::Options& o, std::string& report) {
+    const std::wstring game = SessionFolder(o.game_dir);
+    const core::InstancePaths paths = core::GetInstancePaths(game);
+    if (!core::IsDir(paths.mod)) {
+        report += "collect-logs: there is no stranded_together folder in " + core::Utf8(game) + "\n";
+        return 1;
+    }
+    auto env = core::MakeWin32Env();
+    core::CollectOptions options;
+    options.include_dumps = o.collect_include_dumps;
+    if (!o.write_out.empty()) options.out_dir = core::FullPath(o.write_out);
+    options.summary = std::string("Collected by StrandedTogether.exe --collect-logs (launcher ") + ST_LAUNCHER_VERSION + ")\n";
+    core::CollectResult result;
+    std::string error;
+    if (!core::CollectLogs(*env, paths, options, result, error)) {
+        report += "collect-logs: FAILED: " + error + "\n";
+        return 1;
+    }
+    report += "collect-logs: " + result.path + "\n";
+    for (const std::string& e : result.entries) report += "  " + e + "\n";
+    report += "missing: " + std::to_string(result.missing.size()) + "\n";
+    for (const std::string& m : result.missing) report += "  " + m + "\n";
+    report += "minidumps: " + std::to_string(result.dumps.size()) + (result.dumps_packed ? " (packed)" : " (listed only)") + "\n";
+    for (const std::string& d : result.dumps) report += "  " + d + "\n";
+    return 0;
+}
 
 int RunTextures(const ui::Options& o, const std::function<void(const std::string&)>& print) {
     core::ExtractRequest r;
@@ -133,7 +168,7 @@ int RunSelfTest(std::string& report) {
     m.cancel_launch(error);
 
     std::string path;
-    check(m.collect_logs(path, error) && !path.empty(), "collect logs");
+    check(m.collect_logs(false, path, error) && !path.empty(), "collect logs");
 
     MockOptions offline;
     offline.scenario = MockScenario::steam_offline;

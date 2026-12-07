@@ -1,0 +1,48 @@
+# Round 39 G46 (docs/coop-session.md "Order timers"): which story points have a mission timer, solo, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios order-timers-probe -SeedSaves story-pack -Id g46-probe
+# The order timer census (order_timers.cpp; a solo game logs it, nothing hooked, nothing sent): point 11 (Order 2, id 20, a
+# timed mission by its fact names), point 12 (Order 4, id 50, also timed by name) before and after its sandbox start
+# (story_order 1 4), and point 13 (Orders 5 and 6). 'timers 0' lists the started ones ("own id .. #.. running, .. s left")
+# and the manager's not-started ones; '[timers] solo's own:' lines follow each change.
+# covers: orders
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start
+waitlog 60 \[timers\] order timers on \(solo\)
+log G46: story point 11 (Order 2 in progress, id 20)
+action story_load 11
+waitlog 150 \[story\] load of manualsave11: in the world after
+wait 8000
+action story 0
+action timers 0
+waitlog 10 \[timers\] solo: at .*: the manager holds
+log G46: story point 12 (Order 4, id 50, not started)
+action story_load 12
+waitlog 150 \[story\] load of manualsave12: in the world after
+wait 8000
+action timers 0
+waitlog 10 \[timers\] solo: at .*: the manager holds
+action story_order 0 4
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+until 60 5000 \[story\] order 4: id .*; start gate free => action story_order 0 4
+action story_order 1 4
+?waitlog 40 \[story\] order 4 started: attempt [0-9]+ after
+wait 10000
+action story 0
+action timers 0
+waitnew 10 \[timers\] solo: at .*: the manager holds
+screenshot p12-order4-started
+wait 20000
+action timers 0
+waitnew 10 \[timers\] solo: at .*: the manager holds
+log G46: story point 13 (Orders 5 and 6)
+action story_load 13
+waitlog 150 \[story\] load of manualsave13: in the world after
+wait 8000
+action timers 0
+waitnew 10 \[timers\] solo: at .*: the manager holds
+nolog \[timers\] order timers OFF
+nolog \[timers\] count timers OFF
+quit

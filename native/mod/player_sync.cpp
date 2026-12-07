@@ -17,10 +17,36 @@
 #include "body_choice.hpp"
 #include "coop_session.hpp"
 #include "scene_rules.hpp"
+#include "order_relay.hpp"
+#include "cargo_strip.hpp"
+#include "guest_kit.hpp"
+#include "res_ledger.hpp"
+#include "bb_state.hpp"
+#include "partner_map.hpp"
+#include "ping_relay.hpp"
+#include "far_apart.hpp"
+#include "sub_relay.hpp"
+#include "order_timers.hpp"
+#include "story_lock.hpp"
+#include "mission_watch.hpp"
+#include "native_ui.hpp"
 #include "scene_sync.hpp"
 #include "self_voice.hpp"
 #include "partner_sound.hpp"
 #include "partner_voice.hpp"
+#include "hey_relay.hpp"
+#include "like_relay.hpp"
+#include "partner_look.hpp"
+#include "settings_match.hpp"
+#include "world_cargo.hpp"
+#include "handover.hpp"
+#include "mule_theft.hpp"
+#include "bot_share.hpp"
+#include "carrier_share.hpp"
+#include "vehicle_battery.hpp"
+#include "garage_share.hpp"
+#include "delivery.hpp"
+#include "vehicle_cargo.hpp"
 
 #include "debug_actions.hpp"
 #include "face_sync.hpp"
@@ -37,9 +63,13 @@
 #include "partner_holo.hpp"
 #include "partner_source.hpp"
 #include "pose_wire.hpp"
+#include "presence_rules.hpp"
+#include "npc_double.hpp"
 #include "real_body.hpp"
+#include "room_rules.hpp"
 #include "status.hpp"
 #include "steam_owner.hpp"
+#include "steam_invite.hpp"
 #include "partner_tackle.hpp"
 #include "enemy_combat.hpp"
 #include "enemy_l1_probe.hpp"
@@ -49,6 +79,9 @@
 #include "odradek_sync.hpp"
 #include "enemy_sync.hpp"
 #include "shot_sync.hpp"
+#include "throw_sync.hpp"
+#include "war_gimmicks.hpp"
+#include "section_content.hpp"
 #include "ride_together.hpp"
 #include "save_guard.hpp"
 #include "vehicle_drive.hpp"
@@ -235,6 +268,32 @@ std::uint32_t g_rx_hidden_seq = 0; // its seq (an older valid pose arriving late
 bool g_rx_hidden_removed = false;  // the body was removed for this run (logged once)
 std::uint32_t g_hidden_tx = 0, g_hidden_rx_runs = 0;
 wire::Pose g_last_good;            // the newest live pose we sent (a hidden pose carries its transform)
+// Round 45 (M11 G94, docs/enemy-sync.md "Round 45: the co-op pause policy"): the stop state (pose_wire.hpp kPoseStopped: the
+// pause menu, the cuff map, the system pause). Ours rides on the live poses, or alone on a 2 Hz keepalive while Sam sleeps in the
+// menu; the partner's: when a pose with it came last (fresh within wire::kStopFreshMs) and when its run began.
+bool g_local_stop = false;
+double g_local_stop_since_ms = 0, g_stop_tx_next = 0;
+std::uint32_t g_stop_tx = 0, g_stop_runs_tx = 0;
+double g_rx_stop_ms = 0, g_rx_stop_since_ms = 0;
+std::uint32_t g_rx_stop_runs = 0;
+// Round 42 (M8 G65, room_rules.hpp, session.ini partner_room_hide): ours: our player is in the private room (hidden poses with
+// kPoseRoom); the partner's: its room visit (from its first kPoseRoom pose to its first live pose after), one info-log line each.
+bool g_local_room = false;
+double g_local_room_since_ms = 0;
+bool g_rx_hidden_room = false;     // the newest hidden pose from the partner carries kPoseRoom
+roomrules::Visit g_room_visit;
+double g_room_left_ms = 0;         // our clock at the visit's end (the first live pose): the body's way back is measured from it
+bool g_room_back_pending = false;  // ... until the body is back (logged once)
+std::uint32_t g_room_tx = 0;
+// Round 48 (M14 G121, presence_rules.hpp LiftHold): after our private room ends, the room's hidden poses go on while Sam rises on
+// the terminal's lift (the partner's game would see him come up through its floor).
+presence::LiftHold g_lift;
+// Round 48 (M14 G122, pose_wire.hpp Activity): ours (on the live poses and the keepalive) and the partner's (log only; one
+// info-log line, opt-in partner_activity_notice).
+wire::Activity g_local_act = wire::Activity::none;
+double g_local_act_since_ms = 0;
+std::uint32_t g_act_keep_tx = 0;
+presence::ActivityWatch g_rx_act;
 
 // Section 43: whether a sleeping Sam is in a state where the world goes away (the hidden poses' asleep rule): a load or the
 // post-load Setup (game::LoadOrSetup), or the DSGameState flags KnotSpace (0x200), FastTravel (0x1000) or AreaChanging
@@ -509,6 +568,12 @@ void ComposeTransform(const double (&pos)[3], const wire::Quat& q, WorldTransfor
 // nullptr when every candidate was refused (the chain then falls back to the hologram).
 const bodies::Body* RealBodyToShow() {
     const bodies::PartnerChoice c = bodies::ChoosePartner(g_cfg.partner_character.c_str(), g_peer_body.Known(), g_peer_body.Shown());
+    // Round 48 (M14 G129, npc_double.cpp): a story NPC of the same character near the partner body: the porter body meanwhile
+    if (npcdouble::Active() && npcdouble::Guards(c.body)) {
+        const bodies::Body* porter = bodies::FindById(2);
+        if (porter && !realbody::Refused(porter->id)) return porter;
+        if (!realbody::Refused(bodies::Default().id)) return &bodies::Default();
+    }
     if (!realbody::Refused(c.body->id)) return c.body;
     return !realbody::Refused(bodies::Default().id) ? &bodies::Default() : nullptr;
 }
@@ -801,10 +866,10 @@ void DriveReal(double now) {
     }
 }
 
-// partner_voice=1 or voice_sync=1: the invisible echo rides along with the partner body (voice_sync: at its head,
-// pvoice::EmitterTransform), the partner voice's talking entity.
+// partner_voice=1, voice_sync=1 or the Hey relay (round 42, hey_relay=1 in a co-op role): the invisible echo rides along with
+// the partner body (voice_sync / the Hey relay: at its head, pvoice::EmitterTransform), the partner voice's talking entity.
 void DriveVoice(const WorldTransform& at, double now) {
-    if (!(g_cfg.partner_voice || g_cfg.voice_sync) || CurrentBody() == PartnerBody::echo || g_voice.e || now < g_next_voice_ms) return;
+    if (!(g_cfg.partner_voice || g_cfg.voice_sync || hey::Takes()) || CurrentBody() == PartnerBody::echo || g_voice.e || now < g_next_voice_ms) return;
     if (!BodyEntity() || !g_local_active || g_spawn_disabled) return;
     if (SlotSpawn(g_voice, partner::Kind::echo, at, "StrandedTogetherPartnerVoice") != SlotSpawnResult::spawned)
         g_next_voice_ms = now + 30000;
@@ -860,6 +925,25 @@ void PublishStatus(double now) {
         if (g_cfg.role == Role::host) link::BuildJoinCode(s.code, sizeof(s.code));
         s.rx = li.rx_frames;
         s.tx = li.tx_frames;
+        s.net_valid = true;  // round 49 (M15 G131; M2 G07 / G10 / G11 / G15)
+        s.loss_permille = li.loss_permille;
+        s.jitter_ms = li.jitter_ms;
+        s.retransmits_x10 = li.retransmits_x10;
+        s.tx_bps = li.tx_bps;
+        s.rx_bps = li.rx_bps;
+        for (unsigned ch = 0; ch < 7; ++ch) s.ch_bps[ch] = li.ch_bps[ch];
+        s.connecting_s = li.connecting_s;
+        s.restarts = li.restarts;
+        s.paced = li.paced;
+        std::strncpy(s.reject, li.reject, sizeof(s.reject) - 1);
+        s.steam = g_cfg.transport == Transport::steam;
+        s.steam_pending = li.steam_pending;
+        s.steam_send_rate = li.steam_send_rate;
+        s.steam_ping_ms = li.steam_ping_ms;
+        s.steam_quality = li.steam_quality;
+        s.steam_send_fail = li.steam_send_fail;
+        s.steam_send_limit = li.steam_send_limit;
+        s.steam_send_config = li.steam_send_config;
     } else {
         s.state = "echo";
         s.transport = "";
@@ -918,6 +1002,43 @@ void Hotkeys(double now) {
     g_prev_f6 = f6;
 }
 
+// Round 42 (M8 G65, room_rules.hpp): the partner's private room visit: its one info-log line, and how long its body takes to
+// come back after its first live pose out of the room (the proof's "within 1 s", logged once per visit).
+void RoomTick(double now) {
+    if (!g_cfg.partner_room_hide) return;
+    const roomrules::Event ev = roomrules::Tick(g_room_visit, now);
+    if (ev == roomrules::Event::post || ev == roomrules::Event::post_skipped) {
+        char name[64] = "";
+        if (!link::PeerName(name, sizeof(name), nullptr, nullptr) || !name[0])
+            std::snprintf(name, sizeof(name), "%s", g_cfg.role == Role::host ? "Your partner" : "The host");
+        char line[128];
+        roomrules::Line(name, line, sizeof(line));
+        if (ev == roomrules::Event::post_skipped) {
+            Log("[room] notice not posted (one was posted %.0f s ago, within %.0f s): \"%s\"", (now - g_room_visit.last_post) / 1000.0,
+                roomrules::kRepostGapMs / 1000.0, line);
+        } else {
+            const bool queued = nativeui::Post(line);
+            Log("[room] notice: \"%s\"%s (visit #%u, line #%u)", line,
+                queued ? " (queued for the info log)" : nativeui::Enabled() ? " (not queued: the queue is full)" : " (log only: the native notices are off)",
+                g_room_visit.visits, g_room_visit.lines);
+        }
+    }
+    if (g_room_back_pending) {
+        const bool live = (RealOurs() && realbody::GetPhase() == realbody::Phase::live) || holo::GetPhase() == holo::Phase::live ||
+                          (g_slot.e != nullptr);
+        if (live) {
+            g_room_back_pending = false;
+            const double dx = g_last_target[0] - g_rx_pos[0], dy = g_last_target[1] - g_rx_pos[1], dz = g_last_target[2] - g_rx_pos[2];
+            Log("[room] partner body back %.2f s after its first live pose out of the private room, at (%.1f, %.1f, %.1f), %.2f m from "
+                "its newest pose", (now - g_room_left_ms) / 1000.0, g_last_target[0], g_last_target[1], g_last_target[2],
+                std::sqrt(dx * dx + dy * dy + dz * dz));
+        } else if (now - g_room_left_ms > 15000) {
+            g_room_back_pending = false;
+            Log("[room] partner body NOT back 15 s after its first live pose out of the private room (state %s)", g_remote_state);
+        }
+    }
+}
+
 // Tear the body down whenever the world it lives in may be going away.
 void TeardownTriggers(double now) {
     // Loads, cutscenes and knot space put Sam to sleep first: take the partner
@@ -937,11 +1058,15 @@ void TeardownTriggers(double now) {
     // The partner is in a cutscene (or its Sam sleeps): its hidden poses for 200 ms.
     if (g_rx_hidden && now - g_rx_hidden_since_ms >= 200 && (BodyPresent() || !g_rx_hidden_removed)) {
         const bool had = BodyPresent();
+        // round 41 (G57): its FAST start says why it sleeps (a fast travel, gs bit 12): the body comes back after it as after a load
+        const bool travel = g_rx_hidden_asleep && scene::PartnerTravelling();
+        const bool room = g_rx_hidden_room;  // round 42 (G65): its private room
         if (!g_rx_hidden_removed)
-            Log("[sync] %s: body %s (hidden poses for %.1f s)", g_rx_hidden_asleep ? "partner asleep (a load, knot space)" : "partner in a cutscene",
+            Log("[sync] %s: body %s (hidden poses for %.1f s)",
+                room ? "partner in the private room" : travel ? "partner fast travelling (gs bit 12)" : g_rx_hidden_asleep ? "partner asleep (a load, knot space)" : "partner in a cutscene",
                 had ? "removed" : "not shown", (now - g_rx_hidden_since_ms) / 1000.0);
         g_rx_hidden_removed = true;
-        if (had) RemoveBody(g_rx_hidden_asleep ? "the partner's Sam is asleep" : "the partner is in a cutscene");
+        if (had) RemoveBody(room ? "the partner is in the private room" : travel ? "the partner is fast travelling" : g_rx_hidden_asleep ? "the partner's Sam is asleep" : "the partner is in a cutscene");
         g_next_spawn_ms = now + 1000;
     }
     if ((BodyPresent() || g_voice.e) && partner::GameRemovingEchoes()) {
@@ -1076,6 +1201,14 @@ void Init(const Config& config, const std::wstring& mod_dir) noexcept {
     Log("[sync] partner_cutscene_hide=%d: %s", config.partner_cutscene_hide ? 1 : 0,
         config.partner_cutscene_hide ? "the partner body goes while either player is in a cutscene, back 1 s after"
                                      : "off (v0.45: the partner body stays through cutscenes)");
+    Log("[sync] partner_room_hide=%d: %s", config.partner_room_hide ? 1 : 0,
+        config.partner_room_hide ? "while a player is in the private room the partner's game takes the body away and posts one info-log "
+                                   "line; the body comes back 0.3 s after the room"
+                                 : "off (live poses from the private room)");
+    Log("[sync] partner_activity_notice=%d: the partner's activity (pause menu, map, terminal, cargo menu, photo mode, weapon "
+        "selector, radio call) is logged%s", config.partner_activity_notice ? 1 : 0,
+        config.partner_activity_notice ? "; one info-log line once one has lasted 30 s" : " only");
+    npcdouble::Init(config);  // round 48 (M14 G129)
     if (config.self_character) {
         const bool sam = !g_own_body || g_own_body->id == bodies::Default().id;
         if (sam)
@@ -1130,7 +1263,8 @@ void Tick() noexcept {
         g_rate_window_frames = g_frames;
     }
 
-    if (g_net && g_cfg.transport == Transport::steam) steam::Pump();
+    if ((g_net && g_cfg.transport == Transport::steam) || steam::PumpWanted()) steam::Pump();  // round 49: also for the Steam self-test
+    if (g_net) invite::Tick();  // round 48 (M14 G25): rich presence, join requests; the link's worker lines (both transports)
 
     // ---- local player (identity = pointer + per-creation GUID)
     Entity* local = nullptr;
@@ -1145,6 +1279,9 @@ void Tick() noexcept {
         // echoes explicitly too). Liveness (vtable + per-creation GUID) tells a
         // live partner from freed memory without risking a fault.
         RemoveBody("local player changed");
+        if (g_lift.on) Log("[room] lift hold #%u dropped: the local player changed", g_lift.holds);
+        g_lift.on = false;  // round 48 (M14 G121)
+        npcdouble::Forget();  // round 48 (M14 G129): a new world
         g_local = local;
         g_local_guid = local ? guid : game::Guid{};
         g_local_since_ms = now;
@@ -1169,6 +1306,89 @@ void Tick() noexcept {
             Log("[sync] the cutscene here is over after %.1f s: the partner body may come back in 1 s", (now - g_local_cut_since_ms) / 1000.0);
         }
         g_local_cut = cut;
+    }
+    {
+        // Round 42 (M8 G65): the private room here (PrivateRoom / DirectIntoPrivateRoom / StayPrivateRoom, current or
+        // requested; not a fast travel): hidden poses with kPoseRoom while it lasts.
+        std::uint64_t gs_cur = 0, gs_req = 0;
+        const bool gs_ok = g_cfg.partner_room_hide && g_local && game::ReadGameState(&gs_cur, &gs_req);
+        const bool room = gs_ok && roomrules::InRoom(true, gs_cur, gs_req);
+        if (room != g_local_room) {
+            char d[200];
+            game::DescribeGameStateFlags(gs_cur | gs_req, d, sizeof(d));
+            if (room) Log("[room] this player is in the private room (game state %s): hidden poses to the partner", d);
+            else Log("[room] this player left the private room after %.1f s (game state %s): live poses again once Sam is up",
+                     (now - g_local_room_since_ms) / 1000.0, d);
+            g_local_room_since_ms = now;
+            g_room_tx = 0;
+            // Round 48 (M14 G121): the lift brings Sam up after the room's state is gone: the hidden poses go on while he rises
+            if (!room && g_local_room) {
+                presence::LiftStart(g_lift, now);
+                Log("[room] lift hold #%u: the room's hidden poses go on while Sam rises on the lift (at most %.0f s)", g_lift.holds,
+                    presence::kLiftMaxMs / 1000.0);
+            }
+            if (room && g_lift.on) g_lift.on = false;  // back down before the hold ended
+        }
+        g_local_room = room;
+        if (g_lift.on) {
+            const presence::LiftEnd end = presence::LiftStep(g_lift, now, g_local_valid && g_local_active, g_local_wt.pos.x,
+                                                             g_local_wt.pos.y, g_local_wt.pos.z);
+            if (end != presence::LiftEnd::none)
+                Log("[room] lift hold #%u ended (%s) after %.1f s, Sam rose %.1f m: live poses again", g_lift.holds,
+                    presence::LiftEndName(end), (now - g_lift.since) / 1000.0, g_lift.risen_m);
+        }
+    }
+    {
+        // Round 48 (M14 G122): our dominant activity (pose_wire.hpp ActivityOf: the system pause, the pause menu, the map, a
+        // terminal, the cargo menu, photo mode, the weapon selector, a radio call), sent on every pose that goes
+        std::uint64_t gs_cur = 0, gs_req = 0;
+        const bool ok = g_cfg.role != Role::solo && g_local && game::ReadGameState(&gs_cur, &gs_req);
+        const wire::Activity a = ok ? wire::ActivityOf(gs_cur, gs_req, nametags::PhotoMode()) : wire::Activity::none;
+        if (a != g_local_act) {
+            if (a != wire::Activity::none)
+                Log("[sync] our activity: %s (sent to the partner on the poses, code %u)", wire::ActivityName(a), static_cast<unsigned>(a));
+            else
+                Log("[sync] our activity: playing again after %.1f s of %s", (now - g_local_act_since_ms) / 1000.0, wire::ActivityName(g_local_act));
+            g_local_act = a, g_local_act_since_ms = now, g_act_keep_tx = 0;
+        }
+    }
+    {
+        // Round 45 (M11 G94): our stop state (pose_wire.hpp kStopStateMask), sent to the partner on the poses
+        std::uint64_t gs_cur = 0, gs_req = 0;
+        const bool stop = g_cfg.role != Role::solo && g_local && game::ReadGameState(&gs_cur, &gs_req) && wire::StopState(gs_cur, gs_req);
+        if (stop != g_local_stop) {
+            char d[200];
+            game::DescribeGameStateFlags(gs_cur | gs_req, d, sizeof(d));
+            if (stop) {
+                g_local_stop_since_ms = now, g_stop_tx = 0, ++g_stop_runs_tx;
+                Log("[sync] this game stopped (game state %s; Sam %s): the stop state (kPoseStopped 0x%X) to the partner (#%u)", d,
+                    g_local_active ? "awake" : "asleep", static_cast<unsigned>(wire::kPoseStopped), g_stop_runs_tx);
+            } else {
+                Log("[sync] this game runs again after %.1f s (game state %s; stop poses %u)", (now - g_local_stop_since_ms) / 1000.0, d, g_stop_tx);
+            }
+        }
+        g_local_stop = stop;
+        // the partner's run of them ended (no stop pose for kStopFreshMs)
+        if (g_rx_stop_since_ms > 0 && !wire::StopFresh(g_rx_stop_ms, now)) {
+            Log("[sync] partner runs again after %.1f s stopped", (g_rx_stop_ms - g_rx_stop_since_ms) / 1000.0);
+            g_rx_stop_since_ms = 0;
+        }
+        // Round 48 (M14 G122): the partner's activity aged out (no pose with it for kStopFreshMs), and the opt-in notice (one line in
+        // the game's own info log once one activity has lasted 30 s; partner_activity_notice=1; no UI of the mod's)
+        const wire::Activity was = g_rx_act.shown;
+        const presence::ActEv ev = presence::ActivityTick(g_rx_act, now, g_cfg.partner_activity_notice);
+        if (ev == presence::ActEv::changed)
+            Log("[sync] partner activity: playing again after %s (no pose with it for %.1f s) (#%u)", wire::ActivityName(was),
+                wire::kStopFreshMs / 1000.0, g_rx_act.changes);
+        else if (ev == presence::ActEv::notice) {
+            char name[64] = {};
+            link::PeerName(name, sizeof(name), nullptr, nullptr);
+            char line[160];
+            presence::ActivityNoticeText(name, g_rx_act.shown, line, sizeof(line));
+            const bool posted = nativeui::Post(line);
+            Log("[sync] partner activity notice #%u (%s for %.0f s): '%s' %s", g_rx_act.notices, wire::ActivityName(g_rx_act.shown),
+                (now - g_rx_act.since) / 1000.0, line, posted ? "posted to the game's info log" : "not posted (the native log is off)");
+        }
     }
 
     if (g_local_valid && g_prev_pos_ms > 0 && now - g_prev_pos_ms > 1.0) {
@@ -1206,21 +1426,43 @@ void Tick() noexcept {
         const bool asleep_hide = g_cfg.partner_cutscene_hide && g_local && !g_local_active && g_local_asleep_since_ms > 0 &&
                                  now - g_local_asleep_since_ms >= 1000 && AsleepWorldGoing();
         const bool cut_hide = g_local_cut && now - g_local_cut_since_ms >= 300;
-        const bool hide = g_cfg.partner_cutscene_hide && g_local && (cut_hide || asleep_hide);
+        // round 42 (G65): at once (the receiver waits 200 ms); round 48 (G121): and while the lift hold is on
+        const bool room_hide = g_cfg.partner_room_hide && g_local && (g_local_room || g_lift.on);
+        const bool hide = (g_cfg.partner_cutscene_hide && g_local && (cut_hide || asleep_hide)) || room_hide;
         auto hidden_pose = [&]() {
             wire::Pose h = g_last_good;
             h.seq = ++g_seq;
             h.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(now));
             h.flags = wire::kPoseHidden | (g_local_active || g_local_cut ? 0u : static_cast<std::uint32_t>(wire::kPoseAsleep));
+            if (room_hide) h.flags |= wire::kPoseRoom;
             h.speed = 0;
             if (++g_hidden_tx == 1 || g_hidden_tx % 1000 == 0)
-                Log("[sync] sending hidden poses (%s): the partner takes our body away (#%u)", g_local_cut ? "a cutscene here" : "Sam asleep",
-                    g_hidden_tx);
+                Log("[sync] sending hidden poses (%s): the partner takes our body away (#%u)",
+                    room_hide ? "the private room here" : g_local_cut ? "a cutscene here" : "Sam asleep", g_hidden_tx);
+            if (room_hide && ++g_room_tx == 1)
+                Log("[room] sending hidden poses with the private room's flag (kPoseRoom 0x%X): the partner takes our body away",
+                    static_cast<unsigned>(wire::kPoseRoom));
             return h;
         };
         if (send_ok && hide && !g_local_active) {
             const wire::Pose h = hidden_pose();
             if (g_net) link::SendPose(h, nullptr);
+        } else if (send_ok && g_net && (g_local_stop || g_local_act != wire::Activity::none) && !g_local_active &&
+                   (g_last_good.flags & wire::kPoseValid) && now >= g_stop_tx_next) {
+            // Round 45 (M11 G94): Sam sleeps in the menu (no live pose): the stop state alone, 2 Hz, the last good transform, no
+            // kPoseValid (an older receiver drops it as before: the silence it always saw). Round 48 (M14 G122): with the
+            // activity code (flags bits 8..11), also for an activity that does not stop the game (a terminal, the cargo menu).
+            g_stop_tx_next = now + 500;
+            wire::Pose k = g_last_good;
+            k.seq = ++g_seq;
+            k.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(now));
+            k.flags = wire::WithActivity(g_local_stop ? static_cast<std::uint32_t>(wire::kPoseStopped) : 0u, g_local_act);
+            k.speed = 0;
+            link::SendPose(k, nullptr);
+            if (g_local_stop && ++g_stop_tx == 1) Log("[sync] sending the stop keepalive (Sam asleep in the menu): kPoseStopped alone, 2 Hz");
+            if (g_local_act != wire::Activity::none && ++g_act_keep_tx == 1)
+                Log("[sync] sending the activity keepalive (Sam asleep, %s): flags 0x%X, 2 Hz", wire::ActivityName(g_local_act),
+                    static_cast<unsigned>(k.flags));
         } else if (g_local_valid && g_local_active && send_ok) {
             wire::Pose p;
             p.seq = ++g_seq;
@@ -1231,6 +1473,8 @@ void Tick() noexcept {
             if (partner::mem::Q(reinterpret_cast<std::uintptr_t>(g_local) + kEntityParent) != 0) p.flags |= wire::kPoseInVehicle;
             // Carried as the partner's passenger (ride_together.hpp): kPosePassenger | kPoseInVehicle (its capsule out there too).
             p.flags |= ride::PoseFlags();
+            if (g_local_stop) p.flags |= wire::kPoseStopped, ++g_stop_tx;  // round 45 (M11 G94)
+            p.flags = wire::WithActivity(p.flags, g_local_act);             // round 48 (M14 G122)
             p.x = g_local_wt.pos.x, p.y = g_local_wt.pos.y, p.z = g_local_wt.pos.z;
             p.rot = wire::QuatFromMatrix(g_local_wt.rot.m);
             p.speed = g_speed;
@@ -1353,7 +1597,7 @@ void Tick() noexcept {
                             Log("[gear] our gear frame (%u items) does not encode: not sent", static_cast<unsigned>(gf.count));
                     }
                 } else {
-                    std::uint8_t buf[wire::kMaxGearFrameSize];
+                    std::uint8_t buf[wire::kMaxGearWireSize];  // round 40 (M6 G55): the cargo condition trailer too
                     const std::size_t n = wire::EncodeGear(gf, buf, sizeof(buf));
                     if (n && wire::DecodeGear(buf, n, gback)) gear::SetPartnerGear(&gback);  // echo: our own gear
                 }
@@ -1434,7 +1678,12 @@ void Tick() noexcept {
                 gear::SetPartnerGear(nullptr);
                 g_first_joints_wait_ms = 0;
                 g_rx_hidden = g_rx_hidden_removed = false;  // section 43: the new partner starts shown
+                g_rx_hidden_room = false;
+                roomrules::Reset(g_room_visit);              // round 42 (G65): a new partner, no visit, no repost window
+                g_room_back_pending = false;
                 g_rx_ms = 0;                                // round 33 S2: no pose of the new partner's yet
+                g_rx_stop_ms = g_rx_stop_since_ms = 0;      // round 45 (M11 G94): not stopped
+                presence::Reset(g_rx_act);                   // round 48 (M14 G122): playing
                 pvoice::NewSession();
                 psound::NewSession();
                 vsync::NewSession();
@@ -1446,11 +1695,34 @@ void Tick() noexcept {
         };
         while (link::PopPose(p, recv, gen)) {
             new_session(gen);
+            // Round 48 (M14 G122): the partner's activity (live poses and the keepalive; a hidden pose's bits say nothing)
+            if (!(p.flags & wire::kPoseHidden)) {
+                const wire::Activity a = wire::PoseActivity(p.flags);
+                if (presence::OnActivity(g_rx_act, a, static_cast<double>(recv)) == presence::ActEv::changed)
+                    Log("[sync] partner activity: %s (%s) (#%u)", wire::ActivityName(a),
+                        (p.flags & wire::kPoseValid) ? "on its live poses" : "its keepalive", g_rx_act.changes);
+            }
+            // Round 45 (M11 G94): the partner's stop state (on a live pose, or alone on its keepalive: dropped below as before)
+            if (p.flags & wire::kPoseStopped) {
+                const double r = static_cast<double>(recv);
+                if (g_rx_stop_since_ms <= 0 || !wire::StopFresh(g_rx_stop_ms, r)) {
+                    g_rx_stop_since_ms = r, ++g_rx_stop_runs;
+                    Log("[sync] partner stopped (its pause menu, map or system pause; %s) (#%u)", (p.flags & wire::kPoseValid) ? "on its live poses" : "its keepalive",
+                        g_rx_stop_runs);
+                }
+                g_rx_stop_ms = r;
+            }
             // Section 43: a hidden pose (kPoseHidden without kPoseValid): the partner is in a cutscene or its Sam sleeps.
             // TeardownTriggers takes the body away after 200 ms of them; the ring and the "fresh" clock are not fed (the
             // transform is the last good one). With partner_cutscene_hide=0 it is dropped, as every older build does.
             if ((p.flags & wire::kPoseHidden) && !(p.flags & wire::kPoseValid)) {
-                if (!g_cfg.partner_cutscene_hide) continue;
+                const bool room = (p.flags & wire::kPoseRoom) != 0;
+                if (!g_cfg.partner_cutscene_hide && !(room && g_cfg.partner_room_hide)) continue;
+                // round 42 (G65): its private room (a visit: one info-log line; the body back 0.3 s after its first live pose)
+                if (g_cfg.partner_room_hide &&
+                    roomrules::OnPose(g_room_visit, static_cast<double>(recv), true, room, false) == roomrules::Event::entered)
+                    Log("[room] partner in the private room (visit #%u): its body is taken away", g_room_visit.visits);
+                g_rx_hidden_room = room;
                 if (!g_rx_hidden) {
                     g_rx_hidden = true;
                     g_rx_hidden_removed = false;
@@ -1463,13 +1735,28 @@ void Tick() noexcept {
             }
             if (!(p.flags & wire::kPoseValid)) continue;
             if (g_rx_hidden && p.seq > g_rx_hidden_seq) {
-                // the first live pose after them: the body may come back in 1 s
+                // the first live pose after them: the body may come back in 1 s (0.3 s after the private room: round 42 G65)
                 g_rx_hidden = false;
                 const double r = static_cast<double>(recv);
-                if (g_next_spawn_ms < r + 1000) g_next_spawn_ms = r + 1000;
-                Log("[sync] partner %s after %.1f s: its body may come back in 1 s", g_rx_hidden_asleep ? "awake again" : "out of its cutscene",
-                    (r - g_rx_hidden_since_ms) / 1000.0);
+                const bool room_left = g_room_visit.in &&
+                                       roomrules::OnPose(g_room_visit, r, false, false, true) == roomrules::Event::left;
+                const double back_ms = room_left ? roomrules::kBackSpawnMs : 1000.0;
+                if (g_next_spawn_ms < r + back_ms) g_next_spawn_ms = r + back_ms;
+                if (room_left) {
+                    g_room_left_ms = r;
+                    g_room_back_pending = true;
+                    Log("[room] partner out of the private room after %.1f s: its body may come back in %.1f s (no line posted)",
+                        (r - g_room_visit.since) / 1000.0, back_ms / 1000.0);
+                } else {
+                    Log("[sync] partner %s after %.1f s: its body may come back in 1 s", g_rx_hidden_asleep ? "awake again" : "out of its cutscene",
+                        (r - g_rx_hidden_since_ms) / 1000.0);
+                }
                 g_rx_hidden_removed = false;
+                g_rx_hidden_room = false;
+            } else if (g_room_visit.in) {
+                // a live pose that did not follow a hidden run here (partner_cutscene_hide=0 dropped them): the visit ends too
+                if (roomrules::OnPose(g_room_visit, static_cast<double>(recv), false, false, true) == roomrules::Event::left)
+                    Log("[room] partner out of the private room after %.1f s", (static_cast<double>(recv) - g_room_visit.since) / 1000.0);
             }
             g_rx_pos[0] = p.x, g_rx_pos[1] = p.y, g_rx_pos[2] = p.z;
             g_rx_in_vehicle = (p.flags & wire::kPoseInVehicle) != 0;
@@ -1546,13 +1833,15 @@ void Tick() noexcept {
 
     // ---- partner body
     TeardownTriggers(now);
+    RoomTick(now);
     DriveHolo(now);
     DriveReal(now);
     FollowPeerCharacter(now);
     ReturnToReal(now);
     const double delay = g_net ? static_cast<double>(g_cfg.interp_delay_ms) : g_cfg.echo_delay_s * 1000.0;
     const bool remote_fresh = g_last_remote_ms > 0 && now - g_last_remote_ms < 10000;
-    if ((BodyPresent() || g_voice.e) && !remote_fresh) RemoveBody("partner silent for 10 s");
+    // round 45 (M11 G94): a partner whose stop keepalive comes is not silent: its body stays (frozen where it stood)
+    if ((BodyPresent() || g_voice.e) && !remote_fresh && !wire::StopFresh(g_rx_stop_ms, now)) RemoveBody("partner silent for 10 s");
     // The first-joint wait counts only while positions arrive over a live link (TrySpawn runs).
     if (!remote_fresh || (g_net && g_link_down_since_ms > 0)) g_first_joints_wait_ms = 0;
 
@@ -1604,7 +1893,7 @@ void Tick() noexcept {
             g_next_spawn_ms = now + 5000;
         }
         WorldTransform voice_at = target;
-        if (g_cfg.voice_sync) pvoice::EmitterTransform(BodyEntity(), target, &voice_at);  // the partner's head
+        if (g_cfg.voice_sync || hey::Takes()) pvoice::EmitterTransform(BodyEntity(), target, &voice_at);  // the partner's head
         if (g_voice.e && !game::TrySetTransform(g_voice.e, voice_at)) SlotForget(g_voice, "set transform fault");
         DriveVoice(voice_at, now);
     }
@@ -1675,6 +1964,19 @@ void Tick() noexcept {
         shin.net = g_net;
         shin.role = static_cast<std::uint8_t>(g_cfg.role == Role::host ? 1 : g_cfg.role == Role::guest ? 2 : 0);
         shots::Tick(shin, now);
+        // round 46 (M12 G101, throw_sync.hpp): this game's throwables streamed, the partner's drawn as props along their arc
+        throws::TickIn thin;
+        thin.local = shin.local;
+        thin.local_ok = shin.local_ok;
+        thin.net = shin.net;
+        thin.role = shin.role;
+        throws::Tick(thin, now);
+        // round 47 (M13 G111, war_gimmicks.hpp): the war sections' gimmicks: her launchers frozen while the host is in the section, the census
+        war::TickIn win;
+        win.local = shin.local;
+        win.local_ok = shin.local_ok;
+        win.role = shin.role;
+        war::Tick(win, now);
         // enemy sync (enemy_sync.hpp; docs/enemy-sync.md 8): the host's sender, the guest's mirrors; and the P1-0 probe
         esync::TickIn ein;
         ein.local = g_local;
@@ -1710,6 +2012,14 @@ void Tick() noexcept {
     // Gear (partner_gear.hpp): our gear read, the partner's and the self view's props kept on their bodies.
     gear::Tick(g_local, g_local_active && g_local_valid, now);
 
+    // Round 48 (M14 G129, npc_double.hpp): a story NPC of the partner's character near the partner body (the porter body meanwhile;
+    // FollowPeerCharacter respawns the body on the guard's change next tick)
+    npcdouble::NoteOurs(holo::LastRealized());  // a hologram stand-in (refused ones too) is ours, never a double
+    if (CurrentBody() == PartnerBody::real) {
+        const bodies::PartnerChoice c = bodies::ChoosePartner(g_cfg.partner_character.c_str(), g_peer_body.Known(), g_peer_body.Shown());
+        npcdouble::Tick(RealOurs() ? realbody::LiveEntity() : nullptr, c.body, now);
+    }
+
     // Name tags (nametags.hpp): the partner's name above their head, our own name to the link.
     nametags::Tick(g_local, g_local_active && g_local_valid, BodyEntity(), remote_fresh, now);
     // Round 30 BT S1 (bt_markers.hpp): the partner's BT trouble as small marks, under the same gates.
@@ -1724,7 +2034,11 @@ void Tick() noexcept {
         vf.emitter = g_voice.e ? g_voice.e : (CurrentBody() == PartnerBody::echo ? vf.body : nullptr);
         vf.net = g_net;
         pvoice::Tick(vf, now);
+        hey::Tick(vf, now);  // round 42: the 'Hey' call, this player's out and the partner's played on the same talking entity
     }
+    likes::Tick(g_local, g_local_active && g_local_valid, now);  // round 48 (M14 G123): the guest's likes out, shown on the host
+    plook::Tick(g_local, g_local_active && g_local_valid, now);  // round 48 (M14 G120 / G128): our look out, the partner's on its body
+    setmatch::Tick(g_local, g_local_active && g_local_valid, now);  // round 48 (M14 G126): our difficulty out, compared with the partner's
 
     // Partner sounds (partner_sound.hpp, sound_sync=1): the partner's sound events posted at the pose play time on our
     // emitters at the body's joints; our own drained (they went out with the pose above).
@@ -1771,13 +2085,36 @@ void Tick() noexcept {
     selfvoice::Tick(g_local, now);   // self_voice muting only: publishes the local player and the menu figure, logs counts
     coop::Tick(now);     // host_save=1 only: the host-held save session (docs/coop-session.md)
     scene::Tick(now, g_local);  // round 32 B, every mode: the cutscene presence, the guest's hold, the "scene" probe (scene_sync.hpp)
+    orders::Tick(now, g_local);  // round 39 G40: the host's orders over ORD1, the guest's log, follow and holds (order_relay.hpp)
+    content::Tick(now);          // round 47 (M13 G112 + G113): the story content / rematch watch, the host's post-game return (section_content.hpp)
+    pmap::Tick(now, g_local);    // round 41 G59: the host on the guest's map (one native user marker; partner_map.hpp)
+    ping::Tick(now, g_local);    // round 41 G60: pings, a new map marker to the partner (her native marker / his info log; ping_relay.hpp)
+    farapart::Tick(now, g_local);  // round 41 G61: the host far away / back in range (her info log; vshare::Regroup on the return; far_apart.hpp)
+    subrelay::Tick(now);         // round 39 G48: the host's subtitle lines over SUB1, shown in the guest's own subtitles (sub_relay.hpp)
+    ordertimers::Tick(now);      // round 39 G46: the order timers' lines, the guest's hold snapshot and her timer sync (order_timers.hpp)
+    cargostrip::Tick(now);       // round 40 G50: her copy of the host's order cargo after each load (cargo_strip.hpp)
+    guestkit::Tick(now);         // round 42 G62: her own kit across loads of the host's save, after G50's strip (guest_kit.hpp)
+    ledger::Tick(now);           // round 42 G63: the host pays for what the guest spends (res_ledger.hpp)
+    bbstate::Tick(now, g_local);  // round 42 G64: this game's BB to the partner, the partner's on its pod prop (bb_state.hpp)
+    wcargo::Tick(now);            // round 43 G68: cargo on the ground to the partner, the partner's as props, the host's table
+    handover::Tick(now);          // round 43 G69: the host's pieces granted to the guest, her proxies of them
+    delivery::Tick(now);          // round 43 G67: her deliveries of his pieces, his deliveries of them in his world
+    vcargo::Tick(now);            // round 43 G71: the host's cargo in shared vehicles (his census, her cleared copy and props)
+    mtheft::Tick(now);            // round 43 G73: a MULE's grab at her (the host's theft step), her camp flag (the guest)
+    botshare::Tick(now);          // round 44 G75: the host's BOT1; the guest's hold, dispatch refusal and mirrors
+    carshare::Tick(now);          // round 44 G76: the floating carriers (census, claims, the owner's CAR1, mirrors)
+    vbattery::Tick(now);          // round 44 G83: the VOWN owner's battery (VBT1)
+    garage::Tick(now);            // round 44 G82: the parking census (PARK), her store guard's sharing flag
+    storylock::Tick(now);        // round 39 G41: the guest lock's relay lines and checks, her terminal note (story_lock.hpp)
+    missionwatch::Tick(now);     // round 39 G45: the mission steps' lines, the host's NODE, the guest's hold state (mission_watch.hpp)
     texshare::Tick(now, coop::WorldReady(nullptr) || (!coop::Active() && g_local_valid));  // Fragile's edited textures over the link (texture_share.hpp)
-    if (coop::PlainNoticeWanted()) {   // host_save=0 for a host / guest: the features it costs, on screen
+    if (coop::PlainNoticeWanted()) {   // host_save=0 for a host / guest: the features it costs (round 40: the log and the F9 menu header; no banner)
         char off[200];
         FeaturesOff(off, sizeof(off));
         coop::NoticeTick(off, g_local_valid, now);
     }
     debug::OnTick(now);  // debug-menu actions + snapshot (game thread)
+    nativeui::Tick(now);  // round 40: the queued notices to the game's info log, one a tick at most (native_ui.hpp)
 }
 
 // ------------------------------------------------------------------ debug menu
@@ -1939,6 +2276,13 @@ bool DebugPartnerPosition(double (&out)[3]) noexcept {
     return false;
 }
 
+bool PartnerStopped(double* last_rx_ms, double* since_ms) noexcept {
+    const double now = link::NowMsPrecise();
+    if (last_rx_ms) *last_rx_ms = g_rx_stop_ms;
+    if (since_ms) *since_ms = g_rx_stop_since_ms;
+    return g_net && wire::StopFresh(g_rx_stop_ms, now);
+}
+bool LocalStopped() noexcept { return g_local_stop; }
 bool PartnerNewestPose(double (&pos)[3], float* yaw, bool* riding, double* rx_ms) noexcept {
     if (!g_net || g_rx_ms <= 0) return false;
     pos[0] = g_rx_pos[0], pos[1] = g_rx_pos[1], pos[2] = g_rx_pos[2];

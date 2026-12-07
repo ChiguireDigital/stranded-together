@@ -1,0 +1,43 @@
+# Round 40 (M6 G51 + G50, docs/playthrough-plan.md Episode 1 row): the body bag of Order 3 "[TOP SECRET] Cremation:
+# President's Body" (mission id 30) on the post-pickup seed. NOT RUN YET: it needs story-library entry 05
+# (`ep1-order03-pickup`, docs/playthrough-plan.md "Seeds to capture" 1; captured from Local-test play, then
+# `Story-Library.ps1 -Pack` and story-seed-bodybag passing). Then:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-body-bag -SeedSaves story-pack -GuestSeed profile-only -Id g51-bag
+# Expected: the guest's after-load pass lists her copy of the bag (attribute 0, case 6, order 30: a body bag, order cargo)
+# and strips it (or locks it when the strip took her Order 3 out of progress); the host's bag is drawn on his partner body
+# on her screen with the game's own model (31 'DeadBodyBag'); ORD1 carries it as his story cargo (carried); the host carries
+# it to the incinerator (a scripted walk is not calibrated: the host's dev_cargo 9 1 deletes it as the stand-in, real
+# incineration is the Local test) and her info log says "<host> disposed of the body bag". 0 game-server writes, his saves
+# unchanged.
+# select: probe
+# covers: order-cargo orders hip-cargo
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 15 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+waitlog 30 \[orders\] host's own story cargo: body bag [0-9]+ \(#[0-9]+, order 30\) carried
+@guest waitlog 30 \[cargo\] guest: load #[0-9]+ \(her world ready\): her Sam carries [0-9]+ piece\(s\)
+@guest waitlog 5 \[cargo\] guest:   #[0-9]+: 0x[0-9A-F]{8} attr 0 case 6 vol [0-9]+ order 30 state [0-9]+ body bag: order cargo -> (stripped|locked)
+@guest waitlog 20 \[orders\] host's story cargo: body bag [0-9]+ \(#[0-9]+, order 30\) carried
+@guest waitlog 30 \[gear\] baggage model .* of the config's model 31 \('DeadBodyBag'\)
+?@guest waitlog 20 \[cargo\] guest: her order id 30 after the strip \(\+15 s\): state [0-9]+ -> [0-9]+
+@guest action order_cargo 0
+@guest waitnew 10 \[cargo\] census: Sam carries [0-9]+ piece\(s\)
+action collision 3 6
+@guest action collision 6 2.6
+wait 2000
+@guest screenshot 01-guest-sees-host-body-bag
+action dev_cargo 9 1
+waitlog 5 \[dev\] cargo dispose: piece #[0-9]+ .* deleted with the game's DeleteBaggage
+@guest waitlog 10 \[orders\] guest: notice: ".* disposed of the body bag"
+@guest screenshot 02-guest-disposed-notice
+@guest nolog \[cargo\] byte check FAILED
+@guest nolog \[cargo\] .*FAULTED
+@guest quit
+wait 3000
+quit

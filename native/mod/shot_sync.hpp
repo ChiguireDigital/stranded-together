@@ -29,6 +29,10 @@ namespace st::shots {
 // hidden run may turn it on). Hooks go in now only (enabling one suspends every thread).
 void Install(const Config& config) noexcept;
 bool Active() noexcept;             // capture, send and replay on now
+// Round 46 (M12 G102), game thread (partner_gear's read): the weapon resource in our Sam's hand now (nullptr: none) and its
+// EDSWeaponId. When it changes, the item that was held is logged with the rounds captured and sent while it was held and the
+// classification (heldrules::ClassifyShots): "[shots] our hand weapon '<name>' (weapon id N, <class>) put away after ...".
+void NoteHandWeapon(const char* path, int weapon_id, double now) noexcept;
 const char* OffReason() noexcept;   // "" when on, or not wanted (shots_sync=0)
 
 struct TickIn {
@@ -63,7 +67,9 @@ bool Echo(bool on, double offset_m, char* msg, std::size_t cap) noexcept;
 // (shotw::kEnemyCapture: this game captures its owned shooters' records and sends them, P1a's host = 1; shotw::kEnemyReplay: it
 // replays the other game's from its frozen mirrors, P1a's guest = 2; P1b = 3 on both), the owned shooters (entity -> actor id;
 // read lock-free by the Enqueue detour).
-void SetEnemyBeacon(std::uint8_t parts, std::uint16_t count, std::uint32_t ids_fp, std::uint32_t guids_fp, std::uint8_t freeze) noexcept;
+// Round 45 review (G87 fix): world = enemy sync's world load counter while its world is ready (0 unknown), in the beacon's bytes
+// 16..19 (always 0 before; an older decoder reads and ignores them): the guest drops her adopted host print when his changes.
+void SetEnemyBeacon(std::uint8_t parts, std::uint16_t count, std::uint32_t ids_fp, std::uint32_t guids_fp, std::uint8_t freeze, std::uint32_t world = 0) noexcept;
 bool PeerBeacon(shotw::Beacon* out, double* age_ms) noexcept;
 void SetEnemyShots(int mask) noexcept;
 void SetEnemyShooters(const std::uint64_t* entities, const std::uint32_t* ids, unsigned n) noexcept;

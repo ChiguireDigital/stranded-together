@@ -15,6 +15,7 @@
 #include "coop_session.hpp"
 #include "MinHook.h"
 #include "log.hpp"
+#include "native_ui.hpp"
 #include "partner_source.hpp"
 #include "ride_wire.hpp"
 #include "sandbox.hpp"
@@ -1000,12 +1001,17 @@ void Tick(game::Entity* local, bool awake, double now_ms) noexcept {
     g_awake.store(awake);
     if (g_tick_tid.load() == 0) g_tick_tid.store(GetCurrentThreadId());
     g_sam.store(reinterpret_cast<std::uintptr_t>(local));
-    if (!g_hooked.load() && !g_notice_done && std::strcmp(g_off, "not installed") != 0 && coop::Active()) {
+    if (!g_hooked.load() && !g_notice_done && std::strcmp(g_off, "not installed") != 0 && coop::Active() && local && awake) {   // in the world: a line queued at the
+        // title or while loading would be held and then dropped (native_ui stale_ms), and this one posts once a session
         g_notice_done = true;
         char text[260];
         std::snprintf(text, sizeof(text), "Save guard off: %s. %s", g_off,
                       (g_features & kReads) ? "A save while riding as a passenger may record Sam at the seat." : "Riding as a passenger is refused.");
-        coop::SetVehicleNotice(text, true, now_ms + 60000);
+        coop::SetVehicleNotice(text, true, now_ms + 60000);   // the developer banner box (overlay_banners=1)
+        // Round 40 (native UI): the player's line, once a session (g_notice_done): what to mind, not the reason (logged).
+        const bool queued = nativeui::Post((g_features & kReads) ? "Co-op: a save while you ride as a passenger may record Sam at the seat"
+                                                                 : "Co-op: riding as a passenger is off on this game");
+        Log("[save] notice: %s%s", text, queued ? " (an info-log line queued)" : " (log only: the native notices are off)");
     }
     if (!WatchGuarded()) Log("[save] FAULT in the save watch (logging only)");
 }
@@ -1081,6 +1087,29 @@ bool StorySave(int type, char* msg, std::size_t cap) noexcept {
     if (f & kDiag) LogWhy("story save refused", why, sizeof(why));
     std::snprintf(msg, cap, "refused: %s", why);
     return false;
+}
+
+FollowSaveResult FollowSave(char* msg, std::size_t cap) noexcept {
+    if (msg && cap) msg[0] = 0;
+    EnsureReads();
+    const std::uint32_t f = Feat();
+    if (!(f & kForce) || !(f & kReads) || !(f & kResult))
+        return std::snprintf(msg, cap, "off: the save's byte checks failed (DSCreateSaveGame, the save reads)"), FollowSaveResult::off;
+    const std::uintptr_t m = Holder();
+    if (!mem::Q(A(kGameModuleGlobal)) || !m) return std::snprintf(msg, cap, "not in a world (no save holder)"), FollowSaveResult::refused;
+    if (Busy()) return std::snprintf(msg, cap, "a save is pending or running already"), FollowSaveResult::busy;
+    // The game's own rules first (its reasons query, as its autosave poster asks them): nothing is posted while it would refuse.
+    std::uint32_t mask = 0;
+    float cooldown = -1;
+    mem::Rd(m + kMCooldown, cooldown);
+    if ((f & kDiag) && CallReasons(m, &mask) && (mask & kTypeMask))
+        return std::snprintf(msg, cap, "the game refuses a save now (reasons 0x%08X; autosave cooldown %.1f s)", mask & kTypeMask, cooldown),
+               FollowSaveResult::refused;
+    if (!CallCreateSave(4)) return std::snprintf(msg, cap, "the DSCreateSaveGame call FAULTED"), FollowSaveResult::fault;
+    const Pending p = ReadPending(m);
+    if (p.on && p.id == kCreateSaveId) return std::snprintf(msg, cap, "pending (holder type %u, id 0x%08X)", p.type, p.id), FollowSaveResult::posted;
+    if (p.on) return std::snprintf(msg, cap, "another request is in the holder (id 0x%08X)", p.id), FollowSaveResult::busy;
+    return std::snprintf(msg, cap, "the game's post refused it (reasons 0x%08X, autosave cooldown %.1f s)", mask, cooldown), FollowSaveResult::refused;
 }
 
 bool TakeFinished(unsigned* seen, int* type, int* index, bool* ok) noexcept {

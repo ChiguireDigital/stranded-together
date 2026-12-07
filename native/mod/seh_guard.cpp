@@ -6,7 +6,9 @@
 #include <cstring>
 
 #include "MinHook.h"
+#include "crash_dump.hpp"
 #include "log.hpp"
+#include "log_rules.hpp"
 #include "partner_source.hpp"
 
 namespace st::sehguard {
@@ -168,6 +170,9 @@ LONG CALLBACK H_Veh(EXCEPTION_POINTERS* ep) {
             if (r < 0) g_walk_faults.fetch_add(1, std::memory_order_relaxed);
             g_reported.fetch_add(1, std::memory_order_relaxed);
         }
+        // Round 49 (M15 G132 + M2 G13): a fault the game's reporter takes and no mod guard covers ends the game: our minidump
+        // first (crash_dump.hpp; once per process, a writer thread), then the game's report unchanged.
+        if (logrules::GameReportsCode(static_cast<std::uint32_t>(ep->ExceptionRecord->ExceptionCode))) crash::OnFatal(ep);
     }
     return g_orig(ep);
 }

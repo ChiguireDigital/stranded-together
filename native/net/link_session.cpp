@@ -51,6 +51,7 @@ const char* RejectReasonName(RejectReason reason) noexcept {
     case RejectReason::bad_code: return "bad_code";
     case RejectReason::busy: return "busy";
     case RejectReason::role_mismatch: return "role_mismatch";
+    case RejectReason::pinned: return "pinned";
     default: return "";
     }
 }
@@ -86,6 +87,9 @@ void Session::Start(const SessionConfig& config, const SessionIo& io, std::uint6
     next_ = Live{};
     stats_ = SessionStats{};
     peer_closed_ = false;
+    pinned_ = false;  // round 48 (M14 G24): a new hosting session pins anew
+    pinned_peer_ = Endpoint{};
+    pin_event_sent_ = false;
     mac_milli_tokens_ = kMacBudgetPerSec * 1000;
     mac_last_ms_ = now_ms;
     guest_mac_milli_tokens_ = kGuestMacPerSec * 1000;
@@ -131,6 +135,17 @@ Endpoint Session::peer() const noexcept {
 }
 
 bool Session::has_peer() const noexcept { return config_.role == Role::guest || current_.valid; }
+
+bool Session::SealKeys(std::uint8_t (&tx)[kSealKeyBytes], std::uint8_t (&rx)[kSealKeyBytes]) const noexcept {
+    if (!current_.valid) {
+        SecureZero(tx, sizeof(tx));
+        SecureZero(rx, sizeof(rx));
+        return false;
+    }
+    std::memcpy(tx, current_.seal_tx, kSealKeyBytes);
+    std::memcpy(rx, current_.seal_rx, kSealKeyBytes);
+    return true;
+}
 
 bool Session::Send(const Endpoint& to, const std::uint8_t* data, std::size_t size) noexcept {
     if (!io_.send) return false;
@@ -358,6 +373,21 @@ void Session::HostHello(const Header& h, const std::uint8_t* data, std::size_t s
         return;
     }
     if (Seen(hello.nonce_g)) { Drop(DropReason::replay); return; }
+    // Round 48 (M14 G24): the pinned guest only. After the MAC (the code is right) and the build checks, so only a
+    // same-build game with the code learns it; the answer is a K_hs REJECT the guest verifies.
+    if (pinned_ && !SameEndpoint(from, pinned_peer_)) {
+        ++stats_.pin_refused;
+        SendReject(RejectReason::pinned, &hs_, hello.nonce_g, from);
+        if (!pin_event_sent_ || now_ms - pin_event_ms_ >= kPinRefuseEventMs) {
+            pin_event_sent_ = true;
+            pin_event_ms_ = now_ms;
+            Event e = MakeEvent(EventKind::pin_refused);
+            e.peer = from;
+            CopyCString(e.remote_build, sizeof(e.remote_build), hello.build);
+            Push(e);
+        }
+        return;
+    }
     // A live session keeps its endpoint: no takeover until it is lost.
     if (state_ == LinkState::connected && current_.valid && !SameEndpoint(from, current_.endpoint)) {
         SendReject(RejectReason::busy, &hs_, hello.nonce_g, from);
@@ -421,6 +451,8 @@ void Session::Commit(Pending& slot, const Endpoint& from, std::uint64_t now_ms) 
     current_.last_rx_ms = now_ms;
     current_.last_tx_ms = now_ms;
     std::memcpy(current_.ng, slot.ng, kNonceSize);
+    std::memcpy(current_.seal_tx, slot.keys.seal_h2g, kSealKeyBytes);
+    std::memcpy(current_.seal_rx, slot.keys.seal_g2h, kSealKeyBytes);
     std::memcpy(seen_[seen_head_], slot.ng, kNonceSize);
     seen_head_ = (seen_head_ + 1) % kSeenRing;
     if (seen_count_ < kSeenRing) ++seen_count_;
@@ -441,6 +473,13 @@ void Session::Commit(Pending& slot, const Endpoint& from, std::uint64_t now_ms) 
     Event e = MakeEvent(!had ? EventKind::connected : same ? EventKind::reconnected : EventKind::rebound);
     e.gap_ms = static_cast<std::uint32_t>(gap > 0xFFFFFFFFull ? 0xFFFFFFFFull : gap);
     Push(e);
+    if (config_.pin_first_peer && !pinned_) {  // round 48 (M14 G24)
+        pinned_ = true;
+        pinned_peer_ = from;
+        Event p = MakeEvent(EventKind::pinned);
+        p.peer = from;
+        Push(p);
+    }
 }
 
 Delivery Session::HostDatagram(const Header& h, const std::uint8_t* data, std::size_t size, const Endpoint& from,
@@ -608,6 +647,9 @@ void Session::GuestWelcome(const Header& h, const std::uint8_t* data, std::size_
     next_.sid = keys.sid;
     next_.tx = keys.g2h;
     next_.rx = keys.h2g;
+    std::memcpy(next_.seal_tx, keys.seal_g2h, kSealKeyBytes);  // round 48 (M14 G24)
+    std::memcpy(next_.seal_rx, keys.seal_h2g, kSealKeyBytes);
+    SecureZero(&keys, sizeof(keys));
     next_.endpoint = config_.peer;
     next_.last_rx_ms = now_ms;
     std::memcpy(next_.ng, nonces_[index], kNonceSize);
@@ -662,7 +704,7 @@ void Session::GuestReject(const Header& h, const std::uint8_t* data, std::size_t
     } else if (current_.valid && h.session_id == current_.sid) {
         verified = VerifyTag(current_.rx, data, size);
     }
-    if (!verified || reason == RejectReason::none || r.reason > static_cast<std::uint8_t>(RejectReason::role_mismatch)) {
+    if (!verified || reason == RejectReason::none || r.reason > static_cast<std::uint8_t>(RejectReason::pinned)) {
         ++stats_.reject_ignored;
         return;
     }

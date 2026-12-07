@@ -1,0 +1,40 @@
+# Round 44 (M10 G77) probe, solo: what a dev-built cargo pod (type 37, the catapult's Player shell) does in the live list
+# (state, removal bits, level) in its first seconds, hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios world-pod-probe-solo -SeedSaves complete-100 -Id m10-pod
+# Run 20261205-184751 (two games): the host's census never saw his dev pod (no ADD) and the game sent 0x3E0808F0 for it
+# 4 s after the build. Pass: the dumps below ran (evidence in the log), no FAULT, no byte check failure, no OTGC WRITE.
+# Finding (20261205-185138, the dumps' header lines): category 15 player 1 with 'removing 1' 0.1 s after the build, player 0
+# and the structure gone 2 s after it: the game removes an empty Player pod at once (the dumps' rows are category 7's:
+# 'world_dump 15 3' would list the pod itself).
+# covers: world-sync
+role solo
+timeout 240
+ini dev_tools=1
+start
+wait 3000
+waitlog 5 \[world\] byte checks: ok
+goto mknot-road
+wait 4000
+action dev_build 37 0 10
+waitnew 3 \[world\] dev build: id [0-9]+ type 37 \(cargo pod\)
+action world_dump 7 3
+wait 300
+action world_dump 7 3
+wait 1000
+action world_dump 7 3
+wait 2500
+action world_dump 7 3
+screenshot 00-pod-4s
+wait 3000
+action world_dump 7 3
+action dev_build 37 1 14
+waitnew 3 \[world\] dev build: id [0-9]+ type 37 \(cargo pod\)
+wait 500
+action world_dump 7 3
+wait 3000
+action world_dump 7 3
+screenshot 01-pod-anim-4s
+nolog \[world\].*FAULT
+nolog \[world\] byte check FAILED
+nolog \[gate\] OTGC WRITE
+quit

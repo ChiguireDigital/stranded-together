@@ -64,6 +64,24 @@ enum class Op : std::uint8_t {
     give,            // v0 = group (1 weapons, 2 throwables, 3 tools, 4 equipment, 5 supplies, 6 late, 7 custom; give_rules.hpp) or
                      // 0: v1 = one baggage NameCode, v2 = count (1..5): the game's CreateAndAddBaggageToPlayer, a few a tick, within
                      // dev_give_max_kg (sandboxed saves only); "[dev] give <name>: n added, n skipped (why)", then "... k/n arrived"
+    cargo,           // v0 = op (dev_cargo_rules.hpp): 1 <n> [count] give list entry n of delivery cargo, 6 <code> [count] by NameCode,
+                     // 2 drop the newest given piece Sam carries, 3 pick the nearest given piece up, 4 status, 5 the game's cargo
+                     // catalogue, 7 <percent> wear the newest given piece on Sam (round 40 G55: contents life +0x34 and coating
+                     // +0x30 to percent of their durabilities); sandboxed saves only, dev_give's switch and budget; "[dev] cargo ..."
+                     // (docs/debug-actions.md "Dev cargo")
+    kill,            // round 38 (G31): Sam's health to 0 through the game's health setter (he dies; the guest's down test). Sandboxed
+                     // saves only, never a real save; "[dev] kill #n: Sam's health a -> 0.0 / m (...): he dies"
+                     // round 38 (G36): v0 > 0: his health to v0 (below the current value): "[dev] damage #n: ... he lives"
+    gameover,        // round 38 (G32): the game's own GameOver request (DSMissionLogicCommand GameOver 0x1433C9A60: type 1, reason v0 or
+                     // 13 as a voidout's, no mission): the Game Over screen follows. Sandboxed saves only, never a real save;
+                     // "[dev] game over #n: ... posted: the Game Over screen follows"
+    faint,           // round 38 (G35): the game's own Faint request (0x14341F3D0: the Faint flow, gs bit 14, Sam moved to the wake point):
+                     // v0 v1 [v2] the wake point, else the game's own (the player system's first valid candidate). Sandboxed saves
+                     // only, never a real save; "[dev] faint #n: the game's Faint request (0x14341F3D0) posted ... m away"
+    fasttravel,      // round 41 (G57): the game's own FastTravel (DSMissionLogicCommand FastTravel 0x1433C9A10: flow record 8, gs bit 12,
+                     // the fade, Sam put at the construction point, the fade in): v0 = the point's id (a delivery point's locator id),
+                     // 0 the nearest listed place of this area over 1 km away. Sandboxed saves only, never a real save;
+                     // "[dev] fast travel #n: the game's FastTravel request (0x1433C9A10) posted: point <id> '<name>' ... m away"
 };
 bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
@@ -122,6 +140,23 @@ struct MarkerView {
     Item items[kMax];
 };
 MarkerView GetMarkerView() noexcept;
+
+// Round 41 (M7 G59, partner_map.cpp; game thread): the map's user-marker pool (the same byte checks as Teleport to map marker,
+// plus the game's own remove 0x142F378B0). read / add / remove: each part's checks passed (a fault in the add or remove turns
+// both off for the run); off: the first failed check ("" none).
+struct MapPool {
+    bool read = false, add = false, remove = false;
+    const char* off = "";
+};
+MapPool MapMarkerPool() noexcept;
+inline constexpr int kMapMarkerSlots = 50;  // 5 routes (A..E) x 10 numbers; slot = letter * 10 + number
+// The active user markers (each with its slot, letter, number, id, position); -1 when the pool cannot be read.
+int MapMarkersRead(devrules::Marker (&out)[kMapMarkerSlots]) noexcept;
+// The game's own add 0x142F22C90 at (letter, number) with its ground snap (as the map screen adds one); an active marker in that
+// slot is replaced by the game (removed first). False: off, a bad slot, no manager, a fault.
+bool MapMarkerAdd(double x, double y, double z, int letter, int number) noexcept;
+// The game's own remove of the marker in `slot` (true when it is gone or was not active).
+bool MapMarkerRemove(int slot) noexcept;
 
 // The newest goto (Op::go_to, place, marker_go), any thread (the automation thread's "waitworld <s> goto", the menu's line).
 struct GotoState {

@@ -1,0 +1,85 @@
+# Round 39 M5 G44 (docs/coop-session.md "World progress"): a change of the host's world progress alone (a connection level;
+# done_crc, the orders and the episode unchanged) arms a LOW-PRIORITY story follow; his game's next save is offered and the
+# guest's world progress matches his after its load, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-world-progress -SeedSaves story-pack -GuestSeed profile-only -Id g44-world-progress
+# The launcher's Local test files (host_save=1, dev_tools=1; story_progress_gap_s is the default 120). The host loads story
+# point 13; the guest gets it from the host. The host's first world-progress read is logged (each place's connection level and
+# points, the Q-pid units: story 4 dumps them). The host alone raises one place's connection level by one (the sandbox
+# story 5 0: the game's own SetForceFirendshipOfHouseholdByGGUUID): done_crc stays, the world progress CRC moves, the trigger
+# arms with the low-priority reason (no save is asked for, no "waiting for his save" banner for the guest). The host's
+# story_save 4 writes an autosave of it (into the run's redirected save copy): queued as low priority, offered (no story offer
+# before it: the 120 s gap is already over), the guest loads it and her verify says her world progress matches the host's.
+# No game-server write; the real saves unchanged.
+# covers: story story-follow orders host-save
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 10 \[config\] story_follow=1 story_follow_wait_s=[0-9]+ story_guest_lock=[0-9] story_warn=[01] story_follow_quicksave=1 story_progress_gap_s=120
+waitlog 10 \[orders\] host's orders relay on: .*\(role host
+@guest waitlog 10 \[orders\] host's orders relay on: .*\(role guest
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 30 \[coop\] host: story follow on:
+waitlog 30 \[story\] story tools: [0-9]+/[0-9]+ byte checks ok; probe on, load on, order names on, world progress on, level raise on
+waitlog 30 \[coop\] host: world progress \(world #[0-9]+\): stars [0-9]+ at [0-9]+ places .*crc 0x[0-9A-F]{8}; a change of it alone arms a low-priority story follow \(min gap 120 s\)
+waitlog 10 \[orders\] host: the guest takes ORD1
+@guest waitlog 15 \[orders\] host's world progress: crc 0x[0-9A-F]{8}, [0-9]+ stars
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+wait 3000
+# ---- both worlds' progress before (the host's is the guest's: she loaded his save)
+action story 4
+waitlog 10 \[story\] world progress: stars [0-9]+ at [0-9]+ places
+@guest action story 4
+@guest waitlog 10 \[story\] world progress: stars [0-9]+ at [0-9]+ places
+action story_follow 0
+waitlog 5 \[coop\] story follow: host: world progress stars .*; no low-priority follow; min gap 120 s
+screenshot 01-host-before
+# ---- the host raises one connection level (sandbox): the world progress alone changes
+log HOST: LEVEL RAISE
+action story 5 0
+waitlog 10 \[story\] level raise: place [0-9]+ \(household id [0-9]+\): level [0-4] -> [1-5], points
+waitlog 5 \[story\] level raise: world progress .* -> .*
+waitlog 5 \[debug\] action #[0-9]+ Story: place [0-9]+: level [0-4] -> [1-5]$
+waitlog 10 \[coop\] host: world progress changed \(.* -> .*\) with done crc unchanged \(0x[0-9A-F]{8}, episode [0-9]+, [0-9]+ completed\): low-priority story follow armed \(min gap 120 s; none is forced\)
+log HOST: LOW-PRIORITY FOLLOW ARMED
+@guest waitnew 15 \[orders\] host's world progress: crc 0x[0-9A-F]{8}, [0-9]+ stars
+action story_follow 0
+waitlog 5 \[coop\] story follow: host: world progress stars .*; a low-priority follow ARMED; min gap 120 s
+wait 5000
+# ---- the host's save of it (sandbox story_save 4: an autosave), offered as low priority
+action story_save 4
+waitlog 60 \[coop\] host: story follow: your save autosave[0-9]+ has the new story \(.*\): it is offered to the partner \(low priority: the world progress only; offered at most every 120 s\)
+waitlog 10 \[coop\] host: story follow offer \(autosave[0-9]+, world progress, low priority\): load #[0-9]+, world #1
+log HOST: LOW-PRIORITY OFFER
+@guest waitlog 120 \[coop\] guest: story follow verified \(episode
+@guest waitlog 5 \[coop\] guest: story follow: world progress matches the host's \(stars [0-9]+ at [0-9]+ places
+log GUEST: FOLLOWED, WORLD PROGRESS MATCHES
+@guest waitlog 60 \[coop\] guest: story follow: teleport to the host
+wait 5000
+action story 4
+waitlog 10 \[story\] world progress: stars [0-9]+ at [0-9]+ places
+@guest action story 4
+@guest waitlog 10 \[story\] world progress: stars [0-9]+ at [0-9]+ places
+screenshot 02-host-after
+@guest screenshot 02-guest-after
+nolog \[coop\] host: follow save: asking the game for its own autosave
+nolog \[orders\] host: the story follow waits for your save
+@guest nolog \[orders\] host: waiting for his save
+nolog \[coop\] host: story follow: a new world
+nolog \[coop\] host: story changed
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[coop\] guest: story follow not verified
+@guest nolog \[coop\] guest: story follow: world progress differs
+@guest nolog \[orders\] guest: a bad ORD1
+nolog \[save\] byte check FAILED
+nolog \[story\] byte check FAILED
+@guest nolog \[story\] byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+@guest quit
+wait 3000
+quit

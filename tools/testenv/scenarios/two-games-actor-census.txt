@@ -1,0 +1,47 @@
+# Actor census (roadmap G28; docs/debug-actions.md "Actor census"): do both worlds have the same delivery bots, floating
+# carriers and world cargo? Two games on the launcher's own Local test files (host_save: the guest's world is loaded from the
+# host's save):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-actor-census -SeedSaves complete-100 -GuestSeed profile-only
+# Both Sams go to the MULE Camp Southwest of Lake Knot City (the guest 4 m beside the host). The read-only actor_census
+# (registry walk for DSDeliveryBotGameActor / DSCartGameActor, the baggage manager's DSBaggage2 array) runs on both games at the
+# same moment: tag 1 at +0 s, tag 2 at +20 s. Afterwards:
+#   python -I tools/testenv/actor-census-compare.py <run folder>
+# prints the per-kind counts and match rates (keys without actor ids; exact, then within 2 m for the 1 m grid's edges).
+# Pass: every step; the byte checks ok on both games (bots and carts, cargo); every census done with its three summary lines;
+# no byte check failure, no OTGC write.
+# covers: research
+# select: probe
+role host
+graphics low
+timeout 240
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+wait 4000
+@both action actor_census 1 0 0
+waitlog 10 \[census\] actor census byte checks: [0-9]+/[0-9]+ ok; bots and carts ok, cargo ok
+@guest waitlog 10 \[census\] actor census byte checks: [0-9]+/[0-9]+ ok; bots and carts ok, cargo ok
+waitlog 20 \[census\] actor census done tag=1 \(
+@guest waitlog 20 \[census\] actor census done tag=1 \(
+waitlog 1 \[census\] tag=1 bots [0-9]+ \(
+@guest waitlog 1 \[census\] tag=1 bots [0-9]+ \(
+waitlog 1 \[census\] tag=1 carts [0-9]+ \(
+@guest waitlog 1 \[census\] tag=1 carts [0-9]+ \(
+waitlog 1 \[census\] tag=1 cargo [1-9][0-9]* \(
+@guest waitlog 1 \[census\] tag=1 cargo [1-9][0-9]* \(
+screenshot 01-host
+@guest screenshot 01-guest
+wait 20000
+@both action actor_census 2 0 0
+waitlog 20 \[census\] actor census done tag=2 \(
+@guest waitlog 20 \[census\] actor census done tag=2 \(
+nolog \[census\] byte check FAILED
+@guest nolog \[census\] byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

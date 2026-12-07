@@ -25,6 +25,7 @@
 #include "scene_rules.hpp"
 #include "scene_sync.hpp"
 #include "story_catalogue.hpp"
+#include "story_lock.hpp"
 #include "story_state.hpp"
 
 namespace st::storyjump {
@@ -362,6 +363,7 @@ struct FollowPoseReq {
     bool on = false;
     double pos[3] = {};
     float rot[9] = {};
+    const char* label = nullptr;  // round 41 FollowAreaAtPose: the arrival's name in the log (else "the host's position")
 } g_follow_pose;
 double g_tick_ms = -1;      // Tick ran at this time (FollowTick then does nothing this frame)  // story_cut 5 moved Sam: g_cut_pose is from before that
 int g_census_scenes = -1;
@@ -748,8 +750,9 @@ const char* WorldGate(bool cut_ok, char* buf, std::size_t cap, bool sam_ok = fal
     return nullptr;
 }
 // The page's / the action's tier gate, then the world gate.
-const char* Gate(sr::JumpTier tier, bool cut_ok, char* buf, std::size_t cap, bool sam_ok = false) {
-    const devrules::Verdict v = sr::DecideJump(g_session, tier, automation::Enabled() || g_lab_cfg);
+// guest_lock_test (round 39 G41): story_order 2 on the guest of a host-held save, the lock's hidden-run stand-in for her delivery.
+const char* Gate(sr::JumpTier tier, bool cut_ok, char* buf, std::size_t cap, bool sam_ok = false, bool guest_lock_test = false) {
+    const devrules::Verdict v = sr::DecideJump(g_session, tier, automation::Enabled() || g_lab_cfg, guest_lock_test);
     if (!v.ok()) return v.why;
     return WorldGate(cut_ok, buf, cap, sam_ok);
 }
@@ -876,7 +879,7 @@ bool AreaCmd(int target, char* msg, std::size_t cap, int preset = 0) {
     if (given) {
         std::memcpy(ap.pos, g_follow_pose.pos, sizeof(ap.pos));
         std::memcpy(ap.rot, g_follow_pose.rot, sizeof(ap.rot));
-        ap.locator = "the host's position";
+        ap.locator = g_follow_pose.label ? g_follow_pose.label : "the host's position";
     }
     if (!given && preset != 0) ap = preset_pose;  // story_area <area> <preset>: the named locator instead of the area's own
     const bool placed = given || (!back && (preset != 0 || sr::ArrivalPoint(target, &ap)));
@@ -1016,6 +1019,8 @@ struct OrderRes {
     std::uint8_t open0 = 0, open1 = 0, ostate = 0;
     std::uint16_t attempt = 0;
     std::uint32_t flags = 0;
+    const char* rtti = nullptr;  // the resource's RTTI name (G29: DSMainMissionResource, DSSubMissionResource, ...)
+    bool ex = false;             // derives from DSExMissionResourceBase (a story order record: main / sub)
 };
 std::uintptr_t Ms() { return mem::Q(A(kMissionSystem)); }
 // The main / sub list ({i32 n, i32 cap, Resource** data}), at most 1024 entries.
@@ -1040,6 +1045,8 @@ bool FillOrder(std::uintptr_t res, OrderRes* o, char* why, std::size_t cap) {
     std::uint16_t area = 0xFFFF;
     if (mem::Rd(res + kResArea, area)) o->area = area;
     const char* rn = mem::RttiName(mem::RttiOf(res));
+    o->rtti = rn;
+    o->ex = rn && mem::DerivesFrom(mem::RttiOf(res), "DSExMissionResourceBase");
     std::int32_t ep = -1;
     if (o->main && rn && std::strcmp(rn, "DSMainMissionResource") == 0 && mem::Rd(res + kMainEpisode, ep)) o->episode = ep;
     const std::uintptr_t pt = mem::Q(res + kResOrderPoint);
@@ -1062,17 +1069,53 @@ bool FillOrder(std::uintptr_t res, OrderRes* o, char* why, std::size_t cap) {
     }
     return true;
 }
-bool FindOrder(int n, OrderRes* o, char* why, std::size_t cap) {
+// G29 (round 37): every main / sub record with Order No. n, then sr::PickOrderRecord's pick (a running record, else the story
+// order, never a DC nightmare rematch 20xxx / 25xxx that shares the Order No.: the old first match read Order 2 as 25320).
+// `others` (optional) lists the records not picked: "; also with this Order No.: id I ([DC nightmare, ]rtti, area A, attempt T), ...".
+bool FindOrder(int n, OrderRes* o, char* why, std::size_t cap, char* others = nullptr, std::size_t ocap = 0) {
     static std::uintptr_t list[1024];
+    constexpr int kMaxCand = 8;
+    static OrderRes cand[kMaxCand];
+    sr::OrderCandidate pick[kMaxCand];
+    if (others && ocap) others[0] = 0;
     const int count = ReadList(list, 1024);
     if (count < 0) return Put(why, cap, "the mission list is not there (not in a world)"), false;
+    int nc = 0, more = 0;
     for (int i = 0; i < count; ++i) {
         std::uint8_t kind = 0xFF;
         std::int32_t order = 0;
         if (!list[i] || !mem::Rd(list[i] + kResKind, kind) || kind > 1 || !mem::Rd(list[i] + kResOrder, order) || order != n) continue;
-        return FillOrder(list[i], o, why, cap);
+        if (nc == kMaxCand) {
+            ++more;
+            continue;
+        }
+        const unsigned f0 = g_features;
+        if (!FillOrder(list[i], &cand[nc], why, cap)) {
+            if (f0 != g_features) return false;  // the info lookup faulted: the order tools are off, `why` says so
+            continue;                            // this record is unreadable: the others still count
+        }
+        pick[nc].id = cand[nc].id;
+        pick[nc].order_record = cand[nc].ex;
+        pick[nc].has_info = cand[nc].info != 0;
+        pick[nc].attempt = cand[nc].attempt;
+        ++nc;
     }
-    return Put(why, cap, "no Order %d", n), false;
+    const int best = sr::PickOrderRecord(pick, nc);
+    if (best < 0) return Put(why, cap, "no Order %d", n), false;
+    *o = cand[best];
+    if (others && ocap) {
+        std::size_t len = 0;
+        for (int i = 0; i < nc; ++i) {
+            if (i == best || len + 1 >= ocap) continue;
+            const int w = std::snprintf(others + len, ocap - len, "%s id %llu (%s%s, area %d, attempt %u)", len ? "," : "; also with this Order No.:",
+                                        static_cast<unsigned long long>(cand[i].id), sr::NightmareMissionId(cand[i].id) ? "DC nightmare, " : "",
+                                        cand[i].rtti ? cand[i].rtti : "?", cand[i].area, cand[i].attempt);
+            if (w < 0) break;
+            len += static_cast<std::size_t>(w) < ocap - len ? static_cast<std::size_t>(w) : ocap - len - 1;
+        }
+        if (more && len + 1 < ocap) std::snprintf(others + len, ocap - len, " and %d more", more);
+    }
+    return true;
 }
 // The running main orders (attempt 4 / 0x800): their count, the first one's Order No. other than `except`.
 int RunningMain(int except, OrderRes* first) {
@@ -1451,12 +1494,16 @@ bool OrderCmd(int op, int n, char* msg, std::size_t cap) {
     OrderRes o;
     if (op == 0) {
         if (!Has(kFOrder, msg, cap)) return false;
-        if (!FindOrder(n, &o, why, sizeof(why))) return Say(g_order_line, sizeof(g_order_line), "order %d: %s", n, why), Put(msg, cap, "%s", why), false;
+        char also[240] = {};
+        if (!FindOrder(n, &o, why, sizeof(why), also, sizeof(also))) return Say(g_order_line, sizeof(g_order_line), "order %d: %s", n, why), Put(msg, cap, "%s", why), false;
         char t[300], b[200];
         OrderText(o, t, sizeof(t));
         // the start's gate now (scenarios wait for "start gate free" with this read-only op)
         const char* w = (g_features & kFGate) ? Gate(sr::JumpTier::sandbox, false, b, sizeof(b), true) : "off (game build differs)";
         Say(g_order_line, sizeof(g_order_line), "%s; start gate %s%s", t, w ? ": " : "free", w ? w : "");
+        // G29: which record "Order N" resolved to, and the others that share its Order No.
+        Log("[story] order %d record: id %llu %s%s, attempt %u%s%s", n, static_cast<unsigned long long>(o.id), o.rtti ? o.rtti : "?",
+            sr::NightmareMissionId(o.id) ? " (DC nightmare)" : "", o.attempt, sr::AttemptRunning(o.attempt) ? " (running)" : "", also);
         return Put(msg, cap, "%s", t), true;
     }
     const sr::JumpTier tier = op == 2 || op == 4 ? sr::JumpTier::lab : sr::JumpTier::sandbox;
@@ -1464,7 +1511,9 @@ bool OrderCmd(int op, int n, char* msg, std::size_t cap) {
     if (op != 1 && op != 2 && op != 4 && op != 5) return Put(msg, cap, "story_order: 0 N log, 5 N go to its start, 1 N start; lab: 2 [N] complete, 4 N fail"), false;
     if (!Has(need | kFGate, msg, cap)) return false;
     char b[200];
-    if (const char* w = Gate(tier, false, b, sizeof(b), op != 5)) return Say(g_order_line, sizeof(g_order_line), "order %d: refused: %s", n, w), Put(msg, cap, "%s", w), false;
+    // Round 39 (G41): on the guest only a complete (op 2), only in a hidden run and only with the guest lock on (it refuses it).
+    const bool lock_test = op == 2 && automation::Enabled() && storylock::Active();
+    if (const char* w = Gate(tier, false, b, sizeof(b), op != 5, lock_test)) return Say(g_order_line, sizeof(g_order_line), "order %d: refused: %s", n, w), Put(msg, cap, "%s", w), false;
     if (g_order.kind != OrderRun::none) return Put(msg, cap, "order %d is still being watched", g_order.order), false;
     if (op == 2 && n <= 0) {
         OrderRes first;
@@ -1538,7 +1587,12 @@ bool OrderCmd(int op, int n, char* msg, std::size_t cap) {
         sr::Summary s;
         story::ReadNow(&s);
         HostNote();
+        const unsigned locked0 = storylock::RefusedCount();
         const int r = CallOrder(A(kOrderSuccess), ms, o.id);
+        if (r == 0 && storylock::RefusedCount() != locked0)  // round 39 G41: the guest lock's hook answered (her copy did not complete)
+            return Say(g_order_line, sizeof(g_order_line), "order %d complete: refused by the guest lock (id %llu, attempt %u): it counts on the host's game", n,
+                       static_cast<unsigned long long>(o.id), o.attempt),
+                   Put(msg, cap, "%s", g_order_line), false;
         if (r < 0) {
             g_features &= ~kFOrderLab;
             return Say(g_order_line, sizeof(g_order_line), "order %d: the success call FAULTED; complete is off for this run", n), Put(msg, cap, "%s", g_order_line), false;
@@ -1575,7 +1629,8 @@ void OrderTick() {
     char head[48];  // "order N", or story_order_id's "order id N"
     if (g_order.by_id) Put(head, sizeof(head), "order id %llu", static_cast<unsigned long long>(g_order.id));
     else Put(head, sizeof(head), "order %d", g_order.order);
-    const bool found = g_order.by_id ? FindById(g_order.id, &o, why, sizeof(why)) : FindOrder(g_order.order, &o, why, sizeof(why));
+    // by its id, also for story_order: the watch stays on the record the op acted on (G29: an Order No. has several records)
+    const bool found = FindById(g_order.id, &o, why, sizeof(why));
     if (!found || !o.info) {
         Say(g_order_line, sizeof(g_order_line), "%s: no longer readable after %.1f s (%s)", head, Secs(g_order.t0), why[0] ? why : "no info");
         g_order.kind = OrderRun::none;
@@ -2821,9 +2876,52 @@ bool FollowAreaForced(int area, const double pos[3], float yaw, char* msg, std::
     g_follow_force = false;
     return ok;
 }
+bool FollowAreaAtPose(int area, const double pos[3], const float rot[9], const char* label, bool forced, char* msg,
+                      std::size_t cap) noexcept {
+    g_follow_sam = false;
+    if (area < 0 || !pos || !rot) return Put(msg, cap, "no area or no pose"), false;
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(pos[i]) || std::fabs(pos[i]) > 1.0e6) return Put(msg, cap, "the given position is not sane"), false;
+    FollowPoseReq req;
+    for (int i = 0; i < 9; ++i) {
+        if (!std::isfinite(rot[i]) || std::fabs(rot[i]) > 1.01f) return Put(msg, cap, "the given rotation is not sane"), false;
+        req.rot[i] = rot[i];
+    }
+    std::memcpy(req.pos, pos, sizeof(req.pos));
+    req.label = label && label[0] ? label : "the given pose";
+    req.on = true;
+    g_follow_pose = req;
+    g_follow_force = forced;
+    const bool ok = FollowArea(area, msg, cap);
+    g_follow_force = false;
+    g_follow_pose = FollowPoseReq{};
+    return ok;
+}
 
 void CheckNow() noexcept { Check(); }
 void HostWatchPlayFacts(double now_ms) noexcept { WatchPlayFacts(now_ms); }
+
+int PressLoadingAccept() noexcept {
+    Check();
+    if (!(g_features & kFAccept)) return -1;
+    const std::uint64_t gs = Gs();
+    if ((gs & (kGsAreaChange | kGsLoading)) || !(gs & kGsWaitCloseLs)) return 0;
+    const std::uintptr_t ui = mem::Q(A(kUiRootGlobal));
+    const std::uintptr_t ls = ui ? mem::Q(ui + kUiLoadingScreen) : 0;
+    std::uint8_t shown = 0;
+    std::uint32_t load_pending = 1;
+    if (!ls || !mem::Rd(ls + 0x18, shown) || !shown || !Session() || !mem::Rd(Session() + kSessionLoadPending, load_pending) || load_pending != 0) return 0;
+    const int lb = CallLoadBusy(ls);
+    if (lb != 0) {
+        if (lb < 0) g_features &= ~kFAccept;
+        return lb < 0 ? -1 : 0;
+    }
+    if (!CallAccept()) {
+        g_features &= ~kFAccept;
+        return -1;
+    }
+    return 1;
+}
 
 bool FollowRefusedOnSam() noexcept { return g_follow_sam; }
 

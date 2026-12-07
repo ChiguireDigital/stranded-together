@@ -21,6 +21,8 @@
 // Phase 3 (her hits on the puppet, boss_puppet_hits): the start-up gate (HitsKeyRefusal), the arming (ArmWhy), her query filter
 // (CandidateOk), the gap to the puppet's capsule (PuppetGap, PuppetContact), the drain's verdict and its dedupe (HitVerdict), the
 // test op's gate (HitTestRefusal, HitTestCount) and the life line's hit marker (HitMarker, LifeLine's hit).
+// Round 47 (M13 G109, the story fight): no phase hides the puppet (PhaseName, PhaseTrack), the tar mirror's rule (TarWhy,
+// TarRadius), the fistfight pair (FightOn; GateIn::fight; ArmIn::fight) and boss_puppet 5's test override (OverrideArgs).
 #pragma once
 
 #include <cmath>
@@ -190,6 +192,7 @@ struct GateIn {
     bool in_reach = true;        // his place within kNearM of her Sam
     bool not_held = true;        // link: not held behind the host's cutscene (the loopback: true)
     bool census_clear = true;    // link: her own census has no Higgs (the loopback: true; its Higgs is the source)
+    bool fight = false;          // round 47 (G109): the host's fistfight (FightOn): her hold behind his cutscene does not hide it
 };
 inline const char* GateWhy(const GateIn& g) noexcept {
     if (!g.same_area) return "not in the host's area";
@@ -197,7 +200,7 @@ inline const char* GateWhy(const GateIn& g) noexcept {
     if (!g.stop_none) return "an unload, area change or cutscene";
     if (!g.local_active) return "Sam is asleep or down";
     if (!g.in_reach) return "he is more than 200 m from Sam";
-    if (!g.not_held) return "held behind the host's cutscene";
+    if (!g.not_held && !g.fight) return "held behind the host's cutscene";
     if (!g.census_clear) return "this world's census has a Higgs";
     return nullptr;
 }
@@ -345,7 +348,7 @@ struct JumpGuard {
 struct HideIn {
     double sbs_age_ms = 1e18;    // since the newest SBS1
     std::uint8_t flags = 0;      // its bshare flags (kSbsDead 2, kSbsAsleep 4, kSbsHidden 8)
-    std::uint8_t phase = 0xFF;   // his phase (3: the tar phase, not followed yet)
+    std::uint8_t phase = 0xFF;   // his phase (round 47 G109: logged only; no phase hides the puppet, PhaseName)
     std::uint8_t state = 0;      // his state (2 dead)
     bool cutscene = false;       // a cutscene in this world
     bool local_active = true;    // our Sam up
@@ -361,7 +364,6 @@ inline const char* HideWhy(const HideIn& h) noexcept {
     if (h.flags & bshare::kSbsHidden) return h.host_down ? "host down" : "he is hidden";
     if (h.flags & bshare::kSbsAsleep) return "he is asleep";
     if ((h.flags & bshare::kSbsDead) || h.state == 2) return "he is dead";
-    if (h.phase == 3) return "his phase 3 (not followed yet)";
     if (h.cutscene) return "a cutscene";
     if (!h.local_active) return "Sam is asleep or down";
     if (h.jump_held) return "a jump of 10 m (until 2 frames agree)";
@@ -528,6 +530,8 @@ struct ArmIn {
     bool visible = false;      // ... and shown
     bool sam_ok = false;       // her Sam's place read
     double dist_m = 1e18;      // her Sam to the puppet's rendered root
+    bool fight = false;        // round 47 (G109): the host's fistfight (FightOn)
+    bool fight_hits = false;   // ... boss_puppet_fight_hits=1: her hits armed in it too
 };
 inline const char* ArmWhy(const ArmIn& a, bool was_armed) noexcept {
     if (!a.key) return "off (boss_puppet_hits)";
@@ -536,6 +540,7 @@ inline const char* ArmWhy(const ArmIn& a, bool was_armed) noexcept {
     if (!a.puppet_mode) return "not in puppet mode";
     if (!a.live) return "no puppet";
     if (!a.visible) return "the puppet is hidden";
+    if (a.fight && !a.fight_hits) return "the host's fistfight (show only: boss_puppet_fight_hits=0)";
     if (!a.sam_ok) return "Sam's place is unknown";
     const double lim = was_armed ? kHitArmM + kHitArmHystM : kHitArmM;
     if (!(a.dist_m <= lim)) return "the puppet is more than 30 m away";
@@ -592,6 +597,94 @@ struct HitMarker {
     void Note(double now) noexcept { until = now + kHitMarkerMs; }
     bool On(double now) const noexcept { return now < until; }
 };
+
+// ================================================================ round 47 (M13 G109): the story fight's phases, tar and fistfight
+// docs/enemy-sync.md section 33 "Round 47: the story fight". RE (round 47): Higgs' u8 +0x154 holds 0..2 through the fight; 3 is
+// the pending value his actor update 0x142FF0010 replaces on its next run with the mission's initial phase (the script export
+// Higgs_SetInitialPhase 0x142FF1620 writes [0x147BFF310]; SetPhase 0x142FE3320; the AI's 0x142FEE350 sets 2). So a frame with
+// phase 3 is one update of a reset, never a phase to hide in. The tar phase is phase 2 [I, strong]: only there his applier
+// 0x142FEA2E0 takes the tar's type-6 damage (life 0) and clamps every other hit at 1 (the down latch), and the mission's
+// "M00615_vs_higgs_phase3" enemy layer (its third phase, counted from 1) is the one that handles higgs_is_in_tar / sam_is_in_tar.
+inline constexpr std::uint8_t kTarPhase = 2;
+inline constexpr std::uint8_t kResetPhase = 3;
+inline const char* PhaseName(std::uint8_t p) noexcept {
+    switch (p) {
+        case 0: return "0 (the first phase)";
+        case 1: return "1";
+        case 2: return "2 (the tar phase)";
+        case 3: return "3 (his update resets it to the mission's initial phase)";
+        default: return "unknown";
+    }
+}
+// His phase as her puppet reads it, frame by frame: Note gives 0 (the same), 1 (the first one seen), 2 (a change; changes counts).
+struct PhaseTrack {
+    bool have = false;
+    std::uint8_t last = 0xFF;
+    std::uint32_t changes = 0;
+    void Reset() noexcept { *this = PhaseTrack{}; }
+    int Note(std::uint8_t p) noexcept {
+        if (have && p == last) return 0;
+        const bool first = !have;
+        have = true, last = p;
+        if (first) return 1;
+        ++changes;
+        return 2;
+    }
+};
+// The tar mirror (boss_puppet_tar, the guest; bt_tar's one record, its FeelGate: never on her own real save): while the host's
+// Higgs is in his tar phase, a tar disc of boss_puppet_tar_m metres at his place in her world, so her Sam wades in it as his
+// does. Not in the fistfight. A reset frame (phase 3) keeps a tar that is up. nullptr: up.
+inline constexpr float kTarRadiusDefM = 30.0f, kTarRadiusMinM = 5.0f, kTarRadiusMaxM = 100.0f;
+inline constexpr double kTarFeedMs = 250.0;  // bt_tar's view fed this often while up (its own quiet rule ends it after 3 s)
+inline float TarRadius(double v) noexcept {
+    if (!std::isfinite(v) || v <= 0) return kTarRadiusDefM;
+    if (v < kTarRadiusMinM) return kTarRadiusMinM;
+    if (v > kTarRadiusMaxM) return kTarRadiusMaxM;
+    return static_cast<float>(v);
+}
+struct TarIn {
+    bool key = false;           // boss_puppet_tar=1 (and bt_tar on: bt_tar's own gate)
+    bool linked = false;        // puppet mode with his SBS1 feed live (FeedLive)
+    double sbs_age_ms = 1e18;   // since his newest SBS1
+    std::uint8_t phase = 0xFF;  // his phase (or boss_puppet 5's)
+    std::uint8_t flags = 0;     // his SBS1 flags
+    std::uint8_t state = 0;     // his state (2 dead)
+    bool fight = false;         // the fistfight (no tar)
+    bool place_ok = false;      // his newest place is finite and in range
+    bool was_up = false;
+};
+inline const char* TarWhy(const TarIn& t) noexcept {
+    if (!t.key) return "off (boss_puppet_tar=0)";
+    if (!t.linked) return "not in puppet mode (no live SBS1 feed)";
+    if (!(t.sbs_age_ms < kNoSbsHideMs)) return "no SBS1 for 1 s";
+    if ((t.flags & bshare::kSbsDead) || t.state == 2) return "he is dead";
+    if (t.fight) return "the fistfight (no tar)";
+    if (!t.place_ok) return "his place is not known";
+    if (t.phase == kTarPhase) return nullptr;
+    if (t.phase == kResetPhase && t.was_up) return nullptr;  // one update of his reset: the tar stays
+    return "not his tar phase (2)";
+}
+// The fistfight: the host's HiggsFight (DSGameState bit 34, boss::kGsHiggsFight in his BST1 entry for the view's Higgs) while the
+// view is puppet. Her puppet then stays shown beside his body (the pair) through her hold behind his cutscene; her hits on it are
+// not armed unless boss_puppet_fight_hits=1.
+inline constexpr bool FightOn(bool puppet_view, bool peer_gs_ok, std::uint8_t peer_gs) noexcept {
+    return puppet_view && peer_gs_ok && (peer_gs & boss::kGsHiggsFight) != 0;
+}
+// boss_puppet 5 <phase> <fight> (the guest, hidden runs only): what her puppet reads as his phase (0..3; 9 his own) and his
+// HiggsFight bit (0 / 1; 9 his own), a test of the rules above with his real frames. False: bad arguments.
+struct TestOverride {
+    int phase = -1, fight = -1;  // -1: his own
+    bool On() const noexcept { return phase >= 0 || fight >= 0; }
+};
+inline bool OverrideArgs(double p, double f, TestOverride* out) noexcept {
+    if (!out || !std::isfinite(p) || !std::isfinite(f)) return false;
+    const bool p_ok = p == 9 || (p >= 0 && p <= 3 && p == std::floor(p));
+    const bool f_ok = f == 9 || f == 0 || f == 1;
+    if (!p_ok || !f_ok) return false;
+    out->phase = p == 9 ? -1 : static_cast<int>(p);
+    out->fight = f == 9 ? -1 : static_cast<int>(f);
+    return true;
+}
 
 // ---------------------------------------------------------------- the status line (boss_puppet 4)
 enum class PupState : int { idle = 0, loading = 1, live = 2, off = 3 };

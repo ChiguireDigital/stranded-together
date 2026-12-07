@@ -69,6 +69,7 @@ private:
     void InGamePage(Phase phase);
     void ToolsPage(Phase phase);
     void TexturesCard(Phase phase);   // Tools > Fragile's textures
+    void SaveBackupsCard(Phase phase);   // round 49 (M15 G133): Tools > Save backups (restore one, undoable)
     void DebugPage(Phase phase);
     void DebugOptionsTab(Phase phase);
     void DebugFilesTab(Phase phase);
@@ -77,6 +78,8 @@ private:
     void RefreshLog(bool force);
     void AboutPage(Phase phase);
     void UpdateCard(Phase phase);       // on top of Play: update available / downloading / failed / updated
+    void CrashCard();                   // round 49 (M15 G132): on top of Play and Tools after a crash: Collect logs / Dismiss
+    Result CollectLogsNow();            // round 49: Collect logs with the dumps tick, then Explorer on the zip
     void UpdatesSection(Phase phase);   // About: status, Check for updates / Update now, the auto-check setting
     void ResultLine(Result& result);
     void CopyCode();
@@ -100,6 +103,7 @@ private:
     std::string checked_text_ = "\x01";
     CodeCheck checked_;
     std::string hosted_code_;
+    std::string code_note_;   // round 49 (G09): after New code
     std::string play_error_;
     double copied_until_ = -1.0;
     bool advanced_open_ = false;
@@ -116,9 +120,14 @@ private:
 
     // Tools
     Result tool_result_;
+    bool include_dumps_ = false;        // round 49 (M15 G132): Tools > Collect logs "Include crash dumps" (default off)
     Result logs_result_;   // Collect logs from the not-ready card
     Result tex_result_;    // Fragile's textures: a refused button
     bool scroll_to_textures_ = false;   // screenshot scenes: Tools scrolled to the textures card
+    std::string backup_pick_;           // round 49 (M15 G133): the picked backup's name ("" none)
+    bool backup_confirm_ = false;       // Restore... pressed: the confirmation row is shown
+    bool scroll_to_backups_ = false;    // screenshot scene: Tools scrolled to the Save backups card
+    Result backup_result_;
 
     // Debug
     ui::DebugTab debug_tab_ = ui::DebugTab::options;

@@ -1,0 +1,93 @@
+# Round 43 (M9 G71, docs/coop-session.md "Vehicle cargo"): the host's cargo in a shared vehicle, hidden, on the launcher's own
+# Local test files (host_save=1, dev_tools=1; both games sandboxed):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-vehicle-cargo -SeedSaves story-pack -GuestSeed profile-only
+# Story point 11: the host's Sam carries Order 2's morphine (NameCode 709475486 = 0x2A49BC9E, order 20); the guest gets his
+# save and G50 strips her copy. Both builds say kCap2VehicleCargo (caps2 0x1F).
+# No safe game call was found that puts a piece into a vehicle's carrier (the cargo menu's move 0x142D1A590 on a truck's Default
+# slot runs only the vehicle branch's capacity check 0x142CE30A0: it returns 0 and nothing moves; its PassengerSeat refuses 3),
+# so this run proves the refusal and the carriers' census, not props of real truck cargo (docs/coop-session.md "Vehicle cargo").
+# A. The host spawns a truck 6 m ahead (dev_vehicle); it is shared (vshare), the guest mirrors it; both games read its carrier
+#    (the host's census lists the truck, her census binds her copy of it: no piece of his in it).
+# B. The host puts his morphine down (dev_cargo 10 + 2); her pick-up request (world_cargo 2) is granted through the hand-over:
+#    her proxy on her Sam.
+# C. Her load of that proxy into his truck (vehicle_cargo 4: the game's menu move through the store guard's detour): refused
+#    (3), nothing moves, one line in her info log; her proxy still on her Sam.
+# Pass: every step; no NOT / FAULT lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: vehicle-cargo handover world-cargo
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+waitlog 5 \[config\] vehicle_cargo=1
+@guest waitlog 5 \[config\] vehicle_cargo=1
+waitlog 5 \[vcargo\] host: vehicle cargo on
+@guest waitlog 5 \[vcargo\] guest: vehicle cargo on
+waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[13579BDF]F\)
+@guest waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[13579BDF]F\)
+waitlog 30 \[vcargo\] host: the partner takes VCAR
+@guest waitlog 30 \[vcargo\] guest: the partner takes VCAR
+waitlog 30 \[hand\] host: the partner takes the hand-over
+@guest waitlog 30 \[hand\] guest: the partner takes the hand-over
+@guest waitlog 60 \[cargo\] guest: after the strip .*\(ok\)
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+# ---- A. the host's truck, shared; both carriers read
+log A: HOST SPAWNS A TRUCK
+@guest log A: HOST SPAWNS A TRUCK
+action dev_vehicle 2 0 6
+waitnew 20 \[vshare\] host: ADD truck 0x[0-9A-F]+
+@guest waitnew 40 \[vshare\] guest: mirror 0x[0-9A-F]+ \(truck.*(OK|in the world)
+@guest waitnew 10 \[vcargo\] guest: her copy of the host's truck 0x[0-9A-F]+ \(carrier [0-9A-F]+\): 0 piece\(s\) in it
+wait 2000
+action vehicle_cargo 1
+waitnew 5 \[vcargo\] host: census #[0-9]+: 1 shared vehicle\(s\) read, 0 with cargo, 0 piece\(s\) listed
+@guest action vehicle_cargo 1
+@guest waitnew 5 \[vcargo\] guest: census: 1 shared vehicle\(s\) of the host's bound here
+# ---- B. the host puts his morphine down; her request; his grant; her proxy
+log B: HAND-OVER
+@guest log B: HAND-OVER
+action dev_cargo 10 709475486
+waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 709475486
+action dev_cargo 2
+waitlog 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+waitlog 10 \[wcargo\] host: table: piece sid [0-9]+ \(NameCode 0x2A49BC9E\) added from the host's world
+@guest waitlog 15 \[wcargo\] guest: prop of the host's piece #[0-9]+ NameCode 0x2A49BC9E sid [1-9][0-9]* made:
+@guest action world_cargo 2
+waitlog 10 \[hand\] host: piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, order cargo, order 20, .*on the ground: granted to the guest
+@guest waitlog 15 \[hand\] guest: the host's piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, order 20 on his side\) is on her Sam as a proxy
+waitlog 10 \[hand\] host: piece sid [1-9][0-9]*: the guest carries its proxy
+# ---- C. her load of the proxy into his truck: refused
+log C: PROXY LOAD REFUSED
+@guest log C: PROXY LOAD REFUSED
+wait 1500
+@guest action vehicle_cargo 4
+@guest waitnew 5 \[vcargo\] guest: refused a load of a host-owned piece into his vehicle
+@guest waitlog 3 \[vcargo\] guest: native info log: "Co-op: cargo handed over to you cannot be loaded onto the host's vehicle. Nothing was loaded."
+@guest waitlog 3 \[vcargo\] guest: dev load test: her proxy #[0-9]+ -> the host's truck .*returned 3; the piece did not move
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(1 on Sam
+@guest screenshot C-guest-refused
+action vehicle_cargo 0
+waitnew 5 \[vcargo\] status \(host: on
+@guest action vehicle_cargo 0
+@guest waitnew 5 \[vcargo\] status \(guest: on; .*refused 1 load
+nolog \[vcargo\].* NOT
+nolog \[vcargo\].*FAULT
+nolog \[vcargo\].*FAILED
+@guest nolog \[vcargo\].* NOT
+@guest nolog \[vcargo\].*FAULT
+@guest nolog \[vcargo\].*FAILED
+nolog \[hand\].* NOT
+@guest nolog \[hand\].* NOT
+@guest nolog \[hand\].*FAULT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+?action dev_vehicle_remove 0 1
+@guest quit
+wait 3000
+quit

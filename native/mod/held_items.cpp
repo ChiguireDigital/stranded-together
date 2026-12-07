@@ -348,6 +348,239 @@ bool SwapOut(std::uintptr_t r, const Saved& sv) {
     }
 }
 
+// ---------------------------------------------------------------- round 46 (M12 G102): an item we do not own, streamed by GUID
+// The item's DSWeaponEntityResource loaded through the game's streaming manager by its path + GUID (the partner's STR1 entry),
+// exactly as the Hey relay loads Fragile's line (round 45, hey_relay.cpp; each function decompiled again for that round): the
+// String ctor / dtor (the proxy's path; the manager copies it, refcounted), the StreamingRef copy 0x141DDB460 (dst, src: the
+// manager's vtable +0x10 register 0x141DE3F30 and its load request), the release 0x141DE4320. Our box {target, manager | flags
+// << 52} is loaded when its flag byte is negative; the object at target +0x20. The loaded object must be a
+// DSWeaponEntityResource with the asked GUID (+0x08); then it is R for CloneFor exactly as our own weapon's would be (the held
+// clone's resource reference resolves through the manager's proxy, which is now registered). No DSWeaponEntity is made from
+// it: only the plain-Entity clone (section 31). A loaded reference is kept for the game run (the clones' resource); a load
+// that does not finish in 20 s is released (heldrules::StreamStep).
+constexpr std::uintptr_t kStrCtor = 0x190AA00, kStrDtor = 0x190AD20;
+constexpr const char* kStrCtorSig = "40 53 48 83 EC 20 48 8B D9 48 C7 01 00 00 00 00";
+constexpr const char* kStrDtorSig = "40 53 48 83 EC 20 48 8B 19 48 8D 05 70 7F C5 02";
+constexpr std::uintptr_t kRefCopy = 0x1DDB460, kRefRelease = 0x1DE4320, kRefRegister = 0x1DE3F30;
+constexpr const char* kRefCopySig = "48 89 5C 24 10 48 89 7C 24 18 41 56 48 83 EC 20 48 8B 02 4C 8B F2 48 8B D9";
+constexpr const char* kRefReleaseSig = "40 57 48 83 EC 20 48 8B 01 48 8B F9 48 83 38 00 74 ?? 48 8B 40 08 48 B9 FF FF FF FF FF FF 0F 00";
+constexpr const char* kRefRegisterSig = "48 89 5C 24 20 55 56 57 41 54 41 55 41 56 41 57";
+constexpr std::uintptr_t kMgrVtable = 0x3C1DEC8;  // the streaming manager's vtable; +0x10 its register
+constexpr std::uintptr_t kEntResRef = 0x58;       // the local player's resource StreamingRef (its box +8: manager | prio << 52)
+constexpr int kStreamPriority = 7;                // as the Hey relay's and story_jump's references
+
+struct RefPage {  // one per slot, in one page never freed: our StreamingRef field and box, the temporary source and proxy
+    std::uint64_t field;
+    std::uint64_t pad;
+    std::uint64_t box[2];
+    std::uint64_t src_field;
+    std::uint64_t pad2;
+    std::uint64_t src_box[2];
+    struct {
+        void* str;
+        std::int32_t hash;
+        std::uint32_t pad;
+        std::uint8_t guid[16];
+        std::uint64_t obj;
+        std::int32_t regs;
+        std::int32_t pad2;
+    } proxy;
+};
+static_assert(sizeof(RefPage::proxy) == 0x30, "proxy layout");
+static_assert(sizeof(RefPage) * heldrules::kMaxStreams <= 0x1000, "one page");
+
+struct Stream {
+    heldrules::SlotState state = heldrules::SlotState::empty;
+    bool held = false;  // our reference is registered with the manager
+    std::uint8_t guid[16] = {};
+    char path[96] = {};
+    double asked_ms = 0, done_ms = 0;
+    std::uintptr_t res = 0;
+    RefPage* ref = nullptr;
+};
+Stream g_streams[heldrules::kMaxStreams];
+RefPage* g_ref_page = nullptr;
+heldrules::StreamMode g_stream_mode = heldrules::StreamMode::stream;
+bool g_force_stream = false;
+int g_stream_ok = -1;  // -1 not checked, 0 off (a check failed or a call faulted), 1 ok
+char g_stream_why[160] = "not checked";
+std::uint32_t g_st_asked = 0, g_st_loaded = 0, g_st_timeouts = 0, g_st_wrong = 0, g_st_full = 0, g_st_made = 0;
+
+bool StreamChecked() {
+    if (g_stream_ok >= 0) return g_stream_ok == 1;
+    const std::uintptr_t b = mem::Base();
+    const char* why = nullptr;
+    if (!mem::CodeMatches(b + kStrCtor, kStrCtorSig)) why = "the String ctor 0x14190AA00 differs";
+    else if (!mem::CodeMatches(b + kStrDtor, kStrDtorSig)) why = "the String dtor 0x14190AD20 differs";
+    else if (!mem::CodeMatches(b + kRefCopy, kRefCopySig)) why = "the StreamingRef copy 0x141DDB460 differs";
+    else if (!mem::CodeMatches(b + kRefRelease, kRefReleaseSig)) why = "the StreamingRef release 0x141DE4320 differs";
+    else if (!mem::CodeMatches(b + kRefRegister, kRefRegisterSig) || Q(b + kMgrVtable + 0x10) != b + kRefRegister)
+        why = "the streaming manager's register (vtable 0x143C1DEC8 +0x10 = 0x141DE3F30) differs";
+    g_stream_ok = why ? 0 : 1;
+    std::snprintf(g_stream_why, sizeof(g_stream_why), "%s", why ? why : "ok");
+    Log("[gear] held items: streaming a weapon resource we do not own: %s", why ? why : "the String / StreamingRef / manager addresses verified (on)");
+    if (why) Log("[gear] held items: byte check FAILED for the stream (%s): an item we do not own is drawn as its class fallback prop", why);
+    return g_stream_ok == 1;
+}
+
+bool CallStr(std::uintptr_t fn, void* str, const char* text) noexcept {  // ctor (text) or dtor (text null)
+    __try {
+        if (text) reinterpret_cast<void (*)(void*, const char*)>(fn)(str, text);
+        else reinterpret_cast<void (*)(void*)>(fn)(str);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallRef(std::uintptr_t fn, void* a, void* b) noexcept {  // copy (a dst, b src) or release (a, b null)
+    __try {
+        if (b) reinterpret_cast<void (*)(void*, void*)>(fn)(a, b);
+        else reinterpret_cast<void (*)(void*)>(fn)(a);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void StreamOff(const char* why) {
+    g_stream_ok = 0;
+    std::snprintf(g_stream_why, sizeof(g_stream_why), "%s", why);
+    Log("[gear] held items: the stream FAULTED (%s): off for this game run; an item we do not own is drawn as its class fallback prop", why);
+}
+
+// Registers slot s's StreamingRef {path, guid} with the local player's streaming manager.
+bool StreamAsk(game::Entity* local, Stream& s, char* why, std::size_t cap) {
+    if (!g_ref_page) {
+        g_ref_page = static_cast<RefPage*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (!g_ref_page) return std::snprintf(why, cap, "out of memory"), false;
+        std::memset(g_ref_page, 0, 0x1000);
+    }
+    if (!s.ref) s.ref = &g_ref_page[&s - g_streams];
+    RefPage* r = s.ref;
+    const std::uintptr_t b = mem::Base();
+    const std::uintptr_t sam = reinterpret_cast<std::uintptr_t>(local);
+    const std::uintptr_t sbox = sam ? Q(sam + kEntResRef) : 0;
+    std::uint64_t sblk[2] = {};
+    if (!sbox || !mem::Read(sbox, sblk, sizeof(sblk))) return std::snprintf(why, cap, "the local player's resource reference is unreadable"), false;
+    const std::uintptr_t mgr = sblk[1] & 0xFFFFFFFFFFFFFull;
+    if (!mgr || Q(mgr) != b + kMgrVtable) return std::snprintf(why, cap, "the streaming manager is not there"), false;
+    std::uint8_t stop = 0;
+    if (Rd(mgr + 0x99, stop) && stop) return std::snprintf(why, cap, "the streaming manager refuses loads now (+0x99 set)"), false;
+    std::memset(&r->proxy, 0, sizeof(r->proxy));
+    r->proxy.hash = -1;
+    std::memcpy(r->proxy.guid, s.guid, 16);
+    if (!CallStr(b + kStrCtor, &r->proxy.str, s.path) || !r->proxy.str) {
+        StreamOff("the String ctor");
+        return std::snprintf(why, cap, "the String ctor FAULTED"), false;
+    }
+    r->src_box[0] = reinterpret_cast<std::uint64_t>(&r->proxy);
+    r->src_box[1] = (static_cast<std::uint64_t>(kStreamPriority) << 52) | mgr;
+    r->src_field = reinterpret_cast<std::uint64_t>(r->src_box);
+    r->box[0] = r->box[1] = 0;
+    r->field = reinterpret_cast<std::uint64_t>(r->box);
+    const bool ok = CallRef(b + kRefCopy, &r->field, &r->src_field);
+    const bool dtor = CallStr(b + kStrDtor, &r->proxy.str, nullptr);  // the manager copied the String (refcounted)
+    std::memset(&r->proxy, 0, sizeof(r->proxy));
+    r->src_box[0] = r->src_box[1] = 0;
+    if (!ok || !dtor) {
+        StreamOff(ok ? "the String dtor" : "the StreamingRef copy");
+        return std::snprintf(why, cap, "the StreamingRef copy %s", ok ? "worked, the String dtor FAULTED" : "FAULTED"), false;
+    }
+    if (!r->box[0]) return std::snprintf(why, cap, "the manager did not register the reference"), false;
+    s.held = true;
+    return true;
+}
+std::uintptr_t StreamLoaded(const Stream& s) {
+    std::uint64_t blk[2] = {};
+    if (!s.ref || !s.held || !mem::Read(reinterpret_cast<std::uintptr_t>(s.ref->box), blk, sizeof(blk))) return 0;
+    const bool loaded = blk[0] && static_cast<std::int8_t>(static_cast<std::uint8_t>(blk[1] >> 52)) < 0;
+    return loaded ? Q(blk[0] + 0x20) : 0;
+}
+void StreamRelease(Stream& s) {
+    if (!s.held || !s.ref) return;
+    const bool ok = CallRef(mem::Base() + kRefRelease, &s.ref->field, nullptr);
+    s.ref->box[0] = s.ref->box[1] = 0;
+    s.held = false;
+    s.res = 0;
+    if (!ok) StreamOff("the StreamingRef release");
+}
+
+// The streamed R for (path, guid): 0 with *pending (asked or loading: ask again shortly) or without (it failed / is off).
+std::uintptr_t StreamFor(game::Entity* local, const char* path, const std::uint8_t (&guid)[16], double now, bool* pending, char* why, std::size_t cap) {
+    *pending = false;
+    if (!heldrules::Streamable(path)) return std::snprintf(why, cap, "not a weapon resource we stream"), 0;
+    if (!StreamChecked()) return std::snprintf(why, cap, "the stream is off (%s)", g_stream_why), 0;
+    Stream* s = nullptr;
+    Stream* free_slot = nullptr;
+    for (Stream& k : g_streams) {
+        if (k.state != heldrules::SlotState::empty && std::strcmp(k.path, path) == 0 && std::memcmp(k.guid, guid, 16) == 0) s = &k;
+        if (!free_slot && k.state == heldrules::SlotState::empty) free_slot = &k;
+    }
+    if (!s) {
+        if (!free_slot) {
+            if (++g_st_full <= 5) Log("[gear] held items: more than %u different streamed items this game run: '%s' is not streamed", heldrules::kMaxStreams, path);
+            return std::snprintf(why, cap, "the %u stream slots are taken", heldrules::kMaxStreams), 0;
+        }
+        s = free_slot;
+        RefPage* const keep = s->ref;
+        *s = Stream{};
+        s->ref = keep;
+        std::memcpy(s->guid, guid, 16);
+        std::snprintf(s->path, sizeof(s->path), "%s", path);
+        s->state = heldrules::SlotState::failed;  // until asked
+        s->done_ms = -1e18;
+    }
+    if (heldrules::StreamRetryDue(s->state, now, s->done_ms)) {
+        char w[160] = {};
+        if (!StreamAsk(local, *s, w, sizeof(w))) {
+            s->done_ms = now;
+            Log("[gear] held items: '%s' %02x%02x%02x%02x...: the stream was NOT asked: %s", path, guid[3], guid[2], guid[1], guid[0], w);
+            return std::snprintf(why, cap, "the stream was not asked: %s", w), 0;
+        }
+        s->state = heldrules::SlotState::loading;
+        s->asked_ms = now;
+        ++g_st_asked;
+        Log("[gear] held items: streaming '%s' %02x%02x%02x%02x... by GUID (an item we do not own): StreamingRef registered (#%u)", path, guid[3], guid[2],
+            guid[1], guid[0], g_st_asked);
+    }
+    if (s->state == heldrules::SlotState::loading) {
+        const std::uintptr_t res = StreamLoaded(*s);
+        const heldrules::SlotState next = heldrules::StreamStep(s->state, res != 0, now, s->asked_ms);
+        if (next == heldrules::SlotState::ready) {
+            std::uint8_t g[16] = {};
+            const char* tn = TypeOf(res);
+            const bool same = std::strcmp(tn, "DSWeaponEntityResource") == 0 && mem::Read(res + 0x08, g, 16) && std::memcmp(g, guid, 16) == 0;
+            if (!same) {
+                ++g_st_wrong;
+                StreamRelease(*s);
+                s->state = heldrules::SlotState::failed;
+                s->done_ms = now;
+                Log("[gear] held items: '%s': the loaded object %p is %s%s: released", path, reinterpret_cast<void*>(res), tn,
+                    std::strcmp(tn, "DSWeaponEntityResource") == 0 ? " with another GUID" : ", not a DSWeaponEntityResource");
+                return std::snprintf(why, cap, "the loaded object is not the item's resource"), 0;
+            }
+            s->state = next;
+            s->res = res;
+            s->done_ms = now;
+            ++g_st_loaded;
+            Log("[gear] held items: '%s' streamed in %.2f s: DSWeaponEntityResource %p (kept for this game run)", path, (now - s->asked_ms) / 1000.0,
+                reinterpret_cast<void*>(res));
+        } else if (next == heldrules::SlotState::failed) {
+            ++g_st_timeouts;
+            StreamRelease(*s);
+            s->state = next;
+            s->done_ms = now;
+            Log("[gear] held items: '%s' did NOT stream in %.0f s: released (asked again in %.0f s)", path, heldrules::kStreamTimeoutMs / 1000.0,
+                heldrules::kStreamRetryMs / 1000.0);
+            return std::snprintf(why, cap, "the stream timed out"), 0;
+        } else {
+            *pending = true;
+            return std::snprintf(why, cap, "streaming by GUID (%.1f s)", (now - s->asked_ms) / 1000.0), 0;
+        }
+    }
+    if (s->state == heldrules::SlotState::ready && s->res) return s->res;
+    return std::snprintf(why, cap, "the stream failed (asked again later)"), 0;
+}
+
 }  // namespace
 
 bool Available(char* why, std::size_t cap) noexcept {
@@ -361,24 +594,41 @@ bool Available(char* why, std::size_t cap) noexcept {
     return g_chk.ok && !g_off;
 }
 
-bool Create(game::Entity* local, const char* path, const std::uint8_t (&guid)[16], const game::WorldTransform& at, game::Entity** out, bool* approx,
+bool Create(game::Entity* local, const char* path, const std::uint8_t (&guid)[16], const game::WorldTransform& at, game::Entity** out, Outcome* o,
             char* why, std::size_t cap) noexcept {
     *out = nullptr;
-    *approx = false;
-    if (!Available(why, cap)) return false;
-    std::uintptr_t r = FindResource(local, path, guid, false);
-    if (!r) {
-        r = FindResource(local, path, guid, true);
-        *approx = r != 0;
+    *o = Outcome{};
+    bool* const approx = &o->approx;
+    if (!Available(why, cap)) {
+        o->final_no = true;
+        return false;
+    }
+    // round 46 (G102): our own exact, our own at another level, else the item streamed by GUID
+    const std::uintptr_t own = g_force_stream ? 0 : FindResource(local, path, guid, false);
+    const std::uintptr_t lvl = own || g_force_stream ? 0 : FindResource(local, path, guid, true);
+    const heldrules::Source src = heldrules::PickSource(own != 0, lvl != 0, g_stream_mode == heldrules::StreamMode::stream, g_force_stream);
+    o->source = src;
+    std::uintptr_t r = src == heldrules::Source::own ? own : src == heldrules::Source::own_level ? lvl : 0;
+    *approx = src == heldrules::Source::own_level;
+    if (src == heldrules::Source::streamed) {
+        char w[160] = {};
+        r = StreamFor(local, path, guid, static_cast<double>(GetTickCount64()), &o->pending, w, sizeof(w));
+        if (!r) {
+            if (!o->pending) ++g_not_owned, o->final_no = true;
+            std::snprintf(why, cap, "not in our own inventory%s; %s", g_force_stream ? " (TEST: our own ignored, gear 26 4)" : "", w);
+            return false;
+        }
     }
     if (!r) {
         ++g_not_owned;
-        std::snprintf(why, cap, "not in our own inventory (no weapon entity of that resource under our Sam)");
+        o->final_no = true;
+        std::snprintf(why, cap, "not in our own inventory (no weapon entity of that resource under our Sam; held_stream %d)", static_cast<int>(g_stream_mode));
         return false;
     }
     Clone* cl = CloneFor(r, path, guid, why, cap);
     if (!cl) {
         ++g_refused;
+        o->final_no = true;
         return false;
     }
     game::Entity* e = nullptr;
@@ -402,11 +652,13 @@ bool Create(game::Entity* local, const char* path, const std::uint8_t (&guid)[16
         std::snprintf(g_off_why, sizeof(g_off_why), "creating a held clone of '%s' FAULTED: held clones off for this session", path);
         Log("[gear] %s", g_off_why);
         std::snprintf(why, cap, "%s", g_off_why);
+        o->final_no = true;
         return false;
     }
     if (!e) {
         ++g_refused;
         std::snprintf(why, cap, "CreateEntity gave no entity");
+        o->final_no = true;
         return false;
     }
     // A plain Entity, without the weapon's sound (the filtered list was used) and with no representation of the weapon's:
@@ -423,22 +675,43 @@ bool Create(game::Entity* local, const char* path, const std::uint8_t (&guid)[16
         Log("[gear] %s", g_off_why);
         std::snprintf(why, cap, "%s", g_off_why);
         ++g_refused;
+        o->final_no = true;
         return false;
     }
     if (*approx) ++g_approx;
+    if (src == heldrules::Source::streamed) ++g_st_made;
     ++g_created;
     ++cl->created;
     *out = e;
     std::snprintf(why, cap, "held clone %p (%s, representation %s) of resource %p%s", static_cast<void*>(e), TypeOf(ea), rep_t, reinterpret_cast<void*>(r),
-                  *approx ? " (another level of the item: approximate)" : "");
+                  *approx ? " (another level of the item: approximate)" : src == heldrules::Source::streamed ? " (streamed by GUID: an item we do not own)" : "");
     return true;
 }
+
+void Configure(int stream_mode) noexcept {
+    g_stream_mode = heldrules::StreamModeOf(stream_mode);
+    Log("[gear] held_stream=%d: %s", static_cast<int>(g_stream_mode), heldrules::StreamModeText(g_stream_mode));
+}
+void SetStreamMode(int mode) noexcept { g_stream_mode = heldrules::StreamModeOf(mode); }
+int StreamMode() noexcept { return static_cast<int>(g_stream_mode); }
+void SetForceStream(bool on) noexcept { g_force_stream = on; }
+bool ForceStream() noexcept { return g_force_stream; }
 
 void Info(char* msg, std::size_t cap) noexcept {
     char why[200] = {};
     const bool ok = Available(why, sizeof(why));
-    std::snprintf(msg, cap, "held clones %s (%s): %u resource(s) re-typed, %u entities created (%u approximate), %u not owned, %u refused, %u faults",
-                  ok ? "on" : "OFF", why, g_nclones, g_created, g_approx, g_not_owned, g_refused, g_faults);
+    unsigned loading = 0, ready = 0, failed = 0;
+    for (const Stream& s : g_streams) {
+        loading += s.state == heldrules::SlotState::loading;
+        ready += s.state == heldrules::SlotState::ready;
+        failed += s.state == heldrules::SlotState::failed;
+    }
+    std::snprintf(msg, cap,
+                  "held clones %s (%s): %u resource(s) re-typed, %u entities created (%u approximate, %u streamed), %u not owned, %u refused, %u faults; "
+                  "stream (held_stream %d%s): %s, %u asked, %u loaded, %u timed out, %u wrong object; slots %u ready, %u loading, %u failed",
+                  ok ? "on" : "OFF", why, g_nclones, g_created, g_approx, g_st_made, g_not_owned, g_refused, g_faults, static_cast<int>(g_stream_mode),
+                  g_force_stream ? ", TEST: our own ignored" : "", g_stream_ok < 0 ? "not checked" : g_stream_ok ? "ok" : g_stream_why, g_st_asked, g_st_loaded,
+                  g_st_timeouts, g_st_wrong, ready, loading, failed);
 }
 
 }  // namespace st::held

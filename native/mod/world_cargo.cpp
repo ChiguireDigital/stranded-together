@@ -1,0 +1,1057 @@
+// Round 43 (M9 G68): cargo on the ground in both worlds, and the host's cargo table (world_cargo.hpp; the pure part in
+// world_cargo_rules.hpp; docs/coop-session.md "World cargo").
+#include "world_cargo.hpp"
+
+#include <windows.h>
+
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+
+#include "automation.hpp"
+#include "bag_model.hpp"
+#include "cargo_rules.hpp"
+#include "coop_session.hpp"
+#include "dev_tools.hpp"
+#include "game_api.hpp"
+#include "link.hpp"
+#include "log.hpp"
+#include "native_ui.hpp"
+#include "partner_gear.hpp"
+#include "partner_holo.hpp"
+#include "partner_source.hpp"
+#include "scene_sync.hpp"
+#include "vehicle_sync.hpp"
+
+namespace st::wcargo {
+namespace {
+namespace R = wcargorules;
+namespace mem = partner::mem;
+using game::WorldTransform;
+
+// ---------------------------------------------------------------- the game's baggage manager (ds.exe RVAs)
+// [0x147BF4968]: DSBaggage2 pieces at +0x20 + i * 0x240, 7832 slots (actor_census.cpp, shot_sync.cpp, dev_tools.cpp). Each piece:
+// +0x21 in use, +0x28 its DSGameBaggageListItem (+0x34 NameCode, +0x3B case, +0x3E volume, +0x54 ContentsDurability), +0x34 the
+// contents life, +0x38 the place (3 doubles), +0x50 the rotation rows (9 floats), +0x80 held (1), +0x90 the holder, +0xB0 the
+// order, +0xD8 its entity index (-1: none; a piece lying in the world has one).
+constexpr std::uintptr_t kMgrGlobal = 0x7BF4968;
+constexpr std::uintptr_t kArray = 0x20, kStride = 0x240, kUse = 0x21, kItem = 0x28, kLife = 0x34, kPos = 0x38, kRot = 0x50, kHeld = 0x80, kHolder = 0x90,
+                         kMission = 0xB0, kEntity = 0xD8;
+constexpr std::uintptr_t kBagFlags = 0x204;  // DSBaggage2 flags (round 43: 0x80 delivered)
+constexpr std::uint32_t kBagDelivered = 0x80;
+constexpr std::uintptr_t kLiCode = 0x34, kLiCase = 0x3B, kLiVolume = 0x3E, kLiLifeDur = 0x54;
+constexpr unsigned kBagMax = 7832;
+struct Site {
+    std::uintptr_t rva;
+    const char* sig;
+    const char* name;
+};
+// clang-format off
+constexpr Site kSites[] = {
+    {0x2CD1380, "40 53 48 83 EC 20 48 8B 1D DB 35 F2 04 81 E1 FF FF 1F 00 8B C1 81 F9 FF FF 1F 00 74 30 25 FF 1F 00 00 48 8D 04 C0 48 C1 E0 06 "
+                "80 7C 18 41 00 74 1C 48 8D 53 20 48 03 D0", "the baggage array (+0x20, 0x240 each, +0x21 in use)"},
+    {0x2CA898B, "49 63 88 20 D6 44 00 49 8D 98 30 D6 44 00", "the baggage array's end (+0x44D620)"},
+    {0x2CD9107, "80 BB 80 00 00 00 01 75 2D 40 84 ED 74 76 48 8B 83 90 00 00 00 0F B6 48 01", "the place step: +0x80 held, +0x90 holder"},
+    {0x1FFF050, "48 8B 81 B0 00 00 00 C3", "DSBaggage2_GetMissionId (+0xB0)"},
+    {0x2CA8F10, "49 8B 37 C5 F8 10 56 38 C5 FB 10 4E 48", "the baggage range query: the place +0x38"},
+    {0x2CD1F60, "48 8B 41 28 0F B6 40 3B C3", "DSBaggage2_GetBaggageCaseType (list item +0x28, case +0x3B)"},
+    {0x2C364EB, "83 BB D8 00 00 00 FF 75 4A 48 8B 8B 48 01 00 00", "a piece's entity index (+0xD8, -1 none)"},
+    {0x2C5AD70, "44 8B 52 34 45 0F B6 D8 0F B6 42 3B 4C 8B C2 4C 8B C9 41 81 FA 71 5C 3F 09", "the model chooser (list item +0x34 NameCode, +0x3B case)"},
+};
+// Round 43 review fix: the live "where is his piece" read (LiveWhere) reads its holder slot's +0 carrier type and +0x28 carrier:
+// the slot removal 0x142CA0490 reads both (mov rax,[rsi+0x28]; cmp byte [rax],8; ...; movzx ecx,byte [rsi]). A mismatch: no
+// carrier is read (a held piece counts as on his Sam, none as in his shared vehicle: no grant from a vehicle), logged.
+constexpr std::uintptr_t kSlotCarrierSite = 0x2CA050D;
+constexpr const char* kSlotCarrierSig = "48 8B 46 28 41 B7 01 80 38 08 75 10 83 7E 04 00 B8 01 00 00 00 40 0F B6 ED 0F 44 E8 0F B6 0E 8D 41 FE 3C 03";
+constexpr std::uintptr_t kSlotCarrierType = 0x0, kSlotCarrier = 0x28;
+constexpr const char* kLifeSig = "48 8B 41 28 C5 E8 57 D2 C5 F8 57 C0 8B 50 54 C4 E1 EA 2A D2 C5 F8 2E D0 7A 02 74 1B C5 FA 10 49 34 C5 F2 5E D2";
+// clang-format on
+constexpr std::uintptr_t kLifeGetter = 0x2CD1FE0;  // GetContentsLifeRate: +0x34 / list item +0x54
+
+constexpr double kTickMs = 250;           // props and the receive queue
+constexpr double kStaleMs = 15000;        // a partner census older than this: its props go
+constexpr double kRequestRetryMs = 3000;  // the guest resends an unanswered request (the same id)
+constexpr unsigned kRequestTries = 4;
+constexpr unsigned kLocalMax = 256;       // pieces near this Sam kept per read (census pick, twins)
+constexpr unsigned kPropLogs = 40;
+
+// ---------------------------------------------------------------- state
+int g_role = 0;  // 1 host, 2 guest
+R::Gate g_gate = R::Gate::off_solo;
+bool g_on = false, g_sites_ok = false, g_life_ok = false;
+const char* g_off_why = "";
+bool g_test_grant = false;  // debug op 3 (host; dev tools and redirected saves): a grant is decided in the table only
+GrantFn g_grant_fn = nullptr;
+AnswerFn g_answer_fn = nullptr;
+HandFn g_hand_fn = nullptr;          // round 43 (G69): BAG1 types 4 / 5
+HandFn g_dlv_fn = nullptr;           // round 43 (G67): BAG1 types 6 / 7 (delivery.cpp)
+ProxySidFn g_proxy_sid_fn = nullptr; // round 43 (G69): her proxies' session ids in her census
+HandFn g_veh_fn = nullptr;           // round 43 (G71): BAG1 type 8 (vehicle_cargo.cpp)
+HandFn g_theft_fn = nullptr;         // round 43 (G73): BAG1 type 9 (mule_theft.cpp)
+SkipFn g_skip_fn = nullptr;          // round 43 (G71): pieces in a shared vehicle's carrier (not ground, not on Sam)
+CarrierFn g_car_fn = nullptr;        // round 43 review fix: a carrier is a live shared vehicle's (vehicle_cargo.cpp, read now)
+bool g_where_ok = false;             // round 43 review fix: the holder slot's carrier fields' byte check
+
+double g_next_census = 0, g_next_tick = 0, g_last_send = -1e18;
+std::uint32_t g_seq = 0, g_world = 0;
+bool g_world_known = false;
+bool g_peer = false, g_peer_said_no = false;
+std::uint32_t g_link_gen = 0;
+R::Memo g_memo;
+R::Census g_last_sent, g_local_census;
+bool g_have_sent = false;
+R::Piece g_local[kLocalMax];  // this world's pieces on the ground near this Sam (and kHeld), for the twin checks
+unsigned g_n_local = 0;
+float g_sam[3] = {};
+bool g_have_sam = false;
+
+R::Census g_rx;  // the partner's last census
+bool g_have_rx = false;
+double g_rx_ms = 0;
+
+struct Prop {
+    bool used = false;
+    std::uint16_t idx = 0, sid = 0;
+    std::uint32_t code = 0;
+    std::uint8_t model = R::kModelNone;
+    float pos[3] = {};
+    float q[4] = {0, 0, 0, 1};
+    holo::Spawn sp;
+    bool live = false, rep_checked = false, checked = false;
+    double live_ms = 0, coll_next_ms = 0;
+    int coll_again = 0;
+};
+Prop g_props[R::kMaxPieces];
+bool g_props_off = false;  // a collision that would not stay off or a fault: no more props this game run
+const char* g_props_off_why = "";
+bool g_model_refused[R::kDrawModels] = {};
+
+R::Table g_table;  // host
+std::uint32_t g_synth_req = 0x80000000u;
+
+struct Pending {
+    std::uint32_t id = 0;
+    std::uint16_t sid = 0;
+    std::uint32_t code = 0;
+    float pos[3] = {};
+    double sent_ms = 0;
+    unsigned tries = 0;
+};
+Pending g_pending[4];
+// Round 43 review fix: her request ids carry a per-process nonce (bits 16..30) above a counter, so a rejoin's ids never match
+// the previous session's answers in the host's cache (an older host keys them on the id alone).
+std::uint32_t g_req_nonce = 0, g_req_count = 0;
+R::AnsweredIds g_answered;  // guest: the requests the host answered (a second answer to one is ignored)
+
+// counters
+unsigned g_reads = 0, g_sent = 0, g_rx_census = 0, g_rx_bad = 0, g_rx_req = 0, g_rx_ans = 0, g_props_made = 0, g_props_failed = 0, g_props_removed = 0,
+         g_requests = 0, g_granted = 0, g_refused = 0, g_revokes = 0, g_host_pickups = 0, g_send_fail = 0, g_lines = 0;
+double g_place_err_max = 0;
+
+std::uintptr_t B(std::uintptr_t rva) { return mem::Base() + rva; }
+const char* RoleName() { return g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo"; }
+const char* Partner() { return g_role == 1 ? "the guest" : "the host"; }
+void Put(char* msg, std::size_t cap, const char* fmt, ...) {
+    if (!msg || !cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(msg, cap, fmt, ap);
+    va_end(ap);
+}
+const char* ModelText(std::uint8_t m) { return m < R::kDrawModels ? cargorules::ModelName(m) : "no model"; }
+
+bool CheckSites() {
+    const std::uintptr_t b = mem::Base();
+    if (!b) return g_off_why = "no ds.exe image", false;
+    for (const Site& s : kSites)
+        if (!mem::CodeMatches(b + s.rva, s.sig)) {
+            Log("[wcargo] byte check FAILED: %s at 0x%llX", s.name, static_cast<unsigned long long>(0x140000000ull + s.rva));
+            return g_off_why = "a byte check failed", false;
+        }
+    if (mem::RipTarget(b + 0x2CD1380 + 6, 3, 7) != b + kMgrGlobal) {
+        Log("[wcargo] byte check FAILED: the baggage manager global (AddBaggageToTemporaryList)");
+        return g_off_why = "a byte check failed", false;
+    }
+    g_where_ok = mem::CodeMatches(b + kSlotCarrierSite, kSlotCarrierSig);
+    if (!g_where_ok)
+        Log("[wcargo] the slot removal 0x142CA050D (a slot's +0 carrier type, +0x28 carrier) does not match: the live read of his piece reads no carrier "
+            "(held: on his Sam; never in his shared vehicle)");
+    g_life_ok = mem::CodeMatches(b + kLifeGetter, kLifeSig);
+    if (!g_life_ok) Log("[wcargo] the contents-life getter 0x142CD1FE0 does not match: no condition is sent (unknown)");
+    return true;
+}
+
+bool LocalSam(float out[3]) {
+    game::Entity* e = nullptr;
+    WorldTransform t{};
+    if (!game::TryGetLocalPlayer(&e) || !e || !game::TryGetTransform(e, &t)) return false;
+    out[0] = static_cast<float>(t.pos.x), out[1] = static_cast<float>(t.pos.y), out[2] = static_cast<float>(t.pos.z);
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+}
+
+// A list item that is a DSGameBaggageListItem (its vtable's verdict cached).
+bool ListItemOk(std::uintptr_t li) {
+    static std::uintptr_t ok_vt[8] = {}, bad_vt[8] = {};
+    static unsigned n_ok = 0, n_bad = 0;
+    const std::uintptr_t vt = li ? mem::Q(li) : 0;
+    if (!vt) return false;
+    for (unsigned i = 0; i < n_ok; ++i)
+        if (ok_vt[i] == vt) return true;
+    for (unsigned i = 0; i < n_bad; ++i)
+        if (bad_vt[i] == vt) return false;
+    const char* n = partner::TypeName(reinterpret_cast<const void*>(li));
+    const bool ok = n && std::strcmp(n, "DSGameBaggageListItem") == 0;
+    if (ok && n_ok < 8) ok_vt[n_ok++] = vt;
+    else if (!ok && n_bad < 8) bad_vt[n_bad++] = vt;
+    return ok;
+}
+
+// ---------------------------------------------------------------- the census of this world
+struct Near {
+    R::Seen s;
+    std::uintptr_t bag = 0;
+    double pos[3] = {};
+    float rot[3][3] = {};
+    std::uint8_t use = 0;
+    std::uint64_t mission = 0;
+};
+Near g_near[kLocalMax];
+
+// Reads every piece in use: those lying near this Sam (ground) and those on this Sam. Fault-free reads only.
+unsigned ReadNear(const float sam[3], unsigned* in_use) {
+    const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
+    if (!mgr) return 0;
+    constexpr unsigned kChunk = 256;
+    static std::uint8_t buf[kChunk * kStride];
+    unsigned n = 0, used = 0;
+    const double lim = R::kDrawM + R::kTwinM + 5;
+    for (unsigned base = 0; base < kBagMax; base += kChunk) {
+        const unsigned cnt = kBagMax - base < kChunk ? kBagMax - base : kChunk;
+        if (!mem::Read(mgr + kArray + kStride * base, buf, kStride * cnt)) continue;
+        for (unsigned j = 0; j < cnt; ++j) {
+            const std::uint8_t* b = buf + kStride * j;
+            const std::uint8_t t = b[kUse];
+            if (!t) continue;
+            ++used;
+            if (g_skip_fn && g_skip_fn(static_cast<std::uint16_t>(base + j))) continue;  // G71: in a shared vehicle (vehicle_cargo's census)
+            double p[3];
+            std::memcpy(p, b + kPos, sizeof(p));
+            if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) continue;
+            const double dx = p[0] - sam[0], dy = p[1] - sam[1], dz = p[2] - sam[2];
+            const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (d > lim) continue;
+            std::int32_t eidx = -1;
+            std::uint64_t holder = 0;
+            std::memcpy(&eidx, b + kEntity, 4);
+            std::memcpy(&holder, b + kHolder, 8);
+            const std::uint8_t held = b[kHeld];
+            // Round 43 (G67): a piece a delivery took (+0x204 bit 0x80, the game's delivered flag) is the game's now, not cargo.
+            std::uint32_t bflags = 0;
+            std::memcpy(&bflags, b + kBagFlags, 4);
+            if (bflags & kBagDelivered) continue;
+            const bool ground = !holder && held != 1 && eidx >= 0 && (static_cast<std::uint8_t>(t - 1) < 8 || t > 10);
+            const bool on_sam = held == 1 && d <= R::kOnSamM;
+            if (!ground && !on_sam) continue;
+            std::uintptr_t li = 0;
+            std::memcpy(&li, b + kItem, 8);
+            if (!ListItemOk(li)) continue;
+            std::uint32_t code = 0;
+            if (!mem::Rd(li + kLiCode, code)) continue;
+            if (n >= kLocalMax) continue;
+            Near& x = g_near[n++];
+            x = Near{};
+            x.s.idx = static_cast<std::uint16_t>(base + j), x.s.code = code, x.s.ground = ground, x.s.on_sam = on_sam, x.s.dist = d;
+            x.bag = mgr + kArray + kStride * (base + j);
+            std::memcpy(x.pos, p, sizeof(p));
+            std::memcpy(x.rot, b + kRot, sizeof(x.rot));
+            x.use = t;
+            std::memcpy(&x.mission, b + kMission, 8);
+        }
+    }
+    if (in_use) *in_use = used;
+    return n;
+}
+
+// Fills one census piece from a near piece (the list item's fields read now).
+void FillPiece(const Near& x, std::uint8_t flags, R::Piece& p) {
+    p = R::Piece{};
+    p.idx = x.s.idx, p.code = x.s.code, p.flags = flags;
+    p.pos[0] = static_cast<float>(x.pos[0]), p.pos[1] = static_cast<float>(x.pos[1]), p.pos[2] = static_cast<float>(x.pos[2]);
+    R::QuatFromRows(x.rot, p.q);
+    p.use = x.use;
+    if (x.mission) p.flags |= R::kOrder, p.order = static_cast<std::uint16_t>(x.mission & 0xFFFF);
+    const std::uint8_t m = gear::CargoModelOf(x.bag);
+    p.model = m < R::kDrawModels ? m : R::kModelNone;
+    const std::uintptr_t li = mem::Q(x.bag + kItem);
+    std::uint8_t lf[4] = {};
+    if (li && mem::Read(li + kLiCase, lf, sizeof(lf))) p.kase = lf[0], p.vol = lf[3];
+    if (g_life_ok && li) {
+        float life = 0;
+        std::uint32_t dur = 0;
+        if (mem::Rd(x.bag + kLife, life) && mem::Rd(li + kLiLifeDur, dur)) p.life = cargorules::CondByte(life, dur);
+    }
+}
+
+// This world's census now (pieces + the memo), into g_local_census; the local list for the twin checks.
+bool BuildCensus(double now, unsigned* in_use) {
+    if (!LocalSam(g_sam)) return g_have_sam = false, false;
+    g_have_sam = true;
+    const unsigned n = ReadNear(g_sam, in_use);
+    static R::Seen seen[kLocalMax];
+    for (unsigned i = 0; i < n; ++i) seen[i] = g_near[i].s;
+    unsigned pick[R::kMaxPieces];
+    std::uint8_t fl[R::kMaxPieces];
+    double radius = 0;
+    bool complete = false;
+    const unsigned k = R::PickCensus(seen, n, g_memo, pick, fl, &radius, &complete);
+    R::Census& c = g_local_census;
+    c = R::Census{};
+    c.flags = static_cast<std::uint8_t>((g_role == 1 ? R::kFromHost : 0) | (complete ? R::kComplete : 0));
+    c.sender_ms = static_cast<std::uint32_t>(now);
+    c.world = coop::LocalWorldSerial();
+    std::memcpy(c.sam, g_sam, sizeof(c.sam));
+    c.radius = static_cast<float>(radius);
+    c.n = static_cast<std::uint8_t>(k);
+    for (unsigned j = 0; j < k; ++j) {
+        FillPiece(g_near[pick[j]], fl[j], c.p[j]);
+        if (g_role == 2 && g_proxy_sid_fn) c.p[j].sid = g_proxy_sid_fn(c.p[j].idx, c.p[j].code);  // round 43 (G69): her proxy names his piece
+    }
+    // every ground piece near (for the twin checks against the partner's pieces)
+    g_n_local = 0;
+    for (unsigned i = 0; i < n && g_n_local < kLocalMax; ++i) {
+        if (!g_near[i].s.ground) continue;
+        R::Piece& p = g_local[g_n_local++];
+        p = R::Piece{};
+        p.idx = g_near[i].s.idx, p.code = g_near[i].s.code;
+        for (int a = 0; a < 3; ++a) p.pos[a] = static_cast<float>(g_near[i].pos[a]);
+    }
+    ++g_reads;
+    return true;
+}
+
+// ---------------------------------------------------------------- sending
+bool Send(const std::uint8_t* b, std::size_t n, const char* what) {
+    if (!n || !link::SendCombat(b, n)) {
+        ++g_send_fail;
+        if (g_send_fail <= 5) Log("[wcargo] %s: a %s was NOT sent (%s)", RoleName(), what, n ? "the link refused it" : "it did not encode");
+        return false;
+    }
+    return true;
+}
+void SendAnswer(const R::Answer& a) {
+    std::uint8_t b[R::kAnswerSize];
+    Send(b, R::EncodeAnswer(a, b, sizeof(b)), "BAG1 answer");
+}
+
+void LogEvents(const R::Events& ev) {
+    for (unsigned i = 0; i < ev.n; ++i) {
+        const R::Event& e = ev.e[i];
+        const char* w = e.world == R::kHostW ? "the host's world" : "the guest's world";
+        switch (e.kind) {
+            case R::Event::added: Log("[wcargo] host: table: piece sid %u (NameCode 0x%08X) added from %s", e.sid, e.code, w); break;
+            case R::Event::twin: Log("[wcargo] host: table: piece sid %u (NameCode 0x%08X) lies in both worlds (matched by NameCode and place)", e.sid, e.code); break;
+            case R::Event::picked_host:
+                ++g_host_pickups;
+                Log("[wcargo] host: table: piece sid %u (NameCode 0x%08X) picked up by the host: owner the host", e.sid, e.code);
+                break;
+            case R::Event::gone_world: Log("[wcargo] host: table: piece sid %u is no longer on the ground in %s", e.sid, w); break;
+            case R::Event::removed: Log("[wcargo] host: table: piece sid %u removed (in neither world)", e.sid); break;
+            case R::Event::revoke: {
+                ++g_revokes;
+                Log("[wcargo] host: table: piece sid %u: the guest's grant is revoked (%s)", e.sid,
+                    e.world == R::kHostW ? "the host picked it up: exactly one owner, the one who holds it" : "her world or the link went");
+                R::Answer a;
+                a.verdict = R::Verdict::revoked, a.owner = R::Owner::none, a.req = 0, a.sid = e.sid, a.code = e.code;
+                if (const R::Entry* x = g_table.Find(e.sid)) a.owner = x->owner;
+                if (g_peer) SendAnswer(a);
+                break;
+            }
+            case R::Event::world_reset: Log("[wcargo] host: table: %s was loaded again: its pieces' slots start over", w); break;
+            case R::Event::her_copy_taken:  // her copy of a piece in both worlds, picked up in her sandbox: answered by HerCopyClaims
+                Log("[wcargo] host: table: the guest picked up her copy of piece sid %u in her world: a pick-up request", e.sid);
+                break;
+        }
+    }
+    if (ev.lost) Log("[wcargo] host: table: %u more event(s) not logged", ev.lost);
+}
+
+int HostHeldNow(std::uint16_t sid);
+R::Answer HostClaim(const R::Request& r);
+
+void HerCopyClaims(const R::Events& ev) {
+    for (unsigned i = 0; i < ev.n; ++i) {
+        if (ev.e[i].kind != R::Event::her_copy_taken) continue;
+        R::Request r;
+        r.kind = R::ReqKind::her_copy, r.id = g_synth_req++, r.sid = ev.e[i].sid, r.code = ev.e[i].code;
+        const R::Answer a = HostClaim(r);
+        if (g_peer) SendAnswer(a);
+    }
+}
+
+void CensusTick(double now) {
+    unsigned in_use = 0;
+    if (!BuildCensus(now, &in_use)) return;
+    R::Census& c = g_local_census;
+    if (g_role == 1) {  // the host's table learns his world first, then his census carries its session ids and owners
+        R::Events ev;
+        g_table.Merge(R::kHostW, c.p, c.n, c.world, c.sam, c.radius, &ev);
+        LogEvents(ev);
+        HerCopyClaims(ev);
+        for (unsigned i = 0; i < c.n; ++i) {
+            R::Entry* x = g_table.BySlot(R::kHostW, c.p[i].idx, c.p[i].code);
+            if (!x) continue;
+            c.p[i].sid = x->sid;
+            if (x->owner == R::Owner::host) c.p[i].flags |= R::kOwnHost;
+            if (x->owner == R::Owner::guest) c.p[i].flags |= R::kOwnGuest;
+        }
+    }
+    if (!g_peer) return;
+    const bool changed = !g_have_sent || R::CensusMoved(g_last_sent, c);
+    if (!R::SendDue(changed, g_last_send, now)) return;
+    c.seq = ++g_seq;
+    std::uint8_t b[R::kMaxSize];
+    if (!Send(b, R::EncodeCensus(c, b, sizeof(b)), "BAG1 census")) return;
+    g_last_sent = c, g_have_sent = true, g_last_send = now;
+    ++g_sent;
+    if (changed && g_lines < 200) {
+        ++g_lines;
+        Log("[wcargo] %s: census #%u sent: %u piece(s) on the ground within %.0f m of this Sam%s (%u in use in this world)", RoleName(), c.seq, c.n,
+            static_cast<double>(c.radius), (c.flags & R::kComplete) ? ", complete" : "", in_use);
+        for (unsigned i = 0; i < c.n && i < 8; ++i) {
+            const R::Piece& p = c.p[i];
+            Log("[wcargo] %s:   piece #%u NameCode 0x%08X sid %u, %s (case %u), at (%.2f, %.2f, %.2f), %.1f m from this Sam%s%s%s%s", RoleName(), p.idx, p.code, p.sid,
+                ModelText(p.model), p.kase, static_cast<double>(p.pos[0]), static_cast<double>(p.pos[1]), static_cast<double>(p.pos[2]), R::Dist(p.pos, c.sam),
+                (p.flags & R::kHeld) ? ", now on this Sam (picked up)" : "", (p.flags & R::kFromSam) ? ", dropped by this player" : "",
+                (p.flags & R::kOrder) ? ", order cargo" : "", (p.flags & R::kOwnGuest) ? ", granted to the guest" : "");
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the host: requests
+// Round 43 review fix: where his piece at slot idx (NameCode code) is, read NOW (held, its holder slot's carrier and that
+// carrier's type; Sam's carrier wins), never from the 1 Hz census (vehicle_cargo's bitmap is only a hint, logged when it
+// disagrees). Fault-free reads only.
+R::Where LiveWhereAt(int idx, std::uint32_t code) {
+    if (idx < 0 || static_cast<unsigned>(idx) >= kBagMax) return R::Where::unknown;
+    const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
+    if (!mgr) return R::Where::unknown;
+    const std::uintptr_t bag = mgr + kArray + kStride * static_cast<unsigned>(idx);
+    std::uint8_t b[kEntity + 4];
+    if (!mem::Read(bag, b, sizeof(b))) return R::Where::unknown;
+    R::WhereIn in;
+    const std::uint8_t use = b[kUse];
+    std::uintptr_t li = 0, holder = 0;
+    std::memcpy(&li, b + kItem, 8);
+    std::memcpy(&holder, b + kHolder, 8);
+    std::uint32_t k = 0;
+    in.read = use && ListItemOk(li) && mem::Rd(li + kLiCode, k) && k == code;
+    in.valid_state = use && (static_cast<std::uint8_t>(use - 1) < 8 || use > 10);
+    in.held = b[kHeld];
+    in.has_holder = holder != 0;
+    std::int32_t ent = -1;
+    std::memcpy(&ent, b + kEntity, 4);
+    in.has_entity = ent >= 0;
+    if (holder && g_where_ok) {
+        std::uintptr_t car = 0;
+        in.holder_read = mem::Rd(holder + kSlotCarrierType, in.carrier_type) && mem::Rd(holder + kSlotCarrier, car) && car;
+        in.carrier_shared = in.holder_read && in.carrier_type != R::kCarrierSam && g_car_fn && g_car_fn(car);
+    }
+    return R::WhereOf(in);
+}
+
+int HostHeldNow(std::uint16_t sid) {
+    const R::Entry* x = g_table.Find(sid);
+    if (!x || x->idx[R::kHostW] < 0) return -1;
+    const int idx = x->idx[R::kHostW];
+    const R::Where w = LiveWhereAt(idx, x->code);
+    const bool hint = g_skip_fn && g_skip_fn(static_cast<std::uint16_t>(idx));  // vehicle_cargo's last census: only a hint
+    if (hint != (w == R::Where::shared_vehicle) && w != R::Where::unknown)
+        Log("[wcargo] host: piece sid %u (slot #%d): the last census had it %sin his shared vehicle; read now: %s (the live read decides)", sid, idx, hint ? "" : "not ",
+            R::WhereText(w));
+    return R::HeldNowOf(w);
+}
+
+R::Answer HostClaim(const R::Request& r) {
+    ++g_requests;
+    // which entry the claim names (by sid, else NameCode and place), for the live read and the grant handler
+    std::uint16_t sid = r.sid;
+    if (!g_table.Find(sid) || g_table.Find(sid)->code != r.code) {
+        sid = 0;
+        double bd = R::kTwinM;
+        for (const R::Entry& y : g_table.e)
+            if (y.used && y.code == r.code && R::Dist(y.pos, r.pos) <= bd) bd = R::Dist(y.pos, r.pos), sid = y.sid;
+    }
+    const int held_now = sid ? HostHeldNow(sid) : -1;
+    bool possible = g_test_grant;
+    const R::Entry* x = sid ? g_table.Find(sid) : nullptr;
+    if (!possible && g_grant_fn && x && x->owner == R::Owner::none && x->idx[R::kHostW] >= 0 && held_now != 1) possible = g_grant_fn(*x);
+    R::Events ev;
+    const R::Answer a = g_table.Claim(r, held_now, possible, &ev, g_link_gen);
+    LogEvents(ev);
+    if (a.verdict == R::Verdict::granted) ++g_granted;
+    else ++g_refused;
+    unsigned ho = 0, go = 0, gr = 0;
+    g_table.Owners(&ho, &go, &gr);
+    Log("[wcargo] host: the guest's %s request #%u for piece sid %u (NameCode 0x%08X): %s; owner %s (the host's piece read now: %s)%s; table owners: %u the host, %u the guest, %u "
+        "on the ground",
+        r.kind == R::ReqKind::her_copy ? "her-copy" : "pick-up", r.id, a.sid, r.code, R::VerdictText(a.verdict), R::OwnerText(a.owner),
+        held_now == 1 ? "on his Sam" : held_now == 0 ? "on the ground" : "not readable", g_test_grant && a.verdict == R::Verdict::granted ? " (test grant: the table only)" : "",
+        ho, go, gr);
+    return a;
+}
+
+// ---------------------------------------------------------------- props of the partner's pieces
+void RemoveProp(Prop& p, const char* why) {
+    if (!p.used) return;
+    char step[96] = {};
+    if (p.sp.e || p.sp.sp) holo::SpawnTeardown(p.sp, why, step, sizeof(step));
+    ++g_props_removed;
+    if (g_props_removed <= kPropLogs) Log("[wcargo] %s: prop of %s's piece #%u (%s) removed: %s", RoleName(), Partner(), p.idx, ModelText(p.model), why);
+    p = Prop{};
+}
+void ClearProps(const char* why) {
+    for (Prop& p : g_props) RemoveProp(p, why);
+}
+void PropsOff(const char* why) {
+    g_props_off = true;
+    g_props_off_why = why;
+    Log("[wcargo] %s: props of %s's cargo off for this game run: %s", RoleName(), Partner(), why);
+    ClearProps("props off");
+}
+WorldTransform AtOf(const R::Piece& p) {
+    WorldTransform t{};
+    t.pos.x = p.pos[0], t.pos.y = p.pos[1], t.pos.z = p.pos[2];
+    R::RowsFromQuat(p.q, t.rot.m);
+    return t;
+}
+
+void MakeProp(const R::Piece& p, double now) {
+    if (g_model_refused[p.model]) return;
+    Prop* slot = nullptr;
+    for (Prop& x : g_props)
+        if (!x.used) {
+            slot = &x;
+            break;
+        }
+    if (!slot) return;
+    const WorldTransform at = AtOf(p);
+    game::Entity* e = nullptr;
+    char why[200] = {};
+    if (!gear::MakeBagProp(p.model, at, &e, why, sizeof(why)) || !e) {
+        ++g_props_failed;
+        g_model_refused[p.model] = true;
+        Log("[wcargo] %s: prop of %s's piece #%u (%s) NOT made: %s (that model is not tried again this game run)", RoleName(), Partner(), p.idx, ModelText(p.model),
+            why[0] ? why : "no entity");
+        return;
+    }
+    Prop& s = *slot;
+    s = Prop{};
+    s.used = true;
+    s.idx = p.idx, s.sid = p.sid, s.code = p.code, s.model = p.model;
+    std::memcpy(s.pos, p.pos, sizeof(s.pos));
+    std::memcpy(s.q, p.q, sizeof(s.q));
+    s.sp.direct = true, s.sp.realized = true, s.sp.e = e;
+    partner::ReadVtable(e, &s.sp.vt);
+    partner::ReadGuid(e, &s.sp.guid);
+    partner::SetVisible(e, false);
+    partner::WakeIfAsleep(e);
+    if (!vsync::CopyCollisionOff(e, "world cargo prop")) {
+        RemoveProp(s, "its collision could not be turned off");
+        PropsOff("a prop's collision could not be turned off");
+        return;
+    }
+    if (!game::TrySetTransform(e, at)) {
+        RemoveProp(s, "set transform fault");
+        PropsOff("a transform could not be set");
+        return;
+    }
+    partner::SetVisible(e, true);
+    s.live = true, s.live_ms = now, s.coll_next_ms = now + 1000;
+    ++g_props_made;
+    if (g_props_made <= kPropLogs)
+        Log("[wcargo] %s: prop of %s's piece #%u NameCode 0x%08X sid %u made: %s at (%.2f, %.2f, %.2f), collision off, %.1f m from this Sam", RoleName(), Partner(), p.idx,
+            p.code, p.sid, ModelText(p.model), static_cast<double>(p.pos[0]), static_cast<double>(p.pos[1]), static_cast<double>(p.pos[2]),
+            g_have_sam ? R::Dist(p.pos, g_sam) : -1.0);
+}
+
+// Round 43 (G69): the guest carries a proxy of the host's piece `sid` (handover's registry, asked with idx 0xFFFF and code 0).
+bool HasProxy(std::uint16_t sid) { return g_proxy_sid_fn && g_proxy_sid_fn(0xFFFF, sid) == sid; }
+
+void PropsTick(double now) {
+    if (g_props_off) return;
+    const bool have = g_have_rx && now - g_rx_ms < kStaleMs && g_have_sam;
+    // which of the partner's pieces want a prop
+    bool want[R::kMaxPieces] = {};
+    unsigned n_want = 0;
+    if (have)
+        for (unsigned i = 0; i < g_rx.n; ++i) {
+            const R::Piece& p = g_rx.p[i];
+            const bool twin = R::LocalTwin(p, g_local, g_n_local);
+            const bool proxy_here = g_role == 2 && p.sid && g_proxy_sid_fn && HasProxy(p.sid);  // round 43 (G69)
+            const R::PropWhy w = R::PropFor(p, R::Dist(p.pos, g_sam), twin, proxy_here);
+            want[i] = w == R::PropWhy::draw;
+            n_want += want[i] ? 1u : 0u;
+            static std::uint32_t twin_logged[16] = {};
+            static unsigned n_twin_logged = 0;
+            if (w == R::PropWhy::twin) {
+                bool seen = false;
+                for (unsigned k = 0; k < n_twin_logged; ++k) seen = seen || twin_logged[k] == (p.code ^ (static_cast<std::uint32_t>(p.idx) << 16));
+                if (!seen && n_twin_logged < 16) {
+                    twin_logged[n_twin_logged++] = p.code ^ (static_cast<std::uint32_t>(p.idx) << 16);
+                    Log("[wcargo] %s: %s's piece #%u NameCode 0x%08X lies in this world too (the same piece): no prop", RoleName(), Partner(), p.idx, p.code);
+                }
+            }
+        }
+    // props that go: not wanted any more, moved, or destroyed by the game
+    for (Prop& s : g_props) {
+        if (!s.used) continue;
+        int match = -1;
+        for (unsigned i = 0; i < g_rx.n && have; ++i)
+            if (want[i] && g_rx.p[i].idx == s.idx && g_rx.p[i].code == s.code) match = static_cast<int>(i);
+        if (match < 0) {
+            RemoveProp(s, have ? "no longer on the ground in the partner's world (picked up, delivered, gone or out of range)" : "the partner's census went stale");
+            continue;
+        }
+        want[match] = false;  // has its prop
+        const R::Piece& p = g_rx.p[match];
+        s.sid = p.sid;
+        if (!holo::SpawnAlive(s.sp)) {
+            s.sp = holo::Spawn{};  // the game removed it: nothing of ours to tear down
+            RemoveProp(s, "destroyed by the game");
+            continue;
+        }
+        if (R::Dist(p.pos, s.pos) > R::kMoveM || std::fabs(p.q[3] - s.q[3]) > 0.01f) {  // moved in the partner's world: placed again
+            std::memcpy(s.pos, p.pos, sizeof(s.pos));
+            std::memcpy(s.q, p.q, sizeof(s.q));
+            if (!game::TrySetTransform(s.sp.e, AtOf(p))) {
+                RemoveProp(s, "set transform fault");
+                PropsOff("a transform could not be set");
+                return;
+            }
+            s.checked = false, s.live_ms = now;
+        }
+        if (now >= s.coll_next_ms) {
+            s.coll_next_ms = now + 1000;
+            const int k = vsync::CopyCollisionKeepOff(s.sp.e, "world cargo prop");
+            if (k == 0) ++s.coll_again;
+            if (k < 0 || s.coll_again > 3) {
+                RemoveProp(s, k < 0 ? "its collision could not be kept off" : "its collision kept coming back");
+                PropsOff("a prop's collision would not stay off");
+                return;
+            }
+        }
+        if (!s.rep_checked && now - s.live_ms >= 1500) {
+            s.rep_checked = true;
+            int bound = -1, entries = -1;
+            if (bagmodel::RepState(s.sp.e, &bound, &entries) && bound > 0 && entries == 0) {
+                bagmodel::NoteUndrawn();
+                g_model_refused[s.model] = true;
+                Log("[wcargo] %s: prop of %s's piece #%u (%s): its model rep has %d handler(s) bound but 0 mesh entries 1.5 s after it was made (not drawn): "
+                    "removed, that model not tried again",
+                    RoleName(), Partner(), s.idx, ModelText(s.model), bound);
+                RemoveProp(s, "model rep without meshes");
+                continue;
+            }
+        }
+        if (!s.checked && now - s.live_ms >= 1000) {  // where it is, read back from the game, against the partner's real piece
+            s.checked = true;
+            WorldTransform back{};
+            if (game::TryGetTransform(s.sp.e, &back)) {
+                const float bp[3] = {static_cast<float>(back.pos.x), static_cast<float>(back.pos.y), static_cast<float>(back.pos.z)};
+                const double d = R::Dist(bp, p.pos);
+                if (d > g_place_err_max) g_place_err_max = d;
+                Log("[wcargo] %s: prop of %s's piece #%u NameCode 0x%08X sid %u (%s) read back at (%.2f, %.2f, %.2f): %.3f m from where %s's game has the piece%s; "
+                    "%.1f m from this Sam",
+                    RoleName(), Partner(), s.idx, s.code, s.sid, ModelText(s.model), static_cast<double>(bp[0]), static_cast<double>(bp[1]), static_cast<double>(bp[2]), d,
+                    Partner(), d <= 1.0 ? " (within 1 m)" : " (MORE than 1 m)", R::Dist(bp, g_sam));
+            }
+        }
+    }
+    // new props: at most 2 per tick
+    unsigned made = 0;
+    for (unsigned i = 0; i < g_rx.n && have && made < 2; ++i)
+        if (want[i]) MakeProp(g_rx.p[i], now), ++made;
+}
+
+// ---------------------------------------------------------------- the guest: requests and answers
+bool SendRequest(Pending& q, double now_ms) {
+    R::Request r;
+    r.kind = R::ReqKind::pickup, r.id = q.id, r.sid = q.sid, r.code = q.code;
+    std::memcpy(r.pos, q.pos, sizeof(r.pos));
+    for (unsigned i = 0; i < g_rx.n; ++i)
+        if (g_rx.p[i].sid == q.sid && q.sid) r.host_idx = g_rx.p[i].idx;
+    std::uint8_t b[R::kRequestSize];
+    if (!Send(b, R::EncodeRequest(r, b, sizeof(b)), "BAG1 request")) return false;
+    q.sent_ms = now_ms, ++q.tries;  // round 43 review fix: on the tick's clock (link::NowMsPrecise), as the retry compares
+    return true;
+}
+
+void OnAnswer(const R::Answer& a) {
+    ++g_rx_ans;
+    if (g_answered.Duplicate(a.req)) {  // round 43 review fix: a resend crossed the first answer: nothing again (no second line)
+        static unsigned dups = 0;
+        if (++dups <= 20) Log("[wcargo] guest: the host's answer to request #%u again (%s): already answered, ignored", a.req, R::VerdictText(a.verdict));
+        return;
+    }
+    bool mine = false;
+    for (Pending& q : g_pending)
+        if (q.id && q.id == a.req) mine = true, q = Pending{};
+    Log("[wcargo] guest: the host's answer%s for piece sid %u (NameCode 0x%08X)%s: %s; owner %s", a.req ? "" : " (a revoke)", a.sid, a.code,
+        a.req ? (mine ? "" : " (to a request of the table: her copy picked up)") : "", R::VerdictText(a.verdict), R::OwnerText(a.owner));
+    char host[64] = {};
+    link::PeerName(host, sizeof(host), nullptr, nullptr);
+    char line[160] = {};
+    R::RefusalNotice(host, a.verdict, line, sizeof(line));
+    if (line[0]) {
+        const bool q = nativeui::Post(line);
+        Log("[wcargo] guest: native info log: \"%s\"%s", line, q ? " (queued)" : nativeui::Enabled() ? " (not queued: the queue is full)" : " (log only: the native notices are off)");
+    }
+    if (g_answer_fn) g_answer_fn(a);
+}
+
+void Drain(double now) {
+    std::uint8_t b[link::kWorldCargoMax];
+    std::size_t n = 0;
+    std::uint32_t gen = 0;
+    while (link::PopWorldCargo(b, sizeof(b), n, gen)) {
+        if (gen != g_link_gen) {  // round 43 review fix: a new link session (a rejoin): the old session's answers never match
+            if (g_link_gen) {
+                Log("[wcargo] %s: a new link session (%u -> %u): %s", RoleName(), g_link_gen, gen,
+                    g_role == 1 ? "the answered requests of the last one are dropped" : "the answers seen in the last one are forgotten");
+                if (g_role == 1) g_table.ClearAnswers();
+                else g_answered.Clear();
+            }
+            g_link_gen = gen;
+        }
+        switch (R::TypeOf(b, n)) {
+            case 1: {
+                R::Census c;
+                if (!R::DecodeCensus(b, n, c) || ((c.flags & R::kFromHost) != 0) != (g_role == 2)) {
+                    ++g_rx_bad;
+                    break;
+                }
+                const bool world_changed = g_have_rx && c.world != g_rx.world;
+                if (world_changed) ClearProps("the partner's world was loaded again");
+                const bool first = !g_have_rx || world_changed;
+                g_rx = c, g_have_rx = true, g_rx_ms = now;
+                ++g_rx_census;
+                if (first || g_rx_census <= 3)
+                    Log("[wcargo] %s: %s's census #%u: %u piece(s) on the ground within %.0f m of %s's Sam (its world serial %u)", RoleName(), Partner(), c.seq, c.n,
+                        static_cast<double>(c.radius), Partner(), c.world);
+                if (g_role == 1) {
+                    R::Events ev;
+                    g_table.Merge(R::kGuestW, c.p, c.n, c.world, c.sam, c.radius, &ev);
+                    LogEvents(ev);
+                    HerCopyClaims(ev);
+                }
+                break;
+            }
+            case 2: {
+                R::Request r;
+                if (g_role != 1 || !R::DecodeRequest(b, n, r)) {
+                    ++g_rx_bad;
+                    break;
+                }
+                ++g_rx_req;
+                SendAnswer(HostClaim(r));
+                break;
+            }
+            case 3: {
+                R::Answer a;
+                if (g_role != 2 || !R::DecodeAnswer(b, n, a)) {
+                    ++g_rx_bad;
+                    break;
+                }
+                OnAnswer(a);
+                break;
+            }
+            default:  // round 43: the hand-over's types 4 / 5 (G69), the delivery's 6 / 7 (G67), the vehicle cargo's 8 (G71), THEFT 9 (G73)
+                if (!(g_hand_fn && g_hand_fn(b, n, now)) && !(g_dlv_fn && g_dlv_fn(b, n, now)) && !(g_veh_fn && g_veh_fn(b, n, now)) &&
+                    !(g_theft_fn && g_theft_fn(b, n, now)))
+                    ++g_rx_bad;
+                break;
+        }
+    }
+}
+
+void PeerLost(const char* why) {
+    if (g_have_rx || g_props_made || g_table.Count()) Log("[wcargo] %s: %s: the partner's props go%s", RoleName(), why, g_role == 1 ? ", the guest's pieces leave the table, her grants are revoked" : "");
+    ClearProps(why);
+    g_have_rx = false;
+    g_have_sent = false;
+    if (g_role == 1) {
+        R::Events ev;
+        g_table.LinkLost(&ev);
+        for (unsigned i = 0; i < ev.n; ++i)
+            if (ev.e[i].kind == R::Event::revoke) ++g_revokes;
+    }
+    for (Pending& q : g_pending) q = Pending{};
+    g_answered.Clear();
+}
+
+const char* StatusLine(char* out, std::size_t cap) {
+    unsigned ho = 0, go = 0, gr = 0, live = 0;
+    g_table.Owners(&ho, &go, &gr);
+    for (const Prop& p : g_props) live += p.used ? 1u : 0u;
+    std::uint64_t rx = 0, dropped = 0;
+    link::WorldCargoCounts(&rx, &dropped);
+    Put(out, cap,
+        "%s: %s; partner takes BAG1: %s; census: %u read(s), %u sent (last %u piece(s)); partner's census: %u received (%u piece(s), %s), %u bad; props: %u live, %u made, "
+        "%u failed, %u removed, read-back error max %.3f m%s%s; table: %u entr(y/ies), owners %u the host / %u the guest / %u on the ground, %u full; requests: %u (%u granted, %u "
+        "refused), %u revoke(s), %u host pick-up(s); test grant %s; link: %llu BAG1 received, %llu dropped",
+        RoleName(), g_on ? "on" : g_off_why, g_peer ? "yes" : "no", g_reads, g_sent, g_local_census.n, g_rx_census, g_have_rx ? g_rx.n : 0,
+        g_have_rx ? "current" : "none", g_rx_bad, live, g_props_made, g_props_failed, g_props_removed, g_place_err_max, g_props_off ? "; OFF: " : "",
+        g_props_off ? g_props_off_why : "", g_table.Count(), ho, go, gr, g_table.full, g_requests, g_granted, g_refused, g_revokes, g_host_pickups,
+        g_test_grant ? "on" : "off", static_cast<unsigned long long>(rx), static_cast<unsigned long long>(dropped));
+    return out;
+}
+
+}  // namespace
+
+void Install(const Config& cfg) noexcept {
+    g_role = cfg.role == Role::host ? 1 : cfg.role == Role::guest ? 2 : 0;
+    g_gate = R::GateOf(g_role, cfg.host_save, cfg.world_cargo ? 1 : 0);
+    if (g_role == 0) return;
+    g_off_why = R::GateText(g_gate);
+    {
+        LARGE_INTEGER qpc{};
+        QueryPerformanceCounter(&qpc);
+        g_req_nonce = R::RequestNonce(static_cast<std::uint64_t>(qpc.QuadPart) ^ (static_cast<std::uint64_t>(GetCurrentProcessId()) << 32));
+    }
+    if (g_gate == R::Gate::on) {
+        g_sites_ok = CheckSites();
+        g_on = g_sites_ok;
+    }
+    Log("[wcargo] %s: world cargo %s%s", RoleName(), g_on ? "on" : "off: ", g_on ? (g_role == 1 ? " (cargo on the ground near each Sam drawn in the other world; the host keeps the cargo table)"
+                                                                                        : " (cargo on the ground near each Sam drawn in the other world; pick-ups of the host's pieces are requests to him)")
+                                                                     : g_off_why);
+}
+
+bool Takes() noexcept { return g_on; }
+
+void Tick(double now_ms) noexcept {
+    if (!g_on) return;
+    const bool peer = scene::PeerTakesWorldCargo();
+    if (peer != g_peer) {
+        if (peer) Log("[wcargo] %s: %s takes BAG1 (scene CAPS kCap2WorldCargo): the census goes out", RoleName(), Partner());
+        else PeerLost("the partner no longer takes BAG1 (the link went)");
+        g_peer = peer;
+        g_peer_said_no = false;
+    }
+    if (!peer && !g_peer_said_no && scene::PeerHelloKnown()) {
+        static double since = 0;
+        if (!since) since = now_ms;
+        if (now_ms - since > 10000) {  // CAPS follows the HELLO; an older build sends none
+            g_peer_said_no = true;
+            since = 0;
+            Log("[wcargo] %s: %s's build does not take BAG1 (no kCap2WorldCargo in its scene CAPS): nothing is sent to it, nothing drawn from it", RoleName(), Partner());
+        }
+    }
+    std::uint32_t load = 0;
+    const bool in_world = coop::WorldReady(&load);
+    if (!in_world) {
+        if (g_have_rx || g_n_local) {
+            ClearProps("this game left the world (loading, the title)");
+            g_have_rx = false, g_n_local = 0;
+        }
+        return;
+    }
+    const std::uint32_t world = coop::LocalWorldSerial();
+    if (g_world_known && world != g_world) {
+        ClearProps("this game's world was loaded again");
+        g_memo.Clear();
+        g_have_sent = false;
+    }
+    g_world = world, g_world_known = true;
+    if (now_ms >= g_next_census) {
+        g_next_census = now_ms + 1000;
+        CensusTick(now_ms);
+    }
+    if (now_ms < g_next_tick) return;
+    g_next_tick = now_ms + kTickMs;
+    if (peer) Drain(now_ms);
+    PropsTick(now_ms);
+    if (g_role == 2 && peer)  // her unanswered requests go again (the same id: the same answer)
+        for (Pending& q : g_pending) {
+            if (!q.id || now_ms - q.sent_ms < kRequestRetryMs) continue;
+            if (q.tries >= kRequestTries) {
+                Log("[wcargo] guest: request #%u for piece sid %u: no answer after %u tries: given up", q.id, q.sid, q.tries);
+                q = Pending{};
+                continue;
+            }
+            SendRequest(q, now_ms);
+        }
+}
+
+void SetGrantHandler(GrantFn fn) noexcept { g_grant_fn = fn; }
+void SetAnswerHandler(AnswerFn fn) noexcept { g_answer_fn = fn; }
+
+bool RequestPickup(std::uint16_t sid, std::uint32_t code, const float pos[3], std::uint32_t* req_id) noexcept {
+    if (!g_on || g_role != 2 || !g_peer) return false;
+    Pending* slot = nullptr;
+    for (Pending& q : g_pending)
+        if (!q.id) {
+            slot = &q;
+            break;
+        }
+    if (!slot) slot = &g_pending[0];
+    *slot = Pending{};
+    slot->id = R::NextRequestId(g_req_nonce, g_req_count), slot->sid = sid, slot->code = code;
+    if (pos) std::memcpy(slot->pos, pos, sizeof(slot->pos));
+    if (!SendRequest(*slot, link::NowMsPrecise())) {
+        *slot = Pending{};
+        return false;
+    }
+    if (req_id) *req_id = slot->id;
+    Log("[wcargo] guest: pick-up request #%u sent to the host for his piece sid %u (NameCode 0x%08X) at (%.2f, %.2f, %.2f)", slot->id, sid, code,
+        static_cast<double>(slot->pos[0]), static_cast<double>(slot->pos[1]), static_cast<double>(slot->pos[2]));
+    return true;
+}
+
+bool ReleaseGrant(std::uint16_t sid, const char* why) noexcept {
+    if (g_role != 1) return false;
+    R::Entry* x = g_table.Find(sid);
+    if (!x || x->owner != R::Owner::guest) return false;
+    x->owner = R::Owner::none, x->owner_req = 0;
+    Log("[wcargo] host: table: piece sid %u: the guest's grant ends (%s): nobody owns it", sid, why ? why : "released");
+    return true;
+}
+
+void SetHandHandler(HandFn fn) noexcept { g_hand_fn = fn; }
+void SetDeliveryHandler(HandFn fn) noexcept { g_dlv_fn = fn; }
+void SetProxySidFn(ProxySidFn fn) noexcept { g_proxy_sid_fn = fn; }
+void SetVehicleHandler(HandFn fn) noexcept { g_veh_fn = fn; }
+void SetTheftHandler(HandFn fn) noexcept { g_theft_fn = fn; }
+void SetCarrierSkipFn(SkipFn fn) noexcept { g_skip_fn = fn; }
+void SetSharedCarrierFn(CarrierFn fn) noexcept { g_car_fn = fn; }
+wcargorules::Where LiveWhere(int idx, std::uint32_t code) noexcept {
+    if (!g_on) return R::Where::unknown;
+    return LiveWhereAt(idx, code);
+}
+
+std::uint16_t PlaceVehicle(std::uint16_t idx, std::uint32_t code, const float pos[3], std::uint8_t model, std::uint8_t kase, std::uint32_t vehicle,
+                           bool* granted) noexcept {
+    if (granted) *granted = false;
+    if (g_role != 1 || !g_on) return 0;
+    R::Events ev;
+    const bool had = g_table.BySlot(R::kHostW, idx, code) != nullptr;
+    R::Entry* x = g_table.PlaceVehicle(idx, code, pos, model, kase, vehicle, &ev);
+    LogEvents(ev);
+    if (!x) return 0;
+    if (!had) Log("[wcargo] host: table: piece sid %u (NameCode 0x%08X) lies in his shared vehicle 0x%X", x->sid, code, vehicle);
+    if (granted) *granted = x->owner == R::Owner::guest;
+    return x->sid;
+}
+
+bool LeftVehicle(std::uint16_t idx, std::uint32_t code, const char* why) noexcept {
+    if (g_role != 1 || !g_on) return false;
+    R::Events ev;
+    const R::Entry* x = g_table.BySlot(R::kHostW, idx, code);
+    const std::uint16_t sid = x ? x->sid : 0;
+    if (!g_table.LeftVehicle(idx, code, &ev)) return false;
+    Log("[wcargo] host: table: piece sid %u (NameCode 0x%08X) left his shared vehicle (%s)", sid, code, why ? why : "gone");
+    LogEvents(ev);
+    return true;
+}
+
+bool SendBag(const std::uint8_t* b, std::size_t n, const char* what) noexcept {
+    if (!g_on || !g_peer) return false;
+    return Send(b, n, what ? what : "BAG1 message");
+}
+
+bool SendRevoke(std::uint16_t sid, std::uint32_t code) noexcept {
+    if (!g_on || !g_peer || g_role != 1) return false;
+    R::Answer a;
+    a.verdict = R::Verdict::revoked, a.owner = R::Owner::none, a.req = 0, a.sid = sid, a.code = code;
+    if (const R::Entry* x = g_table.Find(sid)) a.owner = x->owner;
+    SendAnswer(a);
+    return true;
+}
+
+int HostGranted(std::uint16_t sid, double* rx_ms) noexcept {
+    if (rx_ms) *rx_ms = g_rx_ms;
+    if (g_role != 2 || !g_have_rx || !sid) return -1;
+    for (unsigned i = 0; i < g_rx.n; ++i)
+        if (g_rx.p[i].sid == sid) return (g_rx.p[i].flags & R::kOwnGuest) ? 1 : 0;
+    return -1;
+}
+
+bool TableEntry(std::uint16_t sid, wcargorules::Entry* out) noexcept {
+    if (g_role != 1 || !out) return false;
+    const R::Entry* x = g_table.Find(sid);
+    if (!x) return false;
+    *out = *x;
+    return true;
+}
+
+bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
+    const int op = static_cast<int>(v[0]);
+    char line[900];
+    if (op == 0) {
+        Log("[wcargo] status (%s)", StatusLine(line, sizeof(line)));
+        if (g_role == 1)
+            for (const R::Entry& x : g_table.e) {
+                if (!x.used) continue;
+                Log("[wcargo] status:   sid %u NameCode 0x%08X %s at (%.2f, %.2f, %.2f): host slot %d%s, guest slot %d%s, owner %s", x.sid, x.code, ModelText(x.model),
+                    static_cast<double>(x.pos[0]), static_cast<double>(x.pos[1]), static_cast<double>(x.pos[2]), x.idx[R::kHostW], x.held[R::kHostW] ? " (on his Sam)" : "",
+                    x.idx[R::kGuestW], x.held[R::kGuestW] ? " (on her Sam)" : "", R::OwnerText(x.owner));
+            }
+        unsigned ho = 0, go = 0, gr = 0;
+        g_table.Owners(&ho, &go, &gr);
+        return Put(msg, cap, "world cargo: %u sent, %u received, %u prop(s) made; table %u (owners %u host, %u guest)", g_sent, g_rx_census, g_props_made, g_table.Count(),
+                   ho, go),
+               true;
+    }
+    if (!g_on) return Put(msg, cap, "world cargo: off (%s)", g_off_why), false;
+    if (op == 1) {
+        if (!coop::WorldReady(nullptr)) return Put(msg, cap, "world cargo: not in the world"), false;
+        const double now = link::NowMsPrecise();  // round 43 review fix: the tick's clock
+        unsigned in_use = 0;
+        if (!BuildCensus(now, &in_use)) return Put(msg, cap, "world cargo: no local Sam"), false;
+        const R::Census& c = g_local_census;
+        Log("[wcargo] %s: census now: %u piece(s) on the ground within %.0f m of this Sam (%u near read, %u in use in this world)", RoleName(), c.n, static_cast<double>(c.radius),
+            g_n_local, in_use);
+        for (unsigned i = 0; i < c.n; ++i) {
+            const R::Piece& p = c.p[i];
+            Log("[wcargo] %s:   piece #%u NameCode 0x%08X %s (case %u, volume %u, +0x21 %u), life %d, at (%.2f, %.2f, %.2f), %.1f m%s%s%s", RoleName(), p.idx, p.code,
+                ModelText(p.model), p.kase, p.vol, p.use, p.life == 0xFF ? -1 : p.life, static_cast<double>(p.pos[0]), static_cast<double>(p.pos[1]),
+                static_cast<double>(p.pos[2]), R::Dist(p.pos, c.sam), (p.flags & R::kHeld) ? ", on this Sam (picked up)" : "",
+                (p.flags & R::kFromSam) ? ", dropped by this player" : "", (p.flags & R::kOrder) ? ", order cargo" : "");
+        }
+        return Put(msg, cap, "world cargo: census %u piece(s)", c.n), true;
+    }
+    if (op == 2) {
+        if (g_role != 2) return Put(msg, cap, "world cargo 2: the guest asks the host (this is the host)"), false;
+        if (!g_peer) return Put(msg, cap, "world cargo 2: the host does not take BAG1"), false;
+        if (!g_have_rx) return Put(msg, cap, "world cargo 2: no census from the host yet"), false;
+        const unsigned want = v[1] > 0 ? static_cast<unsigned>(v[1]) : 0;
+        int best = -1;
+        double bd = 1e18;
+        for (int pass = 0; pass < 2 && best < 0; ++pass)  // the nearest drawn prop first (her view of his piece), then any
+            for (unsigned i = 0; i < g_rx.n; ++i) {
+                const R::Piece& p = g_rx.p[i];
+                if (want ? p.sid != want : (p.flags & R::kHeld) != 0) continue;
+                bool drawn = false;
+                for (const Prop& s : g_props) drawn = drawn || (s.used && s.idx == p.idx && s.code == p.code);
+                if (!want && pass == 0 && !drawn) continue;
+                const double d = g_have_sam ? R::Dist(p.pos, g_sam) : 0;
+                if (d < bd) bd = d, best = static_cast<int>(i);
+            }
+        if (best < 0) return Put(msg, cap, "world cargo 2: no such host piece in his census"), false;
+        const R::Piece& p = g_rx.p[best];
+        std::uint32_t id = 0;
+        if (!RequestPickup(p.sid, p.code, p.pos, &id)) return Put(msg, cap, "world cargo 2: the request was not sent"), false;
+        return Put(msg, cap, "world cargo: request #%u for sid %u sent", id, p.sid), true;
+    }
+    if (op == 3) {
+        if (g_role != 1) return Put(msg, cap, "world cargo 3: the host's table only"), false;
+        if (!dev::Enabled() || dev::RealSaveRefusal()) return Put(msg, cap, "world cargo 3: dev tools and redirected saves only"), false;
+        g_test_grant = v[1] != 0;
+        Log("[wcargo] host: test: grants are %s", g_test_grant ? "decided in the table only (world_cargo 3 1: nothing is handed over, no save changes)" : "refused unless the hand-over carries the piece (world_cargo 3 0)");
+        return Put(msg, cap, "world cargo: test grant %s", g_test_grant ? "on" : "off"), true;
+    }
+    return Put(msg, cap, "world cargo: 0 status, 1 census, 2 [sid] request (guest), 3 <0|1> test grant (host)"), false;
+}
+
+}  // namespace st::wcargo

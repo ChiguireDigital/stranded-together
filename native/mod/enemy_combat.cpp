@@ -17,6 +17,7 @@
 #include "automation.hpp"
 #include "config_values.hpp"
 #include "coop_session.hpp"
+#include "dev_tools.hpp"
 #include "enemy_census.hpp"
 #include "enemy_phit.hpp"
 #include "enemy_target.hpp"
@@ -27,11 +28,14 @@
 #include "game_actions.hpp"
 #include "link.hpp"
 #include "log.hpp"
+#include "native_ui.hpp"
 #include "partner_source.hpp"
 #include "partner_tackle.hpp"
 #include "real_body.hpp"
 #include "shot_sync.hpp"
 #include "shot_wire.hpp"
+#include "throw_rules.hpp"
+#include "throw_sync.hpp"
 
 namespace st::ecombat {
 static_assert(ewire::kHitResultMax + 1u == erules::kHitResults, "the HITRES result range (enemy_wire) is erules::HitResult's");
@@ -170,12 +174,23 @@ struct Cap {
     float normal[3] = {}, impulse[3] = {};
     std::uintptr_t entity = 0, attacker = 0;
     bool boss = false;  // round 35 S1: a hit on the shared Cliff's mirror (boss_share's queue, never GuestCapture)
+    std::uint8_t src = 0;  // round 45 (M11 G92): erules::HitSource (the logs; the ram's dedupe)
 };
 // Round 35 S1 (boss_share.cpp): the guest's shared Cliff copy (his entity; 0 none) and his id; set and cleared on the game thread,
 // read by the OnHit detour. Zero: the hit path is exactly the MULE path.
 std::atomic<std::uintptr_t> g_boss_entity{0};
 std::atomic<std::uint32_t> g_boss_id{0};
 std::atomic<unsigned> g_bh_seen{0}, g_bh_capt{0}, g_bh_drop{0}, g_bh_logged{0};
+// Round 45 (M11 G90): her lethal rounds on the enemies she owns, dropped at the detours while lethal rounds are refused
+// (enemy_owned_lethal_guard; set each tick on the game thread: the guest, an owned enemy, lethal not allowed here)
+std::atomic<bool> g_owned_guard{false};
+std::atomic<unsigned> g_owned_lethal{0}, g_owned_lethal_logged{0};
+// Round 45 (M11 G92): hits on a mirror that are not hers (the first few logged: what a ram or a thrown case looked like), her cases
+// swung or thrown that only the cargo rule called hers, and the hits of hers by source (melee, ram, cargo)
+std::atomic<unsigned> g_a_notours_logged{0}, g_a_thrown{0}, g_a_src[5] = {};
+std::atomic<unsigned> g_a_blast{0};  // round 46 (M12 G101): her throwable's blast named hers by throwrules::ThrowOurs
+// G92 review fixes: her push 0x15E is body contact (erules::PushAttack), never sent: the pushes dropped as contact
+std::atomic<unsigned> g_a_contact{0}, g_contact_logged{0};
 // A bounded multi-producer ring, one consumer (the game thread; Vyukov's bounded queue).
 constexpr unsigned kRing = 64;
 struct Cell {
@@ -431,37 +446,90 @@ bool BossHitBody(Cap& c, std::uintptr_t e, int depth, std::uint8_t kind) noexcep
                  c.ctx_ok ? "ok" : "unreadable", take ? "dropped here, captured (BHT1)" : "dropped here");
     return true;
 }
-// A hit on an entity (OnHit: the receiver; the MULE handler: its entity). True: a mirror's (dropped).
-bool HitBody(std::uintptr_t receiver, std::uintptr_t di, std::uintptr_t entity, std::uint8_t kind) noexcept {
-    const std::uintptr_t e = entity ? entity : ReceiverEntity(receiver);
-    if (!e) return false;
-    std::uint32_t id = 0;
-    int depth = -1, wdepth = -1, bdepth = -1;
-    const std::uintptr_t w = g_watch.load(std::memory_order_relaxed);
-    const std::uintptr_t be = g_boss_entity.load(std::memory_order_relaxed);  // round 35 S1: 0 unless her Cliff copy is frozen
-    std::uintptr_t p = e;
-    for (int d = 0; p && d < 5; ++d, p = mem::Q(p + kEParent)) {
-        if (depth < 0 && esync::MirrorIdOf(p, &id)) depth = d;
-        if (wdepth < 0 && w && NearKey(p, w)) wdepth = d;
-        if (bdepth < 0 && be && NearKey(p, be)) bdepth = d;
-        if (depth >= 0 && (wdepth >= 0 || !w)) break;
-    }
-    if (depth < 0 && wdepth < 0 && bdepth < 0) return false;
-    Cap c;
-    ReadHit(di, c);
-    if (wdepth >= 0 && erules::AttackOk(c.attack)) g_watch_attack.store(c.attack, std::memory_order_relaxed);
-    if (wdepth >= 0) LogWatch(kind == ewire::kKindDirect ? "at the MULE handler" : "at OnHit", w, c, wdepth, receiver);
-    if (depth < 0 && bdepth >= 0) return BossHitBody(c, e, bdepth, kind);  // round 35 S1: the shared Cliff's copy
-    if (depth < 0) return false;  // watched only: the hit passes
-    // a frozen mirror: never the game's here (the host decides)
+// Round 45 (M11 G90, P5; any thread, inside HitGuarded): a hit on an enemy she owns (her copy runs it). Hers and lethal while lethal
+// rounds are refused (enemy_owned_lethal_guard): dropped (true), so her world never makes a corpse of its own; anything else passes.
+bool OwnedLethalBody(Cap& c, std::uint32_t oid, std::uint8_t kind) noexcept {
+    (void)kind;
+    const std::uintptr_t sam = g_sam.load(std::memory_order_relaxed);
+    const std::uint32_t pid = g_player_id.load(std::memory_order_relaxed);
+    const bool ours = (sam && c.attacker && (NearKey(c.attacker, sam) || OwnedBySam(c.attacker, sam) || PartOfSam(c.attacker, sam) || OurVehicle(c.attacker, sam))) ||
+                      (g_player_ok.load(std::memory_order_relaxed) && c.attacker_id == pid);
+    if (!erules::OwnedLethalDrop(true, true, ours, c.lethal, false)) return false;
+    g_owned_lethal.fetch_add(1, std::memory_order_relaxed);
+    if (g_owned_lethal_logged.load(std::memory_order_relaxed) < 4 && g_owned_lethal_logged.fetch_add(1, std::memory_order_relaxed) < 4)
+        LogLater("[enemy] hits: her lethal round on %05X (an enemy she owns) dropped here: attack 0x%X serial 0x%X (enemy_owned_lethal_guard: the host decides every death)",
+                 oid, c.attack, c.serial);
+    return true;
+}
+// Round 45 (M11 G92; any thread, inside HitGuarded, or the test op on the game thread): is this hit on the mirror at `e` hers? Sets
+// c.flags (our Sam, our weapon or part, our vehicle) and c.src. A case (0x104..0x106) whose attacker is a cargo entity (not hers
+// by the usual tests: the case itself is the attacker) counts as hers when her Sam is within erules::kThrownOursM of the mirror.
+// force (the test op only): 1 the attacker taken as a cargo entity, 2 as the vehicle she drives.
+bool OursFor(Cap& c, std::uintptr_t e, int force) noexcept {
     const std::uintptr_t sam = g_sam.load(std::memory_order_relaxed);
     const std::uint32_t pid = g_player_id.load(std::memory_order_relaxed);
     const bool pid_ok = g_player_ok.load(std::memory_order_relaxed);
     if (sam && c.attacker && NearKey(c.attacker, sam)) c.flags |= ewire::kHitAttackerSam;
     else if (sam && (OwnedBySam(c.attacker, sam) || PartOfSam(c.attacker, sam))) c.flags |= ewire::kHitOurWeapon;
-    else if (OurVehicle(c.attacker, sam)) c.flags |= ewire::kHitOurVehicle;
-    const bool by_id = pid_ok && c.attacker_id == pid;
-    const bool ours = (c.flags & (ewire::kHitAttackerSam | ewire::kHitOurWeapon | ewire::kHitOurVehicle)) != 0 || by_id;
+    else if (force == 2 || OurVehicle(c.attacker, sam)) c.flags |= ewire::kHitOurVehicle;
+    bool ours = (c.flags & (ewire::kHitAttackerSam | ewire::kHitOurWeapon | ewire::kHitOurVehicle)) != 0 || (pid_ok && c.attacker_id == pid);
+    if (!ours && erules::CargoAttack(c.attack) && (force == 1 || c.attacker)) {
+        const bool cargo = force == 1 || shotw::ClassifyHit(mem::RttiName(mem::RttiOf(c.attacker))) == shotw::HitClass::cargo;
+        WorldTransform sx{}, mx{};
+        double d = -1;
+        if (cargo && ReadXf(sam, sx) && ReadXf(e, mx))
+            d = std::sqrt((sx.pos.x - mx.pos.x) * (sx.pos.x - mx.pos.x) + (sx.pos.y - mx.pos.y) * (sx.pos.y - mx.pos.y) + (sx.pos.z - mx.pos.z) * (sx.pos.z - mx.pos.z));
+        if (erules::ThrownOurs(c.attack, cargo, d)) {
+            c.flags |= ewire::kHitOurWeapon;
+            ours = true;
+            g_a_thrown.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    // Round 46 (M12 G101): her grenade's blast (a player throwable's attack whose context names no attacker of hers: the throwable or
+    // its explosion strikes) is hers when she threw one lately near the mirror (throw_sync's newest own throw; throwrules::ThrowOurs).
+    if (!ours && (throwrules::PlayerThrowAttack(c.attack) || c.attack == throwrules::kElectricZone)) {
+        WorldTransform mx{};
+        double since = -1, dist = -1;
+        bool electric = false;
+        if (ReadXf(e, mx) && throws::OwnThrowNear(mx.pos.x, mx.pos.y, mx.pos.z, &since, &dist, &electric) &&
+            throwrules::ThrowOurs(c.attack, since, dist, electric)) {
+            c.flags |= ewire::kHitOurWeapon;
+            ours = true;
+            g_a_blast.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    c.src = static_cast<std::uint8_t>(erules::HitSourceOf(c.attack, t_bullet != 0, (c.flags & ewire::kHitOurVehicle) != 0));
+    return ours;
+}
+// A hit on an entity (OnHit: the receiver; the MULE handler: its entity). True: a mirror's (dropped).
+bool HitBody(std::uintptr_t receiver, std::uintptr_t di, std::uintptr_t entity, std::uint8_t kind) noexcept {
+    const std::uintptr_t e = entity ? entity : ReceiverEntity(receiver);
+    if (!e) return false;
+    std::uint32_t id = 0, oid = 0;
+    int depth = -1, wdepth = -1, bdepth = -1, odepth = -1;
+    const std::uintptr_t w = g_watch.load(std::memory_order_relaxed);
+    const std::uintptr_t be = g_boss_entity.load(std::memory_order_relaxed);  // round 35 S1: 0 unless her Cliff copy is frozen
+    const bool og = g_owned_guard.load(std::memory_order_relaxed);           // round 45 (M11 G90): an enemy she owns
+    std::uintptr_t p = e;
+    for (int d = 0; p && d < 5; ++d, p = mem::Q(p + kEParent)) {
+        if (depth < 0 && esync::MirrorIdOf(p, &id)) depth = d;
+        if (wdepth < 0 && w && NearKey(p, w)) wdepth = d;
+        if (bdepth < 0 && be && NearKey(p, be)) bdepth = d;
+        if (odepth < 0 && og && esync::OwnedIdOf(p, &oid)) odepth = d;
+        if (depth >= 0 && (wdepth >= 0 || !w)) break;
+    }
+    if (depth < 0 && wdepth < 0 && bdepth < 0 && odepth < 0) return false;
+    Cap c;
+    ReadHit(di, c);
+    if (wdepth >= 0 && erules::AttackOk(c.attack)) g_watch_attack.store(c.attack, std::memory_order_relaxed);
+    if (wdepth >= 0) LogWatch(kind == ewire::kKindDirect ? "at the MULE handler" : "at OnHit", w, c, wdepth, receiver);
+    if (depth < 0 && bdepth >= 0) return BossHitBody(c, e, bdepth, kind);  // round 35 S1: the shared Cliff's copy
+    if (depth < 0 && odepth >= 0) return OwnedLethalBody(c, oid, kind);    // round 45 (M11 G90): her lethal round on one she owns: dropped
+    if (depth < 0) return false;  // watched only: the hit passes
+    // a frozen mirror: never the game's here (the host decides)
+    const std::uint32_t pid = g_player_id.load(std::memory_order_relaxed);
+    const bool by_id = g_player_ok.load(std::memory_order_relaxed) && c.attacker_id == pid;
+    const bool ours = OursFor(c, e, 0);  // round 45 (M11 G92): with a case she swung or threw
     if (!c.ctx_ok) g_a_ctx_bad.fetch_add(1, std::memory_order_relaxed);
     if (kind == ewire::kKindDirect) {
         g_m_mirror.fetch_add(1, std::memory_order_relaxed);
@@ -474,6 +542,25 @@ bool HitBody(std::uintptr_t receiver, std::uintptr_t di, std::uintptr_t entity, 
     // cannot carry: dropped, never sent
     const bool sendable = erules::AttackOk(c.attack);
     if (ours && !sendable) g_a_noattack.fetch_add(1, std::memory_order_relaxed);
+    if (ours && sendable && c.src < 5) g_a_src[c.src].fetch_add(1, std::memory_order_relaxed);
+    // round 45 (M11 G92): the first few hits on a mirror that are not hers, with what they looked like (a ram or a thrown case that
+    // the tests above do not call hers shows here)
+    if (!ours && sendable && g_a_notours_logged.load(std::memory_order_relaxed) < 6 && g_a_notours_logged.fetch_add(1, std::memory_order_relaxed) < 6) {
+        const char* an = c.attacker ? mem::RttiName(mem::RttiOf(c.attacker)) : nullptr;
+        LogLater("[enemy] a hit on mirror %05X not hers (dropped, not sent): attack 0x%X (%s) %s, attacker %p %s, P+0x20 0x%X (our id 0x%X), ctx %s", id,
+                 c.attack, erules::HitSourceText(static_cast<erules::HitSource>(c.src)), kind == ewire::kKindDirect ? "the MULE handler" : t_bullet ? "a bullet" : "OnHit",
+                 reinterpret_cast<void*>(c.attacker), an ? an : "?", c.attacker_id, pid, c.ctx_ok ? "ok" : "unreadable");
+    }
+    // G92 review fixes: her push 0x15E is her body against the mirror (it fires when she is placed into it, walks into it or stands
+    // against it, and in her punch's frame too: the same contact context): dropped here, never a HIT (her punch's own HIT carries it)
+    if (ours && sendable && erules::PushAttack(c.attack)) {
+        g_a_contact.fetch_add(1, std::memory_order_relaxed);
+        if (g_contact_logged.load(std::memory_order_relaxed) < 3 && g_contact_logged.fetch_add(1, std::memory_order_relaxed) < 3)
+            LogLater("[enemy] her body contact on mirror %05X (push 0x%X serial 0x%X part %u): dropped here, not a HIT "
+                     "(brushing a mirror never hurts the host's MULE)",
+                     id, c.attack, c.serial, c.part);
+        return true;
+    }
     const erules::HitV v = erules::HitVerdict(true, ours && c.ctx_ok && sendable, g_capture.load(std::memory_order_relaxed));
     if (v == erules::HitV::capture) {
         c.key = id;
@@ -487,9 +574,10 @@ bool HitBody(std::uintptr_t receiver, std::uintptr_t di, std::uintptr_t entity, 
         if (!RingPush(c)) g_ring_full.fetch_add(1, std::memory_order_relaxed);
     }
     if (g_ctx_logged.load(std::memory_order_relaxed) < 4 && ours && sendable && g_ctx_logged.fetch_add(1, std::memory_order_relaxed) < 4)
-        LogLater("[enemy] her hit on mirror %05X (%s, depth %d): attack 0x%X serial 0x%X part %u, attacker %p (Sam %d, weapon/part %d, vehicle %d, P+0x20 our id %d), "
+        LogLater("[enemy] her hit on mirror %05X (%s, depth %d; %s): attack 0x%X serial 0x%X part %u, attacker %p (Sam %d, weapon/part %d, vehicle %d, P+0x20 our id %d), "
                  "ctx %s, %s",
-                 id, kind == ewire::kKindDirect ? "the MULE handler" : t_bullet ? "a bullet at OnHit" : "OnHit", depth, c.attack, c.serial, c.part,
+                 id, kind == ewire::kKindDirect ? "the MULE handler" : t_bullet ? "a bullet at OnHit" : "OnHit", depth,
+                 erules::HitSourceText(static_cast<erules::HitSource>(c.src)), c.attack, c.serial, c.part,
                  reinterpret_cast<void*>(c.attacker), (c.flags & ewire::kHitAttackerSam) ? 1 : 0, (c.flags & ewire::kHitOurWeapon) ? 1 : 0,
                  (c.flags & ewire::kHitOurVehicle) ? 1 : 0, by_id ? 1 : 0, c.ctx_ok ? "ok" : "unreadable (not sent)",
                  v == erules::HitV::capture ? "captured (a HIT)" : "dropped (hits off)");
@@ -512,7 +600,8 @@ void DetourFault(const char* where) noexcept {
 void H_OnHit(std::uintptr_t receiver, std::uintptr_t di) {
     if (!t_applying) etarget::NoteOnHit(receiver, di);  // round 27 M3 (H3): our Sam's hits on a MULE (atomics only; off unless the pick is on)
     if (!t_applying && !g_stop.load(std::memory_order_relaxed) &&
-        (esync::AnyFrozen() || g_watch.load(std::memory_order_relaxed) || g_boss_entity.load(std::memory_order_relaxed))) {
+        (esync::AnyFrozen() || g_watch.load(std::memory_order_relaxed) || g_boss_entity.load(std::memory_order_relaxed) ||
+         g_owned_guard.load(std::memory_order_relaxed))) {
         const int r = HitGuarded(receiver, di, 0, 0);
         if (r > 0) return;  // a mirror's: dropped (captured when hers)
         if (r < 0) DetourFault("the OnHit detour");
@@ -520,7 +609,7 @@ void H_OnHit(std::uintptr_t receiver, std::uintptr_t di) {
     o_onhit(receiver, di);
 }
 void H_MuleDmg(std::uintptr_t component, std::uintptr_t msg) {
-    if (!g_stop.load(std::memory_order_relaxed) && (esync::AnyFrozen() || g_watch.load(std::memory_order_relaxed))) {
+    if (!g_stop.load(std::memory_order_relaxed) && (esync::AnyFrozen() || g_watch.load(std::memory_order_relaxed) || g_owned_guard.load(std::memory_order_relaxed))) {
         const int r = HitGuarded(0, msg + 0x20, mem::Q(component + 0x48), ewire::kKindDirect);
         if (r > 0) return;
         if (r < 0) DetourFault("the MULE handler detour");
@@ -567,6 +656,22 @@ constexpr std::size_t kOutCap = 64;          // her HITs waiting for the link (t
 constexpr std::uint32_t kHitMaxAgeMs = 1000;  // a HIT older than this when the link takes it is dropped (never a late burst)
 unsigned g_res_by[erules::kHitResults] = {};
 bool g_lethal_notice = false;
+// Round 45 (M11 G89 / G90): the native info-log line (once a session), her lethal rounds staggered (enemy_hits_lethal_stagger) and
+// those dropped on the enemies she owns (enemy_owned_lethal_guard: the detours, any thread; g_owned_guard set each tick)
+bool g_lethal_posted = false;
+unsigned g_lethal_staggered = 0, g_owned_lethal_seen = 0;
+// Round 45 (M11 G92 / G97): one HIT per ram per mirror (erules::RamDedupe); her hit feedback lines (one per mirror a second)
+erules::RamDedupe g_ram_dd;
+unsigned g_ram_deduped = 0, g_fb_played = 0, g_fb_posed = 0;
+std::map<std::uint32_t, double> g_fb_last;
+void LethalNotice(erules::LethalAct a, std::uint16_t attack, bool owned) {
+    if (!erules::LethalNoticeDue(g_lethal_posted, a)) return;
+    g_lethal_posted = true;
+    const char* line = erules::LethalNoticeText(a);
+    const bool queued = nativeui::Post(line);
+    Log("[enemy] hits: lethal notice \"%s\"%s (attack 0x%X%s)", line, queued ? " (to the info log)" : " (log only: the native notices are off)", attack,
+        owned ? ", on an enemy she owns" : "");
+}
 // round 34 H: the HIT events for the watchdog (DrainHitEvents; bounded) and the "applied, no effect" count (EffectsTick)
 std::vector<HitEv> g_hit_events;
 unsigned g_no_effect = 0;
@@ -644,6 +749,32 @@ bool g_restrain_test_next = false;                  // enemy_restrain 1: the nex
 unsigned g_r_watches = 0, g_r_sent = 0, g_r_native = 0, g_r_fallback = 0, g_r_released = 0, g_r_closed = 0, g_r_swallowed = 0, g_r_rx = 0,
          g_r_applied = 0, g_r_refused = 0, g_r_answers = 0, g_r_answer_refused = 0, g_r_noanswer = 0;
 constexpr double kRestrainScanM = 30.0;  // the scan's reach around our Sam (a bola flies)
+// Round 45 (M11 G91; docs/enemy-sync.md 36): the tie keep. The owner of a MULE the partner tied up (kind 5, the setter k 2) fills
+// its restraint gauge (DSMuleDamageComponent +0x1F8) to the maximum (+0x1E8) once, as the game's own strand does, and for a type
+// whose full gauge decays (+0x6D4 set) keeps it full enemy_tie_keep seconds. Sites: the strand's fill and the decay's test.
+constexpr std::uintptr_t kCompRestrainMax = 0x1E8, kCompDecayRate = 0x20C, kCompDecayFlag = 0x6D4;
+struct TieSite {
+    std::uintptr_t va;
+    const char* sig;
+    const char* name;
+};
+constexpr TieSite kTieSites[] = {
+    {0x142B26584, "8B 86 E8 01 00 00 89 86 F8 01 00 00", "the strand's fill (+0x1F8 = +0x1E8)"},
+    {0x142B25E94, "80 BB D4 06 00 00 00 75 12 C5 FA 10 83 F8 01 00 00 C5 F8 2F 83 E8 01 00 00 73", "the decay's test (+0x6D4, +0x1F8 >= +0x1E8)"},
+    {0x142B25ED6, "C5 FA 59 83 0C 02 00 00", "the decay's rate (+0x20C)"},
+};
+struct TieRec {
+    std::uint32_t id = 0, seq = 0;
+    std::uintptr_t actor = 0;
+    double t0 = 0, next = 0;
+    bool relay = false, filled = false, decays = false, logged_unreal = false;
+    float max = 0, rate = 0;
+    unsigned tops = 0;
+};
+std::map<std::uint32_t, TieRec> g_ties;
+bool g_tie_sites_ok = false, g_tie_checked = false;
+unsigned g_tie_n = 0, g_tie_fills = 0, g_tie_tops = 0, g_tie_over = 0, g_tie_untied = 0, g_tie_lost = 0, g_tie_faults = 0;
+std::uint32_t g_tie_newest = 0;
 struct Effect {
     std::uint32_t id = 0, seq = 0;
     std::uintptr_t actor = 0, comp = 0;
@@ -1132,7 +1263,7 @@ erules::HitResult HostHit(const ewire::Hit& h, std::uint32_t msg_guids, const es
     in.host = g_role == 1 || relay;  // (relay: the guest applies the host's hit on one she owns, P1c)
     in.mirroring = gv.mirroring;
     in.hits_on = g_hits_on && !g_stop.load();
-    in.fp_equal = msg_guids == gv.guids && gv.guids != 0;
+    in.fp_equal = msg_guids == gv.key_guids && gv.key_guids != 0;
     in.attack_ok = erules::AttackOk(h.attack);
     in.kind_ok = h.kind != ewire::kKindTest || automation::Enabled();  // a test HIT (real damage) only in a hidden run
     in.values_ok = erules::HitValuesOk(h.amount, h.mult, h.a20, h.v184, h.part);
@@ -1232,14 +1363,15 @@ void HostOutcomes(bool send) {
 }
 
 // ---------------------------------------------------------------- round 23: the tie-up relay (docs/enemy-sync.md 14)
-const char* RestrainSrcText(std::uint8_t src) noexcept {
+const char* RestrainSrcText(std::uint8_t src, std::uint16_t attack = 0) noexcept {
+    if (src == ewire::kRestrainFallback && attack == erules::kAttackBola) return "fallback: the bola's attack 0x102 on the copy";  // round 45 (G91)
     return src == ewire::kRestrainNative ? "native: the copy's +0xEA4" : src == ewire::kRestrainFallback ? "fallback: weapon 41 + attack 0x15C at contact"
            : src == ewire::kRestrainTest                                ? "test (enemy_restrain)"
                                                                         : "?";
 }
 const char* RestrainWhat(std::uint16_t attack, std::uint8_t k, std::uint8_t src) noexcept {
     if (k == erules::kFaintK) return src == ewire::kRestrainTest ? "knockout (test)" : "knockout";
-    if (attack == erules::kAttackBola) return src == ewire::kRestrainTest ? "bola (test)" : "bola";
+    if (attack == erules::kAttackBola) return src == ewire::kRestrainTest ? "bola (test)" : src == ewire::kRestrainFallback ? "bola (fallback)" : "bola";
     return src == ewire::kRestrainFallback ? "strand (fallback)" : src == ewire::kRestrainTest ? "strand (test)" : "strand";
 }
 // Our copy's outcome now (erules::Defeat; 0 when unreadable or not the same MULE).
@@ -1268,14 +1400,14 @@ bool RestrainOpen(const ewire::Hit& h, erules::RestrainTrig trig, bool test) {
     if (it != g_rwatch.end()) {
         ++it->second.extra;
         if (!it->second.have_held) it->second.held = h, it->second.have_held = true, it->second.trig = trig;
-        it->second.fallback = it->second.fallback || erules::RestrainFallback(h.attack, h.b12E, h.her_dist_m, test);
+        it->second.fallback = it->second.fallback || erules::RestrainFallback(h.attack, h.b12E, h.her_dist_m, test) || erules::BolaFallback(h.attack, h.her_dist_m, test);
         return true;
     }
     RWatch w;
     w.t0 = g_now;
     w.copy_was = CopyDefeat(actor, h.key);
     w.have_held = true, w.held = h, w.trig = trig, w.test = test;
-    w.fallback = erules::RestrainFallback(h.attack, h.b12E, h.her_dist_m, test);
+    w.fallback = erules::RestrainFallback(h.attack, h.b12E, h.her_dist_m, test) || erules::BolaFallback(h.attack, h.her_dist_m, test);  // round 45 (G91): the bola too
     g_rwatch[h.key] = w;
     ++g_r_watches;
     esync::HoldCopy(h.key, erules::kRestrainHoldMs, "a strand / bola contact");
@@ -1303,7 +1435,7 @@ void SendRestrain(std::uint32_t id, const RWatch& w, std::uint8_t k, std::uint8_
     g_rsent.push_back(s);
     esync::HoldCopy(id, erules::kRestrainHoldMs, "a restrain sent");
     g_last_hit_id = id;
-    Log("[enemy] restrain HIT sent #%u id=%05X k %u (%s; %s): to the %s; %s%s", h.hit_seq, id, k, RestrainWhat(h.attack, k, src), RestrainSrcText(src),
+    Log("[enemy] restrain HIT sent #%u id=%05X k %u (%s; %s): to the %s; %s%s", h.hit_seq, id, k, RestrainWhat(h.attack, k, src), RestrainSrcText(src, h.attack),
         g_role == 2 ? "host" : "guest", w.have_held ? "the held stun HIT not sent" : "no HIT of ours was held", w.test ? " [enemy_restrain test]" : "");
 }
 // The acting side, each tick: the watches, the scan, our sent restrains' expiry.
@@ -1426,7 +1558,7 @@ void OwnerRestrain(const ewire::Hit& h, std::uint32_t msg_guids, const esync::Ga
     in.on = g_cfg.enemy_restrain_relay && g_hits_on && !g_stop.load() && CarryReady();
     in.peer_part = shots::PeerRestrain();
     in.k_ok = h.b180 == erules::kRestrainK || h.b180 == erules::kFaintK;
-    in.fp_equal = msg_guids == gv.guids && gv.guids != 0;
+    in.fp_equal = msg_guids == gv.key_guids && gv.key_guids != 0;
     in.owned = relay ? esync::OwnedHere(h.key) : !esync::MirrorOf(h.key, nullptr, nullptr);  // the host freezes only her owned ones
     in.found = found;
     in.realized = found && m.realized && m.have_xf;
@@ -1452,7 +1584,7 @@ void OwnerRestrain(const ewire::Hit& h, std::uint32_t msg_guids, const esync::Ga
             rec.r_seq = h.hit_seq, rec.r_attack = h.attack, rec.r_k = h.b180, rec.r_src = h.depth;
         }
         Log("[enemy] restrain HIT #%u id=%05X from the %s (%s; %s): outcome setter k %u %s (same MULE, outcome none before)", h.hit_seq, h.key, from,
-            RestrainWhat(h.attack, h.b180, h.depth), RestrainSrcText(h.depth), h.b180, rc == 1 ? "called" : "deferred (a hit of this frame queued: next tick)");
+            RestrainWhat(h.attack, h.b180, h.depth), RestrainSrcText(h.depth, h.attack), h.b180, rc == 1 ? "called" : "deferred (a hit of this frame queued: next tick)");
     } else {
         ++g_r_refused;
         Log("[enemy] restrain HIT #%u id=%05X from the %s refused: %s (k %u; state %u, realized %d, a88 0x%X, outcome %s; relay %d, peer part %d, carry %s)", h.hit_seq,
@@ -1464,6 +1596,7 @@ void OwnerRestrain(const ewire::Hit& h, std::uint32_t msg_guids, const esync::Ga
     hr.defeat = found ? static_cast<std::uint8_t>(OutcomeNow(actor, h.key) >= 0 ? OutcomeNow(actor, h.key) : 0) : 0;
     (relay ? g_rres_out : g_res_out).push_back(hr);
 }
+void TieStart(const RBack& b);  // round 45 (M11 G91; below)
 // The owner: a deferred setter tried again (up to 1 s), the readback 1 s after it.
 void RestrainOwnerTick() {
     for (auto it = g_rback.begin(); it != g_rback.end();) {
@@ -1483,17 +1616,143 @@ void RestrainOwnerTick() {
         }
         const int now_d = OutcomeNow(b.actor, b.id);
         const std::uint8_t want = b.k == erules::kRestrainK ? static_cast<std::uint8_t>(erules::Defeat::restrained) : static_cast<std::uint8_t>(erules::Defeat::faint);
-        if (now_d == static_cast<int>(want))
+        if (now_d == static_cast<int>(want)) {
             Log("[enemy] OUTCOME id=%05X %s -> %s (cause %s HIT #%u, %s): read back 1 s after the setter k %u", b.id, erules::DefeatText(b.was), erules::DefeatText(want),
                 b.relay ? "host" : "guest", b.seq, RestrainWhat(b.attack, b.k, b.src), b.k);
-        else
+            if (b.k == erules::kRestrainK) TieStart(b);  // round 45 (M11 G91): the partner's tie-up kept
+        } else
             Log("[enemy] restrain readback id=%05X (HIT #%u): k %u -> now %s (not %s)", b.id, b.seq, b.k, now_d < 0 ? "not the same MULE" : erules::DefeatText(static_cast<std::uint8_t>(now_d)),
                 erules::DefeatText(want));
         it = g_rback.erase(it);
     }
 }
 
+// ---------------------------------------------------------------- round 45 (M11 G91): the tie keep (docs/enemy-sync.md 36)
+// The gauge raised to the maximum, only while it is still lower (SEH): 1 written, 0 not (full already), -1 a fault.
+int SehRaiseGauge(std::uintptr_t comp, float max) noexcept {
+    __try {
+        volatile float* const g = reinterpret_cast<volatile float*>(comp + kCompRestraint);
+        if (!(*g < max)) return 0;
+        *g = max;
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+// Its damage component (realized: the actor's +0xE90, DSMuleDamageComponent), else 0.
+std::uintptr_t TieComp(std::uintptr_t actor) noexcept {
+    std::int32_t st = 0;
+    if (!mem::Rd(actor + kActState, st) || st != 2) return 0;
+    const std::uintptr_t c = mem::Q(actor + 0xE90);
+    return c && mem::Q(c) == A(kMuleDmgVt) ? c : 0;
+}
+void TieChecks() {
+    unsigned ok = 0;
+    for (const TieSite& t : kTieSites) {
+        if (mem::CodeMatches(A(t.va), t.sig)) ++ok;
+        else Log("[enemy] tie keep: byte check FAILED: %s at 0x%llX", t.name, static_cast<unsigned long long>(t.va));
+    }
+    g_tie_checked = true;
+    g_tie_sites_ok = ok == sizeof(kTieSites) / sizeof(kTieSites[0]);
+    if (g_tie_sites_ok)
+        Log("[enemy] tie keep: byte checks %u/%u ok (enemy_tie_keep=%d: a tie-up by the partner fills the restraint gauge once%s)", ok,
+            static_cast<unsigned>(sizeof(kTieSites) / sizeof(kTieSites[0])), g_cfg.enemy_tie_keep,
+            g_cfg.enemy_tie_keep > 0 ? " and keeps it full that long where the game would let it decay" : "; nothing kept beyond it");
+    else
+        Log("[enemy] tie keep: OFF (byte check FAILED: this game build differs): a partner's tie-up has the outcome setter's gauge only");
+}
+void TieStart(const RBack& b) {
+    if (!g_tie_checked) TieChecks();
+    if (!g_tie_sites_ok) return;
+    TieRec r;
+    r.id = b.id, r.seq = b.seq, r.actor = b.actor, r.t0 = g_now, r.next = g_now, r.relay = b.relay;
+    g_ties[b.id] = r;
+    ++g_tie_n;
+    g_tie_newest = b.id;
+    Log("[enemy] tie keep id=%05X on (HIT #%u from the %s, %s): its restraint gauge filled to the maximum once, kept up to %d s (enemy_tie_keep)", b.id, b.seq,
+        b.relay ? "host" : "guest", RestrainWhat(b.attack, b.k, b.src), g_cfg.enemy_tie_keep);
+}
+// The owner, every 500 ms per kept tie-up (erules::TieKeep).
+void TieKeepTick() {
+    for (auto it = g_ties.begin(); it != g_ties.end();) {
+        TieRec& r = it->second;
+        if (g_now < r.next) {
+            ++it;
+            continue;
+        }
+        r.next = g_now + erules::kTieKeepTickMs;
+        erules::TieKeepIn in;
+        in.age_ms = g_now - r.t0;
+        in.keep_ms = g_cfg.enemy_tie_keep * 1000.0;
+        in.same = SameMule(r.actor, r.id);
+        in.owned = r.relay ? esync::OwnedHere(r.id) : !esync::MirrorOf(r.id, nullptr, nullptr);
+        const int d = in.same ? OutcomeNow(r.actor, r.id) : -1;
+        in.defeat = static_cast<std::uint8_t>(d >= 0 ? d : 0);
+        const std::uintptr_t comp = in.same ? TieComp(r.actor) : 0;
+        std::uint8_t flag = 0;
+        in.comp = comp != 0;
+        if (comp) {
+            in.gauge = F32(comp + kCompRestraint), in.max = F32(comp + kCompRestrainMax);
+            mem::Rd(comp + kCompDecayFlag, flag);
+            r.rate = F32(comp + kCompDecayRate);
+        }
+        in.decays = flag != 0;
+        in.filled = r.filled;
+        const erules::TieDo t = erules::TieKeep(in);
+        const double age_s = in.age_ms / 1000.0;
+        // a line each 10 s while kept (the hidden runs read "still restrained"); the mark in the top 16 bits of tops
+        const int mark = static_cast<int>(age_s / 10.0);
+        if ((t == erules::TieDo::wait || t == erules::TieDo::top_up || t == erules::TieDo::over) && comp && r.filled && mark > static_cast<int>(r.tops >> 16)) {
+            r.tops = (static_cast<unsigned>(mark) << 16) | (r.tops & 0xFFFFu);
+            Log("[enemy] tie keep id=%05X t=%d s: still restrained (gauge %.1f of %.1f, decays %d, top-ups %u)", r.id, mark * 10, static_cast<double>(in.gauge),
+                static_cast<double>(in.max), r.decays ? 1 : 0, r.tops & 0xFFFFu);
+        }
+        if (t == erules::TieDo::wait) {
+            if (!comp && in.same && !r.logged_unreal) {
+                r.logged_unreal = true;
+                Log("[enemy] tie keep id=%05X: unrealized here (t=%.0f s): its actor's own gauge runs; kept again once realized", r.id, age_s);
+            }
+            ++it;
+            continue;
+        }
+        if (t == erules::TieDo::fill || t == erules::TieDo::top_up) {
+            const int rc = SehRaiseGauge(comp, in.max);
+            if (rc < 0) {
+                ++g_tie_faults;
+                Log("[enemy] tie keep id=%05X: the gauge write FAULTED: dropped", r.id);
+                it = g_ties.erase(it);
+                continue;
+            }
+            if (t == erules::TieDo::fill) {
+                r.filled = true, r.decays = in.decays, r.max = in.max;
+                ++g_tie_fills;
+                Log("[enemy] tie keep id=%05X: gauge %.1f -> %.1f of %.1f (%s); its type's full gauge %s (decay flag %u, rate %.3f)", r.id, static_cast<double>(in.gauge),
+                    static_cast<double>(rc > 0 ? in.max : in.gauge), static_cast<double>(in.max), rc > 0 ? "filled: the strand's own fill" : "full already",
+                    in.decays ? "decays: the game would untie it (kept full while the keep lasts)" : "never decays: tied until the game unties it", flag,
+                    static_cast<double>(r.rate));
+            } else if (rc > 0) {
+                ++g_tie_tops;
+                const unsigned n = (r.tops & 0xFFFFu) + 1;
+                r.tops = (r.tops & 0xFFFF0000u) | (n & 0xFFFFu);
+                if (n == 1 || n % 20 == 0)
+                    Log("[enemy] tie keep id=%05X: kept full (gauge %.1f -> %.1f at t=%.1f s; top-up %u)", r.id, static_cast<double>(in.gauge), static_cast<double>(in.max),
+                        age_s, n);
+            }
+            ++it;
+            continue;
+        }
+        if (t == erules::TieDo::over) ++g_tie_over;
+        else if (t == erules::TieDo::untied) ++g_tie_untied;
+        else ++g_tie_lost;
+        Log("[enemy] tie keep id=%05X: %s after %.1f s (enemy_tie_keep=%d; outcome now %s; gauge %.1f of %.1f, top-ups %u)%s", r.id, erules::TieDoText(t), age_s,
+            g_cfg.enemy_tie_keep, in.same ? erules::DefeatText(in.defeat) : "-", static_cast<double>(in.gauge), static_cast<double>(in.max), r.tops & 0xFFFFu,
+            t == erules::TieDo::over ? (r.decays ? ": the game's own decay from now" : ": a full gauge stays (the game never decays it)") : "");
+        it = g_ties.erase(it);
+    }
+}
+
 // ---------------------------------------------------------------- the guest: captures out, HITRES and OUTCOMEs in
+void GuestSend(const Cap& c);  // (below)
 void GuestCapture(const Cap& c, bool hits_on) {
     if (!hits_on) {
         ++g_off_dropped;
@@ -1514,15 +1773,37 @@ void GuestCapture(const Cap& c, bool hits_on) {
         ++g_deduped;
         return;
     }
-    // round 34 E: in a story section enemy_hits_lethal_section decides (her own area)
-    const bool in_section = esync::InSectionNow();
-    if (erules::LethalRefused(c.lethal, erules::LethalAllowed(g_cfg.enemy_hits_lethal, g_cfg.enemy_hits_lethal_section, in_section))) {
-        ++g_lethal_refused;
-        if (!g_lethal_notice)
-            g_lethal_notice = true, Log("[enemy] hits: her lethal rounds are refused here (%s; attack 0x%X does damage)%s",
-                                        in_section ? "enemy_hits_lethal_section=0" : "enemy_hits_lethal=0", c.attack, esync::SectionTag());
+    // round 45 (M11 G92): a ram is many contacts (new serials): one HIT per mirror per 800 ms, never applied twice on the host
+    if (c.src == static_cast<std::uint8_t>(erules::HitSource::ram) && !g_ram_dd.Take(c.key, g_now)) {
+        if (++g_ram_deduped <= 8) Log("[enemy] HIT not sent id=%05X attack 0x%X: the same ram (one HIT per ram per %.0f ms)", c.key, c.attack, erules::kRamDedupeMs);
         return;
     }
+    // round 34 E: in a story section enemy_hits_lethal_section decides (her own area)
+    const bool in_section = esync::InSectionNow();
+    // round 45 (M11 G89): with lethal rounds refused (enemy_hits_lethal=0; 1 is the default since 2026-12-06) refused, or with
+    // enemy_hits_lethal_stagger=1 (opt-in) sent as a non-lethal stagger (0x47, no
+    // damage amount); one native info-log line the first time either happens
+    Cap cs = c;
+    const erules::LethalAct la = erules::LethalPolicy(c.lethal, erules::LethalAllowed(g_cfg.enemy_hits_lethal, g_cfg.enemy_hits_lethal_section, in_section),
+                                                      g_cfg.enemy_hits_lethal_stagger);
+    if (la != erules::LethalAct::send) {
+        if (!g_lethal_notice)
+            g_lethal_notice = true, Log("[enemy] hits: her lethal rounds are %s here (%s; attack 0x%X does damage)%s",
+                                        la == erules::LethalAct::stagger ? "sent as non-lethal staggers (attack 0x47, enemy_hits_lethal_stagger=1)" : "refused",
+                                        in_section ? "enemy_hits_lethal_section=0" : "enemy_hits_lethal=0", c.attack, esync::SectionTag());
+        LethalNotice(la, c.attack, false);
+        if (la == erules::LethalAct::refuse) {
+            ++g_lethal_refused;
+            return;
+        }
+        ++g_lethal_staggered;
+        cs.attack = erules::kAttackStagger, cs.lethal = false, cs.amount = 0;
+        cs.flags = static_cast<std::uint8_t>(cs.flags & ~ewire::kHitLethal);
+    }
+    GuestSend(cs);
+}
+// The rest of GuestCapture (round 45: split so a staggered round goes the same way as any other).
+void GuestSend(const Cap& c) {
     // the mirror's frame now (yaw only)
     std::uintptr_t actor = 0, entity = 0;
     if (!esync::MirrorOf(c.key, &actor, &entity)) entity = c.entity;
@@ -1571,9 +1852,9 @@ void GuestCapture(const Cap& c, bool hits_on) {
     g_last_hit_id = c.key;
     static const char* const kKind[5] = {"?", "bullet", "sphere/job", "direct", "test"};
     if (LogNth(g_sent))
-        Log("[enemy] HIT sent #%u id=%05X attack 0x%X kind %s part %d amount %.1f serial 0x%X%s local (%.2f, %.2f, %.2f) m, her distance %.1f m%s", h.hit_seq, h.key,
-            h.attack, kKind[h.kind < 5 ? h.kind : 0], static_cast<int>(h.part), static_cast<double>(h.amount), h.serial, (h.flags & ewire::kHitLethal) ? " lethal" : "",
-            pl[0], pl[1], pl[2], dist, esync::SectionTag());
+        Log("[enemy] HIT sent #%u id=%05X attack 0x%X kind %s (%s) part %d amount %.1f serial 0x%X%s local (%.2f, %.2f, %.2f) m, her distance %.1f m%s", h.hit_seq, h.key,
+            h.attack, kKind[h.kind < 5 ? h.kind : 0], erules::HitSourceText(static_cast<erules::HitSource>(c.src)), static_cast<int>(h.part),
+            static_cast<double>(h.amount), h.serial, (h.flags & ewire::kHitLethal) ? " lethal" : "", pl[0], pl[1], pl[2], dist, esync::SectionTag());
 }
 void FlushHits(std::uint32_t guids) {
     std::uint8_t buf[ewire::kScbMaxSize];
@@ -1650,7 +1931,7 @@ void GuestPlace(const ewire::Place& p, std::uint32_t msg_guids, const esync::Gat
     WorldTransform mx{};
     if (g_role != 2) refuse = "not the guest";
     else if (!automation::Enabled()) refuse = "hidden runs only";
-    else if (!gv.guids || msg_guids != gv.guids) refuse = "another world (the guids fingerprint)";
+    else if (!gv.key_guids || msg_guids != gv.key_guids) refuse = "another world (the guids fingerprint)";
     else if (!esync::MirrorOf(p.id, &actor, &entity) || !entity || !ReadXf(entity, mx)) refuse = "no live mirror of it here";
     else {
         const double dx = p.x - mx.pos.x, dy = p.y - mx.pos.y;
@@ -1757,6 +2038,18 @@ void DrainCombat(const esync::GateView& gv) {
                     else
                         Log("[enemy] HITRES #%u id=%05X refused: %s%s", res[i].hit_seq, res[i].key, erules::HitResultText(res[i].result), esync::SectionTag());
                 }
+                // round 45 (M11 G97): her hit landed there: the host's MULE plays its own native hit reaction, which reaches her mirror
+                // on his frames (he poses the MULE she hits first: erules::HitPoseBoost); no local damage, no local hit here
+                const auto fb = g_fb_last.find(res[i].key);
+                if (erules::FeedbackDue(g_cfg.enemy_hit_feedback, res[i].result, false, fb == g_fb_last.end() ? -1e18 : fb->second, g_now)) {
+                    g_fb_last[res[i].key] = g_now;
+                    const bool posed = esync::PosedHere(res[i].key);
+                    ++g_fb_played;
+                    if (posed) ++g_fb_posed;
+                    if (LogNth(g_fb_played))
+                        Log("[enemy] hit feedback played id=%05X (HIT #%u applied there): the host's MULE's own hit reaction on its frames, this mirror %s%s",
+                            res[i].key, res[i].hit_seq, posed ? "posed here" : "NOT posed here yet (it stands until its pose slot comes)", esync::SectionTag());
+                }
             }
         } else if (h.type == ewire::kScbOutcome) {
             if (g_role != 2 || !ewire::DecodeOutcomes(buf, n, h, oc)) {
@@ -1764,21 +2057,24 @@ void DrainCombat(const esync::GateView& gv) {
                 continue;
             }
             for (unsigned i = 0; i < h.n; ++i) GuestOutcome(oc[i]);
-        } else if (h.type == ewire::kScbOwn || h.type == ewire::kScbOwnAck || h.type == ewire::kScbOwnReset) {
-            esync::QueueOwnMessage(buf, n);  // P1b: enemy_sync's (its next tick)
+        } else if (h.type == ewire::kScbOwn || h.type == ewire::kScbOwnAck || h.type == ewire::kScbOwnReset || h.type == ewire::kScbIdMap || h.type == ewire::kScbCorpse ||
+                   h.type == ewire::kScbAlert) {
+            esync::QueueOwnMessage(buf, n);  // P1b: enemy_sync's (its next tick); round 45: the host's id table (IDMP, G87), corpses (CORPSE, G90), her camp alerts (ALERT, G95)
         } else if (h.type == ewire::kScbPlace) {
             ewire::Place pl;
             if (g_role != 2) ++g_wrong_role;
             else if (!ewire::DecodePlace(buf, n, h, pl)) ++g_bad_msg;
             else GuestPlace(pl, h.guids_fp, gv);  // round 27 run 4: op 11's PLACE
         } else if (h.type == ewire::kScbPhit) {
-            ephit::OnScb(buf, n, gv.guids);  // round 28 E2: the PHIT relay (its own decode, gates and counters)
+            ephit::OnScb(buf, n, gv.key_guids);  // round 28 E2: the PHIT relay (its own decode, gates and counters)
         }
     }
 }
 
 void ResetWorld() {
     g_gout.clear();
+    g_ram_dd.Reset();   // round 45 (M11 G92)
+    g_fb_last.clear();  // round 45 (M11 G97)
     g_seen_epoch = 0;
     g_oc_epoch = static_cast<std::uint8_t>(g_oc_epoch >= 255 ? 1 : g_oc_epoch + 1);
     g_oc_full_next = 0;
@@ -1791,6 +2087,8 @@ void ResetWorld() {
     g_dedupe.Reset();
     g_rate.Reset();
     g_rwatch.clear(), g_rsent.clear(), g_rback.clear(), g_rres_out.clear(), g_scan_was.clear();
+    if (!g_ties.empty()) Log("[enemy] tie keep: %zu record(s) dropped (a reset)", g_ties.size());
+    g_ties.clear();
     g_actors.clear();
     g_actors_at = -1e18;
     g_ids_done = false;
@@ -1814,6 +2112,13 @@ void TestTick() {
     MuleNow m;
     if (!actor || !ReadMule(actor, g_test.id, m) || !m.realized || !m.have_xf) {
         Log("[enemy] hit test: %05X is not realized here", g_test.id);
+        g_test.left = 0;
+        return;
+    }
+    if (!g_test.send && (m.ea0 == 3 || m.ea0 == 5)) {
+        // round 47 (M13 D1): dead here: the rest not applied (never a hit on a corpse)
+        Log("[enemy] hit test: %05X is dead here (state %u): %d hit(s) left not applied%s", g_test.id, m.ea0, g_test.left + 1,
+            g_role == 2 && esync::OwnedHere(g_test.id) ? " (an enemy she owns: her kill)" : "");
         g_test.left = 0;
         return;
     }
@@ -1901,6 +2206,15 @@ void TickBody(const TickIn& in, double now) {
     const bool relay = on && g_role == 1 && esync::OwnRelay();
     if (relay != g_relay_on) g_relay_on = relay, Log("[enemy] hits: the host's hits on her owned ones %s", relay ? "relayed to her (enemy_owner_hits)" : "not relayed");
     g_capture.store(on && (g_role == 2 || relay), std::memory_order_relaxed);
+    // round 45 (M11 G90, P5): her lethal rounds on the enemies she owns dropped while lethal rounds are refused (her world never makes
+    // a corpse of its own); the native notice the first time
+    const bool og = ours && g_role == 2 && g_cfg.enemy_owned_lethal_guard && esync::AnyOwned() &&
+                    !erules::LethalAllowed(g_cfg.enemy_hits_lethal, g_cfg.enemy_hits_lethal_section, esync::InSectionNow());
+    g_owned_guard.store(og, std::memory_order_relaxed);
+    if (const unsigned ol = g_owned_lethal.load(std::memory_order_relaxed); ol != g_owned_lethal_seen) {
+        g_owned_lethal_seen = ol;
+        LethalNotice(erules::LethalAct::refuse, 0, true);
+    }
     // round 23: the tie-up relay (the beacon part: this game takes kind 5 and can run the outcome setter)
     const bool r_part = ours && g_cfg.enemy_restrain_relay && CarryReady();
     shots::SetRestrainPart(r_part);
@@ -1939,23 +2253,24 @@ void TickBody(const TickIn& in, double now) {
     if (g_restrain_send || !g_rwatch.empty() || !g_rsent.empty()) RestrainActTick();
     if (in.net) DrainCombat(gv);
     if (!g_rback.empty()) RestrainOwnerTick();
-    if (g_role == 2 && !g_rres_out.empty()) SendRes(g_rres_out, gv.guids);  // round 23: her answers to the host's restrains
+    if (!g_ties.empty()) TieKeepTick();  // round 45 (M11 G91)
+    if (g_role == 2 && !g_rres_out.empty()) SendRes(g_rres_out, gv.key_guids);  // round 23: her answers to the host's restrains
     if (g_role == 2 && on) {
         if (g_resync_due) {
             std::uint8_t buf[ewire::kScbHeader];
             ewire::ScbHeader h;
-            h.guids_fp = gv.guids, h.seq = g_scb_seq + 1;
+            h.guids_fp = gv.key_guids, h.seq = g_scb_seq + 1;
             if (ewire::EncodeResync(h, buf, sizeof(buf)) && link::SendCombat(buf, sizeof(buf))) ++g_scb_seq, g_resync_due = false, Log("[enemy] hits: RESYNC sent");
         }
-        FlushHits(gv.guids);
+        FlushHits(gv.key_guids);
     } else if (relay) {
-        FlushHits(gv.guids);
+        FlushHits(gv.key_guids);
     } else if (!g_out.empty()) {
         g_off_dropped += static_cast<unsigned>(g_out.size());
         g_out.clear();
     }
     if ((g_role == 1 && gv.mirroring) || g_role == 0) HostOutcomes(on && g_role == 1);  // solo: the test hits' enemies
-    if (g_role == 1 && on) SendOut(gv.guids);
+    if (g_role == 1 && on) SendOut(gv.key_guids);
     else if (g_role == 1) g_res_out.clear(), g_oc_out.clear();
     EffectsTick();
 }
@@ -2056,6 +2371,7 @@ void Install(const Config& config) noexcept {
     }
     g_want = true;
     g_installed = true;
+    if (config.enemy_restrain_relay) TieChecks();  // round 45 (M11 G91): the tie keep's sites
     Log("[enemy] hits installed: owner %s, path %s, lethal %d, rate %d/s; OnHit hooked, the MULE handler %s (both games need enemy_hits=1)",
         cfgval::HitOwnerName(config.enemy_hit_owner), config.enemy_hit_path ? "query" : "direct", config.enemy_hits_lethal ? 1 : 0, config.enemy_hit_rate,
         g_g3.load() ? "hooked" : "not hooked");
@@ -2106,7 +2422,7 @@ bool CallOutcome(std::uintptr_t actor, std::int32_t k) noexcept {
 }  // namespace
 bool CarryReady() noexcept { return g_installed && (g_groups & kGCarry) && (g_groups & kGOutcome) && !g_stop.load(std::memory_order_relaxed); }
 int SetOutcome(std::uintptr_t actor, std::uint32_t id, int k) noexcept {
-    if (!CarryReady() || !actor || k < 0 || k > 2 || !SameMule(actor, id)) return -1;
+    if (!CarryReady() || !actor || k < 0 || k > 3 || !SameMule(actor, id)) return -1;  // (k 3 dead: round 45 G90, only with lethal allowed)
     // never twice, never over the host's own outcome (spec 6.2; review rv-correctness R10, rv-gameplay 9)
     if (erules::OutcomeOf(U32(actor + kActMule), U32(actor + kActDown)) != erules::Defeat::none) return -2;
     std::int32_t st = 0;
@@ -2121,6 +2437,7 @@ int SetOutcome(std::uintptr_t actor, std::uint32_t id, int k) noexcept {
     }
     return CallOutcome(actor, k) ? 1 : -1;
 }
+std::uint32_t TieNewest() noexcept { return g_tie_newest; }
 int OutcomeNow(std::uintptr_t actor, std::uint32_t id) noexcept {
     if (!actor || !SameMule(actor, id)) return -1;
     return static_cast<int>(erules::OutcomeOf(U32(actor + kActMule), U32(actor + kActDown)));
@@ -2138,6 +2455,11 @@ void CountBullet(bool passed) noexcept { (passed ? g_b_pass : g_b_noent).fetch_a
 std::uint8_t HostDefeat(std::uint32_t id) noexcept {
     const auto it = g_hout.find(id);
     return it != g_hout.end() && it->second.have ? it->second.defeat : 0;
+}
+double HerHitAt(std::uint32_t id) noexcept {
+    if (!g_cfg.enemy_hit_feedback) return -1e18;
+    const auto it = g_hout.find(id);
+    return it != g_hout.end() ? it->second.last_hit_ms : -1e18;
 }
 std::uint8_t GuestDefeat(std::uint32_t id) noexcept {
     const auto it = g_gout.find(id);
@@ -2186,6 +2508,8 @@ void Status() noexcept {
         g_rx, g_applied, g_refused_by[1], g_refused_by[2], g_refused_by[3], g_refused_by[4], g_refused_by[5], g_refused_by[6], g_refused_by[7], g_refused_by[8],
         g_refused_by[9], g_refused_by[10], g_refused_by[11], g_refused_by[12], g_role == 1 ? g_hout.size() : g_gout.size(), g_role == 1 ? g_oc_epoch : g_seen_epoch,
         g_bad_msg, g_wrong_role, g_stop.load() ? "; STOPPED" : "");
+    Log("[enemy] hits: lethal rounds (lethal %d, stagger %d): staggered %u, her owned ones dropped %u (guard %s), notice %s", g_cfg.enemy_hits_lethal ? 1 : 0,
+        g_cfg.enemy_hits_lethal_stagger ? 1 : 0, g_lethal_staggered, g_owned_lethal.load(), g_owned_guard.load() ? "on" : "off", g_lethal_posted ? "posted" : "not yet");
     if (g_relay_on || g_relay_in) Log("[enemy] hits relay (P1c): %s; relayed in n=%u applied %u, not owned %u; carry %s", g_relay_on ? "the host relays" : "in", g_relay_in,
                                       g_relay_applied, g_relay_not_owned, CarryReady() ? "ready" : "off");
     if (g_place_sent || g_place_rx)
@@ -2194,6 +2518,14 @@ void Status() noexcept {
         "released %u, closed %u, swallowed %u; answers %u (refused %u); as owner: rx %u applied %u refused %u; holds pending %zu",
         g_restrain_send ? "on" : "off", g_cfg.enemy_restrain_relay ? 1 : 0, shots::PeerRestrain() ? 1 : 0, CarryReady() ? "ready" : "off", g_r_watches, g_rwatch.size(),
         g_r_sent, g_r_native, g_r_fallback, g_r_released, g_r_closed, g_r_swallowed, g_r_answers, g_r_answer_refused, g_r_rx, g_r_applied, g_r_refused, g_rsent.size());
+    Log("[enemy] tie keep (round 45): %s (enemy_tie_keep=%d s); started %u, fills %u, top-ups %u, over %u, untied in the game %u, lost %u, faults %u; open %zu",
+        !g_tie_checked ? "not checked" : g_tie_sites_ok ? "on" : "OFF (byte check)", g_cfg.enemy_tie_keep, g_tie_n, g_tie_fills, g_tie_tops, g_tie_over, g_tie_untied,
+        g_tie_lost, g_tie_faults, g_ties.size());
+    // round 45 (M11 G92 / G97)
+    Log("[enemy] hits by source (round 45): melee %u, vehicle rams %u, cargo %u (thrown or swung by the cargo rule %u), rounds %u, other %u (her throws' blasts by "
+        "the throw rule %u); rams deduped %u; her pushes 0x15E: body contact dropped %u; hit feedback (enemy_hit_feedback=%d): played %u (posed here %u)",
+        g_a_src[1].load(), g_a_src[2].load(), g_a_src[3].load(), g_a_thrown.load(), g_a_src[0].load(), g_a_src[4].load(), g_a_blast.load(), g_ram_deduped,
+        g_a_contact.load(), g_cfg.enemy_hit_feedback ? 1 : 0, g_fb_played, g_fb_posed);
 }
 bool SendPlace(std::uint32_t id, double x, double y, double fx, double fy, std::uint8_t code, std::uint32_t* seq, char* why, std::size_t cap) noexcept {
     if (why && cap) why[0] = 0;
@@ -2201,13 +2533,13 @@ bool SendPlace(std::uint32_t id, double x, double y, double fx, double fy, std::
     if (!g_installed) return std::snprintf(why, cap, "enemy hits not installed"), false;
     const esync::GateView gv = esync::Gate();
     if (gv.role != 1 || g_role != 1) return std::snprintf(why, cap, "not the host"), false;
-    if (!gv.guids) return std::snprintf(why, cap, "no guids fingerprint yet"), false;
+    if (!gv.key_guids) return std::snprintf(why, cap, "no guids fingerprint yet"), false;
     ewire::Place p;
     p.id = id, p.seq = g_place_sent + 1, p.x = x, p.y = y, p.code = code;
     p.yaw = static_cast<float>(std::atan2(fy, fx));
     p.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(g_now > 0 ? g_now : 0));
     ewire::ScbHeader h;
-    h.guids_fp = gv.guids, h.seq = g_scb_seq + 1;
+    h.guids_fp = gv.key_guids, h.seq = g_scb_seq + 1;
     std::uint8_t buf[ewire::kScbHeader + ewire::kPlaceSize];
     const std::size_t size = ewire::EncodePlace(h, p, buf, sizeof(buf));
     if (!size) return std::snprintf(why, cap, "does not encode"), false;
@@ -2359,8 +2691,11 @@ bool HitMode(const double (&v)[3], char* msg, std::size_t cap) noexcept {
 
 bool HitTest(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     if (!Hidden(msg, cap) || !Ready(msg, cap)) return false;
-    if (g_role == 2) return std::snprintf(msg, cap, "the guest sends (enemy_hit_send)"), false;
-    const std::uint32_t id = Target(v[2]);
+    // round 47 (M13 D1): the guest applies them only on an enemy she owns (her copy runs it: her world's own hits, as her rifle's
+    // would be; her owned kill then carried to the host at its return); at a mirror she sends (enemy_hit_send)
+    const std::uint32_t id = g_role == 2 ? (v[2] > 0 ? static_cast<std::uint32_t>(v[2]) : esync::LookId()) : Target(v[2]);
+    if (g_role == 2 && (!id || !esync::OwnedHere(id)))
+        return std::snprintf(msg, cap, "the guest: an enemy she owns only (enemy_look -7 first; at a mirror: enemy_hit_send)"), false;
     if (!id) return std::snprintf(msg, cap, "no MULE"), false;
     g_test = TestRun{};
     // attack 0: the newest attack the watch saw on its enemy (her own rifle's), else 0x47
@@ -2379,6 +2714,38 @@ bool HitSend(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     std::uint32_t id = v[2] > 0 ? static_cast<std::uint32_t>(v[2]) : esync::LookId();
     if (!id || !esync::MirrorOf(id, nullptr, nullptr)) id = g_last_hit_id;
     if (!id || !esync::MirrorOf(id, nullptr, nullptr)) return std::snprintf(msg, cap, "no live mirror (enemy_look first)"), false;
+    if (v[1] < 0) {
+        // Round 45 (M11 G92): the capture path's own classification and send (OursFor, GuestCapture) for a hit at the mirror's chest:
+        // -1 her Sam the attacker (melee), -2 a case of hers (the cargo rule: the attacker a cargo entity), -3 her vehicle's ram (sent
+        // twice 0 ms apart: the second must be the same ram, never a second HIT). Kind 2 (sphere / job): the host applies it as a
+        // real one. The game's own OnHit is not called here: this proves the rules and the wire, not what a real swing reads.
+        const int how = static_cast<int>(-v[1]);
+        // Round 46 (M12 G101): -4 her grenade's blast (no attacker of hers in the context: the throw rule decides from her newest throw).
+        if (how < 1 || how > 4) return std::snprintf(msg, cap, "count -1 melee | -2 cargo | -3 ram | -4 a grenade's blast"), false;
+        if (g_role != 2) return std::snprintf(msg, cap, "the guest only"), false;
+        std::uintptr_t actor = 0, entity = 0;
+        WorldTransform x{};
+        if (!esync::MirrorOf(id, &actor, &entity) || !ReadXf(entity, x)) return std::snprintf(msg, cap, "no readable mirror"), false;
+        static std::uint32_t serial = 0x7E000000u;
+        unsigned sent0 = g_sent;
+        for (int k = 0; k < (how == 3 ? 2 : 1); ++k) {
+            Cap c;
+            c.key = id, c.attack = static_cast<std::uint16_t>(v[0]), c.kind = ewire::kKindJob, c.ctx_ok = true, c.serial = ++serial;
+            c.attacker = how == 1 ? g_sam.load() : 0;
+            c.attacker_id = how == 1 && g_player_ok.load() ? g_player_id.load() : 0x1FFFFFu;
+            c.point[0] = x.pos.x, c.point[1] = x.pos.y, c.point[2] = x.pos.z + 1.2, c.have_point = true;
+            c.entity = entity;
+            const std::uintptr_t res = AttackEntry(c.attack);
+            c.lethal = res && F32(res + 0x24) > 0.0f;  // as ReadHit: the attack's own entry decides (the lethal policy applies)
+            const unsigned blast0 = g_a_blast.load();
+            const bool ours = OursFor(c, entity, how == 2 ? 1 : how == 3 ? 2 : 0);
+            Log("[enemy] capture test %d/%d id=%05X attack 0x%X as %s: %s%s", k + 1, how == 3 ? 2 : 1, id, c.attack,
+                how == 4 ? "a grenade's blast" : erules::HitSourceText(static_cast<erules::HitSource>(c.src)), ours ? "hers (the capture's rules)" : "NOT hers (dropped)",
+                g_a_blast.load() != blast0 ? " [her throw's blast rule]" : "");
+            if (ours) GuestCapture(c, g_hits_on);
+        }
+        return std::snprintf(msg, cap, "capture test %d on %05X: %u HIT(s) sent", how, id, g_sent - sent0), true;
+    }
     g_test = TestRun{};
     g_test.attack = static_cast<std::uint16_t>(v[0]);
     g_test.left = v[1] >= 1 ? static_cast<int>(v[1]) : 1;
@@ -2390,13 +2757,14 @@ bool HitSend(const double (&v)[3], char* msg, std::size_t cap) noexcept {
 // enemy_restrain <id | 0> <mode> (round 23, hidden runs; the guest, or the host while it relays): the tie-up relay's own send path
 // on our frozen copy. 0 native: the outcome setter k 2 on OUR copy, then the watch reads it like a real tie-up (bit 21) and sends
 // kind 5; 2 the same with k 0 (a knockout, bit 19); 1 fallback: a synthetic strand HIT (attack 0x15C, weapon 41) through the
-// capture path: held, watched 1.5 s, then sent as a test (depth 3) when the copy shows nothing.
+// capture path: held, watched 1.5 s, then sent as a test (depth 3) when the copy shows nothing; round 45 (G91): 3 the same with a
+// synthetic bola HIT (attack 0x102).
 bool Restrain(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     if (!Hidden(msg, cap) || !Ready(msg, cap)) return false;
     if (g_role != 2 && !(g_role == 1 && g_relay_on)) return std::snprintf(msg, cap, "the guest's (the host's only while it relays: enemy_owner)"), false;
     if (!g_restrain_send) return std::snprintf(msg, cap, "the restrain relay is off (enemy_restrain_relay, hits, the partner's restrain part)"), false;
     const int mode = static_cast<int>(v[1]);
-    if (mode < 0 || mode > 2) return std::snprintf(msg, cap, "mode 0 native | 1 fallback | 2 knockout"), false;
+    if (mode < 0 || mode > 3) return std::snprintf(msg, cap, "mode 0 native | 1 fallback | 2 knockout | 3 bola fallback"), false;
     std::uint32_t id = v[0] > 0 ? static_cast<std::uint32_t>(v[0]) : esync::LookId();
     std::uintptr_t actor = 0, entity = 0;
     if (!id || !esync::MirrorOf(id, &actor, &entity)) {
@@ -2420,12 +2788,15 @@ bool Restrain(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     }
     if (!id) return std::snprintf(msg, cap, "no frozen copy here"), false;
     if (g_rwatch.count(id) || RestrainPending(id)) return std::snprintf(msg, cap, "%05X: a restrain on it is open already", id), false;
-    if (mode == 1) {
+    if (mode == 1 || mode == 3) {
+        // round 45 (G91): mode 3, a synthetic bola HIT (attack 0x102) through the same capture path (the bola's fallback)
+        const bool bola = mode == 3;
         MuleNow m;
         if (!ReadMule(actor, id, m) || !m.have_xf) return std::snprintf(msg, cap, "%05X unreadable", id), false;
         Cap c;
         static std::uint32_t serial = 0x7E000000u;
-        c.key = id, c.kind = ewire::kKindJob, c.attack = erules::kAttackStrand, c.b12E = erules::kWeaponStrand, c.v184 = 0x3F800000u, c.part = 0xFFFFFFFFu;
+        c.key = id, c.kind = ewire::kKindJob, c.attack = bola ? erules::kAttackBola : erules::kAttackStrand, c.b12E = bola ? 0 : erules::kWeaponStrand;
+        c.v184 = 0x3F800000u, c.part = 0xFFFFFFFFu;
         c.serial = ++serial, c.entity = entity, c.flags = ewire::kHitAttackerSam;
         const double root[3] = {m.xf.pos.x, m.xf.pos.y, m.xf.pos.z}, local[3] = {0, 0, 1.2};
         c.have_point = true;
@@ -2433,8 +2804,9 @@ bool Restrain(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         g_restrain_test_next = true;
         GuestCapture(c, g_hits_on);
         g_restrain_test_next = false;
-        Log("[enemy] enemy_restrain id=%05X: a synthetic strand HIT (attack 0x15C, weapon 41) through the capture path (fallback test)", id);
-        return std::snprintf(msg, cap, "%05X: synthetic strand HIT (fallback test)", id), g_rwatch.count(id) > 0;
+        Log("[enemy] enemy_restrain id=%05X: a synthetic %s through the capture path (fallback test)", id,
+            bola ? "bola HIT (attack 0x102)" : "strand HIT (attack 0x15C, weapon 41)");
+        return std::snprintf(msg, cap, "%05X: synthetic %s HIT (fallback test)", id, bola ? "bola" : "strand"), g_rwatch.count(id) > 0;
     }
     const std::uint8_t k = mode == 2 ? erules::kFaintK : erules::kRestrainK;
     RWatch w;
@@ -4732,7 +5104,7 @@ int BossApply(const BossApplyIn& in, BossApplyOut* out, char* why, std::size_t c
     ApplyArgs a;
     a.recv = recv, a.entity = in.entity;
     bool fell_back = false;
-    a.owner = OwnerFor(0, &fell_back);
+    a.owner = OwnerFor(in.owner_mode == 2 ? 2 : 0, &fell_back);  // round 47 (M13 D2): 2 none (no falloff for a blast)
     a.filter = a.owner;
     a.attack = in.attack, a.b12E = in.b12E, a.b180 = in.b180;
     // a fresh serial per hit (his handler remembers the serials it saw): 0x5B prefix, never a MULE HIT's 0x5C / 0x5D
@@ -4752,6 +5124,58 @@ int BossApply(const BossApplyIn& in, BossApplyOut* out, char* why, std::size_t c
     if (r < 0) {
         g_boss_apply_stop = true;  // the boss apply only: the MULE hits are untouched
         Log("[boss] FAULT in the boss apply (step %d: %s): the boss apply stopped", ao.step, StepText(ao.step, 0));
+        if (why) std::snprintf(why, cap, "a fault in the apply (%s)", StepText(ao.step, 0));
+        return -1;
+    }
+    if (r == 0) {
+        if (why) std::snprintf(why, cap, "not delivered: %s", StepText(ao.step, 0));
+        return 0;
+    }
+    return 1;
+}
+
+// Round 47 (M13 D2): the catcher link's real-hit test (bt_catlink `catcher_link 6`). Gated on BOTH a hidden run or the dev tools on
+// a sandboxed save (review lesson 6) and, by its caller, on the guest's paired catcher in her own sandbox world.
+std::uint32_t g_test_serial = 0;
+int TestHitEntity(std::uintptr_t entity, std::uint16_t attack, float amount, const double (&point)[3], char* why, std::size_t cap) noexcept {
+    if (why && cap) why[0] = 0;
+    if (!automation::Enabled()) {  // review M13d: hidden runs only (its hit can be relayed to the host as an ordinary one)
+        if (why) std::snprintf(why, cap, "hidden runs only");
+        return 0;
+    }
+    if (!g_installed || !(g_groups & kGApply) || g_stop.load() || g_boss_apply_stop) {
+        if (why) std::snprintf(why, cap, "the apply path is off (enemy hits' byte checks, a stop)");
+        return 0;
+    }
+    const std::uintptr_t recv = entity + kReceiverOfEntity;
+    std::uint8_t ent = 0;
+    if (!entity || !mem::Rd(recv + 8, ent) || !ent || mem::Q(mem::Q(recv) + 0x10) != A(kOnHit)) {
+        if (why) std::snprintf(why, cap, "the target is not an entity receiver with OnHit");
+        return 0;
+    }
+    if (!std::isfinite(amount) || amount <= 0.0f || amount > 1000.0f || !attack || attack > 0x1FF) {
+        if (why) std::snprintf(why, cap, "attack or amount out of range");
+        return 0;
+    }
+    ApplyArgs a;
+    a.recv = recv, a.entity = entity;
+    a.owner = 0;  // no owner: a blast attack's damage falls off from its owner's place (FUN_14298C7E0); none: its full damage
+    a.filter = 0;
+    a.attack = attack;
+    g_test_serial = (g_test_serial + 1) & 0x00FFFFFFu;
+    if (!g_test_serial) g_test_serial = 1;
+    a.serial = 0x5A000000u | g_test_serial;  // never a boss apply's 0x5B or a MULE HIT's 0x5C / 0x5D
+    a.v184 = 0x3F800000u;
+    a.stamp_credit = false;
+    a.amount = amount, a.mult = 1, a.a20 = 1, a.part = 0xFFFFFFFFu;
+    std::memcpy(a.point, point, sizeof(a.point));
+    a.normal[0] = 1, a.normal[1] = 0, a.normal[2] = 0, a.normal[3] = 0;
+    a.path = 0;
+    ApplyOut ao;
+    const int r = ApplyCall(a, ao);
+    if (r < 0) {
+        g_boss_apply_stop = true;
+        Log("[enemy] FAULT in the test hit on an entity (step %d: %s): the boss / test apply stopped", ao.step, StepText(ao.step, 0));
         if (why) std::snprintf(why, cap, "a fault in the apply (%s)", StepText(ao.step, 0));
         return -1;
     }

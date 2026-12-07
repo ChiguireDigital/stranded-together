@@ -13,6 +13,7 @@
 #include "audio_probe.hpp"
 #include "game_actions.hpp"
 #include "link.hpp"
+#include "loc_rules.hpp"
 #include "log.hpp"
 #include "partner_source.hpp"
 #include "real_body.hpp"
@@ -40,6 +41,10 @@ constexpr std::uintptr_t kSituationSentences = 0x20;  // Array<Ref<DSPlayerSente
 constexpr std::uintptr_t kPlayerSentenceRef = 0x20;   // DSPlayerSentenceResource.SentenceResource
 constexpr std::uintptr_t kSentenceText = 0x40;        // SentenceResource.Text (Ref<LocalizedTextResource>)
 constexpr std::uintptr_t kSentenceShowSubtitles = 0x28;
+// Round 42 (the Hey relay): DSSentenceSituationResource (RTTI member table): ConditionalSentenceResources +0x20, SituationStringHash
+// u32 +0x30.
+constexpr std::uintptr_t kRttiSituation = 0x4BE23B0;
+constexpr std::uintptr_t kSituationHash = 0x30;
 constexpr std::uintptr_t kCompOwner = 0x48;
 // The subtitle request (vtable slot at 0x143F15240): (ui, LocalizedTextResource* text, speaker, const u8[16]*, u32, u32)
 // builds MsgShowSubtitle (vtable 0x143F15258) and hands it to the subtitles HUD ([ui+0x610]).
@@ -60,6 +65,8 @@ std::uint32_t g_rx = 0, g_rx_dup = 0, g_rx_muted = 0, g_rx_played = 0, g_rx_refu
 bool g_have_rx_seq = false;
 std::uint32_t g_last_rx_seq = 0;
 bool g_force_sam = false;  // debug op 2
+double g_last_line_ms = -1e18;       // round 42 (the Hey relay): the last partner line (STS1) PlaySentence accepted, and its sentence
+std::uintptr_t g_last_line_sentence = 0;
 double g_next_track_ms = 0, g_next_counts_ms = 0;
 std::uint32_t g_logged_counts_hash = 0;
 
@@ -204,6 +211,8 @@ bool CallPlay(std::uintptr_t comp, std::uintptr_t sentence, bool* accepted) {
 using SubtitleFn = void (*)(void*, void*, void*, void*, std::uint32_t, std::uint32_t);
 SubtitleFn o_subtitle = nullptr;
 bool g_sub_hooked = false;
+bool g_sub_tried = false, g_sub_sig_ok = false;  // round 39 (G48): installed once (EnsureSubtitleHook); the byte checks passed
+std::atomic<SubtitleObserver> g_sub_obs{nullptr};  // round 39 (G48): sub_relay's observer (any thread)
 struct SubSlot {
     std::atomic<std::uintptr_t> text{0};
     std::atomic<std::int64_t> until{0};  // QPC
@@ -241,7 +250,93 @@ void SubLog(const void* text, const void* speaker, std::uint64_t flags) {
     r.seq.store(i + 1, std::memory_order_release);
 }
 
-int Filter(const void* text) noexcept;  // 0 show, 1 drop (a partner line), 2 drop (the local player's own muted line)
+// 0 show, 1 drop (a partner line), 2 drop (the local player's own muted line). partner_kept: a partner line shown (voice_subtitles=1).
+int Filter(const void* text, bool* partner_kept = nullptr) noexcept;
+
+// ---------------------------------------------------------------- round 48 (M14 G124): the partner's line with their name
+// voice_subtitles=1: a partner line's subtitle is shown as "<name>: <line>" (the name from link::PeerName, STN1) through the same
+// request, with a LocalizedTextResource of the mod's in place of the line's own (sub_relay.cpp's layout: the vtable 0x143C1E730
+// byte-checked, the line's GUID, a refcount the game never brings to 1, the prefixed bytes, the line's own subtitle mode: the
+// game's subtitles option still decides). One of 16, reused at least 20 s apart (else the line shows without the name). Any
+// thread (the subtitle hook); fault-free reads of the line.
+constexpr std::uintptr_t kLocVtable = 0x3C1E730, kLocRttiGet = 0x1DEB510, kLocRtti = 0x4A77F70;
+constexpr const char* kLocRttiGetSig = "48 8D 05 ?? ?? ?? ?? C3";
+constexpr std::uintptr_t kLocGuid = 0x8, kLocRef = 0x18, kLocText = 0x20, kLocLen = 0x28, kLocMode = 0x2A;
+constexpr int kNamedSlots = 16;
+constexpr std::size_t kNamedMax = 768;
+constexpr double kNamedReuseMs = 20000;
+struct NamedText {
+    alignas(16) std::uint8_t obj[0x40];
+    std::uint8_t text[kNamedMax + 16];
+};
+NamedText g_named[kNamedSlots];
+std::atomic<std::int64_t> g_named_last[kNamedSlots];  // QPC of the slot's last use (0: never)
+std::atomic<unsigned> g_named_next{0};
+std::atomic<bool> g_named_ok{false};  // the vtable check passed (InstallSubtitleHook)
+std::atomic<std::uint32_t> g_named_shown{0}, g_named_busy{0}, g_named_noname{0}, g_named_bad{0};
+std::atomic<std::uint32_t> g_named_logged{0};
+std::atomic<unsigned> g_named_newest{0};  // the slot built last (the log's copy)
+// No name from the partner (none sent yet, no Steam name): what its name tag says instead (nametag_math.hpp ComposeLabel):
+// "Host" / "Guest"; role echo (no link): our own name, as on the tag. Set at Install.
+char g_fallback_name[64] = {};
+std::int64_t QpcNowSafe() noexcept;
+// The fake for a partner line, or nullptr (the line then shows as it is).
+void* NamedLine(const void* text) noexcept {
+    if (!g_named_ok.load(std::memory_order_acquire) || !text) return nullptr;
+    const std::uintptr_t t = reinterpret_cast<std::uintptr_t>(text);
+    char name[64] = {};
+    if ((!link::PeerName(name, sizeof(name), nullptr, nullptr) || !name[0]) && g_fallback_name[0])
+        std::snprintf(name, sizeof(name), "%s", g_fallback_name);
+    if (!name[0]) {
+        g_named_noname.fetch_add(1, std::memory_order_relaxed);
+        return nullptr;
+    }
+    std::uint8_t guid[16];
+    std::uintptr_t bytes = 0;
+    std::uint16_t len = 0;
+    std::uint8_t mode = 0;
+    std::uint8_t line[kNamedMax];
+    if (Q(t) != mem::Base() + kLocVtable || !mem::Read(t + kLocGuid, guid, 16) || !Rd(t + kLocText, bytes) || !Rd(t + kLocLen, len) ||
+        !Rd(t + kLocMode, mode) || !bytes || !len) {
+        g_named_bad.fetch_add(1, std::memory_order_relaxed);
+        return nullptr;
+    }
+    const std::size_t n = len < kNamedMax ? len : kNamedMax;
+    if (!mem::Read(bytes, line, n)) {
+        g_named_bad.fetch_add(1, std::memory_order_relaxed);
+        return nullptr;
+    }
+    // a slot unused for 20 s (claimed with a compare-exchange: two threads never share one)
+    const std::int64_t now = QpcNowSafe();
+    const std::int64_t age = static_cast<std::int64_t>(kNamedReuseMs * static_cast<double>(g_qpf) / 1000.0);
+    int slot = -1;
+    for (int k = 0; k < kNamedSlots && slot < 0; ++k) {
+        const unsigned i = g_named_next.fetch_add(1, std::memory_order_relaxed) % kNamedSlots;
+        std::int64_t last = g_named_last[i].load(std::memory_order_acquire);
+        if (last != 0 && now - last < age) continue;
+        if (g_named_last[i].compare_exchange_strong(last, now, std::memory_order_acq_rel)) slot = static_cast<int>(i);
+    }
+    if (slot < 0) {
+        g_named_busy.fetch_add(1, std::memory_order_relaxed);
+        return nullptr;
+    }
+    NamedText& f = g_named[slot];
+    std::memset(&f, 0, sizeof(f));
+    const std::size_t out = loc::PrefixLocText(name, line, n, f.text, kNamedMax);
+    const std::uintptr_t vt = mem::Base() + kLocVtable;
+    std::memcpy(f.obj, &vt, 8);
+    std::memcpy(f.obj + kLocGuid, guid, 16);
+    const std::uint32_t ref = 0x100000;  // never 1 in the low 22 bits: the game's release never destroys it
+    std::memcpy(f.obj + kLocRef, &ref, 4);
+    const std::uintptr_t p = reinterpret_cast<std::uintptr_t>(f.text);
+    std::memcpy(f.obj + kLocText, &p, 8);
+    const std::uint16_t olen = static_cast<std::uint16_t>(out);
+    std::memcpy(f.obj + kLocLen, &olen, 2);
+    f.obj[kLocMode] = mode;
+    g_named_newest.store(static_cast<unsigned>(slot), std::memory_order_release);
+    g_named_shown.fetch_add(1, std::memory_order_relaxed);
+    return f.obj;
+}
 
 std::int64_t QpcNowSafe() noexcept {
     LARGE_INTEGER t;
@@ -267,11 +362,15 @@ void Disarm(int slot, std::uintptr_t text) noexcept {
 }
 
 void H_Subtitle(void* ui, void* text, void* speaker, void* p4, std::uint32_t p5, std::uint32_t p6) {
-    const int r = Filter(text);
+    bool partner_kept = false;
+    const int r = Filter(text, &partner_kept);
     const bool drop = r != 0;
-    SubLog(text, speaker, static_cast<std::uint64_t>(r) | (static_cast<std::uint64_t>(p6) << 32));
+    // round 48 (M14 G124): a partner line kept (voice_subtitles=1) with the partner's name before it
+    void* named = partner_kept ? NamedLine(text) : nullptr;
+    SubLog(text, speaker, static_cast<std::uint64_t>(r) | (named ? 4ull : 0ull) | (static_cast<std::uint64_t>(p6) << 32));
+    if (SubtitleObserver obs = g_sub_obs.load(std::memory_order_acquire)) obs(ui, text, speaker, p4, p5, p6, r);  // fault-free reads only
     if (drop) return;
-    o_subtitle(ui, text, speaker, p4, p5, p6);
+    o_subtitle(ui, named ? named : text, speaker, p4, p5, p6);
 }
 
 // The partner's line: its subtitle request came 0-31 ms after PlaySentence in every run (section 15.4).
@@ -298,16 +397,31 @@ void DrainSubLog() {
         const char* st = speaker ? partner::TypeName(reinterpret_cast<const void*>(speaker)) : nullptr;
         Log("[pvoice] subtitle request: text %p (%s) speaker %p (%s) last arg %.2f -> %s", reinterpret_cast<void*>(text), tt ? tt : "?",
             reinterpret_cast<void*>(speaker), st ? st : "-", static_cast<double>(d),
-            (flags & 2) ? "DROPPED (the local player's own muted line, self_voice)" : (flags & 1) ? "DROPPED (a partner line, voice_subtitles=0)" : "shown");
+            (flags & 2) ? "DROPPED (the local player's own muted line, self_voice)" : (flags & 1) ? "DROPPED (a partner line, voice_subtitles=0)"
+            : (flags & 4) ? "shown with the partner's name (voice_subtitles=1)" : "shown");
+        if ((flags & 4) && g_named_logged.fetch_add(1, std::memory_order_relaxed) < 20) {
+            // the newest prefixed line's bytes as the game shows them (UTF-8; cut at a character, controls as ' ')
+            char shown[160];
+            const NamedText& f = g_named[g_named_newest.load(std::memory_order_acquire) % kNamedSlots];
+            std::uint16_t n = 0;
+            std::memcpy(&n, f.obj + kLocLen, 2);
+            const std::size_t o = loc::CutLocText(f.text, n < kNamedMax ? n : kNamedMax, sizeof(shown) - 1);
+            for (std::size_t i = 0; i < o; ++i) shown[i] = static_cast<char>(f.text[i] < 0x20 ? ' ' : f.text[i]);
+            shown[o] = 0;
+            Log("[pvoice] subtitle with the partner's name: \"%s\" (#%u)", shown, g_named_shown.load());
+        }
     }
 }
 
 void InstallSubtitleHook() {
+    if (g_sub_tried) return;  // round 39 (G48): pvoice::Install and sub_relay's EnsureSubtitleHook both ask; once
+    g_sub_tried = true;
     const std::uintptr_t b = mem::Base();
     const char* why = nullptr;
     if (Q(b + kSubtitleSlot) != b + kSubtitle) why = "its vtable slot does not hold it";
     else if (!mem::CodeMatches(b + kSubtitle, kSubtitleSig)) why = "its bytes differ";
     else if (mem::RipTarget(b + kSubtitleMsgLea, 3, 7) != b + kShowSubtitleVtable) why = "it does not build MsgShowSubtitle";
+    g_sub_sig_ok = !why;
     if (!why) {
         const MH_STATUS s = MH_CreateHook(reinterpret_cast<void*>(b + kSubtitle), reinterpret_cast<void*>(&H_Subtitle), reinterpret_cast<void**>(&o_subtitle));
         const MH_STATUS e = s == MH_OK ? MH_EnableHook(reinterpret_cast<void*>(b + kSubtitle)) : s;
@@ -317,11 +431,19 @@ void InstallSubtitleHook() {
         }
     }
     g_sub_hooked = !why;
+    // round 48 (M14 G124): the partner's name before its subtitle needs LocalizedTextResource's vtable (sub_relay's check)
+    if (!why && g_subtitles) {
+        const bool vt = Q(b + kLocVtable) == b + kLocRttiGet && mem::CodeMatches(b + kLocRttiGet, kLocRttiGetSig) &&
+                        mem::RipTarget(b + kLocRttiGet, 3, 7) == b + kLocRtti;
+        g_named_ok.store(vt, std::memory_order_release);
+        Log("[pvoice] the partner's name before its subtitle: %s", vt ? "on (LocalizedTextResource's vtable 0x143C1E730 checked)"
+                                                                       : "OFF: LocalizedTextResource's vtable 0x143C1E730 differs (the line shows without it)");
+    }
     if (why)
         Log("[pvoice] subtitle hook (ds.exe+0x%llX) NOT installed: %s; the partner's lines may show subtitles", static_cast<unsigned long long>(kSubtitle), why);
     else
         Log("[pvoice] subtitle hook installed (ds.exe+0x%llX): the partner's subtitles are %s", static_cast<unsigned long long>(kSubtitle),
-            g_subtitles ? "kept (voice_subtitles=1; counted only)" : "dropped (voice_subtitles=0)");
+            g_subtitles ? "kept (voice_subtitles=1; with the partner's name)" : "dropped (voice_subtitles=0)");
 }
 
 // ---------------------------------------------------------------- gating
@@ -356,7 +478,8 @@ double Dist(const double (&a)[3], const double (&b)[3]) {
 // The newest Frame (OnSpeech runs between ticks).
 Frame g_frame;
 
-bool Play(const Entry& en, const char* what, std::uint32_t seq, double now) {
+// arm_sub false (round 42, the Hey relay): the line's subtitle is the game's own and is never dropped.
+bool Play(const Entry& en, const char* what, std::uint32_t seq, double now, bool arm_sub = true) {
     (void)now;
     char gt[37];
     GuidText(en.guid, gt);
@@ -398,7 +521,7 @@ bool Play(const Entry& en, const char* what, std::uint32_t seq, double now) {
     std::uint8_t show = 0;
     Rd(en.sentence + kSentenceShowSubtitles, show);
     std::uintptr_t text = 0;
-    const int slot = g_sub_hooked ? ArmSubtitle(en.sentence, &text) : -1;  // voice_subtitles=1: only counted ("kept")
+    const int slot = g_sub_hooked && arm_sub ? ArmSubtitle(en.sentence, &text) : -1;  // voice_subtitles=1: only counted ("kept")
     bool accepted = false;
     const bool called = CallPlay(comp, en.sentence, &accepted);
     if (!called || !accepted) Disarm(slot, text);  // a refused line asks for no subtitle: the local player's own must not be eaten
@@ -425,10 +548,11 @@ void LogCounts(const char* why) {
     const link::Info li = link::GetInfo();
     Log("[pvoice] %s: sent %u talks (%u Sam lines, %u muted, %u not sent: no link) | received %u (%u duplicate, %u muted by the partner): played %u, "
         "refused by the game %u, unresolved %u, skipped %u (paused / menu / cutscene / loading), %u (no talking entity), %u (too far), faults %u | "
-        "subtitles: %u requests, %u partner lines dropped, %u kept, %u own muted lines dropped | link: %llu speech frames queued, %llu delivered, %llu "
+        "subtitles: %u requests, %u partner lines dropped, %u kept (%u with the name, %u slots busy, %u no name, %u unreadable), %u own muted lines dropped | link: %llu speech frames queued, %llu delivered, %llu "
         "reliable resends | capture: %u unreadable, %u overwritten",
         why, g_talks, g_sent_lines, g_sent_muted, g_send_fail, g_rx, g_rx_dup, g_rx_muted, g_rx_played, g_rx_refused, g_rx_unresolved, g_rx_gated,
-        g_rx_no_emitter, g_rx_far, g_rx_fault, g_sub_calls.load(), g_sub_dropped.load(), g_sub_kept.load(), g_sub_self_dropped.load(),
+        g_rx_no_emitter, g_rx_far, g_rx_fault, g_sub_calls.load(), g_sub_dropped.load(), g_sub_kept.load(), g_named_shown.load(),
+        g_named_busy.load(), g_named_noname.load(), g_named_bad.load(), g_sub_self_dropped.load(),
         static_cast<unsigned long long>(li.tx_speech),
         static_cast<unsigned long long>(li.rx_speech), static_cast<unsigned long long>(li.rel_retransmits), unreadable, dropped);
 }
@@ -448,6 +572,11 @@ void Install(const Config& cfg) noexcept {
     g_enabled = cfg.voice_sync;
     g_subtitles = cfg.voice_subtitles;
     g_is_host = cfg.role == Role::host;
+    std::snprintf(g_fallback_name, sizeof(g_fallback_name), "%s",
+                  cfg.role == Role::echo ? (cfg.player_name.empty() ? "You" : cfg.player_name.c_str())
+                  : cfg.role == Role::guest ? "Host"
+                  : cfg.role == Role::host ? "Guest"
+                                           : "");
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     g_qpf = f.QuadPart > 0 ? f.QuadPart : 1;
@@ -478,7 +607,100 @@ bool EmitterTransform(game::Entity* body, const game::WorldTransform& root, game
 const char* LocalGate(game::Entity* local) noexcept { return Gate(local); }
 
 namespace {
-int Filter(const void* text) noexcept {
+// The local player's resident situation `hash` (RTTI-checked) and its sentence references (refs[0..*m)); false with why.
+bool FindSituation(std::uintptr_t local, std::uint32_t hash, std::uintptr_t (&refs)[64], std::int32_t* m_out, char* why, std::size_t cap) {
+    const std::uintptr_t base = mem::Base();
+    const std::uintptr_t group = GroupOf(local);
+    if (!local || !group || mem::RttiOf(group) != base + kRttiGroup) {
+        if (why) std::snprintf(why, cap, "the local player has no resident sentence group (voice manager +0x28)");
+        return false;
+    }
+    std::int32_t n = 0;
+    std::uintptr_t sits[1024];
+    if (!Rd(group + kGroupSituations, n) || n <= 0 || n > 1024 || !mem::Read(Q(group + kGroupSituations + 8), sits, static_cast<std::size_t>(n) * 8)) {
+        if (why) std::snprintf(why, cap, "the resident group's situations are unreadable (%d)", n);
+        return false;
+    }
+    std::uintptr_t sit = 0;
+    for (std::int32_t i = 0; i < n && !sit; ++i) {
+        std::uint32_t h = 0;
+        if (sits[i] && Rd(sits[i] + kSituationHash, h) && h == hash && mem::RttiOf(sits[i]) == base + kRttiSituation) sit = sits[i];
+    }
+    if (!sit) {
+        if (why) std::snprintf(why, cap, "situation 0x%08X is not in the resident group (%d situations)", hash, n);
+        return false;
+    }
+    std::int32_t m = 0;
+    if (!Rd(sit + kSituationSentences, m) || m <= 0 || m > 64 || !mem::Read(Q(sit + kSituationSentences + 8), refs, static_cast<std::size_t>(m) * 8)) {
+        if (why) std::snprintf(why, cap, "situation 0x%08X has no readable sentences (%d)", hash, m);
+        return false;
+    }
+    *m_out = m;
+    return true;
+}
+}  // namespace
+
+int PlaySituation(const Frame& f, std::uint32_t hash, std::uint32_t seq, double now, std::uintptr_t* sentence_out, char* why, std::size_t cap) noexcept {
+    if (sentence_out) *sentence_out = 0;
+    if (why && cap) why[0] = 0;
+    const std::uintptr_t base = mem::Base();
+    std::int32_t m = 0;
+    std::uintptr_t refs[64];
+    if (!FindSituation(reinterpret_cast<std::uintptr_t>(f.local), hash, refs, &m, why, cap)) return -1;
+    const unsigned pick = seq % static_cast<unsigned>(m);
+    const std::uintptr_t sentence = refs[pick] ? Q(refs[pick] + kPlayerSentenceRef) : 0;
+    Entry e{};
+    if (!sentence || mem::RttiOf(sentence) != base + kRttiSentence || !mem::Read(sentence + 8, e.guid, 16)) {
+        if (why) std::snprintf(why, cap, "situation 0x%08X sentence %u of %d is not a SentenceResource", hash, pick, m);
+        return -1;
+    }
+    e.sentence = sentence;
+    e.text = Q(sentence + kSentenceText) != 0;
+    if (sentence_out) *sentence_out = sentence;
+    const Frame keep = g_frame;
+    g_frame = f;  // voice_sync=0: pvoice::Tick does not keep it; voice_sync=1: the same tick's frame
+    const bool played = Play(e, "partner shout", seq, now, false);
+    if (!g_enabled) g_frame = keep;
+    if (why) std::snprintf(why, cap, played ? "sentence %u of %d (%s)" : "sentence %u of %d (%s): the game or a gate refused it (the [pvoice] line)", pick, m,
+                           e.text ? "spoken" : "non-verbal");
+    return played ? 1 : 0;
+}
+
+int PlaySentenceRes(const Frame& f, std::uintptr_t sentence, std::uint32_t seq, double now, const char* what, char* why, std::size_t cap) noexcept {
+    if (why && cap) why[0] = 0;
+    Entry e{};
+    if (!sentence || mem::RttiOf(sentence) != mem::Base() + kRttiSentence || !mem::Read(sentence + 8, e.guid, 16)) {
+        if (why) std::snprintf(why, cap, "%p is not a SentenceResource", reinterpret_cast<void*>(sentence));
+        return -1;
+    }
+    e.sentence = sentence;
+    e.text = Q(sentence + kSentenceText) != 0;
+    const Frame keep = g_frame;
+    g_frame = f;  // as PlaySituation
+    const bool played = Play(e, what ? what : "partner line", seq, now, false);
+    if (!g_enabled) g_frame = keep;
+    if (why) std::snprintf(why, cap, played ? "%s" : "%s: the game or a gate refused it (the [pvoice] line)", e.text ? "spoken" : "non-verbal");
+    return played ? 1 : 0;
+}
+
+bool LastPartnerLine(double* ms, std::uintptr_t* sentence) noexcept {
+    if (ms) *ms = g_last_line_ms;
+    if (sentence) *sentence = g_last_line_sentence;
+    return g_last_line_sentence != 0;
+}
+
+int SituationHas(game::Entity* local, std::uint32_t hash, std::uintptr_t sentence) noexcept {
+    std::int32_t m = 0;
+    std::uintptr_t refs[64];
+    char why[8];
+    if (!sentence || !FindSituation(reinterpret_cast<std::uintptr_t>(local), hash, refs, &m, why, sizeof(why))) return -1;
+    for (std::int32_t i = 0; i < m; ++i)
+        if (refs[i] && Q(refs[i] + kPlayerSentenceRef) == sentence) return 1;
+    return 0;
+}
+
+namespace {
+int Filter(const void* text, bool* partner_kept) noexcept {
     g_sub_calls.fetch_add(1, std::memory_order_relaxed);
     const auto t = reinterpret_cast<std::uintptr_t>(text);
     if (!t) return 0;
@@ -488,7 +710,10 @@ int Filter(const void* text) noexcept {
         if (cur != t || now >= s.until.load(std::memory_order_relaxed)) continue;
         const bool self = s.self.load(std::memory_order_relaxed);
         if (!self && g_subtitles) {
+            // round 48 (M14 G124): one-shot too (the same text said here a moment later is this player's own line, no name)
+            if (!s.text.compare_exchange_strong(cur, 0, std::memory_order_acq_rel)) continue;
             g_sub_kept.fetch_add(1, std::memory_order_relaxed);
+            if (partner_kept) *partner_kept = true;
             return 0;
         }
         if (!s.text.compare_exchange_strong(cur, 0, std::memory_order_acq_rel)) continue;  // one-shot: another thread took it
@@ -500,6 +725,34 @@ int Filter(const void* text) noexcept {
 }  // namespace
 
 bool FilterSubtitle(const void* text) noexcept { return Filter(text) != 0; }
+
+bool EnsureSubtitleHook() noexcept {
+    InstallSubtitleHook();
+    return g_sub_hooked;
+}
+
+bool SubtitleCallable() noexcept { return g_sub_sig_ok; }
+
+void SetSubtitleObserver(SubtitleObserver obs) noexcept { g_sub_obs.store(obs, std::memory_order_release); }
+
+namespace {
+bool CallSubtitleGuarded(SubtitleFn fn, void* ui, void* text, void* speaker, void* p4, std::uint32_t p5, std::uint32_t p6) {
+    __try {
+        fn(ui, text, speaker, p4, p5, p6);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+}  // namespace
+
+int CallSubtitle(void* ui, void* text, void* speaker, const void* key16, std::uint32_t p5, std::uint32_t p6) noexcept {
+    if (!g_sub_sig_ok || !ui || !text || !key16) return 0;
+    // Hooked: the trampoline (the request is not seen by the hook: not logged as this game's own, not relayed); else the original.
+    const SubtitleFn fn = g_sub_hooked ? o_subtitle : reinterpret_cast<SubtitleFn>(mem::Base() + kSubtitle);
+    if (!fn) return 0;
+    return CallSubtitleGuarded(fn, ui, text, speaker, const_cast<void*>(key16), p5, p6) ? 1 : -1;
+}
 
 void ArmSubtitleText(std::uintptr_t text, bool self) noexcept { Arm(text, self ? kSelfSubtitleWindowMs : kSubtitleWindowMs, self); }
 
@@ -541,7 +794,7 @@ void Handle(const wire::Speech& s, double now) {
         }
         Log("[pvoice] received seq %u kind %u sentence %u/%u %s: resolved to SentenceResource %p (%s)", s.seq, s.kind, i + 1, s.n, gt,
             reinterpret_cast<void*>(en->sentence), en->text ? "spoken" : "non-verbal");
-        Play(*en, "partner line", s.seq, now);
+        if (Play(*en, "partner line", s.seq, now)) g_last_line_ms = now, g_last_line_sentence = en->sentence;
         return;
     }
 }

@@ -1,0 +1,100 @@
+# Round 40 (M6 G54) every carried piece with the game's own baggage model between two games (docs/real-partner-body.md
+# section 39.10), hidden, on the launcher's own Local test files. Both builds announce STC1 kGearCargoExactCap (cargo_exact=1,
+# waist_cargo=1, bag_model.cpp checked), so each sends every piece as kExact | the model the game's chooser picks
+# (cargorules::GameModel: deliveries too, on the back, arms, hips and hands). The host is given real delivery cases with
+# dev_cargo (sandboxed saves only): a Normal M case (model 2 NormalMiddle) and a ToxicGas case (case 18, volume 3: model 30
+# PoisonGas); complete-100's Sam already carries weapon cases S / M (15 / 16) on the back and at the hip and the ladder (14).
+# The catalogue (dev_cargo 5) lists no Delicate (case 13) item that is not Personal, so none is given (case 13 is
+# unit-tested); its SmallDelicate example lands in the world, not on Sam. The guest's log names each model she makes for his
+# Sam; `gear 36 2`
+# lists his pieces and what each is drawn with; her screenshots show him from behind and from the side (pinned 2.6 m ahead,
+# his back to her, as two-games-hip-cargo's C shots). Then more small cases are given (an overload: where the game puts
+# them, the arms and hands if anywhere, is logged by `gear 0`'s slot lines) and the shots are taken again.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-exact -Id g54-exact -SeedSaves complete-100 -GuestSeed profile-only
+# covers: hip-cargo
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 10 \[world\] world sync ON \(host\)
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+waitlog 5 \[config\] waist_cargo=1 cargo_cases_any_slot=1 cargo_exact=1
+@guest waitlog 5 \[config\] waist_cargo=1 cargo_cases_any_slot=1 cargo_exact=1
+@both goto -1153.4 338.0
+wait 4000
+# ---- both frames carry the flag: each sends every piece as its own model (the hip crates and the back's cases already)
+waitlog 30 \[gear\] our carried cargo: [1-9][0-9]* piece\(s\) sent as the game's own baggage model to a partner that draws them all \(kGearCargoExactCap\)
+@guest waitlog 30 \[gear\] our carried cargo: [1-9][0-9]* piece\(s\) sent as the game's own baggage model to a partner that draws them all \(kGearCargoExactCap\)
+waitlog 5 \[gear\] the game's baggage model chooser verified
+@guest waitlog 5 \[gear\] the game's baggage model chooser verified
+@guest waitlog 30 \[gear\] the partner's gear: .*cargo ([1-9][0-9]*): 0 approximate, \1 the game's own model
+# ---- the host's catalogue (by case and volume, the model each is drawn with) and his real delivery cases
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+action dev_cargo 5
+waitlog 5 \[dev\] cargo catalogue:   Personal by case
+action dev_cargo 1 1
+waitlog 15 \[dev\] cargo Order 1 cargo .*: 1/1 arrived
+action dev_cargo 1 7
+waitlog 15 \[dev\] cargo ToxicGas cargo .*: 1/1 arrived
+wait 3000
+action gear 0
+waitlog 10 \[gear\] our carried cargo: [1-9][0-9]* piece\(s\) sent .*kGearCargoExactCap.*PoisonGas
+waitlog 10 \[gear\] our carried cargo: [1-9][0-9]* piece\(s\) sent .*kGearCargoExactCap.*NormalMiddle
+screenshot H0-host-own
+# ---- her log names the exact models she makes for his Sam
+@guest waitlog 30 \[gear\] baggage model .* of the config's model 30 \('PoisonGas'\)
+@guest waitlog 30 \[gear\] baggage model .* of the config's model 2 \('NormalMiddle'\)
+wait 3000
+@guest action gear 36 2
+@guest waitnew 5 \[gear\]   cargo_exact 1 \(our frames carry kGearCargoExactCap 1, the partner's 1\): the partner's [1-9][0-9]* cargo piece\(s\), [1-9][0-9]* as their own model, 0 on the cutscene fallback: .*NormalMiddle \(own model\)
+@guest waitlog 1 \[gear\]   cargo_exact 1 .*PoisonGas \(own model\) joint [0-9]+ shown
+@guest action gear 36 2
+action gear 36 2
+# ---- A: the guest's screen of the host's Sam (pinned 2.6 m ahead, his back to her), rear-left, rear-right, the side
+action collision 3 6
+@guest action collision 6 2.6
+wait 2000
+@guest pad none 200 rx=-32767
+wait 400
+@guest screenshot A1-guest-sees-host-rear-left
+@guest pad none 500 rx=32767
+wait 400
+@guest screenshot A2-guest-sees-host-rear-right
+@guest pad none 900 rx=32767
+wait 400
+@guest screenshot A3-guest-sees-host-right-side
+# ---- B: more small cases on the host (an overload: the game's own placement; the arms and hands if it uses them)
+action dev_cargo 1 2 4
+waitlog 15 \[dev\] cargo Order 2 cargo .*: [0-9]/4 arrived
+action dev_cargo 1 3 4
+waitlog 15 \[dev\] cargo Order 5 cargo .*: [0-9]/4 arrived
+action dev_cargo 1 4 4
+waitlog 15 \[dev\] cargo Order 1 cargo A .*: [0-9]/4 arrived
+wait 3000
+action gear 0
+# the game stacks them all on the back (run 20261204-135441: 19 pieces on slot type 1; the arms, slot types 2 / 3, hold
+# complete-100's equipment, case 4, not sent; the hands nothing): `gear 0` logs every slot and piece
+waitnew 10 \[gear\] carrier .*: [0-9]+ slots, [0-9]+ pieces read
+waitlog 10 \[gear\] our carried cargo: [1-9][0-9] piece\(s\) sent .*kGearCargoExactCap.*NormalSmall
+screenshot H1-host-own-loaded
+wait 3000
+@guest action gear 36 2
+@guest waitnew 5 \[gear\]   cargo_exact 1 .*the partner's [1-9][0-9]* cargo piece\(s\)
+@guest screenshot B1-guest-sees-host-right-side-loaded
+@guest pad none 900 rx=-32767
+wait 400
+@guest screenshot B2-guest-sees-host-rear-loaded
+@guest pad none 500 rx=-32767
+wait 400
+@guest screenshot B3-guest-sees-host-rear-left-loaded
+action dev_cargo 4
+@guest action gear 0
+action log_status
+@guest action log_status
+nolog \[gear\] (baggage models off|creating a baggage model .*FAULTED|a baggage model is a)
+@guest nolog \[gear\] (baggage models off|creating a baggage model .*FAULTED|a baggage model is a)
+@guest nolog \[gear\] the game's baggage model chooser does not match
+@guest quit
+wait 3000
+quit

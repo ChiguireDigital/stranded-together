@@ -13,6 +13,10 @@
 //   Profile     round 35 S2 (design35b 1.1): one row per shareable class (cliff, higgs; kind mirror). The pure part: names, which
 //               extras the class takes (gauge, lethal guard, hidden follow, the show after a release), the phase limit, the test
 //               attack, the per-hit amount cap, the lethal and attack rules. The game addresses live in boss_share.cpp.
+//   Defeat      round 47 (M13 G110): the host's boss defeated (SBS1 kSbsDead / state 2): her frozen copy is held (placed while his
+//               frames come, then hidden), its gauge shows 0 while its own life stays 1 (never killed there: no defeat, no BeatBoss in
+//               her world), and it is not released when his frames stop or the pair goes; only the area change, the link's loss,
+//               her copy's unload or kDefeatHoldMaxMs end it.
 #pragma once
 
 #include <cmath>
@@ -320,11 +324,15 @@ struct Profile {
     AttackRule attacks;
     bool amount_from_entry;     // review fix: his handler computes the damage from the attack's entry (the relayed amount is not
                                 // used, AmountCap does not bound it); an apply that leaves his life unchanged is HitR::no_change
+    bool defeat_hold;           // round 47 (M13 G110): the host's defeat holds her copy to the section's end (Cliff: state 2 is his
+                                // death 0x142FBCB20; Higgs' fight ends by his phases and the puppet, not held here)
 };
 // clang-format off
+// Round 47 (M13 G110): Cliff's hidden follow is on (the freeze-hide fix: his escapes hide him after the freeze; before it a hidden or
+// asleep Cliff is never frozen), with his own vt+0x48 0x142FC58B0 (the boss lever's checked slot).
 inline constexpr Profile kProfiles[] = {
-    {boss::Class::cliff, ShareKind::mirror, "cliff", "Cliff", true,  true,  false, false, 3, 0x47,  erules::kHitAmountMax, 0.0f, LethalRule::floor1,   AttackRule::sam,   false},
-    {boss::Class::higgs, ShareKind::mirror, "higgs", "Higgs", false, false, true,  true,  2, 0x104, erules::kHitAmountMax, 0.0f, LethalRule::by_phase, AttackRule::higgs, true},
+    {boss::Class::cliff, ShareKind::mirror, "cliff", "Cliff", true,  true,  true,  false, 3, 0x47,  erules::kHitAmountMax, 0.0f, LethalRule::floor1,   AttackRule::sam,   false, true},
+    {boss::Class::higgs, ShareKind::mirror, "higgs", "Higgs", false, false, true,  true,  2, 0x104, erules::kHitAmountMax, 0.0f, LethalRule::by_phase, AttackRule::higgs, true,  false},
 };
 // clang-format on
 inline constexpr const Profile* ProfileOf(boss::Class c) noexcept {
@@ -387,10 +395,13 @@ inline constexpr double kSbsFreshMs = 500.0;      // entry needs a frame this yo
 inline constexpr double kSbsLostMs = 3000.0;      // a frozen copy with no frame for 3 s is released (held before that)
 inline constexpr double kEntryMaxDistM = 250.0;   // the host's Cliff within 250 m of hers at entry
 inline constexpr double kPhaseHoldMs = 5000.0;    // review fix: a frozen copy held this long for a phase the share does not hold: released
+inline constexpr double kDefeatHoldMaxMs = 300000.0;  // round 47 (M13 G110): a defeat hold ends after 5 min at the most
 enum class GuestV : std::uint8_t { none = 0, freeze, place, hold, refreeze, release };
 enum class GuestWhy : std::uint8_t {
     ok = 0, not_shared, not_paired, unrealized, dead, cutscene, no_frame, stale, too_far, not_holding, retry_wait, refreeze_given_up, hidden,
-    occupied, phase, count  // phase: round 35 S2
+    occupied, phase,                // phase: round 35 S2
+    defeated, link_lost, defeat_max,  // round 47 (M13 G110): the defeat hold
+    count
 };
 inline const char* GuestVText(GuestV v) noexcept {
     static const char* const k[] = {"none", "freeze", "place", "hold", "refreeze", "release"};
@@ -402,7 +413,8 @@ inline const char* GuestWhyText(GuestWhy w) noexcept {
                                     "not holding (10 m after 3 teleports in 2 s)", "the not-holding retry wait (5 s)",
                                     "Occupied dropped too often (3 re-freezes in 10 s)", "her Cliff or the host's is hidden or asleep",
                                     "her Cliff is already Occupied (the game's own sequence, or a release still pending)",
-                                    "a phase the share does not hold"};
+                                    "a phase the share does not hold", "the host's Cliff is defeated (held to the section's end)",
+                                    "the link is down", "the defeat hold ran 5 min"};
     static_assert(sizeof(k) / sizeof(k[0]) == static_cast<unsigned>(GuestWhy::count), "GuestWhyText");
     const unsigned i = static_cast<unsigned>(w);
     return i < static_cast<unsigned>(GuestWhy::count) ? k[i] : "?";
@@ -417,6 +429,7 @@ inline const char* GuestWhyTextFor(GuestWhy w, boss::Class c) noexcept {
         case GuestWhy::hidden: return "her copy or the host's is hidden or asleep";
         case GuestWhy::occupied: return "her copy is already Occupied (the game's own sequence, or a release still pending)";
         case GuestWhy::phase: return "a phase the share does not hold (Higgs: 3, or unknown)";
+        case GuestWhy::defeated: return "the host's boss is defeated (held to the section's end)";
         default: return GuestWhyText(w);
     }
 }
@@ -438,6 +451,9 @@ struct GuestIn {
     bool game_occupied = false; // entry: +0x1F8 bit 14 already set (not ours): our Occupied{0} would end the game's own hold
     bool phase_ok = true;       // round 35 S2: PhaseOk for hers and the host's (Cliff: always); frozen: held, not placed
     double phase_bad_ms = 0;    // review fix: frozen, how long phase_ok has been false (kPhaseHoldMs: released)
+    bool connected = true;      // round 47 (M13 G110): the link is up (shared also needs it; the defeat hold reads it alone)
+    bool defeated = false;      // round 47: frozen and the defeat hold latched (DefeatLatch)
+    double defeat_ms = 0;       // round 47: how long the defeat hold has run
 };
 struct GuestOut {
     GuestV v = GuestV::none;
@@ -462,6 +478,18 @@ inline GuestOut GuestStep(const GuestIn& in) noexcept {
     }
     // frozen: a cutscene defers everything (Occupied{0} runs vt+0x138, which hides and sleeps him while one plays)
     if (in.cutscene) return {GuestV::hold, GuestWhy::cutscene};
+    // round 47 (M13 G110): the host's boss defeated: held to the section's end (the area change releases it before GuestStep). Not
+    // released when his frames stop or the pair goes (his actor removed): released only on the link's loss, her copy's unload or
+    // after kDefeatHoldMaxMs; placed (his death as he plays it) only while his frames are fresh, else held where it is.
+    if (in.defeated) {
+        if (!in.connected) return {GuestV::release, GuestWhy::link_lost};
+        if (!in.realized) return {GuestV::release, GuestWhy::unrealized};
+        if (in.defeat_ms >= kDefeatHoldMaxMs) return {GuestV::release, GuestWhy::defeat_max};
+        if (!in.occupied) return {in.refreeze_ok ? GuestV::refreeze : GuestV::hold, GuestWhy::defeated};  // never given up here
+        if (in.not_holding) return {GuestV::hold, GuestWhy::defeated};
+        if (in.shared && in.paired && in.frame_age_ms >= 0 && in.frame_age_ms < kSbsFreshMs) return {GuestV::place, GuestWhy::defeated};
+        return {GuestV::hold, GuestWhy::defeated};
+    }
     if (!in.shared) return {GuestV::release, GuestWhy::not_shared};
     if (!in.paired) return {GuestV::release, GuestWhy::not_paired};
     if (!in.realized) return {GuestV::release, GuestWhy::unrealized};
@@ -515,6 +543,22 @@ inline float ClampLife(float life, float max) noexcept {
 }
 // The HUD gauge is posted only when its int value changes.
 inline constexpr bool GaugeDue(int last_posted, float life) noexcept { return life >= 0.0f && static_cast<int>(life) != last_posted; }
+// Round 47 (M13 G110): the host's boss is defeated in his frame (his death 0x142FBCB20 sets +0x1F4 = 2; SBS1 carries it as kSbsDead
+// and the state). A life of 0 alone is not a defeat (the life function sets 1 when he may not die yet).
+inline constexpr bool HostDefeated(std::uint8_t flags, std::uint8_t state) noexcept { return (flags & kSbsDead) != 0 || state == 2; }
+// The defeat hold latches once: her copy frozen, its profile holds a defeat, and the host's newest frame (of the boss it follows) says
+// defeated.
+inline constexpr bool DefeatLatch(const Profile& p, bool frozen, bool latched, bool frame_of_pair, std::uint8_t flags, std::uint8_t state) noexcept {
+    return p.defeat_hold && frozen && !latched && frame_of_pair && HostDefeated(flags, state);
+}
+// Her gauge's value: 0 once defeated (the game's own post at his death is (int)0, 0x142FE9C10), else her copy's life. Her copy's own
+// life stays ClampLife's 1: its death and the section's defeat never run in her world.
+inline constexpr float GaugeValue(bool defeated, float life) noexcept { return defeated ? 0.0f : life; }
+// In the defeat hold her copy is hidden once his frames stop (his actor gone: the end cutscene, the area change) and kept hidden;
+// the hidden follow does not run there (his last frame may still say visible).
+inline constexpr bool DefeatHide(bool defeated, double frame_age_ms, bool hers_hidden) noexcept {
+    return defeated && !hers_hidden && (frame_age_ms < 0 || frame_age_ms >= kSbsLostMs);
+}
 // Round 35 S2, the hidden follow (Profile::hidden_follow, Higgs teleports by hiding [I]): her frozen copy hidden while the host's
 // is (SBS1 kSbsHidden), shown again when his shows, but only when we hid it (we_hid): a hide of her game's own stays.
 enum class HideV : std::uint8_t { none = 0, hide, show };

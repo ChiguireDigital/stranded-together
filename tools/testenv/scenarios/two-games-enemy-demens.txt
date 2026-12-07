@@ -1,0 +1,155 @@
+# Round 45 (M11 G87 + G88, docs/enemy-sync.md "Round 45: the per-GUID id table" and "Round 45: Demens"): enemy sync at the
+# Terrorist Camp Northwest of Mountain Knot City (Demens: they had never run with enemy sync), with the open world's per-GUID id
+# table. Launcher Local test files as the launcher writes them (enemy sync, hits, ownership, the id table and the guest's
+# reinforce guard on by their defaults).
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-demens -SeedSaves complete-100 -GuestSeed profile-only -Id r45-demens
+# Steps: both at the camp, every MULE / terrorist resurrected on both, both Sams invulnerable and shielded. The table: both say
+# kCap2EnemyIdtab, the host sends its {id, GUID} pairs, the guest adopts its print; sync on; mirrors bound only on the same GUID.
+# G87 A: her GUID for one mirror's id made to differ (enemy_sync 10 1 -1, a test): that mirror released at once and refused
+#   ("her actor of this id is ANOTHER GUID"); cleared: bound again. G88 B: ownership off for the hit, a non-lethal test HIT
+#   (0x47) at the Demens she faces: applied on the host, answered; C: the host alerts the camp (his rifle in the air): the Demens'
+#   rounds sent by the host, replayed on the guest; D: ownership on, a forced take of the camp nearest her and a forced back (the
+#   round trip); E: her reinforce guard's check (both exports refused, nothing called); G87 F: dev_enemies 1 on the HOST ONLY
+#   after sync is on: every frozen mirror still the same GUID in both worlds (no binding with a differing GUID). The checks: no
+#   enemy FAULT, no byte check failed, no game-server write (the supervisor: 0 writes, the host's saves unchanged).
+# covers: enemy-own enemy-hits shots
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] enemy_idtab=1 enemy_reinforce_guard=1
+@guest waitlog 5 \[config\] enemy_idtab=1 enemy_reinforce_guard=1
+waitlog 5 \[enemy\] idtab: on
+@guest waitlog 5 \[enemy\] idtab: on
+@guest waitlog 5 \[enemy\] reinforce guard: on \(2/2 byte checks ok
+waitlog 5 \[enemy\] mirror byte checks: [0-9]+/[0-9]+ ok
+@guest waitlog 5 \[enemy\] mirror byte checks: [0-9]+/[0-9]+ ok
+waitlog 5 \[enemy\] hits: byte checks [0-9]+/[0-9]+ ok
+@guest waitlog 5 \[enemy\] hits: byte checks [0-9]+/[0-9]+ ok
+goto terrorist-camp-nw
+@guest goto -1690.60 1086.98 0
+wait 4000
+?@both action dev_god 2
+@both action dev_enemies 1
+waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+@guest waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+action enemy_probe 5 1
+@guest action enemy_probe 5 1
+# ---- the table
+waitlog 40 \[enemy\] idtab: the partner takes the per-GUID id table
+@guest waitlog 40 \[enemy\] idtab: the partner takes the per-GUID id table
+waitlog 40 \[enemy\] idtab: sent the table #[0-9]+: [1-9][0-9]* pairs
+@guest waitlog 40 \[enemy\] idtab: the host's table #[0-9]+: [1-9][0-9]* pairs
+@guest waitlog 40 \[enemy\] idtab: adopted the host's print
+waitlog 40 \[enemy\] sync on \(host\).*\(equal
+@guest waitlog 40 \[enemy\] sync on \(guest\).*\(equal: key = actor id; idtab
+@guest waitlog 40 \[enemy\] mirror on id=[0-9A-F]+ .*\(idtab: the same GUID in both worlds\)
+waitlog 30 \[enemy\] hits on \(host\)
+@guest waitlog 30 \[enemy\] hits on \(guest\)
+@both action enemy_census 1 250 0
+waitlog 10 \[enemy\] census done tag=1 \(
+@guest waitlog 10 \[enemy\] census done tag=1 \(
+wait 3000
+@guest action enemy_sync 10
+@guest waitnew 5 \[enemy\] idtab: frozen mirrors [1-9][0-9]*: every one the same GUID in both worlds
+# ---- G87 A: a differing GUID (a test): the mirror released, refused while it differs, bound again once cleared
+@guest action enemy_sync 10 1 -1
+@guest waitnew 5 \[enemy\] idtab: test: her GUID for id=[0-9A-F]+ differs from now \(it is a frozen mirror here\)
+@guest waitlog 10 \[enemy\] idtab: mirror id=[0-9A-F]+ released: host only .*ANOTHER GUID
+@guest waitlog 10 \[enemy\] idtab: id=[0-9A-F]+ not bound: host only .*ANOTHER GUID
+@guest action enemy_sync 10
+@guest waitnew 5 \[enemy\] idtab: frozen mirrors [0-9]+: every one the same GUID in both worlds
+@guest action enemy_sync 10 1 0
+@guest waitnew 10 \[enemy\] idtab: our census changed
+# ---- G88 B: ownership off for the hit (her mirror stays the host's), a non-lethal test HIT at the Demens she faces at 8 m
+@both action enemy_sync 8 0
+wait 2000
+@guest action enemy_look 0 8 1.2
+wait 1500
+@guest action enemy_hit_send 0x47 1 0
+@guest waitnew 5 \[enemy\] HIT sent #1 id=
+waitlog 15 \[enemy\] HIT applied #1 id=
+@guest waitlog 10 \[enemy\] HITRES #1 id=.* applied
+?waitlog 10 \[enemy\] HIT effect id=[0-9A-F]{5}
+# ---- G88 C: the host alerts the camp (his rifle drawn, fired in the air): the Demens' rounds sent, replayed on the guest
+pad dpad_right 600 keep
+pad dpad_right 900 lx=-23170 ly=23170 rx=-23170 ry=23170 keep
+pad dpad_right 400 keep
+pad none 0
+pad none 1000 ry=32767 lt=255 rt=255 keep
+pad none 0
+# (review fix: waitnew: the camp may be firing since the HIT legs; these periodic lines (logged when a count changes, every
+# 5 s) must come after his alert, not from before it)
+waitnew 60 \[shots\] enemy sent n=[1-9]
+@guest waitnew 30 \[shots\] enemy replayed n=[1-9][0-9]* \(muzzle [1-9]
+@guest action enemy_look 0 12
+wait 1500
+screenshot 01-host-demens
+@guest screenshot 01-guest-demens
+# ---- G88 D: ownership on, a forced take of the camp nearest her, then a forced back (the round trip)
+@both action enemy_sync 8 1
+# (waitlog: each game's line can come in the same step as the action; the first own on was gen 1)
+waitlog 30 \[enemy\] own on \(parts .*gen ([2-9]|[1-9][0-9])\)
+@guest waitlog 30 \[enemy\] own on \(parts .*gen ([2-9]|[1-9][0-9])\)
+wait 3000
+action enemy_own 0 2
+# (review fix: her lines first, as waitnew right after the action (its window starts with the action, so a take before it
+# cannot count); the host's forced line is the only forced one to her, a waitlog is safe)
+@guest waitnew 15 \[enemy\] OWN id=[0-9A-F]+ taken here
+waitlog 15 \[enemy\] camp (cp|loose) [0-9A-F]+ -> guest \(forced: n=[1-9]
+wait 6000
+@guest action enemy_sync 5
+action enemy_own -5 1
+# (the same: her given-back first (from the action on), then his back here (her OWNACK: after her line), then his forced line)
+@guest waitnew 15 \[enemy\] OWN id=[0-9A-F]+ given back here
+waitnew 15 \[enemy\] OWN id=[0-9A-F]+ back here
+waitlog 15 \[enemy\] camp (cp|loose) [0-9A-F]+ -> host \(forced: n=[1-9]
+# ---- E: her reinforce guard's check (both exports' detours with a forced block: refused, nothing called)
+@guest action enemy_sync 10 2
+@guest waitnew 5 \[enemy\] reinforce guard: dev check: both exports' detours called with a forced block: refused, nothing called
+# ---- G87 F: dev_enemies on the HOST ONLY after sync is on: no mirror bound with a differing GUID
+action dev_enemies 1
+waitnew 10 \[dev\] enemies: every MULE / terrorist resurrected
+wait 15000
+@guest action enemy_sync 10
+@guest waitnew 5 \[enemy\] idtab: frozen mirrors [0-9]+: every one the same GUID in both worlds
+# ---- G87 G (round 45 review fix): the host's world moved on without hers (a test: his beacon's world counter read as moved):
+# her adopted print dropped and refused; the test cleared (her pin cleared as her own follow load does): adopted again, sync on
+@guest action enemy_sync 10 3 1
+@guest waitnew 10 \[enemy\] idtab: the host's world moved on without hers \(adopted [0-9A-F]{8} with his world [1-9]
+# (waitlog: these come in the same tick as the line above; each is written only by this leg)
+@guest waitlog 5 \[enemy\] idtab: the host's print dropped \(the host's world moved on without hers\)
+@guest waitlog 10 \[enemy\] sync off: the host's per-GUID id table is not here yet
+@guest action enemy_sync 10
+@guest waitnew 5 \[enemy\] idtab: pinned host print [0-9A-F]{8} .*HIS WORLD MOVED ON WITHOUT HERS
+@guest action enemy_sync 10 3 0
+@guest waitnew 15 \[enemy\] idtab: adopted the host's print .*bound [1-9][0-9]* of host
+wait 8000
+@guest action enemy_sync 10
+@guest waitnew 5 \[enemy\] idtab: frozen mirrors [1-9][0-9]*: every one the same GUID in both worlds
+action enemy_sync 10
+@both action enemy_sync 0
+wait 1000
+@both action enemy_census 2 250 0
+waitlog 10 \[enemy\] census done tag=2 \(
+@guest waitlog 10 \[enemy\] census done tag=2 \(
+nolog \[enemy\] FAULT
+@guest nolog \[enemy\] FAULT
+nolog \[enemy\] hits FAULT
+@guest nolog \[enemy\] hits FAULT
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[shots\] FAULT
+@guest nolog \[shots\] FAULT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest nolog NOT the same GUID in both worlds
+@both action enemy_sync 2
+action enemy_probe 5 0
+?@both action dev_god 0
+@guest quit
+wait 3000
+quit

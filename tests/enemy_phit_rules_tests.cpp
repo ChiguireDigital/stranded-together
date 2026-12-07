@@ -198,6 +198,22 @@ void TestPhit() {
     CHECK(Overlaps(CapsuleGap(qa, qb, 0.5, feet)));
     const V3 c = ContactPoint(true, qa, qb, feet);
     CHECK(Close(c.x, 10.0) && Close(c.y, 20.0) && Close(c.z, 1.2));
+    // round 45 (M11 G93): the more attacks (a MULE's push 0x15E, ElectricZone 0x17B), the grab's escape, the send gate, dealt
+    CHECK(PhitAttackMore(0x15E) && PhitAttackMore(0x17B) && !PhitAttackMore(0x16E) && !PhitAttackMore(0x17A) && !PhitAttackMore(0));
+    CHECK(PhitAttackOkEx(0x15E, true) && !PhitAttackOkEx(0x15E, false) && PhitAttackOkEx(0x16F, false) && PhitAttackOkEx(0x17B, true));
+    CHECK(!PhitAttackOkEx(0x180, true) && !PhitAttackOkEx(0x117, true));  // never her aim, never her own punch
+    CHECK(PhitCandidateEx(false, 0x2029, 0x15E, -0.1, true) && !PhitCandidateEx(false, 0x2029, 0x15E, -0.1, false));
+    CHECK(!PhitCandidateEx(false, 0x0, 0x15E, -0.1, true));  // her own push carries her player id 0: never a MULE's
+    CHECK(!PhitCandidateEx(false, kNoActor, 0x17B, -0.1, true) && !PhitCandidateEx(true, 0x2029, 0x17B, -0.1, true));
+    CHECK(!PhitCandidateEx(false, 0x2029, 0x17B, 0.2, true) && PhitCandidateEx(false, 0x2029, 0x16E, -0.5, false));
+    CHECK(kGrabEscapeAttack == 0x170 && PhitAttackOk(kGrabEscapeAttack));
+    CHECK(PhitMoreGate(0x16E, false, false, false) == 0);  // a basic strike: always (the round-28 decoder takes it)
+    CHECK(PhitMoreGate(0x15E, false, true, true) == 0 && PhitMoreGate(0x15E, false, false, true) == 1 && PhitMoreGate(0x15E, false, true, false) == 2);
+    CHECK(PhitMoreGate(0x170, true, true, true) == 0 && PhitMoreGate(0x170, true, true, false) == 2 && PhitMoreGate(0x170, true, false, true) == 1);
+    CHECK(PhitValidEx(0x2029, 0x15E, {10, 20, 1}, {10, 20, 0}, true) && !PhitValidEx(0x2029, 0x15E, {10, 20, 1}, {10, 20, 0}, false));
+    CHECK(!PhitValidEx(0x2029, 0x17B, {10, 29, 1}, {10, 20, 0}, true));  // beyond 8 m of her
+    CHECK(PhitDealt(1000.0f, 988.1f) > 11.8f && PhitDealt(1000.0f, 988.1f) < 12.0f && PhitDealt(988.1f, 988.1f) == 0.0f && PhitDealt(-1.0f, 5.0f) == 0.0f);
+    CHECK(std::strcmp(AttackName(0x106), "BaggageThrow") == 0 && std::strcmp(AttackName(0x117), "PlayerComboA_0") == 0);
     // a sphere's contact is its centre; a capsule's beyond its ends clamps to the end
     const V3 s = ContactPoint(false, {1, 2, 3}, {9, 9, 9}, feet);
     CHECK(Close(s.x, 1) && Close(s.y, 2) && Close(s.z, 3));

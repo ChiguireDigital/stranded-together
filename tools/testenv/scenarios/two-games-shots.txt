@@ -162,6 +162,10 @@ waitnew 6 \[shots\] aimed test #[0-9]+: MULE .* x 6 \(control\)
 # the probe shots-hit-drop keeps it, optional, until a target a replay really hits exists)
 action shots 0
 waitnew 3 \[shots\] status: .*at the bullet \(on, BT off\): dropped vehicle [1-9].* npc [1-9]
+# round 45 (M11 G98): her replays' impact noise dropped here (shots_replay_noise=0, the default; optional: a round dropped at
+# the bullet may never reach the post-hit update's noise)
+waitlog 3 \[shots\] replay noise: dropped \(shots_replay_noise=0; byte checks 2/2 ok\)
+?waitlog 3 \[shots\] status: .*replay noise dropped: dropped [1-9]
 nolog \[shots\] FAULT
 @guest nolog \[shots\] FAULT
 nolog \[shots\] byte check FAILED

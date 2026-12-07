@@ -133,13 +133,14 @@ std::int16_t X100(float v) noexcept {
 std::size_t PerEntry(std::uint8_t type) noexcept {
     return type == kScbHit ? kHitSize : type == kScbHitRes ? kHitResSize : type == kScbOutcome ? kOutcomeSize : type == kScbResync ? 0
          : type == kScbOwn || type == kScbOwnAck ? kOwnSize : type == kScbOwnReset ? kOwnResetSize : type == kScbPlace ? kPlaceSize
-         : type == kScbPhit ? kPhitSize : type == kScbIdMap ? kIdmpPairSize : SIZE_MAX;
+         : type == kScbPhit ? kPhitSize : type == kScbIdMap ? kIdmpPairSize : type == kScbCorpse ? kCorpseSize : type == kScbAlert ? kAlertSize : SIZE_MAX;
 }
 // The bytes before the entries, after the header (round 34: IDMP's fixed part).
 std::size_t FixedOf(std::uint8_t type) noexcept { return type == kScbIdMap ? kIdmpFixed : 0; }
 unsigned MaxOf(std::uint8_t type) noexcept {
     return type == kScbHit ? kHitMax : type == kScbHitRes ? kHitResMax : type == kScbOutcome ? kOutcomeMax : type == kScbOwn || type == kScbOwnAck ? kOwnMax
-         : type == kScbOwnReset || type == kScbPlace || type == kScbPhit ? 1 : type == kScbIdMap ? kIdmpMax : 0;
+         : type == kScbOwnReset || type == kScbPlace || type == kScbPhit ? 1 : type == kScbIdMap ? kIdmpMax : type == kScbCorpse ? kCorpseMax
+         : type == kScbAlert ? kAlertMax : 0;
 }
 // (IDMP: n 0 is an empty map; its fixed part says so, DecodeIdmp checks it)
 bool CountOk(std::uint8_t type, unsigned n) noexcept { return type == kScbResync ? n == 0 : type == kScbIdMap ? n <= kIdmpMax : n >= 1 && n <= MaxOf(type); }
@@ -426,6 +427,89 @@ bool DecodePlace(const std::uint8_t* d, std::size_t n, ScbHeader& h, Place& out)
     return true;
 }
 
+// ---------------------------------------------------------------- SCB1 CORPSE (round 45, M11 G90)
+namespace {
+bool AlertOk(const Alert& a) noexcept {
+    return enemy::IsHumanEnemyId(a.key) && a.phase >= kAlertPhaseMin && a.phase <= kAlertPhaseMax && !(a.flags & ~kAlertFlagsKnown);
+}
+}  // namespace
+
+std::size_t EncodeAlerts(const ScbHeader& h, const Alert* a, unsigned n, std::uint8_t* out, std::size_t cap) noexcept {
+    if (!a) return 0;
+    for (unsigned i = 0; i < n && i < kAlertMax; ++i)
+        if (!AlertOk(a[i])) return 0;
+    const std::size_t size = Header(h, kScbAlert, n, out, cap);
+    if (!size) return 0;
+    for (unsigned i = 0; i < n; ++i) {
+        std::uint8_t* p = out + kScbHeader + kAlertSize * i;
+        Put32(p + 0, a[i].key);
+        p[4] = a[i].phase, p[5] = a[i].flags;
+        Put16(p + 6, 0);
+    }
+    return size;
+}
+
+bool DecodeAlerts(const std::uint8_t* d, std::size_t n, ScbHeader& h, Alert (&out)[kAlertMax]) noexcept {
+    ScbHeader hh;
+    if (!DecodeScbHeader(d, n, hh) || hh.type != kScbAlert) return false;
+    for (unsigned i = 0; i < hh.n; ++i) {
+        const std::uint8_t* p = d + kScbHeader + kAlertSize * i;
+        Alert a;
+        a.key = Get32(p + 0);
+        a.phase = p[4], a.flags = p[5];
+        if (Get16(p + 6) || !AlertOk(a)) return false;
+        out[i] = a;
+    }
+    h = hh;
+    return true;
+}
+
+namespace {
+bool CorpseOk(const Corpse& c) noexcept {
+    if (!enemy::IsHumanEnemyId(c.key) || c.state > kCorpseStateMax || (c.flags & ~kCorpseFlagsKnown) || c.epoch == 0) return false;
+    for (int k = 0; k < 3; ++k)
+        if (!std::isfinite(c.pos[k]) || std::fabs(c.pos[k]) >= kMaxCoordM) return false;
+    return std::isfinite(c.yaw);
+}
+}  // namespace
+
+std::size_t EncodeCorpses(const ScbHeader& h, const Corpse* c, unsigned n, std::uint8_t* out, std::size_t cap) noexcept {
+    if (!c) return 0;
+    for (unsigned i = 0; i < n && i < kCorpseMax; ++i)
+        if (!CorpseOk(c[i])) return 0;
+    const std::size_t size = Header(h, kScbCorpse, n, out, cap);
+    if (!size) return 0;
+    for (unsigned i = 0; i < n; ++i) {
+        std::uint8_t* p = out + kScbHeader + kCorpseSize * i;
+        Put32(p + 0, c[i].key);
+        Put16(p + 4, c[i].ver);
+        p[6] = c[i].state, p[7] = c[i].flags;
+        for (int k = 0; k < 3; ++k) Put32(p + 8 + 4 * k, static_cast<std::uint32_t>(static_cast<std::int32_t>(std::llround(c[i].pos[k] * 1000.0))));
+        Put16(p + 20, YawToU16(c[i].yaw));
+        p[22] = c[i].epoch, p[23] = 0;
+    }
+    return size;
+}
+
+bool DecodeCorpses(const std::uint8_t* d, std::size_t n, ScbHeader& h, Corpse (&out)[kCorpseMax]) noexcept {
+    ScbHeader hh;
+    if (!DecodeScbHeader(d, n, hh) || hh.type != kScbCorpse) return false;
+    for (unsigned i = 0; i < hh.n; ++i) {
+        const std::uint8_t* p = d + kScbHeader + kCorpseSize * i;
+        Corpse c;
+        c.key = Get32(p + 0);
+        c.ver = Get16(p + 4);
+        c.state = p[6], c.flags = p[7];
+        for (int k = 0; k < 3; ++k) c.pos[k] = static_cast<std::int32_t>(Get32(p + 8 + 4 * k)) / 1000.0;
+        c.yaw = YawFromU16(Get16(p + 20));
+        c.epoch = p[22];
+        if (p[23] || !CorpseOk(c)) return false;
+        out[i] = c;
+    }
+    h = hh;
+    return true;
+}
+
 namespace {
 std::int16_t Cm(float v) noexcept {
     const double c = std::round(static_cast<double>(v) * 100.0);
@@ -438,8 +522,11 @@ bool PhitOk(const Phit& p) noexcept {
             if (p.point[k] != 0.0f || p.her[k] != 0.0) return false;
         return p.dir[0] == 0.0f && p.dir[1] == 0.0f;
     }
-    if (p.kind != kPhitSphere && p.kind != kPhitCapsule) return false;
-    if (!enemy::IsHumanEnemyId(p.id) || p.attack < 0x16D || p.attack > 0x171 || p.flags) return false;
+    if (p.kind != kPhitSphere && p.kind != kPhitCapsule && p.kind != kPhitGrab) return false;
+    // round 45 (M11 G93): a MULE's push 0x15E and ElectricZone 0x17B; a grab (kind 4) carries the escape's MulePush 0x170
+    const bool basic = p.attack >= 0x16D && p.attack <= 0x171, more = p.attack == 0x15E || p.attack == 0x17B;
+    if (!enemy::IsHumanEnemyId(p.id) || p.flags) return false;
+    if (p.kind == kPhitGrab ? p.attack != kPhitGrabAttack : !(basic || more)) return false;
     if (!std::isfinite(p.depth_m) || p.depth_m < 0.0f || !std::isfinite(p.dir[0]) || !std::isfinite(p.dir[1])) return false;
     if (std::fabs(p.dir[0]) > 1.001f || std::fabs(p.dir[1]) > 1.001f) return false;
     for (int k = 0; k < 3; ++k) {

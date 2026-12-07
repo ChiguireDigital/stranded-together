@@ -1,0 +1,52 @@
+# Round 49 (M15 G131; M2 G07 / G15, docs/coop-session.md "Steam networking"): the link's diagnostics on the UDP path, and the
+# one-PC proofs of the Steam path (the Steam selftest op) in the same run. Hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-link-stats -Id g131-stats
+# The launcher's Local test files as they are (host_save=1, dev_tools=1; both games sandboxed; transport udp on loopback).
+# A. The Steam send config keys (defaults 256 / 1024 KB/s, 1 MB buffer) in both games.
+# B. Both games' 10 s '[link] stats' line while linked: rtt, jitter, loss, retransmits, KB/s per channel (non-zero tx and rx),
+#    and no Steam suffix on UDP.
+# C. The host's Steam selftest 1 (a UDP game: Steam is acquired for the test only): G Steam ready; the send config through
+#    SetConfigValue on the real steamclient ("result=ok"); P the in-process socket pair with two of our transports (handshake,
+#    500 frames, 64 reliable in order, all released); M SendMessageToUser to our own SteamID: delivered in one process (round 49:
+#    yes); E two of our transports on the Messages leg (the link's real leg) through our own SteamID: handshake, frames, 32
+#    reliable in order, every message released, the quick status read.
+# D. The UDP link still runs afterwards (the next stats line, connected).
+# Pass: every step; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard ok).
+# covers: link
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+# ---- A. the send config keys
+waitlog 30 \[config\] steam_send_rate_min_kbs=256 steam_send_rate_max_kbs=1024 steam_send_buffer_kb=1024
+@guest waitlog 30 \[config\] steam_send_rate_min_kbs=256 steam_send_rate_max_kbs=1024 steam_send_buffer_kb=1024
+waitlog 90 \[vshare\] host: world ready
+@guest waitlog 90 \[vshare\] guest: world ready
+waitlog 60 \[sync\] partner body:
+@guest waitlog 60 \[sync\] partner body:
+# ---- B. the 10 s stats line in both games
+log BOTH: LINK STATS
+@guest log BOTH: LINK STATS
+waitnew 25 \[link\] stats [0-9]+s: connected over udp, rtt [0-9]+ ms, jitter [0-9]+ ms, loss [0-9]+\.[0-9] %, retransmits [0-9]+\.[0-9]/s, tx ([1-9][0-9]*\.[0-9]|0\.[1-9]) KB/s \(frames [0-9]+\.[0-9], world [0-9]+\.[0-9], speech [0-9]+\.[0-9], vehicle [0-9]+\.[0-9], save [0-9]+\.[0-9], assets [0-9]+\.[0-9], combat [0-9]+\.[0-9]\), rx ([1-9][0-9]*\.[0-9]|0\.[1-9]) KB/s
+@guest waitnew 25 \[link\] stats [0-9]+s: connected over udp, rtt [0-9]+ ms, jitter [0-9]+ ms, loss [0-9]+\.[0-9] %, retransmits [0-9]+\.[0-9]/s, tx ([1-9][0-9]*\.[0-9]|0\.[1-9]) KB/s \(frames [0-9]+\.[0-9], world [0-9]+\.[0-9], speech [0-9]+\.[0-9], vehicle [0-9]+\.[0-9], save [0-9]+\.[0-9], assets [0-9]+\.[0-9], combat [0-9]+\.[0-9]\), rx ([1-9][0-9]*\.[0-9]|0\.[1-9]) KB/s
+nolog \[link\] stats .*; steam route
+@guest nolog \[link\] stats .*; steam route
+# ---- C. the Steam selftest on the host
+log HOST: STEAM SELFTEST
+action steam_selftest 1
+waitnew 60 \[steamtest\] G: Steam ready \(Messages002 yes, Sockets012 yes, Utils004 yes\)
+waitlog 30 \[steamtest\] steam=config; send_rate_min=262144; send_rate_max=1048576; send_buffer=1048576; result=ok
+waitlog 30 \[steamtest\] P: pair handshake [0-9]+ ms, frames 500/500, reliable 64/64, released [0-9]+/[0-9]+, bad identity 0, send_fail 0, faults 0, send config ok
+waitlog 30 \[steamtest\] M: SendMessageToUser\(self\) result 1 \(1 = ok\), received [1-9][0-9]* \(matching 1, from our own id 1\)
+waitlog 30 \[steamtest\] E: messages-leg handshake [0-9]+ ms, frames [0-9]+/300 .*reliable 32/32, released [0-9]+/[0-9]+, accepted [0-9]+, bad identity 0, send_fail 0, faults 0; quick status read
+waitlog 10 \[steamtest\] verdict pass: in-process pair ok .*, messages-leg transports through our own SteamID ok, Messages to our own SteamID DELIVERED in one process
+action steam_selftest 0
+# ---- D. the UDP link afterwards
+waitnew 25 \[link\] stats [0-9]+s: connected over udp,
+@guest waitnew 25 \[link\] stats [0-9]+s: connected over udp,
+@both action log_status
+wait 2000
+@guest quit
+wait 3000
+quit

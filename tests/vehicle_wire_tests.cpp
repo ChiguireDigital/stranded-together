@@ -627,6 +627,17 @@ void TestGate() {
     CHECK(DecideGate(in) == Gate::drop_online);
     in.host = false, in.mod_call = true, in.load_window = true;
     CHECK(DecideGate(in) == Gate::drop_online);
+    // round 44 (G85): the host admits them when told to; the guest never does
+    in = GateIn{};
+    in.flags = 0xC0A, in.admit_online = true;
+    CHECK(DecideGate(in) == Gate::drop_online);
+    in.host = true;
+    CHECK(DecideGate(in) == Gate::admit_online);
+    in.mod_call = true;  // never the mod's own (0x142F830A0 cannot set 0x800 anyway)
+    CHECK(DecideGate(in) == Gate::drop_online);
+    in = GateIn{};
+    in.host = true, in.admit_online = true;
+    CHECK(DecideGate(in) == Gate::pass);  // not online: the host's own world as before
     in = GateIn{};
     in.host = true;
     CHECK(DecideGate(in) == Gate::pass);  // the host's own world
@@ -1544,6 +1555,141 @@ void TestFollower() {
     }
 }
 
+// Round 45 (M10 G84): the long trip's per-id compare and its hops.
+PlaceRef Pr(std::uint32_t id, std::uint8_t kind, double x, double y, double z = 0, bool has = true) {
+    PlaceRef p;
+    p.id = id, p.kind = kind, p.has_pos = has, p.pos[0] = x, p.pos[1] = y, p.pos[2] = z;
+    return p;
+}
+
+void TestLongTrip() {
+    const std::vector<BindPair> none;
+    {
+        // every id once, within 0.5 m: ok
+        const std::vector<PlaceRef> ref = {Pr(0x020000, 2, -370, 2200, 210), Pr(0x020001, 2, 1443.41, 699.63, 136.48), Pr(0x01E000, 3, 5, 5)};
+        const std::vector<PlaceRef> ours = {Pr(0x01E000, 3, 5.1, 5), Pr(0x020001, 2, 1443.41, 699.63, 136.48), Pr(0x020000, 2, -370.2, 2200.3, 210)};
+        const IdCompare c = CompareById(ref, ours, none, 0.5);
+        CHECK(c.Ok());
+        CHECK(c.ref == 3 && c.ours == 3 && c.matched == 3 && c.within == 3 && c.farther == 0 && c.missing == 0 && c.extra == 0);
+        CHECK(c.worst > 0.35 && c.worst < 0.37 && c.worst_id == 0x020000);
+    }
+    {
+        // the truck back where it was before the trip in our world (2 km off): far, not ok
+        const std::vector<PlaceRef> ref = {Pr(0x020000, 2, -370, 2200, 210)};
+        const std::vector<PlaceRef> ours = {Pr(0x020000, 2, -1093.39, 283.82, 352.99)};
+        const IdCompare c = CompareById(ref, ours, none, 0.5);
+        CHECK(!c.Ok() && c.matched == 1 && c.farther == 1 && c.within == 0 && c.worst > 2000 && c.worst_id == 0x020000);
+    }
+    {
+        // a duplicate of ours (the same id twice), a missing one, an extra one
+        const std::vector<PlaceRef> ref = {Pr(0x020000, 2, 0, 0), Pr(0x020001, 2, 10, 0)};
+        const std::vector<PlaceRef> ours = {Pr(0x020000, 2, 0, 0), Pr(0x020000, 2, 0.1, 0), Pr(0x020007, 2, 50, 0)};
+        const IdCompare c = CompareById(ref, ours, none, 0.5);
+        CHECK(!c.Ok() && c.dup_ours == 2 && c.matched == 0 && c.missing == 1 && c.extra == 1);
+    }
+    {
+        // the same id of another kind is another vehicle; a reference id twice
+        const std::vector<PlaceRef> ref = {Pr(0x020000, 2, 0, 0), Pr(0x020000, 2, 0, 0)};
+        const std::vector<PlaceRef> ours = {Pr(0x020000, 3, 0, 0)};
+        const IdCompare c = CompareById(ref, ours, none, 0.5);
+        CHECK(!c.Ok() && c.dup_ref == 1 && c.missing == 2 && c.extra == 1);
+    }
+    {
+        // a binding maps the host's id to our fallback mirror's id
+        const std::vector<PlaceRef> ref = {Pr(0x01E003, 3, 1, 1)};
+        const std::vector<PlaceRef> ours = {Pr(0x01E009, 3, 1.2, 1)};
+        const std::vector<BindPair> bind = {{0x01E003, 0x01E009}};
+        const IdCompare c = CompareById(ref, ours, bind, 0.5);
+        CHECK(c.Ok() && c.within == 1);
+        CHECK(!CompareById(ref, ours, none, 0.5).Ok());
+    }
+    {
+        // no place on one side: matched but not within; an empty reference is never ok
+        const std::vector<PlaceRef> ref = {Pr(0x020000, 2, 0, 0, 0, false)};
+        const std::vector<PlaceRef> ours = {Pr(0x020000, 2, 0, 0)};
+        const IdCompare c = CompareById(ref, ours, none, 0.5);
+        CHECK(!c.Ok() && c.matched == 1 && c.farther == 1);
+        CHECK(!CompareById({}, {}, none, 0.5).Ok());
+    }
+    {
+        double nx = 0, ny = 0, fx = 0, fy = 0;
+        CHECK(!TripHop(-1100, 270, -370, 2200, 100, &nx, &ny, &fx, &fy));
+        CHECK(std::fabs(std::sqrt((nx + 1100) * (nx + 1100) + (ny - 270) * (ny - 270)) - 100) < 1e-6);
+        CHECK(std::fabs(fx * fx + fy * fy - 1) < 1e-9 && fx > 0 && fy > 0);
+        CHECK(TripHop(-380, 2190, -370, 2200, 100, &nx, &ny, &fx, &fy) && nx == -370 && ny == 2200);
+        CHECK(TripHop(5, 5, 5, 5, 100, &nx, &ny, &fx, &fy) && nx == 5 && ny == 5 && fx == 0 && fy == 1);
+    }
+    {
+        // the terrain follower: of the usable candidates the gentle one with the most progress
+        auto C = [](double dz, double dist, double progress, double slope, bool keepout = false, bool hit = true) {
+            TripCand c;
+            c.hit = hit, c.dz = dz, c.dist = dist, c.progress = progress, c.slope = slope, c.keepout = keepout;
+            return c;
+        };
+        const TripLimits lim;  // grade 0.25, slope 0.35, drop 8 m, progress 0.2 of the hop
+        CHECK(lim.max_grade == 0.25 && lim.max_slope == 0.35 && lim.max_drop == 8.0 && lim.min_progress == 0.2);
+        {
+            const TripCand c[] = {C(3, 60, 60, 0.1), C(1, 45, 44, 0.05), C(0, 60, 56, 0.1)};
+            CHECK(TripChoose(c, 3, lim) == 0);
+        }
+        {
+            // the straight hop climbs too steeply (0.5): a gentle side bearing wins even with less progress
+            const TripCand c[] = {C(30, 60, 60, 0.1), C(5, 60, 52, 0.2), C(4, 45, 40, 0.1)};
+            CHECK(TripChoose(c, 3, lim) == 1);
+        }
+        {
+            // a gentle grade on a steep landing (the slope 0.6) is not gentle; an unknown slope is very steep
+            const TripCand c[] = {C(2, 60, 60, 0.6), C(2, 45, 40, 0.2), C(0, 60, 59, std::numeric_limits<double>::quiet_NaN())};
+            CHECK(TripChoose(c, 3, lim) == 1);
+        }
+        {
+            // runs 20261205-205155 / -213728: a 38-45 m drop ruined the truck; never more than 8 m lower, whatever the progress
+            const TripCand c[] = {C(-38, 60, 60, 0.1), C(-9, 30, 30, 0.1), C(-7, 15, 15, 0.3)};
+            CHECK(TripChoose(c, 3, lim) == 2);
+            const TripCand d[] = {C(-38, 60, 60, 0.1), C(-9, 30, 30, 0.1)};
+            CHECK(TripChoose(d, 2, lim) == -1);
+            const TripRefusals r = TripCount(d, 2, lim);
+            CHECK(r.hit == 2 && r.drop == 2 && r.keepout == 0 && r.progress == 0);
+        }
+        {
+            // a keep-out, no ground, no progress (less than 0.2 of the hop): refused, counted once each
+            const TripCand c[] = {C(0, 60, 60, 0.1, true), C(0, 60, 60, 0.1, false, false), C(0, 60, 11, 0.1), C(0, 60, 12, 0.1)};
+            CHECK(TripChoose(c, 4, lim) == 3);
+            const TripRefusals r = TripCount(c, 3, lim);
+            CHECK(r.hit == 2 && r.keepout == 1 && r.progress == 1 && r.drop == 0);
+        }
+        {
+            // nothing gentle: the most progress over the square of the steepness (run 20261205-213728's swing: a long steep hop
+            // does not beat a fair shorter one; a crawl does not beat a fair hop)
+            const TripCand c[] = {C(30, 60, 60, 0.2), C(9, 30, 29, 0.2), C(2.4, 8, 8, 0.2)};
+            // steepness: 2.0 -> 60 / 4 = 15; 1.2 -> 29 / 1.44 = 20.1; 1.2 -> 8 / 1.44 = 5.6
+            CHECK(TripChoose(c, 3, lim) == 1);
+            const TripCand d[] = {C(30, 60, 60, 0.2), C(2.4, 8, 8, 0.2)};
+            CHECK(TripChoose(d, 2, lim) == 0);
+        }
+        CHECK(TripChoose(nullptr, 0, lim) == -1);
+        // the landing's slope from four probes; a missing probe: unknown
+        CHECK(std::fabs(TripSlope(1.5, -1.5, 0, 0, 3) - 0.5) < 1e-9);
+        CHECK(std::fabs(TripSlope(0.9, 0, 0, 1.2, 3) - std::sqrt(0.15 * 0.15 + 0.2 * 0.2)) < 1e-9);
+        CHECK(std::isnan(TripSlope(1, std::numeric_limits<double>::quiet_NaN(), 0, 0, 3)));
+        // the keep-out: deeper inside a circle than now is refused, out of it (or outside) is fine
+        const double centres[][2] = {{-1069, 686}, {-678, 134}};
+        CHECK(!TripKeepout(-1212, 280, -1212, 280, centres, 2, 300));                 // 433 m from bt209
+        CHECK(TripKeepout(-934, 814, -840, 600, centres, 2, 300));                    // run 20261205-213728's hop 7: 186 m from bt209 (245 m before)
+        CHECK(!TripKeepout(-1000, 500, -1050, 600, centres, 2, 300));                 // inside, but leaving (198 -> 87 m)
+        CHECK(TripKeepout(-1050, 600, -1000, 500, centres, 2, 300));
+        // the stall: 15 hops without 5 m nearer
+        TripStall st;
+        CHECK(!st.Note(500));
+        for (int i = 0; i < 14; ++i) CHECK(!st.Note(i % 2 ? 498 : 501));
+        CHECK(st.Note(497));
+        TripStall st2;
+        st2.Note(500);
+        for (int i = 1; i < 40; ++i) CHECK(!st2.Note(500 - 6.0 * i));
+        CHECK(kTripOffDeg[0] == 0 && kTripOffDeg[kTripBearings - 1] == -75 && kTripDistM[0] == 60 && kTripDistM[kTripDists - 1] == 8);
+    }
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     TestFollower();
@@ -1560,6 +1706,7 @@ int main() {
     TestBinding();
     TestHostRules();
     TestReviewRules();
+    TestLongTrip();
     if (g_fail) {
         std::printf("st_vehicle_wire_tests: %d of %d checks FAILED\n", g_fail, g_checks);
         return 1;

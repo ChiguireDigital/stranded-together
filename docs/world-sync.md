@@ -25,11 +25,16 @@ postbox contents, auto-paver roads.
 | `world_sync` | `0` / `1` | The feature. Needs `host_save=1` and the role host or guest; both games must have it on (HELLO). **W3: on when the key is absent and `host_save=1`** (`[config] world_sync=1 (default: on with host_save=1)`); `world_sync=0` turns it off. The launcher writes it for Host, Join and the Local test from the Debug option **Share structures, ladders and ropes** (CO-OP SAVE, default on; `world_sync=0` when off). |
 | `world_ladders` | `1` (default) / `0` | W3: ladders and climbing ropes. Both games must have it (HELLO parts bit2); off on either side, or a failed `ladder` byte check, = each world keeps its own (`[world] ladders and ropes OFF: ...`). |
 | `world_ziplines` | `1` (default) / `0` | W4: ziplines. Both games must have it (HELLO parts bit3); off on either side, or a failed `zipline` byte check, = each world keeps its own (`[world] ziplines OFF: ...`). |
+| `world_pods` | `1` (default) / `0` | Round 44 (M10 G77): the host's landed cargo pods (type 37) are mirrored to the guest empty (the contents stay his); hers stay in her world. Needs the partner's scene CAPS `kCap2WorldPods` (an older build: none, logged once). |
+| `world_partner_printer` | `1` (default) / `0` | Round 44 (G79): the host creates her builds through his printer queue (SetLastBuilt), which drives the build-up. `0` (a test): no queue; her structure then stays at level 0 in his world (run `20261205-081623`). |
+| `world_refund` | `1` (default) / `0` | Round 44 (G79): a build the host refuses gives the tool it took back to HER Sam (her sandbox), once per request id. |
+| `world_pickup_one` | `1` (default) / `0` | Round 44 (G79): a ladder / rope both picked up at once: she gives back the piece her game gave (one item in all, the host's). |
 | `world_contrib` | `1` (default) / `0` | W2: contributions, upgrades, repair and durability. Both games must have it (HELLO parts bit1); off on either side, or a failed `contrib` byte check, = each world keeps its own numbers (`[world] contributions OFF: ...`). |
-| `world_anim` | `645` (default) / `loaded` / `off` | How a mirrored structure is created: `645` = the game's own new-build path (record +0x645: the build-up and, with a place, the printer); `loaded` = as a structure loaded from a save (+0x644: no build-up, no mission event, no stats); `off` = no animation. `bits` is accepted and falls back to `645` in this build. |
+| `world_anim` | `645` (default) / `loaded` / `off` | How a structure is created for the partner: `645` = the game's own new-build path (record +0x645: the build-up, the build stats and, with a place, the printer); `loaded` = as a structure loaded from a save (+0x644: no build-up, no 'structure created' message, no stats); `off` = no animation. `bits` is accepted and falls back to `645` in this build. **G49:** on the host this is how the guest's GBUILDs are created (645: they complete HIS build orders); on the guest it applies only with `world_mirror_loaded=0`. |
+| `world_mirror_loaded` | `1` (default) / `0` | G49: the guest creates every mirror of a host structure (his builds and her own GBUILDs coming back) `loaded` (+0x644), whatever `world_anim` says, and drops her mirrors' 'level-up started' / 'level reached' messages: her copy of a 'build X' order never sees a build (section "Build orders (G49)"). `0` = the W1 behaviour (`world_anim` on the guest too). The launcher does not write it (the default). |
 | `world_test_fail` | a byte-site name part | Hidden runs only: that byte site counts as failed (the off path's test, `two-games-world-off`). |
 
-Log line: `[config] world_sync=1 contrib=1 ladders=1 ziplines=1 anim=645`. When it is off: `[world] world sync OFF: <reason>`
+Log line: `[config] world_sync=1 contrib=1 ladders=1 ziplines=1 anim=645 mirror_loaded=1`. When it is off: `[world] world sync OFF: <reason>`
 (`world_sync=0`, `world_sync=0 (not in session.ini and no host-held save session)`, `needs the host-held save session
 (host_save=1)`, `this game build differs (<site>)`, `the online gate is not in (...)`).
 
@@ -42,9 +47,10 @@ same id in both worlds.
 **Host builds** (its PCC, or `dev_build`). The game's own commit runs untouched; the `EnqueueInfo` detour copies the
 record and the `SetLastBuilt` detour the printer's place. The census (every 500 ms) sees the new CP and sends `ADD`
 {record, printer place, anim}. The guest mirrors it with the same id (`exact`; a `mapped` id if hers is taken) through the
-game's own creation queue with +0x645 (the build-up) and `SetLastBuilt` (the printer), offline bit set. Log:
+game's own creation queue, offline bit set; since G49 'loaded' (+0x644: no build-up, no printer, no 'structure
+created' message, section "Build orders (G49)"; with `world_mirror_loaded=0` +0x645 and `SetLastBuilt` as in W1). Log:
 `[world] host: new structure hid H type T (postbox) origin host anim 1 printer 1 offline 1 -> ADD`, then
-`[world] guest: mirror hid H -> gid H (exact) type T (postbox) anim 1 printer 1 (the host's build)` and 3 s later
+`[world] guest: mirror hid H -> gid H (exact) type T (postbox) anim 0 printer 0 mode loaded (the host's build)` and 3 s later
 `[world] guest: mirror hid H ok: gid H state 2 level 0 offline 1 server id empty`.
 
 **Guest builds.** Her commit runs (the PCC item really leaves her inventory) but the `EnqueueInfo` detour HOLDS the record
@@ -113,6 +119,9 @@ The game uploads a player's own new structure (`RegisterNew` -> `createObject`),
    `20261121-164550-two-games-ride-truck` (world sync off) FAILED on two `urn:otgc_send_like` requests the guest's game
    built while riding the truck on the highway; with the gate: `[gate] dropped the likes manager's sendLike (hidden run)`,
    0 writes (run `20261121-165053`). Real use, host or solo: vanilla.
+   Round 48 (M14 G123): on a guest the drop also reads how many likes the dropped record carried (`likes::NoteGameLike`,
+   reads only) and like_relay sends them to the host as LIKE, shown there presentation only (docs/coop-session.md "Likes
+   from the guest"). That includes the highway likes her game queues while she drives (untested: no run drove with it).
 
 4b. (W3, round 7) The road online manager's create-road request 0x1434A13E0 (its only caller 0x142E80BC1) returns at once
    where the likes drop (every hidden run, a world-sync guest). It stores the road and sets the manager's request flag
@@ -616,6 +625,54 @@ line, and the two lines compare by eye:
 * Code: `NetCensusLog` / `NetCensusTick` in `native/mod/world_share.cpp` (guarded: a fault stops the census only), the pure
   part in `native/mod/net_census_rules.hpp`, tests `tests/net_census_tests.cpp` (ctest `st_net_census_tests`).
 
+## Build orders (G49)
+
+What a build does to the game's "build X" orders in each world (`world_share.cpp`, the pure part `wrules::CreateModeFor` /
+`CreatedMessage` / `GuestDropsBuildMsg` / `BuildMsgName` / `WatchSlot` in world_rules.hpp, `st_world_wire_tests`).
+
+* **RE (ProcessCreationQueue 0x142C85CE0).** The record's +0x645 drives the new-build path: RegisterNew (the gate drops
+  it) and the build stats 0x142F22AC0. +0x644 ('loaded', as from a save) gates the game's 'structure created' message
+  0x62136E62 for a Player structure (cp+0xB2 == 1): the test at 0x142C86909, the message's ctor 0x143396940 (vtable
+  0x143ECDBE8: +0x18 the message id, +0x20 the structure id, +0x24 its type, +0x28 an argument) and its post to the game's
+  message bus 0x1433BACF0 (bus [0x147C0AFD8]). Apart from that +0x644 only matters for a record with a server id
+  (+0x68), which a mirror never has; InitFromInfo 0x142C32760 never reads it. The ids 0x62136E62, 0x0EF9630C ('level-up
+  started', StartLevelUp cp vt+0xC0 0x142CB5350) and 0x61A2D4C3 ('level reached', the CP update 0x142CB8790 at the end of a
+  build-up or level-up) appear in .text only at their post sites: which one a "build X" order waits for is in the game's
+  data (not decoded), so the mod keeps every one of them out of the guest's world for her mirrors.
+* **The host** keeps `world_anim` (645 by default): his own builds and the guest's GBUILDs post 'structure created' in his
+  world (his orders complete; your decision b: her orders are relayed to him in M9).
+* **The guest** creates every mirror 'loaded' (`world_mirror_loaded=1`, default): no 'structure created', no build stats,
+  no build-up or printer on her screen (the trade-off: she sees the structure appear finished). A loaded mirror of a
+  structure still building on the host keeps +0x623 (ExportInfo copies cp+0xA8 bit 7), so her game runs its build timer
+  too and posts 'level-up started' and 'level reached' (run 20261204-121905); a detour on the message post (byte-checked:
+  the +0x644 test, the message id, the ctor and post calls and their targets, the vtable lea, the id / type stores, the
+  post's prologue) drops those for her mirrors (it returns 0: no caller reads it). The structure itself still reaches
+  level 1 in her world.
+* **The watch.** The post detour reads only messages of the construction class (vtable check, under `__try`) for ids the
+  mod created or saw enqueued (a bitmap of 64K ids from 10001); every one is logged (at most 200 lines, worker-thread
+  safe) and counted. A failed byte check: `[world] build messages: watch OFF ...`, nothing dropped (the mirrors are still
+  'loaded').
+* **Lines.** Guest start: `[world] guest: mirrors are created 'loaded' (+0x644) (world_mirror_loaded=1): no 'structure
+  created' message for her copy of a build order, no build stats, no build-up on her screen; her mirrors' 'level-up
+  started' / 'level reached' are dropped`; the mirror `[world] guest: mirror hid H -> gid G (exact) type T (postbox) anim 0
+  printer 0 mode loaded (the host's build|our build)`; a message `[world] host|guest: game message 0x62136E62 (structure
+  created) for id N (postbox), arg A: the build orders' event` / `...: DROPPED (her mirror of the host's structure: kept
+  out of her build orders)` / `...: a build order's event in the guest's world`; `world_sync 3` adds `[world] counters G49:
+  created loaded L, 645 S, off O; game messages for them (watch on): structure created C, level-up started U, level
+  reached R, state X, other Y; dropped D`.
+* Test `two-games-world-build-orders` (complete-100, mknot-road; launcherini local-test): the host's `dev_build 6 1 10`
+  and the guest's `dev_build 15 1 14` (a GBUILD). **`20261204-122833-two-games-world-build-orders` PASS** (55 steps, 98 s):
+  host: 'structure created' for 10166 (postbox) and 10167 (the generator, her GBUILD), `counters G49: created loaded 0,
+  645 2, off 0; ... structure created 2, level-up started 2, level reached 2, state 0, other 0; dropped 0`; guest: both
+  mirrors `anim 0 printer 0 mode loaded`, `ok: ... state 2 level 0 offline 1 server id empty`, her 'level-up started' and
+  'level reached' for both DROPPED, `counters G49: created loaded 2, 645 0, off 0; ... structure created 0, level-up
+  started 2, level reached 2, state 0, other 0; dropped 4`; the postbox level 1 in both worlds; 0 game-server writes
+  (each game's gate dropped 2 RegisterNew calls), host saves unchanged, Steam stats guard on (both).
+* Not proven: a real "build X" order (no build-tutorial seed: the run proves only that no build message reaches her
+  world), `world_mirror_loaded=0`, the W1-W4 scenarios re-run with the new default (their regexes now expect `mode loaded`),
+  ladders, ropes and ziplines created 'loaded' in a run (by RE a save-loaded one binds and links the same way), material
+  drop-offs into a construction area (a host-side donation, M9 G67).
+
 ## Not shared yet (after W4)
 
 What else a player changes in the world, and why it is not shared:
@@ -624,8 +681,11 @@ What else a player changes in the world, and why it is not shared:
   construction point. Their entity is set up by 0x142D4C4B0 from a record of a sign list (the sign type a char at +0x10:
   'b' / 'c' / 'f' / 'Z' ...), with an online sign path (`DestroySignboardOnline`) beside it. The create / remove calls,
   the list's owner and its save section are not decoded yet; a mirror needs its own census, create path and gate (signs
-  are uploaded like structures). Next: the sign list and its create / destroy calls (start from 0x142D4C4B0's callers and
-  the 0x5E action's handler), then the W1 pattern.
+  are uploaded like structures). Round 44 (M10 G81, docs/coop-session.md "Roads and signs"): the list is decoded and
+  censused read only: the online sign manager [0x147C12F10] (+0x28 count, +0x30 DSNetSignboard* array; kind +0x74: 0 own,
+  1 online, 2 others' from the save), `[world] sign census` in both games (equal CRC over the own and saved signs). Still
+  not shared: the mirror and the guest's sign request (the create call 0x1434660F0 takes the sign menu's resource
+  objects, so no sign can be placed by the mod or a hidden run yet).
 * **Dropped / placed cargo and locker / postbox contents** (`DSBaggage2Manager`, `CreateBaggage` 0x142CD1450,
   `DeleteBaggage`, `AddBaggageToDeliveryPoint` 0x142CD1350): each player's inventory is their own (the guest's is her
   sandbox copy), so sharing cargo means moving items between two inventories: a pick-up race (both pick up the same cargo
@@ -634,10 +694,26 @@ What else a player changes in the world, and why it is not shared:
   duplicates cargo.
 * **Auto-paver roads** (Stage type 36, `DSRoadRebuilderConstructionPoint`, 52 in the 100% save): a road's progress lives
   in the highway system (its own save section and server sync: the update 0x142CEBE50 pulls others' contributions from it
-  into cp+0x524 and AddOthers; `devoteHighwayResources` uploads). Sharing it needs the highway system decoded and its
-  uploads gated; not done. Contributions to auto-pavers stay in each world.
-* **A refund for a refused guest build**: still no inventory-add path (a refused GBUILD loses her PCC item; only malformed
-  or out-of-scope requests are refused).
+  into cp+0x524 and AddOthers; `devoteHighwayResources` uploads). Round 44 (M10 G80 phase A, docs/coop-session.md "Roads
+  and signs"): the host watches the pavers' completion (level at the config's last level) and a newly completed one arms a
+  normal story follow, so her world gets the road with the host's next save (session.ini `road_follow`, default 1). Round 45
+  (G80 phase B, the user's decision (b)): her devote is a road spend of the resource ledger; the host applies it to his paver
+  (AddOthers, then the game's Status -> QueueLevelUp) and pays it from his carried materials, once per spend id, or refuses it
+  (nothing applied or debited, one native info-log line on her side); session.ini `road_contrib` (default 1),
+  `two-games-road-devote` PASS. The highway system itself (its save section, `devoteHighwayResources`) is still not touched.
+* **A refund for a refused guest build**: round 44 (G79): the tool her build took goes back to her Sam in her sandbox,
+  once per request id (`world_refund`, section "Round 44"); proven only for the REJ path with a dev build (no tool).
+
+## Round 44 (M10 G77 + G78 + G79)
+
+docs/coop-session.md "Structure leftovers" has the detail. In short: the host's landed cargo pods are a tracked type (ADD,
+an empty copy in her world) and hers stay in her world (`world_pods`, `kCap2WorldPods`); the six never-run types (catapult,
+jump ramp, chiral bridge, bridge 30 m and 45 m, safe house) pass ADD, mirror, level, DUR and REM between two games
+(`two-games-world-structures`, `20261205-185411` PASS); the printer queue stays on for her builds (without it her structure
+stays at level 0); her refused build's tool goes back to her (her sandbox, once per request id); a both-at-once pick-up
+gives one item in all (built, not run); decay ran with the removal-bits stand-in (`dev_build_remove 0 2`; durability 0
+alone did not remove the structure within 40 s); contributor names are log lines only. An empty dev-built pod is removed by
+the game at once (`world-pod-probe-solo`), so a pod mirror needs a real launch with cargo.
 
 ## Not in W1 / W2 / W3 (gaps)
 
@@ -646,7 +722,8 @@ What else a player changes in the world, and why it is not shared:
   detour** on the guest, SetLastBuilt). A real commit takes the same detours (the commit calls 0x142C47AF0 / 0x142CB5280,
   byte-checked at 0x1428D8767 / 0x1428D87F2).
 * W2: roads (the auto-paver: `AddOthers`' road branch, the highway system [0x147C173B0] and its `devoteHighwayResources`
-  upload) are not shared; Net structures (other players' online ones) keep their own numbers in each world; the guest's
+  upload) are not shared as W2 MATS (round 45: her paver devote goes as a road spend of the ledger instead, section "Not
+  shared" above); Net structures (other players' online ones) keep their own numbers in each world; the guest's
   share shows as "others" on her terminal after the host's STATE (the session ledger of the design is not built); a
   guest payment the host refuses (guard, removed meanwhile) is lost from her inventory (no refund path, W4); the
   contributor list (+0x228, names) is not synced; a server refresh of +0x248 on a host-uploaded structure (design risk
@@ -662,8 +739,11 @@ What else a player changes in the world, and why it is not shared:
   dev-driven in a run; the guest's rope REMREQ and the host's ladder REM ran through the real "Hold START" prompts. The
   launcher option is proven by unit tests and the hidden runs' Local test files (default on), not by a click.
 * Roads, lockers, signs: see "Not shared yet (after W4)".
-* An evicted structure (`REM evicted`) and a decay (`dev_build_decay`) are implemented but not proven in a run.
+* An evicted structure (`REM evicted`) is implemented but not proven in a run. Decay (round 44): `REM decay` ran with the
+  removal-bits stand-in (`dev_build_decay <id> 0`, then `dev_build_remove 0 2`; `20261205-185411`); the game's own collapse
+  at durability 0 was not seen within 40 s.
 * A game whose world sync is wanted but off (a failed byte check) sends no HELLO; the partner shares nothing (it never
   hears `on`), which is safe but logs no "the partner is off" line on the other side.
 * `world_anim=bits` is not built (falls back to `645`); `645` sends the mission event (orders "build X" complete) and
-  counts build stats on the host for the guest's builds (design risk 1 and 3).
+  counts build stats on the host for the guest's builds (design risk 1 and 3): wanted since G49 (her builds complete
+  HIS orders); the guest's mirrors are 'loaded' (section "Build orders (G49)").

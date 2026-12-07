@@ -12,6 +12,15 @@
     stranded_together\package.json           version, build id, SHA-256 of every file, source commit
     stranded_together\README.txt             install, play, debug, uninstall
     stranded_together\THIRD_PARTY_NOTICES.txt  MinHook and Dear ImGui licences
+    stranded_together\FRIEND-GUIDE.txt       plain-language guide for the player who joins (install, Join, logs, uninstall)
+    stranded_together\Collect-Logs.bat/.ps1  the redacted logs zip without the launcher
+    stranded_together\Uninstall.bat/.ps1     removes the mod from the game folder (keeps the host's save backups)
+
+  Only the exe and the dll sit in the game folder's root; everything else is under stranded_together\: the launcher's
+  updater (core_update VerifyUpdateZip, in every released launcher too) refuses a zip with any other entry. Before
+  zipping, the stage is audited (round 49, M15 G130): exactly these files, ASCII text files, no file (binaries
+  included) holding the builder's Windows user name or profile folder (so no save or log path of this PC either), and no
+  text file naming a hidden-test or dashboard path.
 
   The launcher checks winhttp.dll (and itself) against package.json; see
   docs/packaging.md. Both binaries always come from the same build folder, so
@@ -166,9 +175,26 @@ $notices = "Third-party software in Stranded Together $version`r`n" +
     "-------------------------------------------------------------------------------`r`n" +
     ((Get-Content -Raw -LiteralPath (Join-Path $root "third_party\imgui\LICENSE.txt")).TrimStart([char]0xFEFF).Trim()) + "`r`n"
 [IO.File]::WriteAllText((Join-Path $modDir "THIRD_PARTY_NOTICES.txt"), ($notices -replace "`r?`n", "`r`n"), (New-Object Text.UTF8Encoding($false)))
+# Round 49 (M15 G132): Collect logs without the launcher (DDT style). Under stranded_together\ because the updater only
+# takes StrandedTogether.exe, winhttp.dll and stranded_together/* from a release zip. ASCII + CRLF (PowerShell 5.1).
+foreach ($n in @("Collect-Logs.bat", "Collect-Logs.ps1", "Uninstall.bat", "Uninstall.ps1")) {
+    $src = Join-Path $PSScriptRoot "launcher\$n"
+    $bytes = [IO.File]::ReadAllBytes($src)
+    if (@($bytes | Where-Object { $_ -gt 127 }).Count -gt 0) { throw "$n is not ASCII" }
+    $text = [Text.Encoding]::ASCII.GetString($bytes) -replace "`r?`n", "`r`n"
+    [IO.File]::WriteAllText((Join-Path $modDir $n), $text, [Text.Encoding]::ASCII)
+}
+# Round 49 (M15 G130): the plain-language guide for the player who joins. ASCII + CRLF: Notepad shows it on any Windows.
+$guideBytes = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot "launcher\FRIEND-GUIDE.txt"))
+if (@($guideBytes | Where-Object { $_ -gt 127 }).Count -gt 0) { throw "FRIEND-GUIDE.txt is not ASCII" }
+$guide = [Text.Encoding]::ASCII.GetString($guideBytes).Replace("@VERSION@", $version) -replace "`r?`n", "`r`n"
+[IO.File]::WriteAllText((Join-Path $modDir "FRIEND-GUIDE.txt"), $guide, [Text.Encoding]::ASCII)
 
+$shipped = @("winhttp.dll", "StrandedTogether.exe", "stranded_together/README.txt", "stranded_together/THIRD_PARTY_NOTICES.txt",
+    "stranded_together/FRIEND-GUIDE.txt", "stranded_together/Collect-Logs.bat", "stranded_together/Collect-Logs.ps1",
+    "stranded_together/Uninstall.bat", "stranded_together/Uninstall.ps1")
 $files = @()
-foreach ($rel in @("winhttp.dll", "StrandedTogether.exe", "stranded_together/README.txt", "stranded_together/THIRD_PARTY_NOTICES.txt")) {
+foreach ($rel in $shipped) {
     $p = Join-Path $stage ($rel -replace '/', '\')
     $files += [ordered]@{ path = $rel; sha256 = (Get-Sha256 $p); size = (Get-Item -LiteralPath $p).Length }
 }
@@ -186,12 +212,51 @@ $package = [ordered]@{
 }
 Write-Utf8Lf (Join-Path $modDir "package.json") (($package | ConvertTo-Json -Depth 6) + "`n")
 
+# ---- Audit the stage (round 49, M15 G130): what a friend gets is exactly the list, and nothing private ---------------
+$expected = @(@("stranded_together/package.json") + $shipped | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object)
+$staged = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force |
+        ForEach-Object { $_.FullName.Substring($stage.Length + 1).Replace('\', '/').ToLowerInvariant() } | Sort-Object)
+if (($staged -join '|') -ne ($expected -join '|')) {
+    throw "the stage holds other files than the package's list: $((Compare-Object $expected $staged | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join ', ')"
+}
+# The builder's identity and dev-only places. The repository's public GitHub owner (in the update URL and README.txt)
+# is not private and is taken out first.
+$private = @()
+foreach ($w in @($env:USERNAME, (Split-Path -Leaf $env:USERPROFILE))) {
+    if ($w -and $w.Length -ge 3 -and ($private -notcontains $w)) { $private += $w }
+}
+if ($env:USERPROFILE) { $private += $env:USERPROFILE }
+$devOnly = @("build-testenv", "testenv-saves", "tools\testenv", "tools/testenv", "build-devdash", "tools\devdash", "tools/devdash")
+$latin1 = [Text.Encoding]::GetEncoding(28591)
+foreach ($rel in $staged) {
+    $path = Join-Path $stage ($rel -replace '/', '\')
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $views = @($latin1.GetString($bytes))
+    if ($rel -like '*.exe' -or $rel -like '*.dll') { $views += [Text.Encoding]::Unicode.GetString($bytes) }   # UTF-16 strings too
+    foreach ($view in $views) {
+        $v = $view -replace '(?i)TrollTaylor/', 'OWNER/'
+        foreach ($p in $private) {
+            if ($v.IndexOf($p, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$rel names the builder's account ('$p'): not shipped" }
+        }
+        # The binaries name the hidden-test tools on purpose (the mod's automation guard tells a stray automation=1 to run
+        # tools\testenv\Restore-TestRun.ps1; the launcher's --help names -LauncherIni): only the text files are held to it.
+        if ($rel -like '*.exe' -or $rel -like '*.dll') { continue }
+        foreach ($d in $devOnly) {
+            if ($v.IndexOf($d, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$rel names a dev-only path ('$d'): not shipped" }
+        }
+    }
+    if ($rel -like '*.txt' -or $rel -like '*.bat' -or $rel -like '*.ps1') {
+        if ($rel -ne 'stranded_together/third_party_notices.txt' -and @($bytes | Where-Object { $_ -gt 127 }).Count -gt 0) { throw "$rel is not ASCII" }
+    }
+}
+Write-Host "audit: $($staged.Count) files, exactly the package's list; no builder account in any file, no dev-only path in the text files"
+
 # ---- Zip (forward slashes in entry names, whatever the PowerShell version) ------------------
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zipPath = Join-Path $OutputRoot "$name.zip"
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-$entries = @("StrandedTogether.exe", "winhttp.dll", "stranded_together/package.json", "stranded_together/README.txt", "stranded_together/THIRD_PARTY_NOTICES.txt")
+$entries = @("stranded_together/package.json") + $shipped
 # Round 30: the side seats' pose cache (game animation data the mod learns at runtime, %LOCALAPPDATA%\StrandedTogether\mule_ride_lib.bin)
 # is never shipped: not staged, not an entry
 $poseCache = @(Get-ChildItem -LiteralPath $stage -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*mule_ride_lib*' })

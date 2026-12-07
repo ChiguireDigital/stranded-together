@@ -1,0 +1,64 @@
+# Round 48 (M14 G120 / G128 / G86), the look probe, one game (role echo):
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios look-probe-echo -SeedSaves complete-100 -Id round48-look-probe
+# The echo partner (a real Sam body replaying our movement 0.5 s late, 1.5 m aside) beside our Sam:
+# A. Dry: look_sync 1 logs our paint amounts, battery and every shader variable of Sam and of the partner body.
+# B. Heavy timefall (dev_weather 2) for 45 s: shot 02 compares the two bodies' wetness; the probe again (what changed).
+# C. Our suit battery to 0 (look_sync 2 0): the probe (the skeleton's emission entries), shot 03; back to full.
+# D. A test partner scan 25 m ahead (odra 5 25, the O3 path with its survey step): shots 10-* (the game's own marks around it?).
+# covers: look
+role echo
+timeout 360
+ini partner_body=real
+ini partner_character=sam
+ini echo_delay_s=0.5
+ini echo_offset_m=1.5
+ini odradek_probe=1
+waitready 90
+waitlog 120 \[overlay\] input attached
+waitlog 10 \[plook\] solo: look_sync=1; byte checks: the look reads ok
+wait 25000
+pad A 150
+wait 4000
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+until 120 500 ly=32760 -> ok: .*player moved ([1-9]|[1-9][0-9]+)\.[0-9]+ m => pad none 1000 ly=32760
+waitlog 40 \[sync\] partner body: real
+goto mknot-road
+wait 10000
+log A. DRY
+action look_sync 1
+waitnew 5 \[plook\] probe: Sam
+screenshot 01-dry
+log B. HEAVY TIMEFALL
+action dev_weather 2
+wait 45000
+action look_sync 1
+waitnew 5 \[plook\] probe: Sam
+screenshot 02-rain
+pad none 1200 rx=32767
+wait 500
+screenshot 02b-rain-side
+log C. BATTERY 0
+action look_sync 2 0
+waitnew 5 \[plook\] solo: test: our suit battery [0-9.]+ -> 0\.0
+wait 3000
+action look_sync 1
+waitnew 5 \[plook\] probe: Sam .*battery 0\.0
+screenshot 03-battery-0
+action look_sync 2 1
+wait 3000
+action look_sync 1
+action dev_weather 0
+log D. A TEST PARTNER SCAN
+wait 3000
+screenshot 09-before-scan
+action odra 5 25
+waitnew 5 \[odra\] partner scan shown .*mode=full
+wait 600
+screenshot 10-partner-scan-a
+wait 1500
+screenshot 10-partner-scan-b
+wait 2500
+screenshot 10-partner-scan-c
+nolog \[gate\] OTGC WRITE
+quit

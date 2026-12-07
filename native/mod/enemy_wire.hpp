@@ -142,16 +142,37 @@ std::size_t EncodeEnemyPose(const EnemyPose& p, std::uint8_t* out, std::size_t c
 //      n is exactly min(48, total - index * 48) (0 only for an empty map). The header's guids_fp carries the section print's
 //      guids too. 48 pairs, not the design's 64: 64 x 20 B would pass channel 6's 1024 B message limit (16 + 16 + 48 x 20 = 992 B).
 //      An older peer refuses type 13 in DecodeScbHeader (a bad message, nothing else).
+// Round 45 (M11 G90, P5: the host decides every death; docs/enemy-sync.md "Round 45: corpses"): the host's corpses, host ->
+// guest, sent only to a partner whose scene CAPS say kCap2EnemyCorpse (an older peer refuses type 14: a bad message).
+//   type 14 CORPSE, n 1..32, 24 B each: u32 key (the enemy id) | u16 ver (the host's corpse change count: newer wins) | u8 state
+//      (erules::CorpseState: 0 alive again (forget it), 1 lying, 2 carried by the host's Sam, 3 hidden there, 4 unloaded there,
+//      5 gone: incinerated, voided or removed) | u8 flags (kCorpse*) | i32 pos[3] mm (where it lies) | u16 yaw | u8 epoch (the
+//      host's corpse epoch 1..255: a new world or link session) | u8 0.
+// Round 45 (M11 G95, docs/enemy-sync.md 38.3): her world's camp alert on a camp the host owns, guest -> host, sent only to a host
+// whose scene CAPS say kCap2EnemyAlert (an older peer refuses type 15: a bad message).
+//   type 15 ALERT, n 1..16, 8 B each: u32 key (a member's enemy id: her frozen mirror of the host's) | u8 phase (her camp's phase,
+//      3 Caution .. 5 Alert) | u8 flags (kAlertTest: a hidden-run test) | u16 0.
 inline constexpr std::size_t kScbHeader = 16, kHitSize = 80, kHitResSize = 12, kOutcomeSize = 24, kOwnSize = 40, kOwnResetSize = 4, kPlaceSize = 24,
-                             kPhitSize = 40, kIdmpFixed = 16, kIdmpPairSize = 20;
-inline constexpr unsigned kHitMax = 12, kHitResMax = 64, kOutcomeMax = 32, kOwnMax = 16, kIdmpMax = 48, kIdmpTotalMax = 512;
+                             kPhitSize = 40, kIdmpFixed = 16, kIdmpPairSize = 20, kCorpseSize = 24, kAlertSize = 8;
+inline constexpr unsigned kHitMax = 12, kHitResMax = 64, kOutcomeMax = 32, kOwnMax = 16, kIdmpMax = 48, kIdmpTotalMax = 512, kCorpseMax = 32, kAlertMax = 16;
 inline constexpr std::size_t kScbMaxSize = kScbHeader + kHitMax * kHitSize;  // 976 B
 inline constexpr std::size_t kIdmpMaxSize = kScbHeader + kIdmpFixed + kIdmpMax * kIdmpPairSize;  // 992 B
 enum ScbType : std::uint8_t {
     kScbOwn = 3, kScbHit = 4, kScbHitRes = 5, kScbOutcome = 6, kScbPhase = 7, kScbResync = 8, kScbOwnAck = 9, kScbOwnReset = 10, kScbPlace = 11, kScbPhit = 12,
-    kScbIdMap = 13
+    kScbIdMap = 13, kScbCorpse = 14, kScbAlert = 15
 };
-enum PhitKind : std::uint8_t { kPhitSphere = 1, kPhitCapsule = 2, kPhitHello = 3 };
+enum AlertFlag : std::uint8_t { kAlertTest = 1 };
+inline constexpr std::uint8_t kAlertFlagsKnown = 0x01, kAlertPhaseMin = 3, kAlertPhaseMax = 5;
+// CORPSE flags: the host's actor +0x88 bit 0 (hidden) and bit 1 (asleep), realized there, a hidden-run test state (enemy_sync 11 /
+// 12). Round 45 (M11 G100): kCorpseDown: the entry is a down MULE (knocked out, asleep, tied up; not dead) his Sam carries or
+// carried (erules::HostDownCarryState), sent only to a guest whose scene CAPS say kCap2EnemyCarry (the G90 decoder refused the bit).
+enum CorpseFlag : std::uint8_t { kCorpseHidden = 1, kCorpseAsleep = 2, kCorpseRealized = 4, kCorpseTest = 8, kCorpseDown = 16 };
+inline constexpr std::uint8_t kCorpseFlagsKnown = 0x1F, kCorpseStateMax = 5;
+// Round 45 (M11 G93): kPhitGrab, a MULE's paired grab engaged at her partner body (attack kPhitGrabAttack 0x170, the escape her
+// game applies); with it a strike may carry 0x15E (a MULE's push) or 0x17B (ElectricZone). An older decoder refuses all three:
+// sent only to a guest whose scene CAPS say kCap2EnemyMelee.
+enum PhitKind : std::uint8_t { kPhitSphere = 1, kPhitCapsule = 2, kPhitHello = 3, kPhitGrab = 4 };
+inline constexpr std::uint16_t kPhitGrabAttack = 0x170;
 inline constexpr std::uint8_t kPhitCapApply = 1;  // a hello's flags: this game applies PHIT strikes to its Sam
 inline constexpr std::uint8_t kPhitCapKnown = 0x01;
 // kKindRestrain (5, round 23, docs/enemy-sync.md 14): "the acting game's copy was tied up (or knocked out) by its own Sam": no damage
@@ -227,6 +248,28 @@ struct Place {
     std::uint8_t code = 0;  // the arm code 1..9
     std::uint32_t sender_ms = 0;
 };
+// Round 45 (M11 G90): one corpse of the host's world (type 14).
+struct Corpse {
+    std::uint32_t key = 0;
+    std::uint16_t ver = 0;
+    std::uint8_t state = 0, flags = 0;
+    double pos[3] = {};  // m, world (mm on the wire)
+    float yaw = 0;       // rad
+    std::uint8_t epoch = 1;
+};
+// Round 45 (M11 G95): one member of her alerted camp (type 15).
+struct Alert {
+    std::uint32_t key = 0;
+    std::uint8_t phase = kAlertPhaseMin, flags = 0;
+};
+// 0 when it does not encode (n outside 1..16, not an enemy id, a phase outside 3..5, an unknown flag). Strict decode: the same rules
+// and the pad zero.
+std::size_t EncodeAlerts(const ScbHeader& h, const Alert* a, unsigned n, std::uint8_t* out, std::size_t cap) noexcept;
+bool DecodeAlerts(const std::uint8_t* d, std::size_t n, ScbHeader& h, Alert (&out)[kAlertMax]) noexcept;
+// 0 when it does not encode (n outside 1..32, not an enemy id, a state above 5, an unknown flag, epoch 0, a place not finite or
+// beyond kMaxCoordM, a yaw not finite). Strict decode: the same rules and the pad byte zero.
+std::size_t EncodeCorpses(const ScbHeader& h, const Corpse* c, unsigned n, std::uint8_t* out, std::size_t cap) noexcept;
+bool DecodeCorpses(const std::uint8_t* d, std::size_t n, ScbHeader& h, Corpse (&out)[kCorpseMax]) noexcept;
 // The encoders return the size, 0 when it does not encode (n out of range, an entry that would not decode).
 std::size_t EncodeHits(const ScbHeader& h, const Hit* hits, unsigned n, std::uint8_t* out, std::size_t cap) noexcept;
 std::size_t EncodeHitRes(const ScbHeader& h, const HitRes* r, unsigned n, std::uint8_t* out, std::size_t cap) noexcept;
@@ -237,7 +280,7 @@ std::size_t EncodeOwns(const ScbHeader& h, std::uint8_t type, const Own* o, unsi
 std::size_t EncodeOwnReset(const ScbHeader& h, std::uint32_t gen, std::uint8_t* out, std::size_t cap) noexcept;
 // 0 when it does not encode (not an enemy id, a code outside 1..9, a place not finite or beyond kMaxCoordM, a yaw not finite).
 std::size_t EncodePlace(const ScbHeader& h, const Place& p, std::uint8_t* out, std::size_t cap) noexcept;
-// Strict: the magic, a known type (3, 4, 5, 6, 8, 9, 10, 11, 12, 13), the version, n in its bounds, byte 7 zero, the exact size. `type`, `n`, the
+// Strict: the magic, a known type (3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15), the version, n in its bounds, byte 7 zero, the exact size. `type`, `n`, the
 // fingerprint and seq into h.
 bool DecodeScbHeader(const std::uint8_t* d, std::size_t n, ScbHeader& h) noexcept;
 // Strict per entry (an enemy key, AttackOk, a known kind, finite values, |point| <= 8 m, the reserved bytes zero, a known result /
@@ -252,8 +295,9 @@ bool DecodeOwnReset(const std::uint8_t* d, std::size_t n, ScbHeader& h, std::uin
 // Strict: n 1 and the exact size (the header's), an enemy id, the code 1..9, the pad byte 0, |x|, |y| < kMaxCoordM.
 bool DecodePlace(const std::uint8_t* d, std::size_t n, ScbHeader& h, Place& out) noexcept;
 // Round 28 E2. Encode: 0 when it would not decode (below). Decode, strict: n 1 and the exact size; a hello: id 0, attack 0, the
-// flags within kPhitCapKnown, the point / dir / depth / her all zero; a strike: an enemy id, attack 0x16D..0x171, flags 0,
-// |point| <= 8 m each, |her| < kMaxCoordM, |dir| <= 1 each, depth >= 0.
+// flags within kPhitCapKnown, the point / dir / depth / her all zero; a strike: an enemy id, attack 0x16D..0x171 (round 45, M11
+// G93: or 0x15E / 0x17B; a grab, kind 4: attack 0x170 only), flags 0, |point| <= 8 m each, |her| < kMaxCoordM, |dir| <= 1 each,
+// depth >= 0.
 std::size_t EncodePhit(const ScbHeader& h, const Phit& p, std::uint8_t* out, std::size_t cap) noexcept;
 bool DecodePhit(const std::uint8_t* d, std::size_t n, ScbHeader& h, Phit& out) noexcept;
 // Round 34 D: IDMP (type 13, above).

@@ -40,4 +40,24 @@ bool OwnsCatcherMark() noexcept;
 // Game thread: the class + 1 of this game's first live catcher the sender tracks (0 none / not tracking): TROUBLE's catcher class.
 std::uint8_t LocalClass1() noexcept;
 
+// Round 46 (M12 G105, bt_catlink): game thread. PartnerCatchers: the partner's catchers kept from CATCH now (key, class + 1, place,
+// hp %, flags; a test entry is skipped), at most cap; -1 when the module is off or stopped. OwnRecords: this game's catcher records
+// read now (btrules::catcher::ParseRec of each; their entity refs in ents when not null), at most cap; -1 no manager.
+struct PartnerCatcher {
+    std::uint32_t key = 0;
+    std::uint8_t class1 = 0, flags = 0;
+    float pos[3] = {0, 0, 0}, hp = -1;
+    double seen_ms = 0;
+};
+int PartnerCatchers(PartnerCatcher* out, int cap) noexcept;
+struct OwnRecord {
+    std::uint32_t key = 0;
+    std::uint8_t class1 = 0;
+    bool entity = false, inactive = false, pos_ok = false;
+    double pos[3] = {0, 0, 0};
+    float hp = -1;
+    std::uintptr_t ent_ref = 0;  // record +0 (the entity is ent_ref - 0x20)
+};
+int OwnRecords(OwnRecord* out, int cap) noexcept;
+
 }  // namespace st::bt::catcher

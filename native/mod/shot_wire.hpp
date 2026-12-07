@@ -118,12 +118,14 @@ enum Part : std::uint8_t {
 struct Beacon {
     std::uint8_t parts = 0;
     std::uint16_t enemy_count = 0;
-    std::uint32_t ids_fp = 0, guids_fp = 0, world = 0;
+    std::uint32_t ids_fp = 0, guids_fp = 0;
+    std::uint32_t world = 0;       // round 45 review (G87 fix): the sender's world load counter while ready (0 unknown / an older build)
     std::uint8_t freeze_mode = 0;  // 0 none, 1 occupied, 2 occupied+required, 3 sleep, 4 puppet
     std::uint8_t role = 0;         // 1 host, 2 guest, 0 solo
-    std::uint8_t player_down = 0;  // round 23 C: the sender's player is down (erules::PlayerDown: 0 up, 1 dead, 2 KnotSpace, 3 / 4 test)
+    std::uint8_t player_down = 0;  // round 23 C: the sender's player is down (erules::PlayerDown: 0 up, 1 dead, 2 KnotSpace, 3 / 4 test,
+                                   // 5 fainted: round 38 G35, only to a partner whose scene HELLO has kCapFaint)
 };
-inline constexpr std::uint8_t kBeaconDownMax = 4;  // the decoder refuses byte 22 above it (and byte 23 non-zero)
+inline constexpr std::uint8_t kBeaconDownMax = 5;  // the decoder refuses byte 22 above it (and byte 23 non-zero); 4 before round 38 G35
 // Round 23 review: whether the partner's build takes a non-zero byte 22, latched per link generation from its beacons. Any beacon
 // with kPartRestrain proves a round-23 decoder; a later beacon without it (a fault there, its hits off) does not withdraw it, so a
 // "down" we send is never replaced by a 0 the partner would read as "back". `was` false on a new link generation.
@@ -502,6 +504,11 @@ inline HitClass ClassifyHit(const char* name) noexcept {
         return HitClass::structure;
     return HitClass::other;
 }
+
+// Round 40 (M6 G55): a replayed round never reaches cargo (a piece on the ground, a MULE's or a postbox's): dropped at the bullet
+// even where the aimed test's control lets the other receivers through (`keep_test`). Our Sam himself stays the Sam filter's
+// (BulletRule); the pieces he carries have no receiver of their own (DSBaggage2 +0xD8 -1).
+inline constexpr bool ReplayCargoDrop(bool replay, HitClass c) noexcept { return replay && c == HitClass::cargo; }
 
 // The aimed test (hidden runs, `shots 5`): a value read before and after the replays (a vehicle's life, a structure's
 // durability, a cargo's): unchanged within eps (a structure decays in timefall between the reads: eps absorbs it).

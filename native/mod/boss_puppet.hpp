@@ -63,6 +63,15 @@
 //                     "[bpup] hits armed (the puppet <d> m away)" / "[bpup] hits disarmed: <why>"
 //                     "[bpup] her hit on the puppet: attack 0x<a> (<sphere|capsule> r <r>, gap <g> m): sent|NOT sent"
 //                     "[bpup] her swing missed the puppet: attack 0x<a> (<sphere|capsule> r <r>, gap <g> m)"
+//
+// Round 47 (M13 G109, the story fight; docs/enemy-sync.md section 33 "Round 47: the story fight"): no phase hides the puppet (his
+// phase 3 is one update of a reset, bpup::PhaseName); the tar mirror (boss_puppet_tar=1: while his phase is 2, the tar phase, a
+// tar disc of boss_puppet_tar_m at his place in her world through bt_tar's boss source, bt::tar::BossTar, and its gate); the
+// fistfight pair (his HiggsFight bit in his BST1: the puppet stays shown beside his body through her hold behind his cutscene; her
+// hits not armed unless boss_puppet_fight_hits=1). Lines: "[bpup] his phase <a> -> <b> (change #n): the puppet stays shown|hidden:
+// <why>", "[bpup] tar mirror on|off (#n): ...", "[bpup] fistfight on|over (#n): ...", and boss_puppet 4's "[bpup]   story fight: ...".
+//   boss_puppet 5 <phase> <fight>  (the guest, hidden runs only) what her puppet reads as his phase (0..3, 9 his own) and his
+//                   HiggsFight bit (0 / 1, 9 his own): a test of these rules with his real frames ("[bpup] boss_puppet 5: ...").
 #pragma once
 
 #include <cstddef>

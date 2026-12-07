@@ -238,6 +238,9 @@ void SemVerTests() {
     CHECK(IsVersionNewer("v0.1.1", "0.1.0+abc1234"));
     CHECK(IsVersionNewer("0.10.0", "0.9.9"));
     CHECK(IsVersionNewer("1.0.0", "0.99.99"));
+    CHECK(IsVersionNewer("1.0.0", "0.51.0+3f0a51-87"));   // round 49 G136: the 1.0 release over the last 0.x build id
+    CHECK(IsVersionNewer("v1.0.0", "0.51.1"));
+    CHECK(!IsVersionNewer("0.51.0", "1.0.0+3f0a51-87"));
     CHECK(!IsVersionNewer("0.1.0", "0.1.0+abc1234"));   // build metadata is not newer
     CHECK(!IsVersionNewer("0.1.0", "0.2.0"));
     CHECK(!IsVersionNewer("garbage", "0.1.0"));
@@ -304,6 +307,13 @@ void FeedTests() {
     CHECK(ParseReleasesFeed(Release("v1.0.0", Asset("StrandedTogether-1.0.0.zip", GitHubUrl("v1.0.0", "StrandedTogether-1.0.0.zip"))), "0.9.0", u,
                             error) &&
           u.status == UpdateStatus::available && u.latest_version == "1.0.0" && u.asset_sha256.empty());
+    // Round 49 G136: the 1.0 release in GitHub's newest-first list, as a 0.51.0 launcher and a 1.0.0 launcher see it.
+    const std::string one = "[" + Release("v1.0.0", Asset("StrandedTogether-1.0.0.zip", GitHubUrl("v1.0.0", "StrandedTogether-1.0.0.zip"))) + "," +
+                            Release("v0.51.0", Asset("StrandedTogether-0.51.0.zip", GitHubUrl("v0.51.0", "StrandedTogether-0.51.0.zip"))) + "," +
+                            Release("v0.50.0", Asset("StrandedTogether-0.50.0.zip", GitHubUrl("v0.50.0", "StrandedTogether-0.50.0.zip"))) + "]";
+    CHECK(ParseReleasesFeed(one, "0.51.0+3f0a51-87", u, error) && u.status == UpdateStatus::available && u.latest_version == "1.0.0" &&
+          u.asset_name == "StrandedTogether-1.0.0.zip");
+    CHECK(ParseReleasesFeed(one, "1.0.0+3f0a51-87", u, error) && u.status == UpdateStatus::up_to_date && u.latest_version == "1.0.0");
     CHECK(ParseReleasesFeed("[]", "0.1.0", u, error) && u.status == UpdateStatus::up_to_date && u.latest_version.empty());
     // A release with only a source zip, or with an asset not yet uploaded: nothing to offer.
     CHECK(ParseReleasesFeed("[" + Release("v2.0.0", Asset("StrandedTogether-2.0.0-source.zip", GitHubUrl("v2.0.0", "StrandedTogether-2.0.0-source.zip"))) + "]",
@@ -405,6 +415,20 @@ void VerifyTests() {
         std::vector<ZipFile> f = StandardFiles("new");
         f.push_back({"stranded_together/session.ini", "role=host\n"});   // never a runtime file
         CHECK(!verify(MakeReleaseZip("0.2.0", f), "0.2.0"));
+    }
+    // round 49 (M15 G132): the rotated mod logs, the minidump folder and the Local test's instances are runtime files too;
+    // the Collect-Logs scripts are ordinary package files
+    for (const char* runtime : {"stranded_together/stranded_together.prev.log", "stranded_together/stranded_together.prev2.log",
+                                "stranded_together/crash/crash-20261206-101010-1.dmp", "stranded_together/instances/host/session.ini"}) {
+        std::vector<ZipFile> f = StandardFiles("new");
+        f.push_back({runtime, "x"});
+        CHECK(!verify(MakeReleaseZip("0.2.0", f), "0.2.0"));
+    }
+    {
+        std::vector<ZipFile> f = StandardFiles("new");
+        f.push_back({"stranded_together/Collect-Logs.bat", "@echo off\r\n"});
+        f.push_back({"stranded_together/Collect-Logs.ps1", "param()\r\n"});
+        CHECK(verify(MakeReleaseZip("0.2.0", f), "0.2.0"));
     }
     {
         std::vector<ZipFile> f = StandardFiles("new");

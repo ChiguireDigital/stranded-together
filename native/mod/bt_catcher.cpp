@@ -31,7 +31,9 @@
 #include "bt_rules.hpp"
 #include "bt_sync_internal.hpp"
 #include "config.hpp"
+#include "coop_session.hpp"
 #include "log.hpp"
+#include "native_ui.hpp"
 
 namespace st::bt::catcher {
 namespace {
@@ -388,10 +390,19 @@ void Hud(const C::ViewEntry& e, double now_ms) {
     const int k = g_view.Find(e.key);
     C::ViewEntry* v = k >= 0 ? &g_view.v[k] : nullptr;
     if (!v || !C::ToastAgain(v->toast_hp, e.hp)) return;
+    const bool first = v->toast_hp < 0;
     v->toast_hp = e.hp < 0 ? 0 : e.hp;
     char t[96];
     C::HudText(e.class1, e.hp, t, sizeof(t));
-    I::Toast(now_ms, t);
+    // Round 40 (native UI): the fight's start is one info-log line without its health (Toast); its later health steps are the
+    // developer's banner box only (overlay_banners=1) and the log.
+    if (first) {
+        char t0[96];
+        C::HudText(e.class1, -1.0f, t0, sizeof(t0));
+        I::Toast(now_ms, t0);
+    } else {
+        coop::SetVehicleNotice(t, true, now_ms + 5000.0);
+    }
     if (g_l_hud.Ok(now_ms, 10000.0, 3)) Log("[bt] catcher: HUD: %s (the markers are off; one BT toast per 8 s)", t);
 }
 
@@ -616,6 +627,38 @@ std::uint8_t LocalClass1() noexcept {
     for (unsigned i = 0; i < g_tx.n; ++i)
         if (!g_tx.t[i].ended && g_tx.t[i].have_pos && g_tx.t[i].class1) return g_tx.t[i].class1;
     return 0;
+}
+
+// Round 46 (M12 G105): bt_catlink's inputs (game thread).
+int PartnerCatchers(PartnerCatcher* out, int cap) noexcept {
+    if (g_key < 1 || g_stopped.load() || !out) return -1;
+    int k = 0;
+    for (unsigned i = 0; i < g_view.n && k < cap; ++i) {
+        const C::ViewEntry& e = g_view.v[i];
+        if (e.flags & R::kCfTest) continue;  // bt_sync 10's test catcher: no record in any world
+        PartnerCatcher& p = out[k++];
+        p.key = e.key, p.class1 = e.class1, p.flags = e.flags, p.hp = e.hp, p.seen_ms = e.seen_ms;
+        for (int j = 0; j < 3; ++j) p.pos[j] = e.pos[j];
+    }
+    return k;
+}
+
+int OwnRecords(OwnRecord* out, int cap) noexcept {
+    if (!out || cap <= 0) return -1;
+    C::CatchRec recs[C::kRecMax];
+    const int n = ReadRecs(recs, C::kRecMax);  // fills g_rec_buf with the raw records too
+    if (n < 0) return -1;
+    int k = 0;
+    for (int i = 0; i < n && k < cap; ++i) {
+        OwnRecord& o = out[k++];
+        o.key = recs[i].key, o.class1 = recs[i].class1, o.entity = recs[i].entity, o.inactive = recs[i].inactive, o.pos_ok = recs[i].pos_ok;
+        o.hp = recs[i].hp;
+        for (int j = 0; j < 3; ++j) o.pos[j] = recs[i].pos[j];
+        std::uint64_t ent = 0;
+        std::memcpy(&ent, g_rec_buf + static_cast<std::size_t>(i) * C::kRecSize + C::kRecEnt, 8);
+        o.ent_ref = static_cast<std::uintptr_t>(ent);
+    }
+    return k;
 }
 
 }  // namespace st::bt::catcher

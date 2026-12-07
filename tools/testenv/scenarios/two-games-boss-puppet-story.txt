@@ -1,0 +1,166 @@
+# Round 47 (M13 G109): the Higgs story fight for the guest's puppet (docs/enemy-sync.md section 33 "Round 47: the story fight",
+# docs/hidden-testing.md "Round 47 G109: the puppet through the story fight"). Two games, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-puppet-story -SeedSaves story-pack -GuestSeed profile-only -Id g109
+# two-games-boss-puppet-hits's setup and route (the host's story point 14, the Beach at b01, the rematch 20615 and its large scene,
+# all on the host; the guest never runs a story tool), the puppet live and shown. Then, with boss_puppet 5 (the guest, hidden runs
+# only: what her puppet reads as his phase / HiggsFight bit, his real frames otherwise):
+#   phase 3 (one update of his reset): the puppet stays shown (never "hidden: his phase 3"); phase 2 (the tar phase): it stays shown
+#   and the tar mirror comes on: bt_tar's boss source and its record in her hunter manager's list (r 30 m at his place); phase 3
+#   again keeps the tar; the fistfight (HiggsFight 1): the tar off (its record out), the puppet still shown (the pair), her hits
+#   not armed; 9 9: his own again (phase 0, fistfight over).
+# Last, the host's real drive (exploratory, optional): his own test hits (boss_hit 0x104, 50 a burst, class 2) take his Higgs'
+# life down; whether his phases move on (s154 in his census), his tar phase turns her tar mirror on by itself, and his fistfight
+# (gs bit 34 in his BST1) reaches her puppet is read from the log.
+# covers: enemies enemy-melee story section-follow bt-tar
+# select: probe
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini boss_shared_classes=cliff,higgs
+ini boss_puppet_classes=higgs
+ini boss_probe=1
+@host ini boss_probe_zero_amount=1
+ini shots_sync=1
+@guest ini section_intro_link=0
+start story 14 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitplayer 60
+@guest waitlog 60 \[boss\] gs bits now BossBattle 0
+waitlog 10 \[config\] boss_puppet_classes=higgs
+@guest waitlog 10 \[config\] boss_puppet_classes=higgs
+@guest waitlog 10 \[bpup\] phase 2 on \(the guest\)
+waitlog 30 \[boss\] zero amount on \(boss_probe_zero_amount=1\)
+?waitlog 30 \[boss\] status: puppet mask none -> higgs \(can feed\)
+?@guest waitlog 30 \[bpup\] link: can show higgs
+wait 3000
+action dev_god 2
+?@guest action dev_god 2
+action story_order_id 0 20615
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order id 20615:
+# ---- the host to the Beach at b01; the guest follows
+log HOST: AREA JUMP TO 600 AT b01
+action story_area 600 b01
+waitlog 10 \[story\] area jump: arrival set to ch_area_locator_b01_from_04_m00610
+waitlog 90 \[story\] area jump: in area 600 after
+@guest waitlog 150 \[story\] area jump: in area 600 after
+wait 5000
+# ---- the rematch and its scene on the host only
+log HOST: ORDER ID 20615 START, SCENE ON
+untilnew 60 5000 \[story\] order id 20615: .*; start gate free => action story_order_id 0 20615
+action story_order_id 1 20615
+waitlog 40 \[story\] order id 20615 started: attempt 4 after
+?waitlog 10 \[boss\] gs bits now BossBattle 1
+wait 8000
+action story_scene 1 20615
+waitnew 10 \[story\] scene id 20615 on: ActivateMissionLargeScene
+# ---- the mode: puppet on both games
+log MODE PUPPET
+waitlog 30 \[boss\] census \(host\): .*higgs:[0-9A-F]{5}:
+?@guest waitlog 10 \[boss\] census \(guest\): none
+waitlog 20 \[boss\] mode puppet id 28000 higgs
+@guest waitlog 20 \[boss\] mode puppet id 28000 higgs
+?waitlog 10 \[boss\] share: host sending [Hh]iggs 28000 for her puppet
+?@guest waitlog 10 \[bpup\] link: puppet mode on for the host's Higgs 28000
+# the life line is posted when her mode turns puppet (6 s on screen; it changes only with his life)
+@guest waitlog 15 \[bpup\] life line: .*Higgs: ([0-9]+%|down)
+@guest screenshot 01-guest-life-line
+# ---- the puppet in her world
+log PUPPET LIVE ON THE GUEST
+@guest waitlog 60 \[bpup\] puppet live: body 12 entity
+@guest waitlog 30 \[bpup\] puppet shown
+wait 10000
+log BOSS PUPPET 4 ON THE GUEST
+@guest untilnew 15 1000 \[bpup\] status: state live visible 1 applies [1-9][0-9]* place err 0\.[0-9]+ m => action boss_puppet 4
+?@guest waitnew 5 \[bpup\]   link: mode puppet \(host's Higgs 28000, same area 1\), can show higgs, [1-9][0-9]* SBS1 fed
+@guest waitlog 30 \[bpup\] life line: .*Higgs: ([0-9]+%|down)
+# ---- round 47 (G109): what her puppet reads, boss_puppet 5 (his real frames otherwise)
+log G109 PHASE 3: ONE UPDATE OF HIS RESET (THE PUPPET STAYS SHOWN)
+@guest waitlog 5 \[bpup\] story fight \(round 47\): no phase hides the puppet; tar mirror on \(r 30 m
+@guest action boss_puppet 5 3 9
+@guest waitlog 5 \[bpup\] boss_puppet 5: the puppet reads his phase 3 and his fistfight his own
+@guest waitlog 5 \[bpup\] his phase 0 -> 3 \(his update resets it to the mission's initial phase\) \(change #[0-9]+, boss_puppet 5\): the puppet stays shown
+wait 2000
+@guest untilnew 10 1000 \[bpup\]   story fight: his phase 3 .*fistfight off .*tar mirror down \([0-9]+ on; not his tar phase \(2\)\), boss_puppet 5 on => action boss_puppet 4
+@guest untilnew 10 1000 \[bpup\] status: state live visible 1 => action boss_puppet 4
+log G109 PHASE 2: THE TAR PHASE (THE TAR MIRROR ON)
+@guest action boss_puppet 5 2 9
+@guest waitlog 5 \[bpup\] his phase 3 -> 2 \(the tar phase\) \(change #[0-9]+, boss_puppet 5\): the puppet stays shown
+@guest waitlog 5 \[bpup\] tar mirror on \(#1\): his phase 2 \(the tar phase\) \(boss_puppet 5\): a tar disc r 30 m at his place
+@guest waitlog 5 \[bt\] tar: boss tar: the locomotion's tar read needs only the manager \(2/2 byte checks ok\)
+@guest waitlog 5 \[bt\] tar: boss tar \(the host's Higgs in his tar phase\): UP at .* r 30\.0 m \(episode 57344\)
+@guest waitlog 10 \[bt\] tar: record in \(hm\+0xD0 [0-9]+/10\) at .*\(episode 57344, boss: the host's Higgs tar\)
+@guest waitlog 15 \[bt\] tar: Sam in it
+wait 3000
+@guest screenshot 03-guest-tar-phase
+@guest untilnew 10 1000 \[bpup\]   story fight: his phase 2 \(the tar phase\) .*tar mirror UP \(1 on; his tar phase\) => action boss_puppet 4
+@guest untilnew 10 1000 \[bpup\] status: state live visible 1 => action boss_puppet 4
+log G109 PHASE 3 AGAIN: THE TAR STAYS
+@guest action boss_puppet 5 3 9
+@guest waitlog 5 \[bpup\] his phase 2 -> 3 \(his update resets it to the mission's initial phase\) \(change #[0-9]+, boss_puppet 5\): the puppet stays shown
+wait 2000
+@guest untilnew 10 1000 \[bpup\]   story fight: his phase 3 .*tar mirror UP \(1 on; his tar phase\) => action boss_puppet 4
+log G109 THE FISTFIGHT (HIGGSFIGHT 1): THE PAIR, NO TAR
+@guest action boss_puppet 5 2 1
+@guest waitlog 5 \[bpup\] fistfight on \(#1\): the host's HiggsFight \(boss_puppet 5's stand-in\): the puppet stays shown beside his body .*her hits not armed
+@guest waitlog 5 \[bpup\] tar mirror off \(#1\): the fistfight \(no tar\)
+@guest waitlog 10 \[bt\] tar: record out \(the partner's hunt ended \(CLEAR\)\): .*\(episode 57344, boss\)
+?@guest waitlog 5 \[bpup\] hits disarmed: the host's fistfight \(show only: boss_puppet_fight_hits=0\)
+wait 2000
+@guest untilnew 10 1000 \[bpup\]   story fight: his phase 2 .*fistfight on \(1\), tar mirror down \(1 on; the fistfight \(no tar\)\) => action boss_puppet 4
+@guest untilnew 10 1000 \[bpup\] status: state live visible 1 => action boss_puppet 4
+?@guest untilnew 10 1000 \[bpup\]   hits: not armed \(the host's fistfight => action boss_puppet 4
+screenshot 04-host-fistfight-stand-in
+@guest screenshot 04-guest-fistfight-pair
+log G109 HIS OWN AGAIN
+@guest action boss_puppet 5 9 9
+@guest waitlog 5 \[bpup\] boss_puppet 5: the puppet reads his phase his own and his fistfight his own
+@guest waitlog 5 \[bpup\] fistfight over \(#1\)
+@guest waitlog 5 \[bpup\] his phase 2 -> 0 \(the first phase\) \(change #[0-9]+\): the puppet stays shown
+# ---- the host's real drive (run 20261206-072132: his life 12000 -> 0 in 10 s of bursts, then he stays in phase 0 at life 0,
+# hiding: his phases do not move on under test hits; her puppet follows his hides)
+log HOST DRIVES HIS HIGGS (boss_hit 0x104, 50 a burst, class 2)
+action boss_hit 0 50 2
+waitnew 10 \[boss\] hit test #[0-9]+ higgs 28000 attack 0x104: applied
+wait 8000
+action boss_hit 0 50 2
+waitlog 20 \[boss\] census \(host\): higgs:28000:0/12000 \(m158 0 s154 0\)
+wait 10000
+@guest untilnew 10 1000 \[bpup\]   story fight: his phase 0 \(the first phase\) .*fistfight off .*boss_puppet 5 off => action boss_puppet 4
+screenshot 05-host-after-drive
+@guest screenshot 05-guest-after-drive
+@both action boss_share
+wait 1000
+nolog \[boss\] gs bits now .*bit42 1
+nolog \[boss\] .*byte check FAILED
+@guest nolog \[boss\] .*byte check FAILED
+@guest nolog \[phit\] byte check FAILED
+nolog \[boss\] probe (FAULT|stopped after a fault)
+@guest nolog \[boss\] probe (FAULT|stopped after a fault)
+nolog \[boss\] zero amount FAULT
+nolog \[story\].*FAULTED
+nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] gs bits now .*(BossBattle 1|BeatBoss 1|HiggsFight 1|bit42 1)
+@guest nolog \[story\] (order id|scene id)
+@guest nolog \[story\] cut (play .* set|.*asked to start)
+@guest nolog \[scene\] cut follow: (this game starts the same network|teleported to the ground at the scene)
+@guest nolog \[bpup\] puppet hidden: .*phase
+@guest nolog \[bpup\] tar mirror (dropped|not taken)
+@guest nolog \[bt\] tar: (not added|off: )
+@guest nolog \[bpup\] puppet (off|removed)
+@guest nolog \[bpup\] spawn (refused|failed)
+@guest nolog \[bpup\] .*faults [1-9]
+@guest nolog \[bpup\].*FAULT
+nolog \[seh\] absorbed
+@guest nolog \[seh\] absorbed
+nolog \[phit\] PHIT FAULT
+@guest nolog \[phit\] PHIT FAULT
+@guest nolog \[bpup\] boss_puppet 5 refused
+@guest quit
+wait 2000
+quit

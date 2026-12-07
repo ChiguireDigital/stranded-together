@@ -64,9 +64,41 @@ bool FilterSubtitle(const void* text) noexcept;
 // self = the local player's own muted line (always dropped); else a partner line (dropped unless voice_subtitles=1).
 void ArmSubtitleText(std::uintptr_t text, bool self) noexcept;
 
+// Round 39 (M5 G48, sub_relay.cpp): the subtitle request 0x14361A6C0 for the subtitle relay.
+// Bootstrap thread: installs the subtitle hook when pvoice::Install did not (once; byte-checked, logged). true: hooked.
+bool EnsureSubtitleHook() noexcept;
+// The request's byte checks passed (its vtable slot, its bytes, MsgShowSubtitle): CallSubtitle can call it.
+bool SubtitleCallable() noexcept;
+// Any thread (the hook): called for every request after the partner voice's filter, with its arguments and the filter's result
+// (0 shown, 1 a partner line dropped, 2 the local player's own muted line dropped). It must only read (fault-free).
+using SubtitleObserver = void (*)(void* ui, const void* text, const void* speaker, const void* key16, std::uint32_t p5, std::uint32_t p6,
+                                  int filtered);
+void SetSubtitleObserver(SubtitleObserver obs) noexcept;
+// Game thread: the game's own subtitle request (ui, LocalizedTextResource* text, speaker or null, the 16-byte line key, p5, p6),
+// through the hook's trampoline when hooked (the hook and its observer never see it), SEH-wrapped. 1 called, 0 not callable
+// (the byte checks, an argument), -1 it faulted.
+int CallSubtitle(void* ui, void* text, void* speaker, const void* key16, std::uint32_t p5, std::uint32_t p6) noexcept;
+
 // Game thread: nullptr while the local game is being played; otherwise why not (no or sleeping local player,
 // loading, paused, a menu or a cutscene: the DSGameState stopping events). The partner sounds share it.
 const char* LocalGate(game::Entity* local) noexcept;
+
+// Round 42 (the Hey relay, hey_relay.cpp; game thread, any voice_sync): plays one sentence of the local player's resident
+// situation `hash` (DSSentenceSituationResource.SituationStringHash, RTTI-checked; sentence seq % count) on f.emitter, through
+// the same gates and DSTalkComponent::PlaySentence as a partner line, its subtitle never dropped (the game's own). 1 played, 0 a
+// gate or the game refused it (the [pvoice] line says why), -1 the situation or sentence is not there (why). sentence_out: the
+// SentenceResource tried (or 0).
+int PlaySituation(const Frame& f, std::uint32_t hash, std::uint32_t seq, double now, std::uintptr_t* sentence_out, char* why, std::size_t cap) noexcept;
+// Round 45 (the Hey relay, a Fragile-suit partner: the user's decision (d)): plays the SentenceResource `sentence` (RTTI-checked; the
+// caller holds its reference while it plays) on f.emitter through the same gates and DSTalkComponent::PlaySentence as
+// PlaySituation, its subtitle the game's own. `what` names it in the [pvoice] line. 1 played, 0 a gate or the game refused it
+// (why), -1 not a SentenceResource.
+int PlaySentenceRes(const Frame& f, std::uintptr_t sentence, std::uint32_t seq, double now, const char* what, char* why, std::size_t cap) noexcept;
+// Game thread: the last partner line (STS1, voice_sync=1) the game took (PlaySentence = 1): when (this game's ms clock) and its
+// SentenceResource; false before the first. The Hey relay checks that the partner's talk carried the shout it did not play.
+bool LastPartnerLine(double* ms, std::uintptr_t* sentence) noexcept;
+// Game thread: 1 the sentence is one of this player's resident situation `hash`'s, 0 not, -1 unknown (no group / situation).
+int SituationHas(game::Entity* local, std::uint32_t hash, std::uintptr_t sentence) noexcept;
 
 
 // Debug command (game thread; `action voice_sync <op> [a]`, docs/debug-actions.md "Voice sync"):

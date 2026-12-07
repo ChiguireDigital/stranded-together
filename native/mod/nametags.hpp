@@ -26,5 +26,7 @@ bool CameraForward(game::Entity* local, double (&fwd)[2]) noexcept;
 bool CameraView(game::Entity* local, double (&pos)[3], double (&fwd)[3]) noexcept;
 // Round 30 BT marks (bt_markers.cpp): the game's camera view object the overlay reads (0 when unavailable: byte checks, no view).
 std::uintptr_t CameraViewObject(game::Entity* local) noexcept;
+// Round 48 (M14 G122): this game is in photo mode ([0x147BFCFC0]+0x10, byte-checked; false when unreadable). Game thread.
+bool PhotoMode() noexcept;
 
 }  // namespace st::nametags

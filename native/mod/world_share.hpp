@@ -32,9 +32,11 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "config.hpp"
 #include "game_api.hpp"
+#include "road_rules.hpp"
 
 namespace st::wshare {
 
@@ -72,5 +74,16 @@ bool Command(Tool tool, const double (&v)[3], char* msg, std::size_t cap) noexce
 // The shots' aimed test (hidden runs): the structure (of want_type; 0 any) nearest our Sam within max_m (0 = 30): its id, type,
 // place and durability (cp +0xD8, seconds). Game thread (a fresh census); false when there is none.
 bool NearestStructure(double max_m, int want_type, std::uint32_t* id, int* type, double (&pos)[3], float* durability) noexcept;
+// Round 44 (M10 G80): this world's auto-pavers (type 36: id, road id, level and last level, the road's wear byte), read only.
+// Game thread (SEH-guarded). False without a construction manager or when the road byte checks failed (one log line on a fault).
+bool Roads(std::vector<roadrules::Paver>* out) noexcept;
+// Round 45 (M10 G80 phase B, the host, game thread; res_ledger.cpp's Apply): the guest's road devote applied to his auto-paver of
+// the same id through the game's own path (AddOthers, then Status -> QueueLevelUp), or refused (`out->why`; nothing changes in
+// his world). SEH-guarded: a fault answers DevoteWhy::fault (false).
+bool HostRoadDevote(const roadrules::DevoteIn& in, roadrules::DevoteOut* out) noexcept;
+// Round 45 (game thread): auto-paver `id`'s invested materials (Invested 0x142C58A50), level and last level. False when not read.
+bool PaverRead(std::uint32_t id, std::int32_t (&inv)[6], std::uint32_t* level, std::uint32_t* max_level) noexcept;
+// Round 44 (M10 G77; scene_sync's CAPS kCap2WorldPods): this game shares the landed cargo pods (world sync on, world_pods=1).
+bool TakesPods() noexcept;
 
 }  // namespace st::wshare

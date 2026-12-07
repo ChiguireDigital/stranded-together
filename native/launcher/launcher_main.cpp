@@ -750,6 +750,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         Print(Wide(report));
         return code;
     }
+    case Options::Mode::collect_logs: {
+        std::string report;
+        const int code = st::RunCollectLogs(o, report);
+        Print(Wide(report));
+        return code;
+    }
     case Options::Mode::selftest: {
         std::string report;
         const int code = st::RunSelfTest(report);

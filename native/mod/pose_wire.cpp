@@ -512,6 +512,21 @@ std::size_t EncodeGear(const GearFrame& f, std::uint8_t* out, std::size_t cap) n
         const std::uint64_t b = PackQuat(it.q);
         for (unsigned k = 0; k < 6; ++k) *p++ = static_cast<std::uint8_t>(b >> (8 * k));
     }
+    // round 40 (M6 G55): the cargo condition trailer, when asked for and it fits the buffer and one link message
+    if (f.cond) {
+        unsigned cargo = 0;
+        for (unsigned i = 0; i < f.count; ++i) cargo += f.items[i].kind == GearKind::cargo;
+        const std::size_t total = size + GearCondSize(cargo);
+        if (total <= cap && total <= kMaxGearWireSize) {
+            Put(p, kGearCondVersion);
+            for (unsigned i = 0; i < f.count; ++i) {
+                const GearItem& it = f.items[i];
+                if (it.kind != GearKind::cargo) continue;
+                Put(p, GearCondOk(it.life) ? it.life : kGearCondUnknown);
+                Put(p, GearCondOk(it.coat) ? it.coat : kGearCondUnknown);
+            }
+        }
+    }
     return static_cast<std::size_t>(p - out);
 }
 
@@ -530,7 +545,8 @@ bool DecodeGear(const std::uint8_t* data, std::size_t size, GearFrame& out) noex
     f.hood_info = Get<std::uint8_t>(p);
     if (!GearHoodOk(f.hood, f.hood_info)) return false;
     const bool parts = (f.flags & kGearParts) != 0, pack = (f.flags & kGearPackParts) != 0, boots = (f.flags & kGearBoots) != 0;
-    if (f.count > kMaxGearItems || size != GearFrameSize(f.count, parts, pack, boots)) return false;
+    const std::size_t base = GearFrameSize(f.count, parts, pack, boots);
+    if (f.count > kMaxGearItems || size < base) return false;
     if (parts) {
         for (unsigned k = 0; k < 2; ++k) f.parts_apply[k] = Get<std::uint64_t>(p);
         for (unsigned k = 0; k < 2; ++k) f.parts_visible[k] = Get<std::uint64_t>(p) & f.parts_apply[k];
@@ -558,6 +574,20 @@ bool DecodeGear(const std::uint8_t* data, std::size_t size, GearFrame& out) noex
         it.q = UnpackQuat(b);
         if (!GearItemOk(it, i)) return false;
         if (it.parent != kGearNoParent) it.joint = 0;
+    }
+    // round 40 (M6 G55): the cargo condition trailer: none (exactly the items), or the whole of it from a sender that knows it
+    if (size != base) {
+        unsigned cargo = 0;
+        for (unsigned i = 0; i < f.count; ++i) cargo += f.items[i].kind == GearKind::cargo;
+        if (!(f.flags & kGearCargoCondCap) || size != base + GearCondSize(cargo) || Get<std::uint8_t>(p) != kGearCondVersion) return false;
+        for (unsigned i = 0; i < f.count; ++i) {
+            GearItem& it = f.items[i];
+            if (it.kind != GearKind::cargo) continue;
+            it.life = Get<std::uint8_t>(p);
+            it.coat = Get<std::uint8_t>(p);
+            if (!GearCondOk(it.life) || !GearCondOk(it.coat)) return false;
+        }
+        f.cond = true;
     }
     if (GearLayoutHash(f) != hash || !GearBootsOk(f)) return false;
     out = f;

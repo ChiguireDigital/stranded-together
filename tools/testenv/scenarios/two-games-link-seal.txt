@@ -1,0 +1,47 @@
+# Round 48 (M14 G24, docs/coop-session.md "Link security and Steam invites"): the UDP link seals the save transfer.
+# Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-link-seal -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files as they are (UDP on 127.0.0.1, host_save=1: the host's save goes to the guest on channel 4).
+# Every channel 4 message is sealed with AES-256-GCM (CNG, keys fresh for each link session, stcoop/link_seal.hpp) on the host and
+# opened on the guest; the transfer then completes as before (her received sha256 equal, checkpoint.dat valid) and she reaches
+# the world. Both logs show the redaction's sample line masked (a SteamID and a public address never reach the raw log) and
+# never a full SteamID64.
+# Pass: every step; no "did not open" / "could not be sealed" / "seal did not start" lines; the run's own checks (host saves
+# unchanged, 0 game-server writes, steam stats guard).
+# covers: link host-save
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+waitlog 60 \[mod\] log redaction on \(log_redact=1\): a SteamID 7656119XXXXXX7930 and a public address 203\.0\.x\.x read here as written
+@guest waitlog 60 \[mod\] log redaction on \(log_redact=1\): a SteamID 7656119XXXXXX7930 and a public address 203\.0\.x\.x read here as written
+waitlog 30 \[config\] pin_guest=1 log_redact=1 steam_invite=1
+@guest waitlog 30 \[config\] pin_guest=1 log_redact=1 steam_invite=1
+waitlog 30 \[link\] UDP: the save transfer \(channel 4\) is sealed with AES-256-GCM, keys fresh for every link session
+@guest waitlog 30 \[link\] UDP: the save transfer \(channel 4\) is sealed with AES-256-GCM, keys fresh for every link session
+waitlog 30 \[link\] udp host started: local port [0-9]+, peer 127\.0\.0\.1:[0-9]+
+waitlog 90 \[link\] CONNECTED session=[0-9]+ peer=127\.0\.0\.1:[0-9]+
+@guest waitlog 90 \[link\] CONNECTED session=[0-9]+ peer=127\.0\.0\.1:[0-9]+
+waitlog 30 \[link\] channel 4 \(the save transfer\) sealed with AES-256-GCM \(CNG\) for session [0-9]+: keys fresh for this session
+@guest waitlog 30 \[link\] channel 4 \(the save transfer\) sealed with AES-256-GCM \(CNG\) for session [0-9]+: keys fresh for this session
+waitlog 120 \[link\] channel 4: first sealed message sent in session [0-9]+ \([0-9]+ B -> [0-9]+ B, AES-256-GCM\)
+@guest waitlog 120 \[link\] channel 4: first sealed message opened in session [0-9]+ \([0-9]+ B -> [0-9]+ B, AES-256-GCM\)
+@guest waitlog 120 \[coop\] guest: received [0-9]+ bytes in .* sha256 equal, checkpoint\.dat valid
+waitlog 60 \[coop\] host: xfer [0-9]+ sent completely
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+wait 3000
+@guest screenshot 01-guest-in-world
+@both action log_status
+wait 1000
+nolog \[link\] channel 4: a sealed message .* did not open
+@guest nolog \[link\] channel 4: a sealed message .* did not open
+nolog \[link\] channel 4: a message .* could not be sealed
+@guest nolog \[link\] channel 4: a message .* could not be sealed
+nolog \[link\] channel 4: the seal did not start
+@guest nolog \[link\] channel 4: the seal did not start
+nolog 7656119[0-9]{10}
+@guest nolog 7656119[0-9]{10}
+quit

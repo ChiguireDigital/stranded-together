@@ -113,6 +113,39 @@ void Write(const Snapshot& s) noexcept {
     j += std::to_string(s.rx);
     j += ",\"tx\":";
     j += std::to_string(s.tx);
+    if (s.net_valid) {  // round 49 (M15 G131; M2 G07 / G15)
+        static const char* const kCh[7] = {"frames", "world", "speech", "vehicle", "save", "assets", "combat"};
+        const auto kbs = [&](std::uint32_t bps) {
+            std::snprintf(num, sizeof(num), "%u.%u", bps / 1024u, (bps % 1024u) * 10u / 1024u);
+            j += num;
+        };
+        j += ",\"net\":{\"loss_permille\":" + std::to_string(s.loss_permille) + ",\"jitter_ms\":" + std::to_string(s.jitter_ms);
+        std::snprintf(num, sizeof(num), ",\"retransmits_per_s\":%u.%u", s.retransmits_x10 / 10u, s.retransmits_x10 % 10u);
+        j += num;
+        j += ",\"tx_kbs\":";
+        kbs(s.tx_bps);
+        j += ",\"rx_kbs\":";
+        kbs(s.rx_bps);
+        j += ",\"kbs\":{";
+        for (unsigned ch = 0; ch < 7; ++ch) {
+            if (ch) j += ',';
+            j += '"';
+            j += kCh[ch];
+            j += "\":";
+            kbs(s.ch_bps[ch]);
+        }
+        j += "},\"connecting_s\":" + std::to_string(s.connecting_s) + ",\"reject\":";
+        AppendEscaped(j, s.reject);
+        j += ",\"restarts\":" + std::to_string(s.restarts) + ",\"paced\":" + std::to_string(s.paced) + "}";
+        if (s.steam) {
+            j += ",\"steam\":{\"pending\":" + std::to_string(s.steam_pending) + ",\"send_rate\":" + std::to_string(s.steam_send_rate) +
+                 ",\"ping_ms\":" + std::to_string(s.steam_ping_ms) + ",\"quality\":" + std::to_string(s.steam_quality) +
+                 ",\"send_fail\":" + std::to_string(s.steam_send_fail) + ",\"send_limit\":" + std::to_string(s.steam_send_limit) +
+                 ",\"send_config\":";
+            AppendEscaped(j, s.steam_send_config);
+            j += "}";
+        }
+    }
     j += ",\"local\":";
     if (s.local_valid) {
         std::snprintf(num, sizeof(num), "[%.2f,%.2f,%.2f]", s.local_pos[0], s.local_pos[1], s.local_pos[2]);

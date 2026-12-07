@@ -39,20 +39,25 @@ inline int NetOf(int t) noexcept { return TypeKnown(t) ? kTypes[t].net : -1; }
 inline const char* TypeName(int t) noexcept { return TypeKnown(t) ? kTypes[t].name : "?"; }
 
 // The W1 synced categories: the PCC structures (safe house, postbox, watchtower, catapult, generator, timefall shelter,
-// bridges 45 m / 30 m, chiral bridge, jump ramp). W3: ladders / ropes (10 / 11). W4: ziplines (9). Not: the cargo pod
-// (15), the auto-paver (14: the highway system), delivery bases, shelters, MULE posts.
-inline bool SyncedCategory(int cat, bool ladders, bool ziplines = false) noexcept {
+// bridges 45 m / 30 m, chiral bridge, jump ramp). W3: ladders / ropes (10 / 11). W4: ziplines (9). Round 44 (M10 G77): the
+// landed cargo pods (15, DSCatapultShellConstructionPoint) when that part is shared (`pods`): the host's are mirrored to the
+// guest (never her own: section "Cargo pods" below). Not: the auto-paver (14: the highway system), delivery bases,
+// shelters, MULE posts.
+inline bool SyncedCategory(int cat, bool ladders, bool ziplines = false, bool pods = false) noexcept {
     switch (cat) {
         case 1: case 3: case 4: case 5: case 6: case 7: case 12: case 13: case 16: case 17: return true;
         case 10: case 11: return ladders;
         case 9: return ziplines;
+        case 15: return pods;
         default: return false;
     }
 }
 // A Player-type structure of a synced category: the ones the mod creates, removes and binds.
-inline bool IsSynced(int type, bool ladders = false, bool ziplines = false) noexcept {
-    return NetOf(type) == 1 && SyncedCategory(CategoryOf(type), ladders, ziplines);
+inline bool IsSynced(int type, bool ladders = false, bool ziplines = false, bool pods = false) noexcept {
+    return NetOf(type) == 1 && SyncedCategory(CategoryOf(type), ladders, ziplines, pods);
 }
+// G77: a cargo pod (category 15: the catapult's shell, types 37 Player / 38 Stage / 39 Net).
+inline bool Pod(int type) noexcept { return CategoryOf(type) == 15; }
 // W4: a zipline (category 9: DSZiplineConstructionPoint, types 21 / 22 / 23). Its record carries one subclass byte (+0x578
 // <- cp+0x520); its connections are NOT in the record: the zipline's activation (vt+0x10 0x142CE5520) links it both ways to
 // every zipline of its area within the config's range (+0x4AC, 0x142CAA000), so the same set of ziplines links the same in
@@ -142,6 +147,7 @@ inline GuestBuild ValidateGuestBuild(const GuestBuildIn& in) noexcept {
     if (!in.record_valid) return GuestBuild::invalid;
     if (!in.host_ready) return GuestBuild::not_ready;
     if (NetOf(in.type) != 1) return GuestBuild::type;
+    if (Pod(in.type)) return GuestBuild::type;  // G77: her pods are never created in the host's world (their cargo is hers)
     if (!IsSynced(in.type, in.ladders, in.ziplines)) return GuestBuild::disabled;
     if (in.dev && !in.host_allows_dev) return GuestBuild::host_real;
     // a dev build is placed by the action, not by her body; a real one is within reach of her body
@@ -417,5 +423,171 @@ inline PosKey MakePosKey(int type, const double (&p)[3]) noexcept {
     k.z = static_cast<std::int32_t>(std::llround(p[2] * 4.0));
     return k;
 }
+
+// ---------------------------------------------------------------- G49: how a structure is created (build orders)
+// ProcessCreationQueue 0x142C85CE0 (decompiled, ds.exe DC) for a Player structure: the record byte +0x644 ("loaded", as a
+// structure read from a save) skips the game message 'structure created' 0x62136E62 (0x142C86909: the +0x644 test, the
+// message's id at 0x142C86945, posted at 0x142C86958 to 0x1433BACF0): the event a "build X" order waits for. +0x645 ("new
+// local build") gives the build-up (InitFromInfo), the online RegisterNew and the build stats (0x142F22AC0, its trophy
+// counters). +0x644 changes nothing else for a structure without a server id (the mod's never carry one).
+// The host keeps world_anim (645: its own builds and the guest's GBUILDs complete ITS orders, as wanted). A guest mirror
+// (every structure the guest creates for the host: his builds, his world's NEED / LOST, her own builds coming back) is
+// 'loaded' with world_mirror_loaded=1 (the default): her copy of the order never sees the message, her stats never count.
+// world_mirror_loaded=0: the guest's mirrors follow world_anim as before (W1: the build-up and printer on her screen too).
+enum : int { kAnim645 = 0, kAnimBits = 1, kAnimLoaded = 2, kAnimOff = 3 };
+struct CreateMode {
+    bool loaded = false;    // record +0x644
+    bool build_up = false;  // record +0x645 (the build-up, RegisterNew, the build stats)
+    bool printer = false;   // SetLastBuilt at the given place
+};
+inline CreateMode CreateModeFor(int anim_mode, bool guest_mirror, bool mirror_loaded, bool want_anim, bool printer_place) noexcept {
+    CreateMode m;
+    if (guest_mirror && mirror_loaded) {
+        m.loaded = true;
+        return m;
+    }
+    m.loaded = anim_mode == kAnimLoaded;
+    m.build_up = want_anim && anim_mode != kAnimLoaded && anim_mode != kAnimOff;
+    m.printer = m.build_up && printer_place;
+    return m;
+}
+// The game posts 'structure created' for this creation (a Player structure, +0x644 clear).
+inline bool CreatedMessage(const CreateMode& m, bool player) noexcept { return player && !m.loaded; }
+inline const char* CreateModeName(const CreateMode& m) noexcept { return m.loaded ? "loaded" : m.build_up ? "645" : "off"; }
+
+// The construction messages (class vtable 0x143ECDBE8, ctor 0x143396940: +0x18 the message id, +0x1C cp+0xC0, +0x20 the
+// structure's id, +0x24 its type, +0x28 an argument) posted to the game's message bus (0x1433BACF0, [0x147C0AFD8]). The ids
+// appear in ds.exe's code only where they are posted (no compare): who listens (the mission graphs' build orders, the UI) is
+// data-driven, so which one a "build X" order waits for is not known from the code alone.
+inline constexpr std::uint32_t kMsgCreated = 0x62136E62u;     // ProcessCreationQueue: a Player structure without +0x644
+inline constexpr std::uint32_t kMsgLevelStart = 0x0EF9630Cu;  // StartLevelUp (cp vt+0xC0 0x142CB5350), +0x28 = the level (a build's 0 -> 1 too)
+inline constexpr std::uint32_t kMsgLevel = 0x61A2D4C3u;       // the CP update 0x142CB8790: a level-up's (or the build-up's) end
+inline constexpr std::uint32_t kMsgState = 0x02A2C700u;       // the CP update: +0x28 = 0 / 1 / 2 (a removal / collapse kind)
+inline const char* BuildMsgName(std::uint32_t id) noexcept {
+    return id == kMsgCreated ? "structure created" : id == kMsgLevelStart ? "level-up started" : id == kMsgLevel ? "level reached" : id == kMsgState ? "state" : "other";
+}
+// The guest drops these messages for her mirrors (world_mirror_loaded=1): a 'loaded' mirror of a structure still building on
+// the host carries his record's +0x623 (under construction), so her CP update runs the build timer and StartLevelUp too;
+// without the drop her copy of a build order would see 'level-up started' / 'level reached' (run 20261204-121905). The
+// structure itself is updated before the post (the CP update writes the level, calls the entity), so the drop only keeps
+// the bus's listeners (her mission graphs, her build notifications) from hearing about the host's structure. Removals
+// ('state') pass. The host never drops anything.
+inline bool GuestDropsBuildMsg(int role, bool mirror_loaded, std::uint32_t id) noexcept {
+    return role == 2 && mirror_loaded && (id == kMsgCreated || id == kMsgLevelStart || id == kMsgLevel);
+}
+// Which structures the message watch logs: the ones this game created in the session (a bit per Player id).
+inline constexpr std::uint32_t kWatchIds = 65536;
+inline int WatchSlot(std::uint32_t id) noexcept {
+    return id > kPlayerIdBase && id - kPlayerIdBase - 1 < kWatchIds ? static_cast<int>(id - kPlayerIdBase - 1) : -1;
+}
+
+// ---------------------------------------------------------------- M10 leftovers (round 44: G77 pods, G79 refund / pick-up)
+// The build tools a structure consumes from her equipment (the PCC commit 0x1428D8070 takes the held item after
+// EnqueueInfo): a PCC for the printer structures, a ladder for category 10, a climbing anchor for category 11.
+enum class Tool : std::uint8_t { none = 0, pcc = 1, ladder = 2, anchor = 3 };
+inline constexpr std::uint32_t kToolPcc1 = 386219546u, kToolPcc2 = 1701756185u;
+inline constexpr std::uint32_t kToolLadder = 1458972140u, kToolLadderChiral = 1575196008u;
+inline constexpr std::uint32_t kToolAnchor1 = 614311663u, kToolAnchor2 = 2056166091u, kToolAnchorChiral = 1006809425u;
+inline Tool ToolOf(std::uint32_t code) noexcept {
+    switch (code) {
+        case kToolPcc1: case kToolPcc2: return Tool::pcc;
+        case kToolLadder: case kToolLadderChiral: return Tool::ladder;
+        case kToolAnchor1: case kToolAnchor2: case kToolAnchorChiral: return Tool::anchor;
+        default: return Tool::none;
+    }
+}
+inline bool BuildTool(std::uint32_t code) noexcept { return ToolOf(code) != Tool::none; }
+// The tool a structure of `type` takes (none for a pod or an unknown type: never built from a held tool by the mod's paths).
+inline Tool ToolFor(int type) noexcept {
+    if (!TypeKnown(type) || Pod(type)) return Tool::none;
+    const int c = CategoryOf(type);
+    return c == 10 ? Tool::ladder : c == 11 ? Tool::anchor : Tool::pcc;
+}
+inline bool ToolFits(int type, std::uint32_t code) noexcept {
+    const Tool t = ToolFor(type);
+    return t != Tool::none && ToolOf(code) == t;
+}
+inline const char* ToolName(Tool t) noexcept {
+    return t == Tool::pcc ? "PCC" : t == Tool::ladder ? "ladder" : t == Tool::anchor ? "climbing anchor" : "none";
+}
+// One build-tool piece of her equipment (cargostrip::ReadSamPieces: idx is the slot index, code the NameCode).
+struct Piece {
+    int idx = -1;
+    std::uint32_t code = 0;
+};
+// How many pieces of `code` a snapshot holds.
+inline int CountCode(const Piece* p, std::size_t n, std::uint32_t code) noexcept {
+    int c = 0;
+    for (std::size_t i = 0; i < n; ++i) c += p[i].code == code ? 1 : 0;
+    return c;
+}
+// G79 refund: the tool her build consumed. The code that fits `type` and of which `now` holds fewer pieces than `before`
+// (the snapshot taken before her build). 0 when none (nothing consumed, the tool was not tracked, or two different codes
+// fit and both went: ambiguous, no refund rather than the wrong one).
+inline std::uint32_t FindGone(int type, const Piece* before, std::size_t nb, const Piece* now, std::size_t nn) noexcept {
+    std::uint32_t found = 0;
+    for (std::size_t i = 0; i < nb; ++i) {
+        const std::uint32_t c = before[i].code;
+        if (!ToolFits(type, c) || c == found) continue;
+        if (CountCode(now, nn, c) < CountCode(before, nb, c)) {
+            if (found != 0) return 0;
+            found = c;
+        }
+    }
+    return found;
+}
+// G79 pick-up: the piece her pick-up gained. A piece of a code fitting `type` that `now` holds more of than `before`; the
+// returned piece is the last such slot of `now` (the newest: CreateAndAddBaggageToPlayer appends). idx -1 when none.
+inline Piece FindNew(int type, const Piece* before, std::size_t nb, const Piece* now, std::size_t nn) noexcept {
+    Piece out;
+    for (std::size_t i = 0; i < nn; ++i) {
+        const std::uint32_t c = now[i].code;
+        if (!ToolFits(type, c)) continue;
+        if (CountCode(now, nn, c) > CountCode(before, nb, c)) out = now[i];
+    }
+    return out;
+}
+// A refused build gets its tool back in her sandbox when: refunds are on, it was her real build (not a dev build: those
+// consume nothing), the consumed tool is known, and this request id was not refunded before (once per request id).
+inline bool RefundFor(bool enabled, bool dev, std::uint32_t code, bool already) noexcept {
+    return enabled && !dev && code != 0 && BuildTool(code) && !already;
+}
+// G79 arbitration: both players picked up the same ladder / rope at once. The host's REM 'pickup' for a structure she had
+// already asked to remove (REMREQ pickup sent, her copy gone). The host kept his item (his game gave it); she gives back the
+// one her game gave, so the pick-up yields one item in total. Only with her gained piece known.
+inline bool BothPickedUp(bool host_reason_pickup, bool her_remreq_sent, bool her_copy_gone) noexcept {
+    return host_reason_pickup && her_remreq_sent && her_copy_gone;
+}
+// G77: whose is a Player pod in her census. Round 45 (review fix): hers only with POSITIVE evidence of her own launch, never
+// by elimination: her binding set is not complete (a digest binds only the buckets that differed, so the host's pods in
+// equal buckets of her copied world stay unbound), and a pod taken as hers by mistake is kept out of her buckets for good
+// (endless re-requests, a false info-log line). Evidence of hers: her enqueue's pod branch saw the id (her launch), or the
+// id was first seen in a census after this world's first snapshot and was absent from the world-load census (the copied
+// save). Never hers: a pod of the world-load census, a pod bound / a mirror waiting to bind / known as the host's earlier in
+// this world, or a pod whose host id is in his last digest (or ADD / REM) or whose bucket equals his last SUM's.
+struct PodIn {
+    int type = -1;
+    bool snap_ok = false;         // a snapshot completed in this world and a census ran after its binding
+    bool bound = false;           // its host id is bound in this world
+    bool mirror_pending = false;  // a mirror of the host's waiting to bind
+    bool host_listed = false;     // its host id is in the host's last digest / an ADD or REM of his, or its bucket equals his last SUM's
+    bool his_before = false;      // judged the host's earlier in this world (stays his)
+    bool launched = false;        // her enqueue's pod branch saw this id (her launch)
+    bool at_load = false;         // in a census before this world's first snapshot (the copied save)
+};
+enum class PodWho : std::uint8_t { unknown = 0, hers = 1, his = 2 };
+inline PodWho GuestPodWho(const PodIn& in) noexcept {
+    if (NetOf(in.type) != 1 || !Pod(in.type)) return PodWho::unknown;  // not a Player pod: not a launch of hers
+    if (in.launched) return PodWho::hers;  // her own enqueue (a host mirror never passes it): even when its id is a host id bound under a mapped id
+    if (!in.snap_ok) return PodWho::unknown;
+    if (in.bound || in.mirror_pending || in.host_listed || in.his_before || in.at_load) return PodWho::his;
+    return PodWho::hers;  // first seen after the first snapshot, absent at load, unknown to the host
+}
+inline bool GuestPodIsHers(const PodIn& in) noexcept { return GuestPodWho(in) == PodWho::hers; }
+inline const char* PodWhoName(PodWho w) noexcept { return w == PodWho::hers ? "hers" : w == PodWho::his ? "the host's" : "unknown"; }
+// G79 printer: the host creates her structure through SetLastBuilt (the printer slot: "another structure is already being
+// built" for him while it runs) when world_partner_printer=1 (the default: the queue drives the build-up); 0 (opt-in) creates
+// it without the queue, and its build-up then stays at level 0 (run 20261205-081623).
+inline bool PartnerPrinter(int cfg_partner_printer) noexcept { return cfg_partner_printer != 0; }
 
 }  // namespace st::wrules

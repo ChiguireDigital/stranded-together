@@ -1,0 +1,108 @@
+# Round 42 (the M7 G60 follow-up, docs/coop-session.md "The Hey relay"): the 'Hey' call relayed (hey_relay.cpp). A player's shout
+# goes to the partner (HEY1, with the scene CAPS kCap2Hey) and the partner's game plays the same shout situation from the
+# player's body (partner_voice's PlaySituation on the invisible echo at the body's head) when voice_sync=0 (the mod's default);
+# with voice_sync=1 on both games (the launcher's Local test writes it: its "Hear your partner's voice" box) the partner's talk
+# (STS1) already carries Sam's shout, so the Hey relay does not play it again and checks that the talk did (heard once).
+# Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-hey -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files as they are (host_save=1, dev_tools=1; both games sandboxed; the guest is Fragile, the
+# launcher's default); hey_relay=1 (the default). Both in Central (area 200).
+# A. The host shouts (hey 1 0: the game's own voice enqueue with the on-foot call 0, as the shout handler calls it; the dev op
+#    stands in for the pad's call button): his '[hey] host: sent' (flags 0xF: Sam, voice_sync), her HEY1 verdict 'not played
+#    here: voice_sync=1 on both games' and her STS1 'partner line' PlaySentence = 1, then '[hey] guest: the host's shout ... was
+#    heard once, as the partner's talk' (one of that situation's sentences); never a 'partner shout' on her game (not twice).
+# B. Round 45 (the user's decision (d), 2026-12-05): the guest (Fragile in her porter suit, the launcher's default) shouts (hey 1 1):
+#    sent (flags 0x8: not Sam); her own game mutes her Sam's call (self_voice=auto: the [voice] counts' 'local player talks muted');
+#    the host, whose partner body is her porter suit, loads Fragile's radio line "Hey Sam." on demand (a StreamingRef to the
+#    lines_m00210 sentences core), and plays it once from her body (PlaySentence = 1 on the talking entity; never Sam's voice from
+#    her body). Then, test only, her shouts are sent as Sam's (hey 2 1) and she shouts again (hey 1 2): his game still draws her
+#    suit, so it is her line again, from the reference it holds (no second load). 15 s after that play the reference is released.
+#    (Round 42's Sam-shout play from her body, the PlaySituation path, was proven in 20261204-220410; the body view now wins.)
+# C. A probe only (no check): RS, LS and Y on the guest's pad, to find the pad's call button (the detour's '[hey] guest: this
+#    player's shout' line names the shout handler on foot when one of them is it).
+# Pass: every step; no FAULT / OFF / FAILED / NOT sent / NOT played lines; the run's own checks (host saves unchanged, 0 game-server
+# writes, steam stats guard).
+# covers: hey voice
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] hey_relay=1
+@guest waitlog 5 \[config\] hey_relay=1
+waitlog 5 \[hey\] host: the Hey relay on: .*on foot yes, on a zipline yes; voice_sync=1 \(a partner with voice_sync=1 too
+@guest waitlog 5 \[hey\] guest: the Hey relay on: .*on foot yes, on a zipline yes; voice_sync=1 \(a partner with voice_sync=1 too
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[13579BDF]\)
+@guest waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[13579BDF]\)
+waitlog 60 \[sync\] partner body:
+@guest waitlog 60 \[sync\] partner body:
+waitlog 60 \[real\] 'fragile_suit' loaded after
+wait 4000
+@both action log_positions
+@both action hey 0
+waitnew 5 \[hey\] status \(host\): .*partner takes HEY1: yes
+@guest waitlog 5 \[hey\] status \(guest\): .*partner takes HEY1: yes; .*this player Sam: no
+# ---- A. the host shouts
+log HOST: HEY
+@guest log HOST: HEY
+action hey 1 0
+waitnew 5 \[hey\] host: dev: Sam shouts situation 0x62F7EBFD \(the on-foot call 0\) through the game's enqueue: check 1, queued 1
+waitlog 5 \[hey\] host: this player's shout #1: the call on foot \(the dev op\), situation 0x62F7EBFD \(0 of its table\), queued by the game
+waitlog 5 \[hey\] host: sent #1 \(seq 1\): the shout 0x62F7EBFD, flags 0xF \(Sam 1, voice_sync 1, dev 1\)
+@guest waitlog 5 \[hey\] guest: rx #1 from the host \(seq 1\): shout 0x62F7EBFD \(the call on foot\) \(the dev op\), ([0-9]|[1-9][0-9]|[1-4][0-9][0-9]) ms after the shout: not played here: voice_sync=1 on both games
+@guest waitlog 5 \[pvoice\] partner line seq [0-9]+ sentence .* -> PlaySentence\(comp .*\) = 1 \| talking entity
+@guest waitlog 8 \[hey\] guest: the host's shout \(seq 1, situation 0x62F7EBFD\) was heard once, as the partner's talk \(STS1\): the partner line
+wait 1000
+# ---- B. the guest (Fragile's porter suit) shouts: the host plays Fragile's line "Hey Sam." from her body
+log GUEST: HEY
+@guest log GUEST: HEY
+@guest action hey 1 1
+@guest waitnew 5 \[hey\] guest: dev: Sam shouts situation 0x71A71809 \(the on-foot call 1\) through the game's enqueue: check 1, queued 1
+@guest waitlog 5 \[hey\] guest: this player's shout #1: the call on foot \(the dev op\), situation 0x71A71809 .*; this player is not Sam \(the partner plays Fragile's line when it draws her porter suit
+@guest waitlog 5 \[hey\] guest: sent #1 \(seq 1\): the shout 0x71A71809, flags 0x8 \(Sam 0, voice_sync 0, dev 1\)
+@guest waitlog 8 \[voice\] counts: self_voice=auto .*character 'fragile_suit'\): local player talks muted [1-9]
+waitlog 5 \[hey\] host: rx #1 from the guest \(seq 1\): shout 0x71A71809 \(the call on foot\) \(the dev op\), .*: Fragile's line .Hey Sam\.. \(the partner body is Fragile's porter suit\); loading it
+waitlog 5 \[hey\] host: Fragile's line: loading .Hey Sam\.. for the guest's call \(seq 1\): StreamingRef \{localized/sentences/ds_lines_mission/lines_m00210/sentences, e2369193-9b86-eb43-9d75-4de548a3ce94\} registered \(load 1\)
+waitlog 10 \[hey\] host: Fragile's line .Hey Sam\.. loaded after [0-9.]+ s: SentenceResource
+waitlog 5 \[pvoice\] partner shout \(Fragile's line\) seq 1 sentence E2369193-9B86-EB43-9D75-4DE548A3CE94 \(spoken, .* -> PlaySentence\(comp .*\) = 1 \| talking entity
+waitlog 5 \[hey\] host: the guest's shout \(seq 1, the dev op\) played as Fragile's line .Hey Sam\.. from the partner body: spoken, sentence .* \(Fragile plays 1\)
+wait 3000
+log GUEST: HEY AS SAM (TEST)
+@guest log GUEST: HEY AS SAM (TEST)
+@guest action hey 2 1
+@guest waitnew 5 \[hey\] guest: test: this player's shouts are sent as Sam's \(hey 2 1\)
+@guest action hey 1 2
+@guest waitnew 5 \[hey\] guest: dev: Sam shouts situation 0x03CC9B0A \(the on-foot call 2\) through the game's enqueue: check 1, queued 1
+@guest waitlog 5 \[hey\] guest: sent #2 \(seq 2\): the shout 0x03CC9B0A, flags 0xA \(Sam 1, voice_sync 0, dev 1\)
+waitlog 5 \[hey\] host: rx #2 from the guest \(seq 2\): shout 0x03CC9B0A .*: Fragile's line .Hey Sam\.. \(the partner body is Fragile's porter suit\); held: plays now
+waitlog 5 \[pvoice\] partner shout \(Fragile's line\) seq 2 sentence E2369193-9B86-EB43-9D75-4DE548A3CE94 .* -> PlaySentence\(comp .*\) = 1 \| talking entity
+waitlog 5 \[hey\] host: the guest's shout \(seq 2, the dev op\) played as Fragile's line .Hey Sam\.. from the partner body: .*\(Fragile plays 2\)
+@guest action hey 2 0
+@guest waitnew 5 \[hey\] guest: test: this player's shouts are sent as this player's character's
+waitlog 25 \[hey\] host: Fragile's line released 15 s after its last play \(played 2, loads 1, releases 1\)
+@both action hey 0
+waitnew 5 \[hey\] status \(host\): .*sender: 1 shout\(s\) \(1 dev\).* 1 sent,.*receiver: 2 rx, 0 bad, 2 played, 0 not played .*, 0 duplicate, 0 unknown, 0 not Sam, 0 voice_sync .*Fragile's line: on, 2 call\(s\), 2 played, 0 not played, loads 1, fails 0, late 0, releases 1, not held
+@guest waitlog 5 \[hey\] status \(guest\): .*sender: 2 shout\(s\) \(2 dev\).* 2 sent,.*receiver: 1 rx, 0 bad, 0 played, 0 not played .*, 0 duplicate, 0 unknown, 0 not Sam, 1 voice_sync \(1 heard as the talk, 0 not\)
+@both action log_positions
+nolog \[hey\].*(FAULT|FAILED|NOT sent|NOT played|NOT watched|NOT heard|bad HEY1| OFF)
+@guest nolog \[hey\].*(FAULT|FAILED|NOT sent|NOT played|NOT watched|NOT heard|bad HEY1)
+@guest nolog \[pvoice\] partner shout
+nolog \[pvoice\] partner shout seq
+nolog \[hey\] host: Fragile's line: loading .* \(load 2\)
+# ---- C. a probe only: which pad button is the call (no check; read the guest's log)
+@guest log PROBE: RS
+@guest pad RS 150
+@guest wait 2500
+@guest log PROBE: LS
+@guest pad LS 150
+@guest wait 2500
+@guest log PROBE: Y
+@guest pad Y 150
+@guest wait 2500
+@guest action hey 0
+@guest quit
+wait 3000
+quit

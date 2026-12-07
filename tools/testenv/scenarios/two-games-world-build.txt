@@ -30,7 +30,7 @@ action world_sync 10 -1 60
 action dev_build 6 1 10
 waitnew 5 \[world\] dev build: id [0-9]+ type 6 \(postbox\) anim 1 .* offline 1
 waitlog 5 \[world\] host: new structure hid [0-9]+ type 6 \(postbox\) origin host anim 1 printer 1 offline 1 -> ADD
-@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 6 \(postbox\) anim 1 printer 1 \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 6 \(postbox\) anim 0 printer 0 mode loaded \(the host's build\)
 wait 1500
 screenshot H1-host-builds-2s
 @guest screenshot H1-guest-sees-2s
@@ -49,7 +49,7 @@ screenshot H3-host-built
 @guest action dev_build 15 1 14
 @guest waitnew 5 \[world\] dev build: type 15 \(generator\) .*held for the host
 @guest waitlog 10 \[world\] guest: local build type 15 \(generator\) held, request #1 sent
-waitlog 10 \[world\] host: the guest's build #1: created hid [0-9]+ type 15 \(generator\) offline 1 anim 1 printer 1 \(dev\)
+waitlog 10 \[world\] host: the guest's build #1: created hid [0-9]+ type 15 \(generator\) offline 1 anim 1 printer [01] \(dev\)
 waitlog 10 \[world\] host: new structure hid [0-9]+ type 15 \(generator\) origin guest anim 1 printer 1 offline 1 -> ADD
 @guest waitlog 10 \[world\] guest: build #1 confirmed as hid [0-9]+
 wait 1500

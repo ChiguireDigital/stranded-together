@@ -1050,6 +1050,30 @@ unsigned ReadVars(std::uintptr_t e, std::uint32_t hash, wire::GearShaderVar* out
     return k;
 }
 
+int PartCount(std::uintptr_t e) noexcept {
+    if (!ReadAvailable()) return -1;
+    std::uintptr_t apd = 0;
+    std::int32_t parts = 0;
+    return EntityApd(e, &apd, &parts) ? parts : -1;
+}
+
+unsigned ReadAllVars(std::uintptr_t e, wire::GearShaderVar* out, unsigned cap) noexcept {
+    if (!out || !ReadAvailable()) return 0;
+    static SvEntry sv[256];
+    const unsigned ns = ShaderVars(e, sv, 256);
+    unsigned k = 0;
+    for (unsigned i = 0; i < ns && k < cap; ++i) {
+        const SvEntry& s = sv[i];
+        if (s.removed || s.count < 1 || s.count > 4) continue;
+        wire::GearShaderVar& o = out[k++];
+        o.hash = static_cast<std::uint32_t>(s.key & 0xFFFFFFFFu);
+        o.part = static_cast<std::uint16_t>((s.key >> 50) & 0x1FF);
+        o.count = s.count;
+        for (unsigned c = 0; c < 4; ++c) o.v[c] = c < s.count ? s.v[c] : 0.0f;
+    }
+    return k;
+}
+
 bool Satisfied(std::uintptr_t prop, const wire::GearLook& want) noexcept {
     if (!ReadAvailable()) return true;
     Var cur[16];

@@ -54,6 +54,9 @@ bool Remove(const char* why);
 Phase GetPhase();
 const char* PhaseName();
 game::Entity* LiveEntity();  // the realized hologram while it is still the same object, else nullptr
+// Round 48 (M14 G129): the newest entity a hologram spawn realized (refused ones too), kept after its removal: a pointer only,
+// never read here (npc_double.cpp skips it in its World walk). nullptr before the first.
+game::Entity* LastRealized();
 std::uint32_t CurrentHash();  // HashId of the item being shown/loaded (0 = none)
 // The collectors DB was freed or replaced since the spawn started.
 bool DbChanged();

@@ -23,7 +23,77 @@ enum PoseFlags : std::uint32_t {
     // mask the flags (it never did).
     kPoseHidden = 1u << 3,
     kPoseAsleep = 1u << 4,    // with kPoseHidden: why is the sender's Sam asleep, not a cutscene (the receiver's log only)
+    // Round 42 (M8 G65, room_rules.hpp): with kPoseHidden: the sender is in the private room (its own world); the receiver
+    // takes the body away and posts one info-log line per visit. An older receiver sees a hidden pose (a cutscene's words).
+    kPoseRoom = 1u << 5,
+    // Round 45 (M11 G94, docs/enemy-sync.md "Round 45: the co-op pause policy"): the sender's game is in a stop state (its pause
+    // menu, the cuff map, the system pause: kStopStateMask). On a live pose (with kPoseValid) or, while its Sam sleeps in the
+    // menu (no live pose), alone on a 2 Hz keepalive with the last good transform and no kPoseValid / kPoseHidden: every build
+    // before it drops that keepalive (no kPoseValid) and sees the silence it saw before; a live pose's extra bit is ignored.
+    kPoseStopped = 1u << 6,
 };
+// The game states that stop the sender's world for the player (EDSGameStateForScript bits: PauseMenu 2, HandcuffDevice 5 the
+// cuff map, SystemPause 28), current or requested.
+inline constexpr std::uint64_t kStopStateMask = (1ull << 2) | (1ull << 5) | (1ull << 28);
+inline constexpr bool StopState(std::uint64_t gs_cur, std::uint64_t gs_req) noexcept { return ((gs_cur | gs_req) & kStopStateMask) != 0; }
+// The receiver: the partner's stop state is fresh while a pose with kPoseStopped came within this (the keepalive is 2 Hz).
+inline constexpr double kStopFreshMs = 1500.0;
+inline constexpr bool StopFresh(double last_rx_ms, double now_ms) noexcept { return last_rx_ms > 0 && now_ms - last_rx_ms <= kStopFreshMs; }
+
+// Round 48 (M14 G122): the sender's dominant activity, a 4-bit code in flags bits 8..11, on its live poses and on the 2 Hz
+// keepalive it sends while its Sam sleeps in a menu (the keepalive goes for any activity now, not only a stop state; it never
+// has kPoseValid, so every older build drops it as before; a live pose's extra bits are ignored by them). The receiver only
+// logs it (no tag suffix, no banner: the user's native-UI rule) and, with the opt-in partner_activity_notice=1, posts one
+// line in its own info log after 30 s. The dominance: photo mode, then the order below (the first that applies is sent).
+enum class Activity : std::uint8_t {
+    none = 0,          // playing
+    system_pause = 1,  // SystemPause (bit 28)
+    pause_menu = 2,    // PauseMenu (bit 2)
+    map = 3,           // HandcuffDevice (bit 5): the cuff map
+    terminal = 4,      // TerminalOperation / TerminalOperationSimple (bits 0, 1)
+    cargo = 5,         // BaggageSelect (bit 4): the cargo menu
+    photo = 6,         // photo mode (not a game-state bit: the sender's own photo flag)
+    weapon = 7,        // WeaponSelector (bit 7)
+    radio = 8,         // CallingRadio (bit 27)
+};
+inline constexpr unsigned kActivityCount = 9;
+inline constexpr unsigned kPoseActivityShift = 8;
+inline constexpr std::uint32_t kPoseActivityMask = 0xFu << kPoseActivityShift;
+inline constexpr Activity ActivityOf(std::uint64_t gs_cur, std::uint64_t gs_req, bool photo) noexcept {
+    const std::uint64_t g = gs_cur | gs_req;
+    // photo mode first: the game holds SystemPause while it is open (run 20261206-144444), and "photo mode" is the better word
+    return photo                               ? Activity::photo
+           : (g & (1ull << 28))                ? Activity::system_pause
+           : (g & (1ull << 2))                 ? Activity::pause_menu
+           : (g & (1ull << 5))                 ? Activity::map
+           : (g & ((1ull << 0) | (1ull << 1))) ? Activity::terminal
+           : (g & (1ull << 4))                 ? Activity::cargo
+           : (g & (1ull << 7))                 ? Activity::weapon
+           : (g & (1ull << 27))                ? Activity::radio
+                                               : Activity::none;
+}
+inline constexpr std::uint32_t WithActivity(std::uint32_t flags, Activity a) noexcept {
+    return (flags & ~kPoseActivityMask) | ((static_cast<std::uint32_t>(a) & 0xFu) << kPoseActivityShift);
+}
+// The code in a received pose's flags; a code this build does not know reads as none (a later build may add codes).
+inline constexpr Activity PoseActivity(std::uint32_t flags) noexcept {
+    const std::uint32_t c = (flags & kPoseActivityMask) >> kPoseActivityShift;
+    return c < kActivityCount ? static_cast<Activity>(c) : Activity::none;
+}
+inline constexpr const char* ActivityName(Activity a) noexcept {
+    switch (a) {
+        case Activity::none: return "playing";
+        case Activity::system_pause: return "system pause";
+        case Activity::pause_menu: return "pause menu";
+        case Activity::map: return "map";
+        case Activity::terminal: return "terminal";
+        case Activity::cargo: return "cargo menu";
+        case Activity::photo: return "photo mode";
+        case Activity::weapon: return "weapon selector";
+        case Activity::radio: return "radio call";
+    }
+    return "?";
+}
 
 struct Quat {
     float x = 0, y = 0, z = 0, w = 1;
@@ -300,8 +370,33 @@ enum GearFlags : std::uint8_t {
     // older build clears the bit, so it never gets them (its DecodeGearPose would strip kGearPoseOdra and take an Odradek pose
     // for the backpack's).
     kGearOdraPoseCap = 1u << 5,
-    kGearKnown = kGearValid | kGearParts | kGearPackParts | kGearBoots | kGearOdraCap | kGearOdraPoseCap,
+    // Round 40 (M6 G54): no block. The sender draws every carried piece with the baggage config's own model (session.ini
+    // waist_cargo=1 and cargo_exact=1, bag_model.cpp ready): the partner sends each piece's model as kExact | m on any carrier
+    // slot, the arms and hands too (cargorules::SendModelFor), only to a game whose frames say so. An older build clears the
+    // bit, so it keeps getting v0.7's cutscene-case values for deliveries and nothing on the arms and hands.
+    kGearCargoExactCap = 1u << 6,
+    // Round 40 (M6 G55): the sender's build knows the cargo condition trailer below (session.ini cargo_cond=1). A frame carries
+    // the trailer only when the partner's own frames carry this bit: an older build clears the bit and refuses any frame longer
+    // than its items, so it never gets one.
+    kGearCargoCondCap = 1u << 7,
+    kGearKnown = kGearValid | kGearParts | kGearPackParts | kGearBoots | kGearOdraCap | kGearOdraPoseCap | kGearCargoExactCap | kGearCargoCondCap,
 };
+
+// Round 40 (M6 G55): the cargo condition trailer, after the items, versioned:
+//   u8 cond version (1) | per cargo item, in item order: u8 life | u8 coating                  (1 + 2 x cargo items bytes)
+// `life` is the piece's contents life rate (DSBaggage2 +0x34 over its list item's ContentsDurability +0x54, as the game's own
+// GetContentsLifeRate 0x142CD1FE0), `coating` its case coating rate (+0x30 over CaseDurability +0x58, GetCoatingLifeRate
+// 0x142CD1F90), each 0..kGearCondFull (half-percent steps) or kGearCondUnknown. Its presence is the frame's length: exactly the
+// items (none) or the items plus the whole trailer (needs kGearCargoCondCap); anything else, another version or a byte over
+// kGearCondFull but kGearCondUnknown is refused. Not part of the layout hash (a worn piece is not a new layout). The encoder
+// leaves it out when the frame would not fit one link message (kMaxGearWireSize).
+inline constexpr std::uint8_t kGearCondVersion = 1;
+inline constexpr std::uint8_t kGearCondFull = 200;
+inline constexpr std::uint8_t kGearCondUnknown = 0xFF;
+inline constexpr bool GearCondOk(std::uint8_t b) { return b <= kGearCondFull || b == kGearCondUnknown; }
+inline constexpr std::size_t GearCondSize(unsigned cargo_items) { return 1u + 2u * cargo_items; }
+// The largest STC1 a link message carries (stcoop::link kLinkMaxBody 1148 - the 4-byte message header).
+inline constexpr std::size_t kMaxGearWireSize = 1144;
 
 struct GearItem {
     GearKind kind = GearKind::cargo;
@@ -313,6 +408,9 @@ struct GearItem {
     std::uint8_t res = kGearNone;        // entity, weapon: the resource id (< kMaxGearRes); kGearNone otherwise
     float p[3] = {};                     // position in the anchor's frame (m)
     Quat q;                              // rotation in the anchor's frame
+    // Round 40 (M6 G55), cargo only: the condition trailer's bytes (kGearCondUnknown when the frame has none)
+    std::uint8_t life = kGearCondUnknown;
+    std::uint8_t coat = kGearCondUnknown;
 };
 
 struct GearFrame {
@@ -336,6 +434,9 @@ struct GearFrame {
     // hash; a change sends a frame at once, as a parts change does.
     std::uint8_t hood = 0;
     std::uint8_t hood_info = 0;
+    // Round 40 (M6 G55): the cargo condition trailer: the encoder writes it when set (and it fits), the decoder sets it when the
+    // frame had one (each cargo item's life / coat then come from it).
+    bool cond = false;
     GearItem items[kMaxGearItems];
 };
 

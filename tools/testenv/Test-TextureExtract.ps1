@@ -29,7 +29,7 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Scenario = 'textures-extract',
-    [ValidateRange(30, 360)][int]$TimeoutSec = 360,
+    [ValidateRange(30, 1200)][int]$TimeoutSec = 360,
     [string]$BuildDir,
     [string]$SeedSaves,
     [string]$GuestSeed,

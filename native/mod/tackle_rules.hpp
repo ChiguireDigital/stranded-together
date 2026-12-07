@@ -136,6 +136,23 @@ private:
     unsigned calls_ = 0, passes_ = 0, hits_ = 0;
 };
 
+// ---------------------------------------------------------------- the host's MULE trucks on the guest (round 45, M11 G99)
+// On the guest's screen a truck the host's MULE drives is her follower too (vehicle_mule_v3: vehicle_drive's NPC controller,
+// driver 0x1FFFFF, fed the host's DRIVE frames flagged kDrvNpc), so her game never lets it hit her Sam either. The same direct
+// path runs the MULE truck attack VehicleTackle 0x157 (slot +0x9E0) for it, through the same gate (Gate) with these inputs:
+// feature_on = session.ini enemy_truck_rams (default 1) and the direct path's checks, friendly_fire = true (not the partner's
+// vehicle: partner_vehicle_damage does not apply), partner_drives = NpcTruckDrives. Amount 100 (D4-2: no instant kill; the
+// game's own MULE truck passes 10000 above 30 km/h). The hit's STH1 to the host carries crash = kHitRam.
+inline constexpr std::uint8_t kHitRam = 2;           // STH1 crash field: a host MULE truck's ram on the guest (G99)
+inline constexpr double kRamFrameFreshMs = 1000.0;   // the newest kDrvNpc DRIVE frame this recent: the host's MULE still drives it
+// Whether a host MULE drives the truck she follows now: her follower is attached, its newest DRIVE frame says kDrvNpc and is
+// fresh, and the truck's driver seat holds no actor of the game's (our follower controller: 0x1FFFFF; a MULE of her own world
+// in it is refused: then it is not the host's truck on her screen).
+bool NpcTruckDrives(bool attached, bool frame_npc, double frame_age_ms, std::uint32_t driver_id) noexcept;
+// The path of a ram: the direct path only, and only with the truck's MULE attack slot (+0x9E0): never the bracket (its sphere
+// hits whatever it catches) and never the player attack.
+Path PathForRam(bool has_mule_slot, bool direct_ok) noexcept;
+
 // ---------------------------------------------------------------- the hit event (STH1, victim -> driver, optional)
 inline constexpr std::uint8_t kSvmType = 49;
 inline constexpr std::uint8_t kMagic[4] = {'S', 'T', 'H', '1'};
@@ -146,7 +163,7 @@ struct HitMsg {
     std::uint8_t from = 0;            // 0 host, 1 guest (the victim)
     std::uint8_t kind = 0;            // the vehicle's kind (1..3)
     std::uint8_t path = 0;            // Path
-    std::uint8_t crash = 0;           // 1: the passenger thrown off in a crash (D3-3)
+    std::uint8_t crash = 0;           // 1: the passenger thrown off in a crash (D3-3); 2 (kHitRam): a host MULE truck's ram (G99)
     std::uint32_t vehicle_id = 0;     // the host's id (VKey)
     std::uint16_t attack = 0;         // 0x157 / 0x158
     std::uint16_t world = 0;          // the victim's world counter (low 16 bits; vshare::WorldReadyNow)
@@ -155,7 +172,8 @@ struct HitMsg {
     float health_before = 0, health_after = 0;
 };
 // Body (32 bytes): "STH1" | u8 from | u8 kind | u8 path | u8 crash | u32 vehicle_id | u16 attack | u16 world | u32 sender_ms
-// | f32 speed_kmh | f32 health_before | f32 health_after.
+// | f32 speed_kmh | f32 health_before | f32 health_after. crash kHitRam only from the guest (from 1), a truck (kind 2), the direct
+// path and 0x157 (a round-44 decoder refuses it: the guest sends it only to a host whose scene CAPS say kCap2TruckRam).
 std::size_t EncodeHit(const HitMsg& m, std::uint8_t* out, std::size_t cap) noexcept;
 bool DecodeHit(const std::uint8_t* in, std::size_t size, HitMsg& out) noexcept;
 

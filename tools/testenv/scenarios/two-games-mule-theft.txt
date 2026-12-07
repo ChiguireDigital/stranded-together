@@ -1,0 +1,162 @@
+# Round 43 (M9 G73, docs/coop-session.md "MULE cargo theft"): a host MULE's grab at the guest steals her hand-over proxy into
+# his MULE post, hidden, on the launcher's own Local test files (host_save=1, dev_tools=1; both games sandboxed):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-mule-theft -SeedSaves story-pack -GuestSeed profile-only
+# Story point 11 (two-games-handover's seed and steps A / B): the host puts Order 2's morphine (NameCode 709475486 =
+# 0x2A49BC9E, order 20) down, the guest asks for it, his hand-over gives her a proxy on her Sam. Both builds say kCap2MuleTheft
+# (caps2 0x3F).
+# A real MULE grab at her partner body cannot be forced (no enemy test op makes one engage; none was ever seen: her capsule is on
+# layer 10, a MULE's melee filters layer 0x1D), so the theft step runs from the dev op 'mule_theft 2', the same code path as the
+# grab's (a simulated grab; reach: any live MULE post of his, not only his camp's 800 m).
+# C. The guest's suppression check (mule_theft 3): her proxy -> a stand-in MULE post slot through the game's can-move check with a
+#    forced host camp: refused by the detour (reason 3), the piece did not move.
+# D. The theft (mule_theft 2 on the host): his piece (on the ground) moved into his nearest live MULE post with the game's own
+#    AddBaggageToDeliveryPoint request (carried out on the manager's next update), seen there; the hold ends as stolen; THEFT removes her proxy (DeleteBaggage); one line in each info log.
+# E. Counts: his morphine exactly once, in the post (1 elsewhere, 0 on the ground); hers 0. A second grab: her own pack only
+#    (log only, nothing stolen).
+# F. His save after the theft (the game's own autosave into the run's scratch copy), loaded in the world: the morphine still
+#    exactly once in his world, in the post.
+# Pass: every step; no NOT / FAULT lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# Review fix (round 43): the theft is OPT-IN (mule_theft=0 by default: it changes the host's real save outside G67 / G69 / G63
+# and needs the user's confirmation): 'ini mule_theft=1' turns it on for this run in both games (an allow-listed key on top of
+# the launcher's files). The guest's suppression has its own switch (mule_guard, default 1). Waits: 'waitnew' for a line logged
+# during or after the step before it (an action's own line, a status line); 'waitlog' only for lines logged once per run (the
+# first theft's lines, logged in the same burst as the request: a 'waitnew' there would miss them).
+# covers: mule-theft handover world-cargo
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini mule_theft=1
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+waitlog 5 \[config\] handover=1
+@guest waitlog 5 \[config\] handover=1
+waitlog 5 \[hand\] host: hand-over on
+@guest waitlog 5 \[hand\] guest: hand-over on
+waitlog 5 \[config\] mule_theft=1
+@guest waitlog 5 \[config\] mule_theft=1
+waitlog 5 \[config\] mule_guard=1
+@guest waitlog 5 \[config\] mule_guard=1
+waitlog 5 \[mtheft\] host: MULE theft on \(5/5 byte checks ok; mule_theft=1, opt-in
+@guest waitlog 5 \[mtheft\] guest: MULE theft on \(THEFT removes her proxy\); suppression on \(2/2 byte checks ok
+waitlog 30 \[phit\] relay key on: .*grab on
+waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[37BF]F\)
+@guest waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[37BF]F\)
+waitlog 30 \[hand\] host: the partner takes the hand-over
+@guest waitlog 30 \[hand\] guest: the partner takes the hand-over
+@guest waitlog 60 \[cargo\] guest:   #[0-9]+: 0x2A49BC9E attr 0 case [0-9]+ vol [0-9]+ order 20 state [0-9]+: order cargo -> stripped$
+@guest waitlog 15 \[cargo\] guest: after the strip .*\(ok\)
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+action handover 1 709475486
+waitnew 10 \[hand\] host: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(1 on Sam, 0 on the ground, 0 elsewhere\)
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: [0-9]+ piece
+# ---- A. the host puts his morphine down; the guest draws it
+log A: HOST PUTS HIS MORPHINE DOWN
+@guest log A: HOST PUTS HIS MORPHINE DOWN
+action dev_cargo 10 709475486
+waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 709475486
+action dev_cargo 2
+waitlog 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+waitlog 10 \[wcargo\] host: table: piece sid [0-9]+ \(NameCode 0x2A49BC9E\) added from the host's world
+@guest waitlog 15 \[wcargo\] guest: prop of the host's piece #[0-9]+ NameCode 0x2A49BC9E sid [1-9][0-9]* made:
+@guest pad none 1200 ly=32767
+@guest wait 1500
+@guest screenshot A1-guest-sees-his-morphine
+# ---- B. her request; his grant; her proxy
+log B: HAND-OVER
+@guest log B: HAND-OVER
+@guest action world_cargo 2
+waitnew 20 \[gear\] the partner's gear: [0-9]+ items
+waitlog 5 \[hand\] host: piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, order cargo, order 20, .*granted to the guest
+waitlog 5 \[wcargo\] host: the guest's pick-up request #[0-9]+ for piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E\): granted; owner the guest
+waitlog 5 \[hand\] host: piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, order 20\) handed over to the guest
+@guest waitlog 10 \[hand\] guest: the host hands over his piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E
+@guest waitlog 15 \[hand\] guest: the host's piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, order 20 on his side\) is on her Sam as a proxy
+@guest waitlog 5 \[hand\] guest: native info log: ".* handed you the cargo"
+waitlog 10 \[hand\] host: the guest's proxy of piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E\): made on her Sam
+waitlog 3 \[hand\] host: piece sid [1-9][0-9]*: the guest carries its proxy
+waitlog 3 \[hand\] host: native info log: ".* carries your cargo"
+@guest waitlog 10 \[wcargo\] guest: prop of the host's piece #[0-9]+ .*removed
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(1 on Sam
+action handover 1 709475486
+waitnew 10 \[hand\] host: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(0 on Sam, 1 on the ground, 0 elsewhere\)
+@guest action handover 0
+@guest waitnew 5 \[hand\] status \(guest: on; .*guest proxies 1 active, 1 made
+@guest screenshot B-guest-carries
+# ---- C. the guest's suppression check through the core mover's detour
+log C: SUPPRESSION CHECK
+@guest log C: SUPPRESSION CHECK
+@guest action mule_theft 3
+@guest waitnew 10 \[mtheft\] guest: dev check: her piece NameCode 0x[0-9A-F]+ on her Sam -> a stand-in MULE post slot .*: returned 0, reason 3: refused by the detour; the piece did not move
+@guest waitlog 5 \[mtheft\] guest: refused 1 move\(s\) into a MULE post in her sandbox
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(1 on Sam
+# ---- D. the theft: a simulated grab at her body
+log D: THEFT
+@guest log D: THEFT
+action mule_theft 1
+waitnew 10 \[mtheft\] host: MULE posts: [1-9][0-9]* live of [0-9]+ construction points
+action mule_theft 2
+waitnew 10 \[mtheft\] host: the dev op \(a simulated grab\): her proxy sid [1-9][0-9]* \(NameCode 0x2A49BC9E\) on her; his piece #[0-9]+ \(state [0-9]+\) lies on the ground in his world; his MULE post #
+waitlog 10 \[mtheft\] host: his piece #[0-9]+ \(NameCode 0x2A49BC9E\) is in his MULE post #-?[0-9]+ after [0-9]+ ms: verified .*; the post holds [1-9][0-9]* piece\(s\) now, [1-9][0-9]* of that NameCode
+waitlog 5 \[hand\] host: piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E\): the hand-over ends exactly once: a MULE stole it from her: his piece is in his MULE post; .*in his world now: 1 piece\(s\) of that NameCode \(0 on his Sam, 0 on the ground, 1 elsewhere\)
+waitlog 5 \[mtheft\] host: theft #1: the hand-over of sid [1-9][0-9]* ended \(stolen\); THEFT sent to the guest
+waitlog 5 \[mtheft\] host: native info log: "A MULE stole your cargo from .*: it is in a MULE post"
+@guest waitlog 15 \[hand\] guest: proxy of the host's piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, her slot #[0-9]+\): removed from her world with the game's DeleteBaggage \(a MULE stole it
+@guest waitlog 5 \[mtheft\] guest: THEFT: a MULE of the host's stole her proxy of sid [1-9][0-9]* \(NameCode 0x2A49BC9E\) into his MULE post #-?[0-9]+ .*: her proxy removed
+@guest waitlog 5 \[mtheft\] guest: native info log: "A MULE stole .*'s cargo from you: it is in their MULE post"
+@guest screenshot D-guest-after-theft
+# ---- E. counts: his morphine once, in his MULE post; hers gone; her own pack is never stolen
+log E: COUNTS
+@guest log E: COUNTS
+wait 3000
+action handover 1 709475486
+waitnew 10 \[hand\] host: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(0 on Sam, 0 on the ground, 1 elsewhere\)
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 0 piece\(s\)
+action handover 0
+waitnew 5 \[hand\] status \(host: on; .*host holds 0 active, 1 offer\(s\), 1 handed, 0 returned, 0 cancelled, 0 refused, 0 delivered, 1 stolen
+# a refused dev op fails a plain step: read its own refusal line with untilnew (runs the op once; the refusal is the claim)
+untilnew 10 3000 \[mtheft\] host: the dev op \(a simulated grab\): no theft: she carries no piece of his \(her own pack is hers: never stolen into his world\) \(log only\) => action mule_theft 2
+action mule_theft 0
+waitnew 5 \[mtheft\] status \(host: on; suppression off \(the host: .*\); byte checks 5/5; partner takes THEFT: yes\): host grabs 0, thefts 1, refused 0, her own pack 1, moves failed 0
+@guest action mule_theft 0
+@guest waitnew 5 \[mtheft\] status \(guest: on; suppression on; byte checks 2/2; .*refused moves 1, read faults 0, THEFT rx 1 \(1 stolen
+# ---- F. his save after the theft, loaded in the world (the guest follows)
+log F: SAVE AND RELOAD
+@guest log F: SAVE AND RELOAD
+untilnew 30 1500 \[save\] #[0-9]+ pending \(forced save F[0-9]+\): auto save => action save_guard 1 4 1
+waitnew 60 \[save\] finished ok: #[0-9]+ \(forced save F[0-9]+\)
+wait 2000
+action save_guard 3
+waitnew 20 \[coop\] host: in-world Load \(type 0x4
+@guest waitnew 120 \[coop\] guest: wrote the host's save #[0-9]+ .*
+@guest waitnew 180 \[coop\] guest: in the world after .* save #[0-9]+
+waitnew 120 \[coop\] host: the partner's RESULT for load #[0-9]+: ok
+wait 6000
+action handover 1 709475486
+waitnew 10 \[hand\] host: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(0 on Sam, 0 on the ground, 1 elsewhere\)
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: [0-9]+ piece
+nolog \[mtheft\].* NOT
+nolog \[mtheft\].*FAULT
+@guest nolog \[mtheft\].* NOT
+@guest nolog \[mtheft\].*FAULT
+nolog \[hand\].* NOT
+nolog \[hand\].*FAULT
+@guest nolog \[hand\].* NOT
+@guest nolog \[hand\].*FAULT
+nolog \[wcargo\].*FAILED
+@guest nolog \[wcargo\].*FAILED
+@guest nolog \[cargo\] .*FAULTED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

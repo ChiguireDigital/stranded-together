@@ -248,7 +248,7 @@ const char* const kSceneNames[static_cast<int>(Scene::count)] = {
     "33-play-update-failed",  "34-play-updated",        "35-about-updates",       "36-debug-test-saves",
     "37-debug-local-test",    "38-play-join-characters", "39-play-join-hologram",   "40-debug-options-characters",
     "41-debug-options-coop",  "42-debug-local-test-off", "43-tools-textures",     "44-tools-textures-extracting",
-    "45-tools-textures-done",
+    "45-tools-textures-done", "46-tools-save-backups",
 };
 }  // namespace
 
@@ -507,6 +507,11 @@ Options ParseCommandLine(const std::vector<std::wstring>& args) {
         } else if (Is(a, L"--end-session")) {
             o.mode = Options::Mode::end_session;
             ++modes;
+        } else if (Is(a, L"--collect-logs")) {
+            o.mode = Options::Mode::collect_logs;
+            ++modes;
+        } else if (Is(a, L"--include-dumps")) {
+            o.collect_include_dumps = true;
         } else if (Is(a, L"--out")) {
             if (!has_value || args[i + 1].empty()) { o.error = L"--out needs a folder."; return o; }
             o.write_out = args[++i];
@@ -550,7 +555,16 @@ Options ParseCommandLine(const std::vector<std::wstring>& args) {
     }
     if (modes > 1) {
         o.error = L"Use only one of --watch, --selftest, --screenshot-all, --write-session, --end-session, --extract-textures, "
-                  L"--check-textures and --help.";
+                  L"--check-textures, --collect-logs and --help.";
+        return o;
+    }
+    if (o.mode == Options::Mode::collect_logs) {
+        if (o.mock || !o.write_code.empty() || !o.write_transport.empty() || !o.write_udp_peer.empty() || o.write_port_local || o.write_port_peer)
+            o.error = L"--collect-logs goes only with --game-dir, --out and --include-dumps.";
+        return o;
+    }
+    if (o.collect_include_dumps) {
+        o.error = L"--include-dumps goes with --collect-logs.";
         return o;
     }
     const bool textures_mode = o.mode == Options::Mode::extract_textures || o.mode == Options::Mode::check_textures;
@@ -604,6 +618,8 @@ const wchar_t* UsageText() {
            L"  --write-session local-test --out <dir>   the local two-player test's host.ini + guest.ini, exactly as\n"
            L"                            Debug > Local test writes them, into <dir> (testenv -LauncherIni)\n"
            L"  --end-session [--game-dir <dir>]  remove session.ini again (not while the game runs)\n"
+           L"  --collect-logs [--game-dir <dir>] [--out <dir>] [--include-dumps]   Tools > Collect logs without the window:\n"
+           L"                            the redacted zip on the Desktop (or in <dir>); prints its path and entries\n"
            L"  --extract-textures --out <dir> [--game-dir <dir>] [--no-previews]   Fragile's textures from the game's\n"
            L"                            archives (read-only) into <dir>: the folder the launcher's settings name, or\n"
            L"    --allow-out-under <dir> (tests) any folder inside <dir> outside Documents; --cancel-after-sets <n> (tests)\n"

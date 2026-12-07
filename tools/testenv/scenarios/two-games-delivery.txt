@@ -1,0 +1,198 @@
+# Round 43 (M9 G67 + G74, docs/coop-session.md "Deliveries"): the guest delivers the host's order cargo at her terminal path;
+# his game delivers it in HIS world through the game's own terminal path, hidden, on the launcher's own Local test files
+# (host_save=1, dev_tools=1; both games sandboxed):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-delivery -SeedSaves story-pack -GuestSeed profile-only
+# Story point 13: Order 5 (id 60, "Rare Metal Delivery", delivery point 105) runs; the host's Sam carries its 6 rare metals
+# (NameCode 0x516B8D6D = 1366003053); the guest gets his save and G50 strips her copies. Both builds say kCap2Delivery (0xF).
+# (Order 2's morphine, the hand-over scenario's piece, has no delivery point: a scene of its own takes it; probe
+# 20261205-002835-probe-delivery-orders.)
+# A. / B. as two-games-handover: he puts one rare metal down, she takes it over (G69): her proxy on her Sam.
+# B. (round 43 review fix) His HAND names his piece's cargo slot of Order 5; her proxy becomes that cargo of order 60 in HER
+#    sandbox (its order key +0xB0 and cargo id +0x18), so her terminal's own builder lists it for Order 5.
+# C. Her game's own terminal path for her proxy at point 105 (delivery 2: the terminal's request builder 0x1433BD3B0, the
+#    evaluation through the detour, the post; her sandbox): her builder puts her proxy in Order 5's entry (before the review fix,
+#    run 20261205-003528, it did not: the proxy had no order key), her detour takes that entry out (nothing of hers consumed, her
+#    order not completed here) and asks the host's game (BAG1 type 6; a dev request: the dev op ran her terminal path). His game
+#    checks it (a dev request on a sandboxed host only) and delivers HIS piece through the
+#    game's own terminal path at point 105 (builder, evaluation, post). Order 5's entry is a partial one (it wants more than his 6
+#    rare metals): his 5 carried ones join it only because the request is a dev one on a sandboxed host (a real request with other
+#    pieces of the order in the entry is refused 'wants more', and one with the order's cargo elsewhere in his world 'cargo
+#    elsewhere': the order's completion deletes every piece of the order). Then the terminal's own end: the result screen's order
+#    success (0x1433B79D0 / 0x1433B8C80), the leave's list resets and the deletion of the pieces taken (0x1433B55E0) once the
+#    order's completion queued it; without them his game drops every save (run 20261205-005437). His hold ends, his order 60 is
+#    completed in his world (required: 'completed', never only 'delivered'); her proxy is deleted on his answer; one line in each
+#    game's own info log (G74). Her order 60 is not completed in her sandbox until his save is loaded (E), and her game never
+#    tries to complete it (no guest-lock refusal).
+# D. Her last request sent again with the same delivery id: his ledger answers it, nothing runs again. Counts: his 0, hers 0.
+# E. His save (the game's own autosave into the run's scratch copy), loaded in the world (the guest follows): his order 60
+#    is still completed (state 4 in both worlds), the rare metals are in neither world; the mission system's lists are empty
+#    before it.
+# Pass: every step; no FAULT / FAILED lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats
+# guard).
+# covers: delivery handover world-cargo order-cargo
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+waitlog 5 \[config\] handover=1
+@guest waitlog 5 \[config\] handover=1
+waitlog 5 \[config\] delivery=1
+@guest waitlog 5 \[config\] delivery=1
+waitlog 5 \[hand\] host: hand-over on
+@guest waitlog 5 \[hand\] guest: hand-over on
+waitlog 5 \[dlv\] host: delivery on \(10/10 byte checks ok
+@guest waitlog 5 \[dlv\] guest: delivery on \(10/10 byte checks ok
+waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*F\)
+@guest waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*F\)
+waitlog 30 \[hand\] host: the partner takes the hand-over
+@guest waitlog 30 \[hand\] guest: the partner takes the hand-over
+@guest waitlog 60 \[cargo\] guest:   #[0-9]+: 0x516B8D6D attr 0 case [0-9]+ vol [0-9]+ order 60 state [0-9]+: order cargo -> stripped$
+@guest waitlog 15 \[cargo\] guest: after the strip .*\(ok\)
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+action handover 1 1366003053
+waitnew 10 \[hand\] host: count: NameCode 1366003053 \(0x516B8D6D\) in this world: 6 piece\(s\) \(6 on Sam, 0 on the ground, 0 elsewhere\)
+@guest action handover 1 1366003053
+@guest waitnew 10 \[hand\] guest: count: NameCode 1366003053 \(0x516B8D6D\) in this world: [0-9]+ piece
+# ---- A. the host puts his morphine down; the guest draws it
+log A: HOST PUTS ONE RARE METAL DOWN
+@guest log A: HOST PUTS ONE RARE METAL DOWN
+action dev_cargo 10 1366003053
+waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 1366003053
+action dev_cargo 2
+waitlog 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+waitlog 10 \[wcargo\] host: table: piece sid [0-9]+ \(NameCode 0x516B8D6D\) added from the host's world
+@guest waitlog 15 \[wcargo\] guest: prop of the host's piece #[0-9]+ NameCode 0x516B8D6D sid [1-9][0-9]* made:
+@guest pad none 1200 ly=32767
+@guest wait 1500
+@guest screenshot A1-guest-sees-his-rare-metal
+# ---- B. her request; his grant; her proxy
+log B: HAND-OVER
+@guest log B: HAND-OVER
+@guest action world_cargo 2
+waitnew 20 \[gear\] the partner's gear: [0-9]+ items
+waitlog 5 \[hand\] host: piece sid [1-9][0-9]* \(NameCode 0x516B8D6D, order cargo, order 60, .*granted to the guest
+waitlog 5 \[wcargo\] host: the guest's pick-up request #[0-9]+ for piece sid [1-9][0-9]* \(NameCode 0x516B8D6D\): granted; owner the guest
+waitlog 5 \[hand\] host: piece sid [1-9][0-9]* \(NameCode 0x516B8D6D, order 60\) handed over to the guest .*\(his cargo slot [0-9]+ of the order\)
+@guest waitlog 10 \[hand\] guest: the host hands over his piece sid [1-9][0-9]* \(NameCode 0x516B8D6D
+@guest waitlog 15 \[hand\] guest: the host's piece sid [1-9][0-9]* \(NameCode 0x516B8D6D, order 60 on his side\) is on her Sam as a proxy
+@guest waitlog 5 \[hand\] guest: proxy of piece sid [1-9][0-9]* \(her slot #[0-9]+\): made his order 60's cargo slot [0-9]+ in her sandbox \(order key [0-9]+ -> 60, cargo id 0x[0-9A-F]+ -> 0x[0-9A-F]*3C\b
+@guest waitlog 5 \[hand\] guest: native info log: ".* handed you the cargo"
+waitlog 10 \[hand\] host: the guest's proxy of piece sid [1-9][0-9]* \(NameCode 0x516B8D6D\): made on her Sam
+waitlog 3 \[hand\] host: piece sid [1-9][0-9]*: the guest carries its proxy
+waitlog 3 \[hand\] host: native info log: ".* carries your cargo"
+@guest waitlog 10 \[wcargo\] guest: prop of the host's piece #[0-9]+ .*removed
+@guest action handover 1 1366003053
+@guest waitnew 10 \[hand\] guest: count: NameCode 1366003053 \(0x516B8D6D\) in this world: 1 piece\(s\) \(1 on Sam
+action handover 1 1366003053
+waitnew 10 \[hand\] host: count: NameCode 1366003053 \(0x516B8D6D\) in this world: 6 piece\(s\) \(5 on Sam, 1 on the ground, 0 elsewhere\)
+@guest action handover 0
+@guest waitnew 5 \[hand\] status \(guest: on; .*guest proxies 1 active, 1 made
+wait 1500
+screenshot B1-host-sees-her-carry
+@guest screenshot B-guest-carries
+action save_guard 5
+waitnew 5 \[save\] why now: refusal reasons
+action delivery 0
+waitnew 5 \[dlv\] status:   the mission system's event lists
+# ---- C. her terminal path; his game delivers his piece; his order completes
+log C: DELIVERY
+@guest log C: DELIVERY
+action delivery 3 60
+waitnew 10 \[dlv\] host: order 60 \(.*\): read; attempt [0-9]+ \(running\), state [0-9]+ \(not completed\); resource kind [0-9]+; delivery point 105
+@guest action delivery 3 60
+@guest waitnew 10 \[dlv\] guest: order 60 \(.*\): read; attempt [0-9]+ \(running\), state [0-9]+ \(not completed\); resource kind [0-9]+; delivery point 105
+@guest action delivery 2
+@guest waitnew 10 \[dlv\] guest: dev op: her own terminal path for her proxy of piece sid [1-9][0-9]* \(NameCode 0x516B8D6D.*: called; .*her order's entry built, (selected|partial).*; the detour took 1 entry out; afterwards her proxy is still on her \(not consumed\)
+@guest waitlog 5 \[dlv\] guest:   request entry 0: order key 60, [0-9]+ piece\(s\) \(the delivered piece among them\)
+@guest waitlog 5 \[dlv\] guest: her delivery evaluation: her proxy of the host's piece sid [1-9][0-9]* \(NameCode 0x516B8D6D, her slot #[0-9]+\) taken out of her delivery of order 60 at point 105
+@guest waitlog 5 \[dlv\] guest: her terminal path \(dev op\): the host's piece sid [1-9][0-9]* \(NameCode 0x516B8D6D, order 60 on his side, her slot #[0-9]+\) at point 105: delivery #[0-9A-F]{8} asked of the host's game
+@guest waitlog 5 \[dlv\] guest: native info log: ".*'s game delivers this cargo"
+waitlog 15 \[dlv\] host: the guest's delivery #[0-9A-F]{8} \(try 1, a dev op's\): piece sid [1-9][0-9]* \(NameCode 0x516B8D6D, her slot [0-9]+, her point 105, her order 60\); his hold open, carried by her; his piece at his slot \(on the ground\); his order 60: read .*point 105\): his game delivers it now
+waitlog 5 \[dlv\] host: delivery #[0-9A-F]{8} .*answered accepted
+waitlog 10 \[dlv\] host: delivery #[0-9A-F]{8}: his piece sid [1-9][0-9]* \(NameCode 0x516B8D6D, his slot #[0-9]+, order 60\) at the order's point 105 through the game's own path: called; .*his order's entry built, (selected|partial)[^;]*; the evaluation took the piece \(delivered\) \(piece flags 0x[0-9A-F]+; 5 other piece\(s\) of his taken with it\); after the post his slot (is empty|holds it marked delivered).*; 6 piece\(s\) of that order in his world \(all in the request\)
+waitlog 5 \[dlv\] host: delivery #[0-9A-F]{8}: ended as the terminal ends one: run; his order was in the completed list, its success (queued|NOT queued).*; the lists now: counts [0-9]+ [0-9]+ [0-9]+ 0 0 0
+waitlog 10 \[dlv\] host: delivery #[0-9A-F]{8}: the terminal's leave run [0-9.]+ s after the delivery \(his order's taken pieces deleted, the order's cargo queue emptied\); the lists now: counts [0-9]+ [0-9]+ [0-9]+ 0 0 0
+waitlog 5 \[hand\] host: piece sid [1-9][0-9]* \(NameCode 0x516B8D6D\): the hand-over ends exactly once: her delivery took it
+@guest waitlog 10 \[dlv\] guest: delivery #[0-9A-F]{8} \(piece sid [1-9][0-9]*\): the host's game took it
+waitlog 30 \[dlv\] host: delivery #[0-9A-F]{8}: his order 60 \(.*\) is COMPLETED in his world
+waitlog 5 \[dlv\] host: delivery #[0-9A-F]{8} .*answered completed
+waitlog 5 \[dlv\] host: native info log: ".* delivered the cargo for .*'s order"
+@guest waitlog 15 \[dlv\] guest: delivery #[0-9A-F]{8} \(piece sid [1-9][0-9]*, NameCode 0x516B8D6D, order 60\): the host's game completed .*; her proxy removed
+@guest waitlog 5 \[dlv\] guest: native info log: ".* delivered the cargo for .*'s order"
+wait 2000
+screenshot C-host-after-delivery
+@guest screenshot C-guest-after-delivery
+action save_guard 5
+waitnew 5 \[save\] why now: refusal reasons
+action delivery 0
+waitnew 5 \[dlv\] status:   the mission system's event lists
+# ---- D. the same delivery id again: answered from his ledger; counts
+log D: RESEND AND COUNTS
+@guest log D: RESEND AND COUNTS
+@guest action delivery 4
+@guest waitnew 5 \[dlv\] guest: dev op: delivery #[0-9A-F]{8} \(piece sid [1-9][0-9]*\) sent again with the same id: sent
+waitnew 10 \[dlv\] host: delivery #[0-9A-F]{8} again \(her try 200\): answered from his ledger, NOT run again: completed
+@guest waitnew 10 \[dlv\] guest: the host's answer to delivery #[0-9A-F]{8} .*no delivery of hers waits for it
+action handover 1 1366003053
+waitnew 10 \[hand\] host: count: NameCode 1366003053 \(0x516B8D6D\) in this world: 0 piece\(s\)
+@guest action handover 1 1366003053
+@guest waitnew 10 \[hand\] guest: count: NameCode 1366003053 \(0x516B8D6D\) in this world: 0 piece\(s\)
+action delivery 3 60
+waitnew 10 \[dlv\] host: order 60 \(.*\): read; .*state 4 \(completed\)
+@guest action delivery 3 60
+@guest waitnew 10 \[dlv\] guest: order 60 \(.*\): read; .*state [0-9]+ \(not completed\)
+action delivery 0
+waitnew 5 \[dlv\] status \(host: on; the partner takes the delivery: yes\): host ledger 1 run, 1 answered again, 1 completed, 0 delivered \(order not completed\), 0 refused, 0 failed, 1 game call\(s\) \(0 faulted\)
+@guest action delivery 0
+@guest waitnew 5 \[dlv\] status \(guest: on, detour on; the partner takes the delivery: yes\): .*guest 0 waiting, 1 asked, 1 completed, 0 delivered, 0 refused, 0 failed, 0 given up, 1 entry taken out by the detour \(0 faulted, 0 evaluation\(s\) skipped, 0 proxy piece\(s\) deselected
+action handover 0
+waitnew 5 \[hand\] status \(host: on; .*host holds 0 active, 1 offer\(s\), 1 handed, 0 returned, .*1 delivered
+# ---- E. his save, loaded in the world (the guest follows)
+log E: SAVE AND RELOAD
+@guest log E: SAVE AND RELOAD
+action save_guard 5
+waitnew 5 \[save\] why now: refusal reasons
+action delivery 0
+waitnew 5 \[dlv\] status:   the mission system's event lists \(a save waits while any is not empty\): counts 0 0 0 0 0 0
+until 30 1500 \[save\] #[0-9]+ pending \(forced save F[0-9]+\): auto save => action save_guard 1 4 1
+waitlog 60 \[save\] finished ok: #[0-9]+ \(forced save F[0-9]+\)
+wait 2000
+action save_guard 3
+waitnew 20 \[coop\] host: in-world Load \(type 0x4
+@guest waitnew 120 \[coop\] guest: wrote the host's save #[0-9]+ .*
+@guest waitnew 180 \[coop\] guest: in the world after .* save #[0-9]+
+waitnew 120 \[coop\] host: the partner's RESULT for load #[0-9]+: ok
+wait 6000
+action delivery 3 60
+waitnew 10 \[dlv\] host: order 60 \(.*\): read; .*state 4 \(completed\)
+@guest action delivery 3 60
+@guest waitnew 10 \[dlv\] guest: order 60 \(.*\): read; .*state 4 \(completed\)
+action handover 1 1366003053
+waitnew 10 \[hand\] host: count: NameCode 1366003053 \(0x516B8D6D\) in this world: 0 piece\(s\)
+@guest action handover 1 1366003053
+@guest waitnew 10 \[hand\] guest: count: NameCode 1366003053 \(0x516B8D6D\) in this world: 0 piece\(s\)
+screenshot E-host-after-load
+@guest screenshot E-guest-after-load
+nolog \[dlv\].*FAULT
+@guest nolog \[dlv\].*FAULT
+nolog \[dlv\].*FAILED
+@guest nolog \[dlv\].*FAILED
+nolog \[hand\].*FAULT
+@guest nolog \[hand\].*FAULT
+nolog \[wcargo\].*FAILED
+@guest nolog \[wcargo\].*FAILED
+@guest nolog \[cargo\] .*FAULTED
+@guest nolog \[story\] guest lock: the game's completion of .* refused
+@guest nolog \[dlv\] guest: .*sat in another order's entry
+nolog \[dlv\] host: .*answered refused
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

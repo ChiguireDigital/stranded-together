@@ -37,13 +37,15 @@ void Install(const Config& config) noexcept;
 bool Active() noexcept;
 // Why it is not ("" while Active): "host_save=0", the byte check / hook that failed, "stopped: ...", "not installed".
 const char* OffReason() noexcept;
-// host_save=0 for a host or a guest: nothing of the session runs, but the overlay says so (NoticeTick). The overlay is
-// installed for it even with debug_menu=0 and name_tags=0.
+// host_save=0 for a host or a guest: nothing of the session runs, but the log and the F9 menu header say so (NoticeTick;
+// round 40: no banner for players). The overlay is installed for it even with debug_menu=0 and name_tags=0.
 bool PlainNoticeWanted() noexcept;
 // Game thread, every tick (sync::Tick), with the co-op features this game has off ("" = none; player_sync.cpp
-// FeaturesOff): with host_save=0 an amber banner "Co-op features OFF: <text>" at the title, while loading and for the
-// first minute in the world (again after each return to the title), and the menu header's status line. A running
-// session shows its own notices (SetVehicleNotice); nothing here then.
+// FeaturesOff): with host_save=0 the line "[coop] notice shown: co-op features OFF: <text>" in the log at the title, while
+// loading and for the first minute in the world (again after each return to the title), and the menu header's status
+// line; round 40: no info-log line (a detail, nothing the player acts on) and the banner box only with overlay_banners=1
+// (developers). The partner's scene and a story difference post info-log lines (the "scene" / "story" channels). A
+// running session has its own notices (BuildView's channels; SetVehicleNotice: the developer box); nothing here then.
 void NoticeTick(const char* features_off, bool local_in_world, double now_ms) noexcept;
 // 1 host, 2 guest while a session is running (Active), else 0.
 int SessionRole() noexcept;
@@ -61,10 +63,16 @@ std::uint32_t LocalWorldSerial() noexcept;
 // always nullptr off the guest of a running session). The follow then waits: that load brings this game to the host anyway.
 const char* HostSaveIncoming() noexcept;
 // Game thread. Round 35 S0 (scene_sync.cpp, the guest down in a section for 20 s: rescue::rules::DownStep): while on, a
-// story-follow save of the host's that only the Seam holds (StoryCapBlock "KnotSpace") loads at once (logged).
-void SetStoryDownForce(bool on) noexcept;
+// story-follow save of the host's that only the Seam holds (StoryCapBlock "KnotSpace") loads at once (logged). Round 38
+// (G31): open_world: she is down 3 s in an open region (down_rejoin=1; the logs name it).
+void SetStoryDownForce(bool on, bool open_world = false) noexcept;
+// Game thread. Round 39 (M5 G42): the host of a running session whose story follow waits for a save of his new story (an
+// order started, completed or failed, the episode: not a section edge alone), armed or written and not offered yet; ORD1
+// carries it (kFlagFollowWait) for the guest's banner "Waiting for <host> to save". False off the host.
+bool StoryFollowWaiting() noexcept;
 // The shared vehicles' notice in the co-op banner (any thread): shown until `until_ms` (the tick clock) while no session
-// notice is. "" clears it.
+// notice is. "" clears it. Round 40: the banner box is the developer view only (overlay_banners=1) and the F9 menu header;
+// a player sees nothing from it: a notice a player acts on also posts nativeui::Post (once per situation).
 void SetVehicleNotice(const char* text, bool warn, double until_ms) noexcept;
 // Game thread. Round 32 B (scene_sync.cpp): the co-op view (BuildView, or NoticeTick with host_save=0) is rebuilt on the next
 // tick instead of at its 100 / 500 ms cadence (a cutscene hold's release at once).
@@ -84,5 +92,9 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
 // runs, host: a fake story change (the host's trigger sees its story's key change: it arms, and the game's next save is
 // offered; the STORY message keeps the real story, so the guest's verify still compares the real one).
 bool StoryFollowCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// Round 47 (M13 G112, docs/coop-session.md "The post-game return"; game thread, section_content.cpp): the host's staff roll ended
+// `after_s` seconds ago and his game is now out of the private room, cutscenes and loads: his story follow is armed whatever the
+// story and, with story_follow_quicksave=1 and a partner linked, his game is asked for its own autosave (the follow save). Logged.
+void HostPostGameReturn(double after_s) noexcept;
 
 }  // namespace st::coop

@@ -1,0 +1,73 @@
+# Round 48 (M14 G122 + G124; docs/coop-session.md "Partner activity, the tag's gates, lifts and doubles"), one game:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios presence-echo -SeedSaves complete-100 -Id round48-presence-echo
+# The echo partner (a real Sam body replaying our movement 2 s late, 1.5 m aside) carries our name 'Tag テスト':
+# A. The name needs the game's Japanese font: the tag's label asks for it, the reader merges it into the tag font
+#    ("[tags] the game's Japanese font '...' ... merged into the tag font"); shot 01 shows the kana on the tag.
+# B. The weapon selector is not driven here: RB held did not open it at the Mountain Knot or the South Knot pad (run
+#    20261206-145621); its gate (WeaponSelector, bit 7) is unit-tested (tests/presence_rules_tests.cpp).
+# C. Photo mode (D-pad up, run 20261118-151227): the flag [0x147BFCFC0]+0x10 reads ON, the tag is hidden, our activity
+#    says photo mode; B leaves it.
+# D. START (the cuff map or the pause menu): our activity code says which.
+# E. voice_subtitles=1: a test line on the partner's talking entity shows in the game's own subtitles as "<name>: ..."
+#    (echo: our own name stands for the partner's, as on the tag).
+# Saves unchanged and 0 game-server writes as every run.
+# covers: presence name-tags
+role echo
+timeout 360
+ini partner_body=real
+ini partner_character=sam
+ini echo_delay_s=2.0
+ini echo_offset_m=1.5
+ini name=Tag テスト
+ini voice_sync=1
+ini voice_subtitles=1
+waitready 90
+waitlog 120 \[overlay\] input attached
+waitlog 30 \[tags\] name tags on
+wait 25000
+pad A 150
+wait 4000
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+until 120 500 ly=32760 -> ok: .*player moved ([1-9]|[1-9][0-9]+)\.[0-9]+ m => pad none 1000 ly=32760
+waitlog 40 \[sync\] partner body: real
+waitlog 20 \[tags\] camera view checks passed
+waitlog 10 \[tags\] photo mode read from \[0x147BFCFC0\]\+0x10 \(2 byte checks ok\)
+waitlog 10 \[nativeui\] the game's written language: English \(1\)
+log A. THE NAME IN THE GAME'S JAPANESE FONT
+waitlog 30 \[tags\] label: \d+ B fnv [0-9A-F]+; needs the game's fonts: .*Japanese
+waitlog 60 \[tags\] the game's Japanese font '.+' \(\d+ glyphs, read from the installed game in \d+ ms, memory only\) merged into the tag font
+wait 7000
+waitlog 10 \[tags\] drawn:
+screenshot 01-cjk-tag
+log C. PHOTO MODE
+pad DPAD_UP 150
+waitnew 10 \[tags\] photo mode ON
+waitlog 5 \[tags\] hidden: photo mode
+waitlog 5 \[sync\] our activity: photo mode \(sent to the partner on the poses, code 6\)
+wait 1500
+screenshot 03-photo-mode
+until 20 2000 \[tags\] photo mode off => pad B 150
+waitnew 8 \[tags\] shown
+log D. START
+pad START 150
+waitnew 8 \[sync\] our activity: (map|pause menu|system pause) \(sent to the partner on the poses, code [123]\)
+wait 2000
+screenshot 04-start
+# a first START may show the game's own "new ranked event" box (OK on A) over the cuff map
+pad A 150
+wait 1500
+untilnew 20 2500 \[sync\] our activity: playing again after => pad B 150
+wait 2000
+log E. THE PARTNER'S LINE WITH THE NAME
+waitlog 10 \[pvoice\] the partner's name before its subtitle: on
+waitlog 30 \[pvoice\] talking entity
+action voice_sync 1 700
+waitnew 10 \[pvoice\] subtitle with the partner's name: "Tag .+: .+" \(#\d+\)
+wait 400
+screenshot 05-subtitle-with-name
+wait 3000
+action voice_sync 0
+nolog \[pvoice\] the partner's name before its subtitle: OFF
+nolog \[gate\] OTGC WRITE
+quit

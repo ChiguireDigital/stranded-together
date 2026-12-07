@@ -29,7 +29,9 @@ param(
     [string]$BuildDir,
     [ValidateSet('Release', 'RelWithDebInfo', 'Debug')][string]$Config = 'Release',
     [string]$GameDir,
-    [ValidateRange(30, 360)][int]$TimeoutSec = 360,
+    # The run's steps limit (docs/hidden-testing.md "timeout"). Not given: the scenario's own 'timeout' line decides (default
+    # 360 s; up to 1200 s for a scenario that says so, e.g. two-games-long-trip). Given: the smaller of the two.
+    [ValidateRange(30, 1200)][int]$TimeoutSec = 360,
     [string]$Saves,
     # Save the hidden game loads (scratch copy only): a folder holding DeathStrandingDC\<slots>,
     # a name under testenv-saves\, or 'own'. Default: the user's own saves. DS binds saves to the account that wrote
@@ -52,6 +54,11 @@ param(
     [switch]$LauncherIni,
     [switch]$KeepAudio,
     [switch]$NoBuild,
+    # Round 49 (M15 G130): test a release package instead of the build: a folder holding an extracted (or staged)
+    # StrandedTogether-<version>.zip. Its winhttp.dll is the mod the supervisor deploys, and its StrandedTogether.exe
+    # writes the launcherini files; both are checked against its stranded_together\package.json first. The supervisor
+    # itself still comes from -BuildDir.
+    [string]$PackageDir,
     # Bisecting a game that does not start (docs/hidden-testing.md "When the game exits at once"):
     [switch]$NoMod,          # no session/overlay/game hooks: winhttp.dll only redirects the saves; scenario 'alive'
     [switch]$NoUiLimits,     # job without UI restrictions (kill-on-close stays)
@@ -138,7 +145,7 @@ if (-not (Get-Process -Name st_testenv_supervisor -ErrorAction SilentlyContinue)
         throw ("refusing to start: {0} interrupted run(s) never restored. Check, then restore each:`n{1}" -f $unrestored.Count,
             (($unrestored | ForEach-Object { "  tools\testenv\Restore-TestRun.ps1 -RunDir `"$_`"" }) -join "`n"))
     }
-    # Old runs go (their screenshots fill the disk): never the newest, a run with an unfinished restore or a keep.txt.
+    # Old runs go (their screenshots fill the disk): never the newest, a run with an unfinished restore, a keep.txt or a protected run.
     if (-not $NoPrune) {
         try { & (Join-Path $PSScriptRoot 'Prune-TestRuns.ps1') -RunsDir (Join-Path $BuildDir 'runs') }
         catch { Write-Warning "prune skipped: $($_.Exception.Message)" }
@@ -165,8 +172,33 @@ if ($Steps) {
 }
 if (-not (Test-Path $scenarioFile)) { throw "scenario not found: $Scenario" }
 $mod = Join-Path $bin 'winhttp.dll'
+$launcherExe = Join-Path $bin 'StrandedTogether.exe'
+if ($PackageDir) {
+    # The package's own binaries, each one exactly as its package.json lists it (a tampered or half-extracted folder is refused).
+    $PackageDir = (Resolve-Path -LiteralPath $PackageDir).Path
+    $pkgJson = Join-Path $PackageDir 'stranded_together\package.json'
+    if (-not (Test-Path -LiteralPath $pkgJson)) { throw "-PackageDir: no stranded_together\package.json in $PackageDir" }
+    $pkg = Get-Content -Raw -LiteralPath $pkgJson | ConvertFrom-Json
+    foreach ($row in @($pkg.files)) {
+        $f = Join-Path $PackageDir ([string]$row.path -replace '/', '\')
+        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "-PackageDir: $($row.path) is missing" }
+        if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ne [string]$row.sha256) { throw "-PackageDir: $($row.path) does not match package.json" }
+    }
+    $mod = Join-Path $PackageDir 'winhttp.dll'
+    $launcherExe = Join-Path $PackageDir 'StrandedTogether.exe'
+    Write-Host "package: $PackageDir (version $($pkg.version), build $($pkg.build_id), $(@($pkg.files).Count) files match package.json)"
+}
 
-$supArgs = @('--game-dir', $GameDir, '--mod', $mod, '--scenario', $scenarioFile, '--run-dir', $run, '--timeout-s', $TimeoutSec)
+# --timeout-s: -TimeoutSec when given (and for inline steps, whose 'timeout' line it is); else the 1200 s ceiling, so the
+# scenario's own 'timeout' line (default 360 s) decides. The game's lifetime cap follows (testenv_core.hpp RunLifetimeSeconds).
+$supTimeout = if ($Steps -or $PSBoundParameters.ContainsKey('TimeoutSec')) { $TimeoutSec } else { 1200 }
+$scenTimeout = 360
+$tm = Select-String -LiteralPath $scenarioFile -Pattern '^\s*timeout\s+(\d+)' | Select-Object -First 1
+if ($tm) { $scenTimeout = [int]$tm.Matches[0].Groups[1].Value }
+$runLimit = [math]::Min($supTimeout, $scenTimeout)
+$lifetimeSec = [math]::Max(360, [math]::Min($runLimit, 1200))
+if ($runLimit -gt 360) { Write-Host "long run: steps limit $runLimit s, game lifetime cap $lifetimeSec s (the scenario's timeout)" }
+$supArgs = @('--game-dir', $GameDir, '--mod', $mod, '--scenario', $scenarioFile, '--run-dir', $run, '--timeout-s', $supTimeout)
 $places = Join-Path $PSScriptRoot 'places.txt'
 if (Test-Path $places) { $supArgs += @('--places', $places) }  # the scenario's "goto <name>"
 if ($Hold) { $supArgs += '--hold' }
@@ -184,7 +216,7 @@ if ($GuestSeed -ne 'full') { $supArgs += @('--guest-seed', $GuestSeed) }
 if (-not $LauncherIni -and (Select-String -Path $scenarioFile -Pattern '^\s*launcherini\s' -Quiet)) { $LauncherIni = $true }
 if ($LauncherIni) {
     # Exactly what the launcher's Local test button writes (MakeLocalTestInis + MakeSessionIniText), into the run folder.
-    $launcher = Join-Path $bin 'StrandedTogether.exe'
+    $launcher = $launcherExe
     if (-not (Test-Path $launcher)) { throw "missing $launcher (build st_launcher first)" }
     $iniDir = Join-Path $run 'launcher-ini'
     & $launcher --write-session local-test --out $iniDir --game-dir $GameDir | Out-Host
@@ -202,7 +234,7 @@ if ($NoGameStdout) { $supArgs += '--no-game-stdout' }
 # on an unchanged build is not repeated. Never fails the run.
 try {
     $stampLines = @(foreach ($f in 'winhttp.dll', 'StrandedTogether.exe', 'st_testenv_supervisor.exe', 'st_textool.exe') {
-        $p = Join-Path $bin $f
+        $p = if ($f -eq 'winhttp.dll') { $mod } elseif ($f -eq 'StrandedTogether.exe') { $launcherExe } else { Join-Path $bin $f }
         if (Test-Path -LiteralPath $p) { '{0}={1}' -f $f, (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
     })
     Set-Content -LiteralPath (Join-Path $run 'run-stamp.txt') -Value $stampLines -Encoding ascii
@@ -214,7 +246,7 @@ if ($Hold) {
     @{ pid = $p.Id; run = $run; started = (Get-Date -Format s) } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'session.json') -Encoding ascii
     New-Item -ItemType Directory -Force (Join-Path $run 'inbox') | Out-Null
     Set-Content -LiteralPath (Join-Path $run 'inbox\alive') -Value (Get-Date -Format o) -Encoding ascii
-    $deadline = (Get-Date).AddSeconds(360)
+    $deadline = (Get-Date).AddSeconds($lifetimeSec)
     while (-not (Test-Path (Join-Path $run 'session-ready.txt')) -and -not $p.HasExited -and (Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 500
         Set-Content -LiteralPath (Join-Path $run 'inbox\alive') -Value (Get-Date -Format o) -Encoding ascii

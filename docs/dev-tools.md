@@ -25,7 +25,8 @@ save; `dev_status 1 1` acts as a real save to prove the refusal.
 Within the area the save is in (complete-100: area 200 in every slot). Far jumps stream in after the teleport: the mod places
 Sam again when he falls more than 5 m below the target (ground not loaded yet) and the step waits until he stands there; 3.3 to
 8 s for 0.1 to 4 km (`20261121-084610-goto-places`). Gaps: no cross-area travel yet (leads in debug-actions.md "Not done");
-places of area 100 (Capital / Port Knot City) need a save there (`dev_places` on the story pack's early slots); "Fragile's
+places of area 100 (Capital / Port Knot City) need a save there (`dev_places` on the story pack's early slots; round 37: `ckc`
+and `incinerator-ckc` added from point 11); "Fragile's
 safehouse" is not a delivery point of area 200: which spot is meant is open.
 
 Round 35 S0: before `settled`, a static-layer ray under Sam checks the ground. If he still hangs at the height PlaceOn was
@@ -54,12 +55,73 @@ marker or the one picked; `marker-teleport.txt` adds markers through the game's 
 | Boots' durability | `dev_boots 0` read, `dev_boots 1 <percent>` set (SetShoesLifeByRate), `dev_boots 2 1` a 1 s meter, `dev_items 1` new boots |
 | God mode / ammo / refill | `dev_god 2`, `dev_ammo 1`, `dev_refill` |
 | Weapons and gear (round 22; `20261125-130606-dev-give-solo`) | `dev_give 1` weapons, `2` throwables, `3` tools, `4` equipment, `5` supplies, `6` late, `7` custom; `dev_give 0 <code> [count]` one listed code (the page's **Give ...** buttons; sandboxed saves only; up to `dev_give_max_kg` 30 kg a press; `dev-give-solo.txt`) |
+| Delivery cargo (round 37; `20261203-225142-dev-cargo-solo`) | `dev_cargo 1 <n> [count]` one of 6 listed order cargo NameCodes (`6 <code>` by code), `2` drop the newest given piece, `3` pick it up again, `4` status, `5` the game's cargo catalogue, `7 <percent>` wear the newest given piece on Sam (round 40 G55: its contents life and coating, for the cargo condition sync; `two-games-cargo-cond`) (sandboxed saves only; dev_give's switch and budget; `dev-cargo-solo.txt`; docs/debug-actions.md "Dev cargo") |
+| Death (round 38; `20261204-003528-two-games-guest-down-open`) | `dev_kill`: Sam's health to 0 through the game's own health setter (sandboxed saves only; "Dev kill" below) |
+| Game Over (round 38; `20261204-011014-two-games-guest-gameover`) | `dev_gameover [reason]`: the game's own GameOver request, a voidout's by default (sandboxed saves only; "Dev gameover" below) |
+| A faint (round 38; `20261204-015347-two-games-host-faint`) | `dev_faint [x y [z]]`: the game's own Faint request, Sam wakes at the point given (sandboxed saves only; "Dev faint" below) |
+| A fast travel (round 41; `two-games-fasttravel-follow`) | `dev_fasttravel [id] 1`: the game's own FastTravel to construction point `id`, else the nearest base / shelter of this area more than 1 km away with a private room (sandboxed saves only; from the open world it stays black in the room setup, so the `1` forces it; "Dev fasttravel" below) |
+| A native info-log line (round 40; `20261204-083614-native-infolog-solo`) | `dev_infolog 1 [n]` a test line, `2 <0..4>` a localized order / delivery line, `3 [n]` the same line twice, `0` the status (sandboxed saves only for posts; docs/debug-actions.md "Dev infolog") |
+| Raw materials and a road devote (round 45; `20261205-202251-two-games-road-devote`) | `dev_cargo 11 <material 1..5> [n]` the game's n-th raw material piece of that kind (2 metals: 200 a piece); `resource_ledger 3` the material pieces Sam carries; the guest's `world_sync 20 <id \| 0> [material]` her dev devote at an auto-paver (her pieces off her Sam, sent to the host as a road spend: he applies and pays it); the host's `world_sync 21 <n>` refuses her next n devotes (hidden runs) (sandboxed saves only; docs/coop-session.md "Roads and signs") |
 | A story point | `start story <n>` with `-SeedSaves story-pack`, or `story_load <n>` in the world |
 
-Not done: cargo (weapons and gear are given with `dev_give` through `CreateAndAddBaggageToPlayer` `0x142CD6A60`; cargo and
-the catalogue's special entries are refused), an enemy
+Not done: delivering dev_cargo's cargo at a terminal (a piece made by NameCode belongs to no order, so no terminal lists it:
+docs/debug-actions.md "Dev cargo"; the catalogue's special entries stay refused), an enemy
 "here" (`MultiSpawnpoint_ExportedSpawn` / `AIBehaviorGroup_ExportedSpawn` are leads), a vehicle moved to a place (spawn one
 there instead).
+
+Read-only censuses, with no tier gate (they write nothing): `enemy_census` (docs/debug-actions.md "Enemy census") and, round
+37 (roadmap G28), `actor_census <tag> [kinds] [radius]`, the delivery bots, floating carriers and world cargo with keys
+that match across two worlds (docs/debug-actions.md "Actor census"; `two-games-actor-census`,
+`tools\testenv\actor-census-compare.py`).
+
+### Dev kill (`dev_kill`; round 38, roadmap G31)
+
+Sam dies: his health goes to 0 through the game's own health setter `0x1427400F0` (flag 1, so no mission damage stat), which
+asks for PlayerDied; the game's own death, Seam and Game Over follow. It exists to test the guest's open-world down
+(docs/coop-session.md "The guest down in the open world"): `@guest action dev_kill` in `two-games-guest-down-open`. World class
+(dev tools on, a sandboxed save only: never on a real save), refused during a goto, carried, or out of play; byte-checked
+(the setter's entry, write and PlayerDied request, and RecoverFull's call of it) and run under `__try`. God mode or
+ride_together's death guard keeps him alive (`NOT dead`). Details and logs: docs/debug-actions.md "dev_kill".
+
+**Damage** (round 38, roadmap G36): `dev_kill <h>` with `h` > 0 sets his health to `h` instead (below the current value, else
+refused): he lives. (It was the partner status test; that display was reverted at the user's request, native UI only:
+docs/real-partner-body.md section 10.7.) Same gate, byte checks, setter and `__try`; log `[dev]
+damage #n: Sam's health H -> h / M (the game's health setter 0x1427400F0): he lives`. Not on the page's button (it kills).
+
+### Dev gameover (`dev_gameover`; round 38, roadmap G32)
+
+The game's own Game Over: the script command DSMissionLogicCommand GameOver `0x1433C9A60` posts a GameOver request (type 1,
+reason 13 by default, a voidout's; no mission) to the flow manager; the Seam, the voidout cutscenes and the Game Over screen
+follow (about 90 s before its menu takes input). It exists to test the guest's Game Over (docs/coop-session.md "The guest's
+Game Over"): `@guest action dev_gameover` in `two-games-guest-gameover`. World class (dev tools on, a sandboxed save only:
+never on a real save), refused during a goto, carried, out of play, without the flow manager, or within 20 s of the last;
+byte-checked (the command and the two targets it names) and run under `__try`. Details and logs: docs/debug-actions.md
+"dev_gameover".
+
+### Dev faint (`dev_faint`; round 38, roadmap G35)
+
+Sam faints as when MULEs knock him out: the flow manager's Faint request `0x14341F3D0` runs the game's Faint flow (gs bit 14,
+the fade, the move to the wake point, the fade in), without the knock-down animation or a cargo theft. The wake point is
+`x y [z]`, else the game's own (`0x14269B150`, always logged; it was Sam's own position in the hidden runs). It exists to test
+the faint's banner and regroup (docs/coop-session.md "A faint"): `action dev_faint <x y z>` on the host and `@guest action
+dev_faint <x y z>` in `two-games-host-faint`. A long move ends on the loading screen's "Resume Game", which waits for a press:
+the op presses it for the hidden player (story_jump's checked OnPressAccept), only within 120 s of its own faint. World class
+(dev tools on, a sandboxed save only: never on a real save), refused during a goto, carried, out of play, without the flow
+manager, or within 30 s of the last; byte-checked (the request, its record id 5, the flow's gs request, the wake point, and
+Sam's faint state's four operands) and run under `__try`. Details and logs: docs/debug-actions.md "dev_faint".
+
+### Dev fasttravel (`dev_fasttravel`; round 41, roadmap G57)
+
+Sam fast-travels as a mission script makes him: `DSMissionLogicCommand FastTravel 0x1433C9A10(point id)` posts the flow
+manager's FastTravel flow (record 8: gs bit 12, the fade, Sam put at the construction point in this area, the fade in). The
+point is `id` (a delivery point's locator id), else the nearest place of this area's place list more than 1 km away; the op
+looks the point up first with the flow's own lookup (`0x142C57350`), since the flow does not check it. It exists to test the
+fast travel follow (docs/coop-session.md "Fast travel"): `action dev_fasttravel 0` on the host and `@guest action dev_fasttravel
+0` in `two-games-fasttravel-follow`. A loading screen's "Resume Game" is pressed for the hidden player as dev_faint's. World
+class (dev tools on, a sandboxed save only: never on a real save), refused during a goto, carried, out of play, without the
+flow or point manager, or within 30 s of the last; byte-checked (the command and its two operands, the request and its record
+id 8, the flow's gs request, the point lookup and the flow's call of it) and run under `__try`. From the open world it does not complete: in runs `20261204-155036` (a terrorist camp's point, no room) and `20261204-160842` (the prepper shelter 'Evo-devo Biologist', point 216, with a room) the game went straight to `PrivateRoom|FastTravel|Loading|SystemPause|DirectIntoPrivateRoom`, then stayed black in `PrivateRoom|FastTravel|Setup|DirectIntoPrivateRoom` for 90 / 140 s (the flow travels through the destination's private room: its first state hands the point to `0x1426B99C0`, which keeps the point's `+0xC0` as the room, `0x1FFFFF` none). So the op refuses unless forced (`dev_fasttravel <id> 1`; the game must then be closed), takes only a point with a room (`+0xC0`), and its automatic pick takes delivery bases, prepper shelters and safe houses (place types 0..4). Details and logs:
+docs/debug-actions.md "dev_fasttravel".
 
 ## Story tools
 
@@ -68,7 +130,8 @@ there instead).
 | | How | Where |
 |---|---|---|
 | Read the story state (episode, the orders in progress, what is done) | `[story]` log line on every change, 1 Hz while in a world | host and guest, any session with the dev tools on (read only) |
-| Dump it | `story 0` (summary), `story 1` (every main / sub order), `story 2` (the story points), `story 3` (may this game load one?) | debug actions, and the Dev tools page's buttons |
+| Dump it | `story 0` (summary), `story 1` (every main / sub order), `story 2` (the story points), `story 3` (may this game load one?), `story 4` (the world progress: each place's connection level and points, the Q-pid units; round 39 G44) | debug actions, and the Dev tools page's buttons |
+| Raise a connection level | `story 5 n`: place n's level up by one, through the game's own `SetForceFirendshipOfHouseholdByGGUUID` (round 39 G44; docs/coop-session.md "World progress") | sandboxed saves only; never the guest |
 | Show it | the **Story** section at the top of the Dev tools tab (F9): the state line, the story points, **Load story point** | in game |
 | Go to a story point | `story_load <n>`: the game's own Load Game of `manualsave<n>` | sandboxed saves only (Local test, hidden runs); never the guest of a host-held save session |
 | Keep story points | `tools\testenv\Story-Library.ps1`: a library of saves at known story points, packed into one test-save folder | `testenv-saves\story` and `testenv-saves\story-pack` (git-ignored) |
@@ -161,6 +224,11 @@ The library today (`-Probe 20261120-045106-story-points`):
 `testenv-saves\story-pack` (its layout is `<folder>\DeathStrandingDC\<slots>`). Continue loads the newest entry; then the
 Dev tools page's Story section (or the game's own Load Game menu) goes to any other.
 
+Which seeds the co-op playthrough still needs, episode by episode, and in what order to capture them:
+docs/playthrough-plan.md (roadmap G26 / G30). Round 37 (G26): a hidden run cannot make the first one, the Episode 1 body bag
+(it is Order 3, id 30, not Order 2; a lab start of Order 3 makes no bag: `probe-body-bag`); the plan's "Seeds to capture"
+gives the steps to capture it by hand and the check run `story-seed-bodybag`.
+
 ### `story_load`: how it loads
 
 In a world only (session global set, a local player, nothing loading; menus and cutscenes are fine, as for M1's guest,
@@ -196,7 +264,7 @@ sandbox-only behind the same rule.
 
 ### Byte checks (`story_state.cpp kSites`)
 
-On the first tick: `[story] story tools: 27/27 byte checks ok; probe on, load on`. A mismatch turns off the probe or the load
+On the first tick: `[story] story tools: 32/32 byte checks ok; probe on, load on, order names on` (round 39: the last 5 are the order names', docs/coop-session.md "The host's orders on the guest's screen"). A mismatch turns off the probe or the load
 (`[story] byte check FAILED: <site>`, the page shows `Off (game build differs): story probe: <site>`).
 
 | Check | Address | Gates |
@@ -211,6 +279,11 @@ On the first tick: `[story] story tools: 27/27 byte checks ok; probe on, load on
 
 The game calls are SEH-wrapped as a last resort only; every pointer and object is checked first. A fault turns that part off
 for the run.
+
+Round 40: `story::MissionInfoOf(id, &view)` (story_state.hpp `InfoView`: the info, its resource, `+0x2C` state, `+0x2A`
+order state, `+0x30` flags, the resource's `+0x46` kind) reuses the "mission info by id" check above (no new site); a fault
+in the lookup turns the probe off. Its user is the order list's show / hide mirror (docs/coop-session.md "The host's orders
+in her native order list", the `order_track` action in docs/debug-actions.md), which has its own 5 byte checks.
 
 ### Proof runs (hidden, foreground, one at a time)
 
@@ -231,7 +304,8 @@ for the run.
 * No free story jump at the title (use the game's Load Game there). Round 32 adds an order start, a lab-tier complete and the
   episode set inside a loaded world: "Story jump tools" below.
 * The library holds five points (the prologue to Order 5, and post-game); Episodes 3..14 need saves made in sandboxed play
-  (`-FromSandbox` / `-FromRun`). Building them needs real play (bosses, cutscenes): not automated.
+  (`-FromSandbox` / `-FromRun`). Building them needs real play (bosses, cutscenes): not automated (round 37 G26: not even the
+  body-bag point, see above). The library holds 10 entries; the playthrough plan needs 18.
 * A save's `[Slot]` title is in the language it was made in (complete-100's is Portuguese); non-ASCII shows as `?`.
 * Reading the facts of a save file offline (without loading it) would need the save's compression format: not done; the
   library's states come from loading each entry (`-Probe`).
@@ -253,7 +327,16 @@ game-server writes), the linear order probe, and the area jump to 500 / 600 and 
   the host's game holds the world (jump on the host; story follow brings its next save to you)`.
 * **Lab** (`story_order 2` complete, `4` fail): sandbox, and a hidden run or `story_lab=1` in session.ini (default 0): `refused:
   lab tool, it fakes an order result the game may report online (hidden runs, or story_lab=1 in session.ini)`.
+  Round 39 (G41): the one lab op allowed on the guest of a host-held save is `story_order 2`, in a hidden run, with her saves
+  redirected and the guest lock active (`DecideJump`'s `guest_lock_test`): the stand-in for her terminal delivery, which the
+  lock refuses (coop-session.md "The guest lock").
 * Read-only ops (`story_order 0`, `story_area -2`, `story_cut 0` / `4`) need only the dev tools on.
+* Round 37 (G29): `story_order N` means the record `storyrules::PickOrderRecord` picks among every main / sub record with
+  Order No. N: a running one (the record `story 0` lists) first, then a story id over a DC nightmare rematch (ids 20000-29999,
+  `ds/mission/nightmare_mission`: DSMainMissionResource with EpisodeId -1 and no order point; 25130 / 25320 / 25430 / 25500 /
+  25610 / 25630 / 25640 carry Orders 1-7, 20130 / 20430 / 20610 / 20615 / 20640 their base orders 16 / 46 / 64 / 65 / 68).
+  Before round 37 the first match won, so Orders 1-7 read the nightmare record (Order 2 -> 25320 while 20 ran), and the
+  round 32 `story-order-start` / R3 start and lab complete of "Order 4" acted on 25500, not Order 4 (id 50).
 * Round 35 S2, `story_order_id <op> <id>` (route C: a mission by its id, for the post-game ones the Order No. list does not reach,
   e.g. `1 20615`, the Higgs rematch): ops 0 log, 5 go to its order point, 1 start only, with `story_order 1`'s sandbox tier,
   world gate and `OrderStartCheck`; never a complete or a fail (no lab ops at all), never the episode set (a mission of a later
@@ -390,14 +473,17 @@ census, "Loaded only"), **Play cutscene**, **Stop**, **Restore Sam**, **Log row*
 | `story-area-jump` | story point 14, `story_area 500` and `-1` back |
 | `story-area-jump-600`, `story-area-jump-510-520` | the Beach; WW2 then Vietnam then back (a chain returns to its first origin) |
 | `story-save-point` | story point 13, `story_save 1`: the slot it lands in, the slot list after |
-| `story-order-start` | story point 12, Order 4: log, start, then (lab) complete |
+| `story-order-start` | story point 12, Order 4: log, start, then (lab) complete (before round 37 this acted on 25500, see G29) |
+| `story-order-pick` | round 37 G29: points 11 / 10 / 13, `story_order 0 N` reports the in-progress id `story 0` lists (Order 2 id 20, 1 id 10, 5 id 60, 6 id 65); point 12, Order 4 is id 50, not 25500, then its start and `gear 0` (R3 on the right record) |
+| `probe-body-bag` | round 37 G26: point 11, Orders 2 and 3 (`story_order 0`), `dev_places` (area 100), `gear 0`, the world-cargo census, `story_cut 0` and the cs01 rows' scene origins; then (lab) Order 2 completed and Order 3 started and the same reads: can a hidden run make the body-bag seed? No: no body bag appears (run `20261203-233152-probe-body-bag`; docs/playthrough-plan.md "Seeds to capture") |
+| `story-seed-bodybag` | round 37 G26, after the seed is captured by hand (entry 05, `manualsave15`): it loads as Episode 1 with Order 3 (id 30) running, Sam's carrier holds a piece, the census shows a held order piece; `gear 0` logs the bag's case, model and attribute. Not run yet (no seed) |
 | `story-order-linear` | story point 13, `story_order 1 39`: does the order's graph change the area? |
 | `boss-probe-higgs-order-id` | story point 14, `story_order_id 0 / 5 / 1 20615`: does the post-game Higgs mission start by its id, and is a DSHiggsGameActor there after it (the census at 5 / 15 / 30 s)? |
 | `boss-probe-higgs-rematch` | round 35 rematch, route 1: story point 14, `story_area 600 b01`, then `story_order_id 1 20615` in area 600 and `story_scene 1 20615` (ActivateMissionLargeScene): does BossBattle hold, does the mission's large scene run, and is a DSHiggsGameActor there (the census at 5 / 15 / 30 s, tags 151-153; tag 154 at the fight scene's origin)? |
 | `boss-puppet-probe-higgs` | round 35 puppet Higgs, probe 1: the rematch's route, then `boss_puppet 0` (his model against Sam's 77-joint BE39C83F skeleton, the ground under him), the attack probe, `enemy_attack` / `enemy_ctx 0x58`, body 12 by Sam and 40 s of the fight with `boss_probe_zero_amount=1`: does body 12's pose map onto him by index, what are his rounds (U1s), does he melee (U1m)? |
 | `story-cut-play` | story point 13, `story_cut 4 16`: the scene not streamed and its distance from Sam (out of range: `story_cut 1` would be refused), `story_cut 5 16`, the network spawned in its wait loop, `story_cut 1 16` (its play fact), the wait loop left and the fact back, the skip (scene 2 / 4), the end line, `story_cut 3` |
 
-The order complete is in `story-order-start` only: never in a non-probe scenario.
+The order complete is in `story-order-start` and `probe-body-bag` only: never in a non-probe scenario.
 
 ### Gaps
 

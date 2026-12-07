@@ -2,6 +2,9 @@ Stranded Together @VERSION@ (build @BUILD_ID@)
 Two-player online co-op for DEATH STRANDING DIRECTOR'S CUT (Steam).
 A fan project, not affiliated with Kojima Productions, 505 Games or Sony.
 
+Joining a friend for the first time? Read stranded_together\FRIEND-GUIDE.txt:
+install, Join, what to try, sending logs and uninstall in plain words.
+
 WHAT YOU NEED
 - DEATH STRANDING DIRECTOR'S CUT from Steam, Windows 10 or 11.
 - Steam running and logged in (LAN mode and the solo tests work without it).
@@ -13,12 +16,15 @@ INSTALL
    CUT, then Manage > Browse local files. It is the folder with ds.exe.
 3. Extract everything from this zip into that folder: StrandedTogether.exe,
    winhttp.dll and the stranded_together folder go next to ds.exe.
-   Replace the files if Windows asks.
+   If Windows asks to replace winhttp.dll on a first install, choose Skip:
+   another program already uses that file and the launcher will tell you.
+   When you update Stranded Together over an older version, choose Replace.
 4. Start StrandedTogether.exe from the game folder.
 
 The launcher checks its folder, the game version and that winhttp.dll is the
-one from this zip (stranded_together\package.json). If another program's
-winhttp.dll is already there, it says so and never replaces it.
+one from this zip (stranded_together\package.json). If you kept another
+program's winhttp.dll, the launcher says so, never replaces it and does not
+start co-op.
 
 Starting the game from Steam on its own runs it unmodded: co-op is on only
 for a game started from StrandedTogether.exe (each start writes a one-shot
@@ -44,7 +50,11 @@ DEBUG
   game's crash report), Disable / Enable mod (renames winhttp.dll to
   winhttp.dll.disabled and back) and Clear session (deletes session.ini).
 - To report a problem: Tools > Collect logs puts a zip on your Desktop.
-  Join codes, secrets and Steam IDs are removed.
+  Join codes, secrets, Steam IDs, addresses and your user name are removed.
+  If the launcher does not start, double-click
+  stranded_together\Collect-Logs.bat: it makes the same zip.
+  Crash dumps are only added when you tick "Include crash dumps" (or run
+  Collect-Logs.bat -IncludeDumps): they may contain identifiers.
 
 UPDATES
 The launcher checks GitHub for a newer release each time it starts (switch
@@ -53,9 +63,12 @@ the new zip, checks it, swaps the files and restarts the launcher. Close the
 game first. Releases: https://github.com/TrollTaylor/stranded-together/releases
 
 UNINSTALL
-Quit the game, then delete StrandedTogether.exe, winhttp.dll and the
-stranded_together folder from the game folder (or use Debug > Disable mod to
-keep the files but play unmodded).
+Quit the game, close the launcher, then double-click
+stranded_together\Uninstall.bat: it removes StrandedTogether.exe, winhttp.dll
+(only when it is Stranded Together's) and the stranded_together folder, and
+keeps the host's save backups (stranded_together\backups) unless you run
+Uninstall.bat -RemoveBackups. Or delete those three by hand. Your saves are
+never touched. Debug > Disable mod keeps the files but plays unmodded.
 
 LICENCES
 stranded_together\THIRD_PARTY_NOTICES.txt: MinHook (BSD 2-clause) and

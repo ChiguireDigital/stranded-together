@@ -1,0 +1,102 @@
+# Round 41 (M7 G59, docs/coop-session.md "The host on her map"): the host on the guest's map as one of the game's own user
+# markers (partner_map.cpp), never on the host's. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-partner-map -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed); partner_map_marker=1 (the default). Both in
+# Central (area 200) at Mountain Knot City.
+# A. Together: no marker (the host is near). The host goes to Heartman's Lab (504 m): within 3 s she has the marker (route E
+#    unless the save's own routes hold E), one line in her info log, her map (START, the cuff map) screenshot shows it.
+# B. The host goes on to the Doctor (351 m further): 2 s after his goto settled the marker is within 4 m of his pose (moved
+#    by the game's add in the same slot: still one partner marker in her pool); her map again.
+# C. Off for now (partner_map 1 0): removed by the game's own remove, none left in her pool; on again: placed again.
+# D. The host teleports to her (Teleport to partner): removed (the host is near).
+# The host: "[pmap] host: partner marker off on the host" and his pool's marker count the same at the start and the end
+# (nothing is added to his world; the run's own check: his saves unchanged).
+# Pass: every step; no FAULT / FAILED lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: partner-map host-save
+role host
+graphics low
+timeout 330
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[config\] partner_map_marker=1
+@guest waitlog 5 \[pmap\] guest: partner marker on: one of the game's own user markers
+waitlog 5 \[pmap\] host: partner marker off on the host
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+wait 3000
+@both action log_positions
+action dev_marker 0
+waitnew 5 \[dev\] markers: [0-9]+ active in the pool
+@guest action partner_map 0
+@guest waitnew 5 \[pmap\] pool: [0-9]+ user marker\(s\), 0 of them the partner marker
+# ---- A. the host 504 m away
+log HOST: GOTO HEARTMAN'S LAB (504 M)
+goto heartman
+wait 1000
+action log_positions
+@guest waitlog 15 \[pmap\] guest: partner marker [A-E]0 \(id [0-9]+\) placed at the host
+@guest waitlog 5 \[pmap\] guest: notice: ".* is on your map: route [A-E]"
+@guest action partner_map 0
+@guest waitnew 5 \[pmap\] pool: [0-9]+ user marker\(s\), 1 of them the partner marker
+@guest screenshot 01-guest-world
+@guest pad START 150
+@guest wait 3000
+@guest screenshot 02-guest-map
+@guest pad A 150
+@guest wait 1500
+@guest screenshot 03-guest-map-after-a
+# the map's cursor down toward Heartman's Lab (south of Mountain Knot City, below the first view): the E marker at the lab
+@guest pad none 450 ly=-32767
+@guest wait 1000
+@guest screenshot 03b-guest-map-south
+@guest action partner_map 0
+@guest pad B 150
+@guest wait 1500
+@guest pad B 150
+@guest wait 2500
+# ---- B. the host 351 m further: the marker follows within 2 s
+log HOST: GOTO THE DOCTOR
+goto doctor
+wait 2000
+action log_positions
+@guest action partner_map 0
+@guest waitnew 5 \[pmap\] status \(guest\): on; .* [0-3]\.[0-9] m from the host's pose
+@guest action partner_map 0
+@guest waitnew 5 \[pmap\] pool: [0-9]+ user marker\(s\), 1 of them the partner marker
+@guest pad START 150
+@guest wait 3000
+@guest screenshot 04-guest-map-moved
+@guest pad A 150
+@guest wait 1500
+@guest screenshot 05-guest-map-moved-after-a
+@guest pad B 150
+@guest wait 1500
+@guest pad B 150
+@guest wait 2500
+# ---- C. off for now, on again
+@guest action partner_map 1 0
+@guest waitnew 5 \[pmap\] guest: partner marker [A-E]0 removed: switched off for now
+@guest action partner_map 0
+@guest waitnew 5 \[pmap\] pool: [0-9]+ user marker\(s\), 0 of them the partner marker
+@guest action partner_map 1 1
+@guest waitnew 5 \[pmap\] guest: partner marker [A-E]0 \(id [0-9]+\) placed at the host
+# ---- D. the host back with her: removed (near)
+log HOST: TELEPORT TO THE GUEST
+action teleport_to_partner
+waitworld 30
+@guest waitlog 15 \[pmap\] guest: partner marker [A-E]0 removed: the host is near
+@guest action partner_map 0
+@guest waitnew 5 \[pmap\] pool: [0-9]+ user marker\(s\), 0 of them the partner marker
+action dev_marker 0
+waitnew 5 \[dev\] markers: [0-9]+ active in the pool
+@both action log_positions
+nolog \[pmap\] guest
+@guest nolog \[pmap\].*FAILED
+@guest nolog \[dev\] map markers: byte check FAILED
+@guest nolog \[dev\] map markers: the game's user marker (add|remove) faulted
+nolog \[dev\].*FAULT
+@guest nolog \[dev\].*FAULT
+@guest quit
+wait 3000
+quit

@@ -137,6 +137,7 @@ bool SehRain(uptr fn, uptr ws, const double* p, float* out) noexcept {
 // ================================================================ state (game thread unless marked)
 std::atomic<bool> g_stop{false};  // EmergencyStop (any thread): nothing is called, sent or refreshed again
 int g_rain = 0;                   // bt_rain from session.ini
+bool g_rain_cargo = true;         // bt_rain_cargo (round 40 M6 G55): 0 = no spot reaches our Sam
 int g_level_cfg = 0;              // bt_sync from session.ini
 int g_role_cfg = 0;               // 1 host, 2 guest, 0 another
 bool g_on = false;                // a two-game session with bt_sync >= 1
@@ -418,6 +419,7 @@ void EvalSlot(unsigned i, const TickCtx& c) {
     R::SpotVerdict v;
     R::RainSpotIn in;
     in.bt_rain = g_rain, in.source_live = live, in.real_save = RealSaveGate(), in.not_playing = c.playing_why, in.carried = c.carried;
+    in.cargo_wear = g_rain_cargo;
     in.my_dist_m = c.me_ok ? H::Dist2D(c.me, x.pos) : -1.0;
     in.radius = x.radius;
     const unsigned used = g_book.Count(H::SlotState::live);
@@ -435,7 +437,7 @@ void EvalSlot(unsigned i, const TickCtx& c) {
     switch (v.call) {
         case R::SpotCall::make: {
             if (!x.made_once) RawCheck(i, "-0 s", c.now_ms);
-            const float life = R::RainSpotLife(in.real_save);
+            const float life = R::RainSpotLifeFor(in.real_save, in.cargo_wear);
             if (!SehSpot(I::Addr(kSpotRainFn), ws, x.pos, x.radius, life, Owner(i))) {
                 g_spot_dead = true;
                 Line(c.now_ms, true, "rain spot call FAULTED (%s slot %u): rain spots off for this run", UserName(x.user), i);
@@ -521,12 +523,15 @@ void ViewReset() { g_rx.view = R::HuntView{}; }
 
 void Install(const Config& config) noexcept {
     g_rain = R::CfgLevel(config.bt_rain, 1);
+    g_rain_cargo = config.bt_rain_cargo >= 1;
     g_level_cfg = config.bt_sync;
     g_role_cfg = config.role == Role::host ? 1 : config.role == Role::guest ? 2 : 0;
     g_on = g_role_cfg != 0 && g_level_cfg >= 1;
     if (!g_on) return;
-    Log("[bt] hunt: HUNT on (bt_sync %d; sent and taken once the partner's hello offers cap 0x400); rain spots %s (bt_rain=%d)", g_level_cfg,
-        g_rain < 1 ? "off" : g_level_cfg < 2 ? "off (bt_sync 1 applies nothing)" : "on", g_rain);
+    Log("[bt] hunt: HUNT on (bt_sync %d; sent and taken once the partner's hello offers cap 0x400); rain spots %s (bt_rain=%d); %s (bt_rain_cargo=%d)",
+        g_level_cfg, g_rain < 1 ? "off" : g_level_cfg < 2 ? "off (bt_sync 1 applies nothing)" : "on", g_rain,
+        g_rain_cargo ? "a spot may reach our Sam and wear his cargo" : "no spot within 110 m of our Sam's (held: his cargo never wears from one)",
+        g_rain_cargo ? 1 : 0);
 }
 
 void OnHello(const PeerHello& peer) noexcept {

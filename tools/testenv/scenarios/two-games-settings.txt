@@ -1,0 +1,124 @@
+# Round 48 (M14 G126, docs/coop-session.md "Difficulty between the two games"): the game difficulty compared between the two games
+# (settings_match.cpp). Each game reads its profile's GameDifficulty (EDSPlayerProfileValueType 6 at [[0x147BE6A48] + 0x260 + 0xA0])
+# and the game's forced value, sends it as SETS (SCN1 type 14) to a partner whose scene CAPS say kCap2Settings and compares what the
+# two play by; a mismatch posts one line in the game's own info log on each game (no banner: the native-UI rule).
+# Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-settings -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files as they are (host_save=1, dev_tools=1; both games sandboxed); settings_match=1 (the default),
+# difficulty_follow=0 (the default). The test op settings_match 1 <d> stands in for the options menu (it writes the profile byte the
+# menu writes; both games' profiles are scratch copies in a hidden run and never marked for saving).
+# 0. Both set to Easy (host first, then the guest): the compare reads the same on both (the status line).
+# A. The guest changes to Hard: her '[settings] guest: our difficulty changed #n: Easy -> Hard (test)', his rx of Hard, both
+#    'difficulty compare: ... MISMATCH', and on each game ONE info-log line ("Difficulty differs: you play on ..."), posted by the
+#    game's info log ([nativeui] post) once the mismatch has lasted 3 s; line #1 on each game: the passing mismatches of step 0 and
+#    of the follow (C) post nothing; a screenshot of each.
+# B. The guest back to Easy: both 'the same', 'match again (no line posted)'.
+# C. The opt-in follow (settings_match 2 1 on the guest: the same as difficulty_follow=1): the host to Very Easy -> her follow
+#    'Easy -> Very Easy (the host's); read back yes'; her own change to Hard is set back to Very Easy; follow off: her own Easy back.
+# D. Both back to their own values (-3).
+# Pass: every step; no FAULT / FAILED / NOT queued lines; the run's own checks (host saves unchanged, 0 game-server writes, steam
+# stats guard).
+# covers: settings
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] settings_match=1 difficulty_follow=0
+@guest waitlog 5 \[config\] settings_match=1 difficulty_follow=0
+waitlog 5 \[settings\] host: settings_match=1 difficulty_follow=0; byte checks: the difficulty reads ok
+@guest waitlog 5 \[settings\] guest: settings_match=1 difficulty_follow=0; byte checks: the difficulty reads ok
+waitlog 5 \[settings\] host: our difficulty: .* \(profile byte [0-9]+\)
+@guest waitlog 5 \[settings\] guest: our difficulty: .* \(profile byte [0-9]+\)
+@guest waitlog 5 \[gate\] online gate ON \(guest, locked for the session
+@guest waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[2367ABEF][0-9A-F]{7}\)
+waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[2367ABEF][0-9A-F]{7}\)
+waitlog 30 \[settings\] host: SETS sent #1:
+@guest waitlog 30 \[settings\] guest: SETS sent #1:
+waitlog 30 \[settings\] host: the partner's difficulty rx #1:
+@guest waitlog 30 \[settings\] guest: the partner's difficulty rx #1:
+waitlog 60 \[sync\] partner body:
+@guest waitlog 60 \[sync\] partner body:
+wait 3000
+@both action log_positions
+@both action settings_match 0
+# ---- 0. both on Easy (the guest first: no intermediate pair names Hard)
+log BOTH: EASY
+@guest log BOTH: EASY
+@guest action settings_match 1 1
+@guest waitnew 5 \[settings\] guest: test: our difficulty .* -> Easy \(settings_match 1 1\)$
+action settings_match 1 1
+waitnew 5 \[settings\] host: test: our difficulty .* -> Easy \(settings_match 1 1\)$
+wait 3000
+action settings_match 0
+waitnew 5 \[settings\] host status: .*ours Easy \(test\) \(changes [0-9]+\), the partner's Easy \(test\); compare the same
+@guest action settings_match 0
+@guest waitnew 5 \[settings\] guest status: .*ours Easy \(test\) \(changes [0-9]+\), the partner's Easy \(test\); compare the same
+# ---- A. the guest changes to Hard: a mismatch, one info-log line on each game
+log GUEST: HARD
+@guest log GUEST: HARD
+@guest action settings_match 1 3
+waitnew 5 \[settings\] host: the partner's difficulty rx #[0-9]+: Hard \(test\)
+@guest waitlog 5 \[settings\] guest: test: our difficulty Easy -> Hard \(settings_match 1 3\)$
+@guest waitlog 5 \[settings\] guest: our difficulty changed #[0-9]+: Easy -> Hard \(test\)
+@guest waitlog 5 \[settings\] guest: SETS sent #[0-9]+: Hard \(test\)
+waitlog 5 \[settings\] host: difficulty compare: ours Easy, the partner's Hard: MISMATCH
+@guest waitlog 5 \[settings\] guest: difficulty compare: ours Hard, the partner's Easy: MISMATCH
+action settings_match 0
+waitnew 5 \[settings\] host status: .*ours Easy \(test\) \(changes [0-9]+\), the partner's Hard \(test\); compare MISMATCH
+@guest action settings_match 0
+@guest waitnew 5 \[settings\] guest status: .*ours Hard \(test\) \(changes [0-9]+\), the partner's Easy \(test\); compare MISMATCH
+waitlog 30 \[settings\] host: mismatch line #1 queued for the info log: Difficulty differs: you play on Easy, your partner on Hard\. Shared fights use each game's own setting\.
+@guest waitlog 30 \[settings\] guest: mismatch line #1 queued for the info log: Difficulty differs: you play on Hard, the host on Easy\. Shared fights use each game's own setting\.
+waitlog 10 \[nativeui\] post: text 0x3F549218 "Difficulty differs: you play on Easy, your partner on Hard\.
+@guest waitlog 10 \[nativeui\] post: text 0x3F549218 "Difficulty differs: you play on Hard, the host on Easy\.
+wait 1500
+screenshot 01-host-mismatch-line
+@guest screenshot 01-guest-mismatch-line
+# ---- B. back to Easy: the same, no line
+log GUEST: EASY AGAIN
+@guest log GUEST: EASY AGAIN
+@guest action settings_match 1 1
+waitnew 5 \[settings\] host: the partner's difficulty rx #[0-9]+: Easy \(test\)
+wait 2000
+action settings_match 0
+waitnew 5 \[settings\] host status: .*ours Easy \(test\) \(changes [0-9]+\), the partner's Easy \(test\); compare the same \([1-9][0-9]* mismatch
+@guest action settings_match 0
+@guest waitnew 5 \[settings\] guest status: .*ours Easy \(test\) \(changes [0-9]+\), the partner's Easy \(test\); compare the same \([1-9][0-9]* mismatch
+waitlog 5 \[settings\] host: the difficulties match again \(no line posted\)
+@guest waitlog 5 \[settings\] guest: the difficulties match again \(no line posted\)
+# ---- C. the opt-in follow (a sandboxed guest)
+log FOLLOW
+@guest log FOLLOW
+@guest action settings_match 2 1
+@guest waitnew 5 \[settings\] guest: difficulty follow ON for this process \(settings_match 2\)$
+action settings_match 1 0
+waitnew 5 \[settings\] host: test: our difficulty Easy -> Very Easy \(settings_match 1 0\)$
+@guest waitlog 8 \[settings\] guest: difficulty follow #1: Easy -> Very Easy \(the host's\); read back yes
+@guest waitlog 5 \[settings\] guest: SETS sent #[0-9]+: Very Easy \(follows the host's\)
+waitlog 8 \[settings\] host: the partner's difficulty rx #[0-9]+: Very Easy \(follows the host's\)
+@guest action settings_match 1 3
+@guest waitnew 5 \[settings\] guest: test: our difficulty Very Easy -> Hard \(settings_match 1 3\)$
+@guest waitlog 8 \[settings\] guest: difficulty follow #2: Hard -> Very Easy \(the host's\); read back yes
+@guest action settings_match 2 0
+@guest waitnew 5 \[settings\] guest: difficulty follow stopped \(settings_match 2 0\): her own Easy back
+@guest waitlog 5 \[settings\] guest: difficulty follow off for this process \(settings_match 2\)$
+# ---- D. both back to their own values
+log BACK
+@guest log BACK
+action settings_match 1 -3
+waitnew 5 \[settings\] host: test: our difficulty .* \(settings_match 1 -3\)$
+@guest action settings_match 1 -3
+@guest waitnew 5 \[settings\] guest: test: our difficulty .* \(settings_match 1 -3\)$
+wait 2000
+@both action settings_match 0
+waitnew 5 \[settings\] host status: settings_match 1, reads ok, on 1, partner takes SETS yes; .*info-log lines 1 queued, 0 not
+@guest waitlog 5 \[settings\] guest status: settings_match 1, reads ok, on 1, partner takes SETS yes; .*info-log lines 1 queued, 0 not; follow off \(2 write\(s\), 0 failed\)
+@both action log_positions
+nolog \[settings\].*(FAULT|FAILED|NOT queued| OFF)
+@guest nolog \[settings\].*(FAULT|FAILED|NOT queued| OFF)
+@guest quit
+wait 3000
+quit

@@ -1,0 +1,100 @@
+# Round 42 (M8 G65; docs/coop-session.md "The private room and the partner"): the guest enters the private room from the
+# field (South Knot City's BRIDGES pad, walk off and back on, hold B: Enter Private Room, as two-games-private-room), on the
+# launcher's own Local test files:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-room-hide -SeedSaves complete-100 -GuestSeed profile-only -Id round42-g65
+# A. The host stands beside her (Teleport to partner) and sees her body on the pad (shot h00).
+# B. She holds B: her game sends hidden poses with kPoseRoom (partner_room_hide=1, the default); the host's game takes her
+#    body away ("partner in the private room: body removed") and posts ONE line in his own info log: "<guest> is in the
+#    private room" (native only: no tag, no banner). While she is in the playable room: his status says no partner body
+#    (state none), shots h01 / h02 show the empty pad, and no second line.
+# C. The way out (a probe that never fails the run; the room exit is not known to be scriptable): a camera sweep (run
+#    20261204-203446) shows the room's prompts follow the camera (Examine Figures B, Use Sink, Use Toilet, Fragile Jump A,
+#    Examine Equipment Rack, Check on Lou, Customize Backpack; no exit prompt anywhere). Five nudges right face the
+#    umbrella ("Fragile Jump" on A); the pad's A, tapped or held 1.5 s, does not open it (runs 20261204-203938 /
+#    20261204-204535): she stays in PrivateRoom|bit39. Statuses and shots g10..g14 record it; if a later build gets out,
+#    the host logs "partner out of the private room" and "partner body back <s> s" (nolog "NOT back" guards it).
+# Saves unchanged and 0 game-server writes as every run.
+# covers: private-room partner-body
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+@guest waitlog 60 \[self\] showing 'fragile_suit' in place of Sam .*fit on
+waitlog 60 \[sync\] partner body: real 'fragile_suit'
+waitlog 5 \[config\] self_cutscene=\d .*partner_room_hide=1
+@guest waitlog 5 \[sync\] partner_room_hide=1:
+@guest goto south-knot
+@guest action teleport 1387.0 -1286.5 138.6
+wait 1500
+@guest pad none 1200 ly=32767
+wait 1200
+@guest pad none 1300 ly=-32767
+wait 2500
+log A. THE HOST BESIDE HER ON THE PAD
+action teleport_to_partner
+wait 2000
+pad none 900 ly=-32767
+wait 1500
+until 30 1000 \[debug\] status: partner=[0-9A-F]*[1-9A-F][0-9A-F]* state=visible => action log_status
+screenshot h00-host-her-on-pad
+@guest screenshot g00-guest-on-pad
+log B. SHE ENTERS THE PRIVATE ROOM
+@guest log PRIVATE ROOM REQUEST
+@guest pad B 2500
+@guest waitlog 15 \[room\] this player is in the private room \(game state
+@guest waitlog 5 \[room\] sending hidden poses with the private room's flag
+waitlog 10 \[room\] partner in the private room \(visit #1\): its body is taken away
+waitlog 5 \[sync\] partner in the private room: body (removed|not shown) \(hidden poses for
+waitlog 5 \[room\] notice: ".+ is in the private room" \(queued for the info log\) \(visit #1, line #1\)
+@guest until 60 1000 status: game state: \S+ \[PrivateRoom(\|bit39)?\] requested \S+ \[PrivateRoom(\|bit39)?\] phase 0 => action log_status
+@guest log PRIVATE ROOM PLAYABLE
+@guest screenshot g01-guest-room
+@guest action log_status
+action log_status
+waitnew 5 \[debug\] status: partner=0+ state=none
+screenshot h01-host-pad-empty
+wait 5000
+action log_status
+waitnew 5 \[debug\] status: partner=0+ state=none
+screenshot h02-host-pad-empty
+@guest screenshot g02-guest-room
+nolog \[room\] notice: .*line #2
+nolog \[room\] partner in the private room \(visit #2\)
+log C. THE WAY OUT: FRAGILE JUMP (the room shows "Fragile Jump" on A when the camera faces the umbrella, five nudges right)
+@guest pad none 350 rx=32767
+wait 1200
+@guest pad none 350 rx=32767
+wait 1200
+@guest pad none 350 rx=32767
+wait 1200
+@guest pad none 350 rx=32767
+wait 1200
+@guest pad none 350 rx=32767
+wait 1200
+@guest screenshot g10-fragile-jump-prompt
+@guest pad A 1500
+wait 4000
+@guest action log_status
+@guest screenshot g11-after-A-held
+@guest pad A 150
+wait 4000
+@guest action log_status
+@guest screenshot g12-after-A-tap
+@guest pad A 1500
+wait 15000
+@guest action log_status
+@guest screenshot g13-after-A-held2
+wait 15000
+@guest action log_status
+@guest screenshot g14-later
+action log_status
+screenshot h10-host-end
+@guest screenshot g20-guest-end
+nolog \[room\] notice: .*line #2
+nolog \[room\] partner body NOT back
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

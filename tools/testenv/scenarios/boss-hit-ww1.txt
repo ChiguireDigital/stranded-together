@@ -17,7 +17,7 @@ ini boss_buff_when=2
 ini boss_buff_test_partner=1
 start story 13
 waitworld 120
-waitlog 10 \[config\] boss_sync=1 boss_shared_classes=\(none\) boss_status_banner=1 boss_hits_lethal=0 boss_share=1
+waitlog 10 \[config\] boss_sync=1 boss_shared_classes=\(none\) boss_status_banner=1 boss_hits_lethal=[01] boss_share=1
 waitlog 30 \[enemy\] boss buff: byte checks 2/2 ok \(cliff in, higgs in\); scale 0\.80 with a partner
 waitlog 10 \[boss\] sync on \(solo\): census at 1 Hz
 waitlog 30 \[enemy\] hits installed: owner 

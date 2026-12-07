@@ -559,6 +559,7 @@ void ReliableSender::MarkSent(std::uint16_t id, std::uint64_t now_ms) noexcept {
     Slot* slot = Find(id);
     if (!slot) return;
     if (slot->sends) ++retransmits_;
+    sent_bytes_ += slot->size;
     if (slot->sends < 0xFF) ++slot->sends;
     slot->last_sent_ms = now_ms;
     if (peer_known_ && peer_free_ == 0) last_probe_ms_ = now_ms;

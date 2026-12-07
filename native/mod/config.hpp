@@ -6,6 +6,8 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "self_voice_setting.hpp"
 
@@ -139,12 +141,29 @@ struct Config {
     // that Sam sleeps).
     int self_cutscene = 1;
     bool partner_cutscene_hide = true;
+    // Round 42 (M8 G65, room_rules.hpp): partner_room_hide=1 (default): while this player is in the private room its game
+    // sends hidden poses (kPoseRoom) so the partner's game takes the body away and posts one line "<name> is in the private
+    // room" in its own info log; the body comes back 0.3 s after the first live pose. 0: as before (live poses from the room).
+    bool partner_room_hide = true;
+    // Round 48 (M14 G122, presence_rules.hpp; docs/coop-session.md "Partner activity, the tag's gates, lifts and doubles"):
+    // partner_activity_notice=0 (default): the partner's activity (its pause menu, map, terminal, cargo menu, photo mode, weapon
+    // selector, radio call; a 4-bit code on its poses) is only logged. 1 (opt-in; needs the user's choice): one line in the
+    // game's own info log once one has lasted 30 s ("<name> is in the map"). Never a tag suffix or a banner (native-UI rule).
+    bool partner_activity_notice = false;
+    // Round 48 (M14 G129, npc_double.cpp): npc_double_guard=1 (default): while an entity of the partner's own story character
+    // (an in-engine scene's Fragile, a Die-Hardman hologram, ...) stands within 30 m of the partner body, the porter body is
+    // shown instead (back once none is within 40 m for 5 s). 0: never.
+    bool npc_double_guard = true;
     // Round 32 B (docs/real-partner-body.md section 44): cutscene_sync=1 (default): each game tells the other when it plays a
     // cutscene (SCN1 on channel 6), the other shows "<name> is in a cutscene"; in a host_save=1 session the guest also waits
     // (its input held) until the host's cutscene is over, at most 10 min, unless cutscene_hold=0 (the banner only). The host
     // is never held. Both games playing the same cutscene (the same root GUID within 5 s) are "linked": nobody waits.
     bool cutscene_sync = true;
     bool cutscene_hold = true;
+    // Round 38 (M4 G33, docs/coop-session.md "Holds"): cutscene_hold_max_s=60 (default; 0, or 10..600): a guest held behind a
+    // host cutscene she cannot follow goes on ('Keep playing') after this many seconds of it, the banner staying; the F9
+    // menu's Keep playing frees her earlier. 0: only the 10 min cap.
+    int cutscene_hold_max_s = 60;
     // Round 32 C (docs/real-partner-body.md section 45), host_save=1 only: cutscene_pause_sync=1 (default): either player's
     // cutscene pause opens the other's too, either one's resume closes both; a guest held behind the host's cutscene pauses
     // and resumes it with START. The skip is the host's: a guest's Skip is refused while its cutscene is linked to the host's
@@ -155,18 +174,44 @@ struct Config {
     // Round 32 D (docs/coop-session.md "Story follow"), host_save=1: story_follow=1 (default): the host's story is watched
     // (done missions, episode); after a change the game's own next save is offered to the guest (STX1 reason 6, STORY kind 9),
     // which loads it once its game is clean for 3 s (never in a cutscene; at the latest after story_follow_wait_s, default
-    // 120, 10..900), checks the story and teleports to the host. No save is ever forced. story_guest_lock=1 (default 0): the
-    // guest's game refuses to queue main orders itself (the host's story leads). story_warn=1 (default), host_save=0: the
+    // 120, 10..900), checks the story and teleports to the host. No save is ever forced. story_guest_lock (round 39 M5 G41:
+    // default 3, bits 1 main / 2 sub; the launcher writes it for a guest; 0 off, 1 main only as before): the guest's game
+    // refuses the success (her delivery) of a main / sub order and the start of a main order itself (the host's story leads;
+    // storyrules::LockRefusesSuccess / LockRefusesStart). story_warn=1 (default), host_save=0: the
     // two games compare their story (SCN1 STORYTAG) and a banner says when they differ (cosmetic only).
     bool story_follow = true;
     int story_follow_wait_s = 120;
-    bool story_guest_lock = false;
+    // Round 39 (M5 G42, docs/coop-session.md "Order changes and the host's follow save"), the host, with story_follow=1:
+    // story_follow_quicksave=1 (default; the launcher writes it for every host_save host): right after one of his main or sub
+    // orders starts, completes or fails, at his next safe point (no cutscene, menu, terminal, boss fight, radio call, ride,
+    // load...) the mod asks his game for its OWN autosave (DSCreateSaveGame type 4; the game may refuse it: combat, enemy
+    // territory, the cooldown), so the guest follows within seconds. 0: the guest follows at his next save of his own.
+    bool story_follow_quicksave = true;
+    // Round 39 (M5 G44, docs/coop-session.md "World progress"), the host, with story_follow=1: his world progress (each place's
+    // connection level and points, the preppers' and the chiral network's Q-pid units) is part of the story the guest follows.
+    // A change of it alone (a standard order, a level up, a prepper joining; done_crc and the orders unchanged) arms a
+    // low-priority story follow: no save is asked for, his game's next save is offered at most once per story_progress_gap_s
+    // (default 120, 30..3600; 0: the world progress is not followed, as before).
+    int story_progress_gap_s = 120;
+    // Round 44 (M10 G80, docs/coop-session.md "Roads and signs"), the host, with story_follow=1: a newly completed auto-paver
+    // (type 36 at its last level: a road built) is part of the story the guest follows: it arms a normal story follow (with
+    // story_follow_quicksave=1 and a partner linked, the follow save), so her world gets the road with his next save.
+    // 0: roads are not followed (her world gets them with whatever save follows next, as before).
+    bool road_follow = true;
+    // Round 45 (M10 G80 phase B, the user's decision (b) 2026-12-05: roads work like structures under HOST PAYS), both games,
+    // with resource_ledger=1 and host_save=1: road_contrib=1 (default): her auto-paver devote in her sandbox goes to the host
+    // as a request (a road spend of the resource ledger, once per spend id); his game applies it to his paver through the
+    // game's own path and pays it from his carried materials, or refuses it (one native info-log line on her side). 0: her
+    // devotes stay in her sandbox (as before round 45).
+    bool road_contrib = true;
+    int story_guest_lock = 3;  // storyrules::kLockDefault
     bool story_warn = true;
     // Round 32 E (docs/real-partner-body.md section 46; needs cutscene_sync=1): section_follow=1 (default): the host's linear
     // sections (the WW1 / WW2 / Vietnam flashbacks, the Beach, Frange, the nightmares) are followed by save: the host's area
     // tracker tells the guest (SCN1 AREA) and a section's start or end arms story follow at once (the game's next save there
     // is offered without the 20 s spacing; none is forced). section_hold=1 (default), host_save=1: the guest is held while the
-    // host is in a section it is not in, until that save; its Game Over, Knot Space and staff roll also hold the guest.
+    // host is in a section it is not in, until that save; its Game Over and Knot Space also hold the guest inside a linear
+    // section (round 38: a banner only in the open world), its staff roll anywhere.
     // host_save=0: a banner only.
     // Round 33 S2 (docs/coop-session.md "Section follow"): section_follow_area=1 (default), host_save=1 guest: the guest takes
     // every area change of the host's itself, at the host's position (else the area's arrival point): into each linear
@@ -182,6 +227,13 @@ struct Config {
     // farther than 40 m), within 3 s, else it is held as before. Both then play it linked: the host alone skips, either one
     // pauses both, and a guest more than 30 frames behind is seeked forward. 0: the guest is held through the host's cutscenes.
     bool cut_follow = true;
+    // Round 39 (M5 G47, docs/coop-session.md "After a followed cutscene"; the guest of a cut_follow session): cut_diff=1
+    // (default): her story, Sam's baggage and chiral crystals are read before each followed cutscene, at its end and 30 s
+    // after, and the diff is logged. cut_diff_lock_s (default 30, 0..300; 0 off): for that long after a followed cutscene
+    // ends, the guest lock (story_guest_lock's detours) refuses every order's start and success, whatever its bits; once more
+    // when the 30 s diff shows anything moved.
+    bool cut_diff = true;
+    int cut_diff_lock_s = 30;
     // Round 34 (docs/coop-session.md "Cutscenes together"; a host_save=1 guest with section_follow=1): section_intro_link=1
     // (default): a linear section's mission intro, which each game plays at the end of its own load into the section (the
     // mission starts it: no CUTPLAN, no root GUID), counts as the same cutscene on both games when each began at its own
@@ -193,10 +245,286 @@ struct Config {
     // else the game's safe position), a lethal health write is dropped (the ride health guard's hook), and after 20 s down
     // (KnotSpace / PlayerDied) the host's story-follow save loads in the Seam or her section follow is forced. 0: none of it.
     bool section_rescue = true;
+    // Round 38 (G31, docs/coop-session.md "The guest down in the open world"; a host_save=1 session with cutscene_sync=1, set
+    // on both games): down_rejoin=1 (default): the guest down in the open world (KnotSpace / PlayerDied) loads the host's save
+    // already waiting for her after 3 s, else asks the host for his newest save (an SCN1 DOWN; the host offers it as a story
+    // follow even when she has it already) and is teleported to him after the load; the host shows "<guest> is down". 0: none.
+    bool down_rejoin = true;
+    // Round 38 (G35, docs/coop-session.md "A faint"; a host or guest with cutscene_sync=1, set on both games): faint_regroup=1
+    // (default): a faint (knocked out by MULEs, DSGameState bit 14) is a banner on the other screen (the host's in his AREA,
+    // the guest's in her DOWN) and a notice in the SEH1 beacon; after a faint that moved the guest more than 200 m she is taken
+    // back to the host; after one that moved the host she gets a one-time offer (hold F or the pad's X) to join him. 0: none.
+    bool faint_regroup = true;
+    // Round 41 (M7 G57, docs/coop-session.md "Fast travel"; a host or guest with cutscene_sync=1, set on both games): ft_follow=1
+    // (default): a fast travel (DSGameState bit 12) that moved a player more than 500 m is an SCN1 FAST to the partner; the
+    // host's takes the guest (host_save=1, the same open region) to him once his pose is fresh and he is on foot (a hold-F /
+    // pad X offer after 90 s); hers is never refused, only announced on the host's info log. 0: none.
+    bool ft_follow = true;
+    // Round 41 (M7 G58, docs/coop-session.md "Arrival points"; the guest of a host_save=1 session with section follow on):
+    // frange_follow=0 (default, the safe one): the host in Frange (area 700, the firing range) is not followed: the guest stays
+    // where she is, with one native info-log line ("... is in Frange: you stay here"), no hold. 1: followed as a section, landing
+    // at the game's firing_entrance_start (not proven stuck-free).
+    bool frange_follow = false;
+    // Round 41 (M7 G59, docs/coop-session.md "The host on her map"; the guest of a host_save=1 session): partner_map_marker=1
+    // (default): one of the game's own user markers (a map route pin: her map, her compass, the game's in-world marker) follows the
+    // host's position about once a second while he is in her open region and more than 80 m away (removed under 50 m, when his
+    // pose goes stale, on another map, the session's end). Never on the host (his real save would keep it) nor on a host_save=0
+    // guest (her own real save). 0: none.
+    bool partner_map_marker = true;
+    // Round 41 (M7 G60, docs/coop-session.md "Pings"; a host or guest with cutscene_sync=1, set on both games): ping_relay=1
+    // (default): a user marker this player places on the map goes to the partner as a ping (PNG1); the partner's game shows it for
+    // 15 s as one of its own user markers (only a host_save=1 guest: her sandbox world) or as one line in its own info log with
+    // the distance and direction (the host and a host_save=0 guest: a real save keeps every user marker). 0: none sent, none shown.
+    bool ping_relay = true;
+    // Round 42 (M7 G60 follow-up, docs/coop-session.md "The Hey relay"; a host or guest with cutscene_sync=1, set on both games):
+    // hey_relay=1 (default): this player's 'Hey' call (the pad's shout) goes to the partner (HEY1, only to a game whose scene CAPS
+    // says kCap2Hey; at most one per 2 s) and the partner's game plays the same shout from this player's body (partner_voice's
+    // talking entity at the head: positional, the game's own subtitle when the line has one); the partner's call is played here
+    // the same way. Sam's voice only (a partner who is not Sam: not played, logged); with voice_sync=1 on both games the STS1 talk
+    // plays it and this does not. No icon or banner. The launcher writes none. 0: none sent, none played.
+    bool hey_relay = true;
+    // Round 48 (M14 G123, like_relay.hpp; docs/coop-session.md "Likes from the guest"; a host or guest): like_relay=1 (default): the
+    // guest's likes (her likes manager's items the online gate drops on her) go to the host (LIKE, SCN1 type 12, only to a host whose
+    // scene CAPS say kCap2Like) and the host shows them as a presentation-only like: the game's like-counter pop, Sam's ReceivedLike
+    // line, one info-log line a session; his likes manager, save and the game server are never touched. 0: none sent, none shown.
+    // The launcher writes none.
+    bool like_relay = true;
+    // Round 48 (M14 G120 / G128, partner_look.hpp; docs/coop-session.md "The partner's look"; a host or guest): look_sync=1 (default):
+    // our Sam's skeleton light (the game's emission values on its skeleton parts), suit battery and paint amounts go to the partner
+    // (LOOK, SCN1 type 13, only to a partner whose scene CAPS say kCap2Look); the partner's skeleton light is put on her skeleton
+    // pieces here (presentation only). 0: none sent, none shown. The launcher writes none.
+    bool look_sync = true;
+    // Round 48 (M14 G126, settings_match.hpp; docs/coop-session.md "Difficulty between the two games"; a host or guest):
+    // settings_match=1 (default): our game difficulty goes to the partner (SETS, SCN1 type 14, only to a partner whose scene CAPS say
+    // kCap2Settings) and the two are compared: when they differ, one line in the game's own info log on each game (no banner).
+    // 0: none sent, none compared. difficulty_follow=1 (default 0: the user's choice is open; a host_save=1 guest only): her sandbox
+    // profile's difficulty is set to the host's (and back to his when she changes it); her own value back when the link goes. The
+    // launcher writes neither.
+    bool settings_match = true;
+    bool difficulty_follow = false;
+    // Round 48 (M14 G24 / G25, docs/coop-session.md "Link security and Steam invites"):
+    // pin_guest=1 (default; a Steam host): the first guest SteamID that connects is the only one this hosting session takes
+    // (a second account with the same code gets REJECT pinned). 0: any guest with the code may take a free slot (old way).
+    // log_redact=1 (default): stranded_together.log never shows a SteamID64, a public IPv4 address or a DST1 code
+    // (redact_rules.hpp). 0: shown (a developer's own two-PC debugging).
+    // steam_invite=1 (default; Steam transport): rich presence: 'status' (hosting / in co-op) and, on a host until its first
+    // guest has joined (pinned), 'connect' = "+stranded_join <code>" so a Steam friend's Join Game starts their launcher's Join
+    // with the code; a guest's running game hands a Join request for another host to the launcher. 0: no rich presence at all.
+    // The launcher writes none of the three.
+    bool pin_guest = true;
+    bool log_redact = true;
+    bool steam_invite = true;
+    // Round 49 (M15 G131, M2 G07, docs/coop-session.md "Steam networking"): the Steam send clamps and buffer, set once (Global
+    // scope) when the Steam transport is ready: steam_send_rate_min_kbs (default 256), steam_send_rate_max_kbs (default 1024),
+    // steam_send_buffer_kb (default 1024); 0 = Steam's own default. The UDP link ignores them. The launcher writes none.
+    unsigned steam_send_rate_min_kbs = 256, steam_send_rate_max_kbs = 1024, steam_send_buffer_kb = 1024;
+    // Round 46 (M12 G101, docs/coop-session.md "Throws"; a host or guest, set on both games): throw_sync=1 (default): every throwable
+    // this player's Sam throws (grenades: lethal, hematic, electric, smoke, EX; launcher shells) and, in the world that runs them, its
+    // enemies' thrown spears and grenades stream to the partner (THR1, only to a game whose scene CAPS says kCap2Throw: a detour on
+    // DSThrowable's MsgEntityInit, byte-checked), and the partner's are drawn here as collision-off cutscene props along the arc. The
+    // throwable itself, its blast and its smoke stay in the thrower's world (her blast on a host MULE's mirror goes through the HIT
+    // relay). No icon or banner. The launcher writes none. 0: none sent, none drawn.
+    bool throw_sync = true;
+    // Round 47 (M13 G111, docs/coop-session.md "War-section gimmicks"; a host or guest, set on both games): war_gimmicks=1 (default):
+    // in the war sections (WW1 500, WW2 510, Vietnam 520) a census of the shell launchers, airplanes and fixed guns ("[war] census"
+    // lines, read only); on a host_save=1 guest in the same section as the host her world's shell launchers are frozen (a byte-checked
+    // detour on the launcher's fire 0x142DF9460 makes no shell: they fire 0 times at her), and the host's war shells (DSShell: his
+    // launchers', airplanes' and mortars' shells, seen by throw_sync's detour on DSShell's init) are drawn on her screen as
+    // collision-off props along their arc (THR1 Kind::war_shell, needs throw_sync=1; only to a game whose scene CAPS say
+    // kCap2WarShells). Their blasts stay in his world. No icon or banner. The launcher writes none. 0: as before (each world's own).
+    bool war_gimmicks = true;
+    // Round 47 (M13 G112 + G113, docs/coop-session.md "Story content and rematches"; a host or guest): section_content=1 (default):
+    // the catalogued story content beyond the follow (Heartman's lab m510, the tar belt m590, the last order m660, the Ruined
+    // Factory m800-820) and the DC rematches (20xxx / 25xxx) in the host's orders in progress are "[content]" log lines on both
+    // games, with a rematch's co-op path here (the shared Cliff, the puppet Higgs, the catcher or Titan link, or his world only); a
+    // host_save=1 guest gets one line in her game's own info log when he starts one. Read only. 0: none of it.
+    bool section_content = true;
+    // postgame_follow=1 (default; the host of a host_save=1 session): after his staff roll (the ending) ends, at the first 5 s out of
+    // the private room, cutscenes and loads, his story follow is armed whatever the story and (story_follow_quicksave=1) his game
+    // asked for its own autosave, so the guest follows him into the post-game. 0: his next own save carries it, as before.
+    bool postgame_follow = true;
+    // Round 43 (M9 G68, docs/coop-session.md "World cargo"; a host or guest with host_save=1, set on both games): world_cargo=1
+    // (default): the cargo lying on the ground near this player's Sam (dropped, placed, thrown, spilled or lost: the baggage
+    // manager's pieces on no holder with an entity of their own) goes to the partner (BAG1 census, only to a game whose scene CAPS
+    // says kCap2WorldCargo) and the partner's pieces are drawn here as collision-off props (never a real piece). The host keeps the
+    // cargo table (session ids, who carries each piece, the guest's pick-up requests: refused until G69's hand-over). No icon or
+    // banner. The launcher writes none. 0: none sent, none drawn.
+    bool world_cargo = true;
+    // Round 43 (M9 G69, docs/coop-session.md "Hand-over"; a host or guest with host_save=1 and world_cargo=1, set on both games):
+    // handover=1 (default): a piece of the host's order cargo lying on the ground can be granted to the guest (her pick-up request,
+    // world_cargo's table): his piece stays where it lies in his world (never deleted, moved or made by the mod), her sandbox gets a
+    // proxy of it on her Sam (the game's own CreateAndAddBaggageToPlayer, the same NameCode and condition), and the grant ends on
+    // a link loss, her world loaded again, his pick-up or the session's end (her proxy deleted, the piece his again, exactly once).
+    // Only to a partner whose scene CAPS says kCap2Handover. No icon or banner: one line in each game's own info log. The launcher
+    // writes none. 0: every grant refused as before.
+    bool handover = true;
+    // Round 43 (M9 G67 + G74, docs/coop-session.md "Deliveries"; a host or guest with host_save=1 and the hand-over on, set on both
+    // games): delivery=1 (default): her terminal never consumes a proxy of the host's piece (the guest's detour on the game's
+    // delivery evaluation takes it out of her delivery: her sandbox completes nothing of his); her game asks the host's, which
+    // delivers HIS piece through the game's own terminal path in his world (exactly once per delivery id; his order completes there,
+    // his next save and her next follow load carry it), then one line in each game's own info log ("<guest> delivered the cargo
+    // for <host>'s order"). Only with a partner whose scene CAPS says kCap2Delivery. No banner. The launcher writes none. 0: her
+    // proxy is delivered in her sandbox as before (gone from her: the piece is the host's again, his order unchanged).
+    bool delivery = true;
+    // Round 43 (M9 G70 + G72 phase 1, docs/coop-session.md "Lockers, posts and recycling"; the guest of a host_save=1 session):
+    // store_guard=1 (default): her private locker, the shared locker, a postbox, a MULE post (camp loot) and the terminal's
+    // recycling are refused in her sandbox (a detour on the cargo menu's move: nothing moves; one line in her game's own info log)
+    // - they belong to the host's world (a take would duplicate his stored cargo, a store is lost at her reload, a recycle adds
+    // materials to her terminal only). The host is never touched. No banner. The launcher writes none. 0: as before.
+    bool store_guard = true;
+    // Round 43 (M9 G71, docs/coop-session.md "Vehicle cargo"; a host or guest with host_save=1 and the world cargo on, set on both
+    // games): vehicle_cargo=1 (default): the host's census of his shared vehicles' carriers is the truth: his pieces there get
+    // session ids and go to the guest as VCAR (only to a partner whose scene CAPS says kCap2VehicleCargo); her sandbox copy of
+    // each such carrier is cleared of his pieces (the game's DeleteBaggage) and she sees them as collision-off props; her unload is
+    // a request through the hand-over (a grant gives her a proxy, G69); her load of a proxy into his vehicle is refused with one line
+    // in her game's own info log. No banner. The launcher writes none. 0: none (her copy keeps his pieces as before).
+    bool vehicle_cargo = true;
+    // Round 43 (M9 G73, docs/coop-session.md "MULE cargo theft"; a host or guest with host_save=1, set on BOTH games):
+    // mule_theft=1 (OPT-IN; review fix round 43: default 0, it changes the host's real save outside the sanctioned G67 / G69 /
+    // G63 effects and needs the user's confirmation): a host MULE's grab at the guest's partner body (or the dev op) steals one
+    // of her hand-over proxies: his piece is moved into his nearest MULE post (the game's own baggage move, checked) and her proxy
+    // is deleted (only to a guest whose scene CAPS says kCap2MuleTheft, which she says only with mule_theft=1); her own pack is
+    // never stolen into his world (log only). One line in each game's own info log. No banner. The launcher writes none.
+    // 0 (default): no grab detour for it on the host; a grab is logged only and his world is never changed by it.
+    bool mule_theft = false;
+    // Round 43 (M9 G73 review fix; the guest of a host_save=1 session): mule_guard=1 (default): while her enemies are host-owned
+    // mirrors, her game's moves into a MULE or a MULE post are refused in her sandbox (a detour on the baggage can-move check,
+    // byte-checked, fail-safe). Independent of mule_theft; never touches the host's world. The launcher writes none. 0: none.
+    bool mule_guard = true;
+    // Round 44 (M10 G75, docs/coop-session.md "Bots"; host_save=1 sessions): bot_sync=1 (default): the guest holds her sandbox's
+    // copies of the host's bots (out of their hangars: hidden and asleep, so none follows her Sam or runs a route) while linked,
+    // refuses her own bot dispatch (held, one line in her game's own info log), and mirrors the host's bots that are out (BOT1 from
+    // him, 5 a second: her matching copy shown, asleep, posed at his place). 0: each world runs its own bots (as before round 44).
+    bool bot_sync = true;
+    // Round 44 (M10 G76, docs/coop-session.md "Floating carriers"; host_save=1 sessions, both games): carrier_sync=1 (default): the
+    // floating carriers are shared like the vehicles: the world whose Sam pulls / rides one (or whose vehicle tows it) owns it (the
+    // guest's CLAIM, the host's GRANT), the owner's CAR1 frames pose the other world's copy (actor id + home within 2 m), held
+    // asleep. 0: each world's carriers are its own (as before round 44). The launcher writes none.
+    bool carrier_sync = true;
+    // Round 44 (M10 G83, docs/coop-session.md "Vehicle battery"; host_save=1 sessions, both games): vehicle_battery_sync=1 (default):
+    // a shared vehicle's battery follows its VOWN owner (VBT1 once a second and at each handoff; the game's battery notify). 0: each
+    // world keeps its own battery. The launcher writes none.
+    bool vehicle_battery_sync = true;
+    // Round 44 (M10 G83; the host): vehicle_battery_guest_charge=1 (default since round 45, the user's decision 2026-12-05: the
+    // battery belongs to the vehicle and charging is free, so it is not a HOST PAYS item): a rise of a vehicle's battery in the
+    // guest's world while she owns it (VOWN) is applied in his world too, once per change, never above his maximum. 0 (opt-out):
+    // her rise is log only in his world; her drain is applied. The launcher writes none.
+    bool vehicle_battery_guest_charge = true;
+    // Round 44 (M10 G82, docs/coop-session.md "Garages and online vehicles"; host_save=1 sessions, both games): garage_sync=1
+    // (default): the host sends his parking census (PARK: the parking manager's facility and nine slots, the live vehicles per kind
+    // and those in a garage) and the guest compares it with hers (log only). garage_guard=1 (default; the guest): a shared vehicle
+    // on her garage lift is not stored in her sandbox (the game's StoreVehicleToParking, refused with one line in her game's own info
+    // log): the host has no game path to store it into a garage he is not at. 0: her store runs (her garage and his world then
+    // differ until the next follow). The launcher writes neither.
+    bool garage_sync = true;
+    bool garage_guard = true;
+    // Round 44 (M10 G85; the shared vehicles on): vehicle_online_share=1 (default): the host admits other players' online vehicles
+    // (request flag 0x800) as his game does without the mod and announces them (ADD); the guest mirrors them by id and keeps
+    // dropping her own. The host admits them only while no partner is known yet or the partner says it mirrors them
+    // (kCap2OnlineVehicles). 0: dropped on both games (as before round 44). The launcher writes none.
+    bool vehicle_online_share = true;
+    // Round 41 (M7 G61, docs/coop-session.md "Far apart"; the guest of a host_save=1 session): far_notice=1 (default): one line in
+    // her game's own info log when the host is far (beyond enemy_mirror_radius + 100 m for 5 s: his enemies and vehicles are not
+    // shared) or in another open region (20 s), one when he is back within enemy_mirror_radius (then the shared vehicles ask for
+    // his table at once); the same line not again within 2 min. No banner. The launcher writes none. 0: none (log only).
+    bool far_notice = true;
+    // Round 39 (G40, docs/coop-session.md "The host's orders relayed to the guest"; a host or guest with cutscene_sync=1, set on
+    // both games): order_relay=1 (default): the host sends his orders in progress (as 'story 0' reads them) and the NameCodes of
+    // the order pieces his Sam carries (ORD1, 1 Hz and on a change); the guest logs them, and his follow-wait flag, world
+    // progress and order list feed her story follow and holds. Nothing is drawn (the "Host's orders" panel was removed at the
+    // user's request: native UI only). Read only: nothing in either game changes. 0: none.
+    bool order_relay = true;
+    // Round 40 (native UI, docs/coop-session.md "The host's orders in her native order list"; the guest, with order_relay=1):
+    // order_track_mirror=1 (default): her copy of each order the host relays that is in progress in her game follows his show /
+    // hide (the cuff order list's bit, DSMissionInfo +0x30 bit 19) through the game's own setter 0x143344CE0, so her map,
+    // compass and order HUD show the orders his do. 0: her bits are left alone (his are still logged). Only on a host_save=1
+    // guest (orderrules::MirrorGate): with host_save=0 she plays her own real save, so neither the mirror nor his order lines
+    // in her info log ('Order undertaken / completed', orderrules::NoticeGate) act, whatever this key says (logged once).
+    bool order_track_mirror = true;
+    // Round 40 (M6 G50, docs/coop-session.md "Order cargo is the host's"; a host_save=1 guest only, written by the launcher):
+    // strip_order_cargo=1 (default): after every load of the host's save (story follow, late join, rejoin, repatriation) her
+    // game's copy of the order cargo her Sam carries (a list item of attribute 0 with an order link, not equipment) is deleted
+    // through the game's own DeleteBaggage (cargo_strip.cpp): the host carries the order cargo; her equipment, materials and
+    // non-order cargo stay. A strip that takes her copy of the order out of progress turns that order to 2 for the session.
+    // 2: lock: her copy stays on her Sam (the guest lock refuses its delivery), logged. 0: nothing changes (the duplicate is
+    // only logged: the control run). The host and a host_save=0 guest never strip (logged once).
+    int strip_order_cargo = 1;
+    // Round 42 (M8 G62, docs/coop-session.md "Her own kit across loads"; a host_save=1 guest only, written by the launcher):
+    // guest_kit=1 (default): her kit (dev give's allow list: weapons, grenades, tools, equipment, boots, blood bags, magazines;
+    // never order cargo) is snapshotted while she plays and right before each in-world load of the host's save, and after each
+    // load (once G50's strip settled) the missing pieces are given back through the game's own CreateAndAddBaggageToPlayer and
+    // surplus consumables removed through its DeleteBaggage (guest_kit.cpp). 2: the difference is logged only (the control).
+    // 0: off. Never on the host or a real save (logged once).
+    int guest_kit = 1;
+    // Round 42 (M8 G63, docs/coop-session.md "The host pays for what she spends"; host_save=1, set on both games):
+    // resource_ledger=1 (default; the launcher writes it for every host_save host and guest): each payment the guest makes in
+    // her sandbox (chiral crystals and material pieces at a structure's terminal: a contribution or a repair; a PCC she builds
+    // with when guest_kit=0) goes to the host (LDG1), whose game debits it ONCE from his stock through the game's own paths
+    // (AddChiralCrystalCount, DeleteBaggage), never below zero, logged on both games (res_ledger.cpp). 0: off (her spends stay
+    // free and refill at her next load, as before G63). An old host (no kCapLedger) pays nothing, logged once.
+    int resource_ledger = 1;
+    // Round 42 (M8 G64, docs/coop-session.md "The partner's BB"; host or guest): bb_state=1 (default): this game reads its own BB
+    // (read only, byte-checked: the stress, the game's danger flag, the pod and its blacked-out bit) and sends it as BBS1 to a
+    // partner whose HELLO says kCapBb; the partner's BB is shown ONLY as the partner body's pod look (its light colour and
+    // intensity; no UI). 0: off (nothing read or sent, no kCapBb).
+    int bb_state = 1;
+    // Round 39 (M5 G48, docs/coop-session.md "The host's subtitles on the guest"; a host or guest with cutscene_sync=1, set on
+    // both games): sub_relay=1 (default): each subtitle line the host's game shows (its subtitle request 0x14361A6C0, the hook
+    // partner_voice already owns) goes to the guest as SUB1 with the text's GUID, its bytes (his language), the speaker and the
+    // HUD's line key, and each line's removal (0x143618BA0) after it; the guest's game shows the line through its OWN subtitle
+    // request with a text resource of the mod's (sub_relay.cpp), when the host is in a cutscene, a movie or a radio call, or she
+    // is held behind him, and never while her own game is in a cutscene or just showed the same text. Shown whatever her
+    // subtitles option says (she cannot hear his audio). No custom box. 0: none (her log still says nothing arrived).
+    bool sub_relay = true;
+    // Round 39 (M5 G45, docs/coop-session.md "Mission steps and the guest's hold"; a host or guest of a host_save=1 session with
+    // cutscene_sync=1, set on both games): mission_watch=1 (default): each mission graph step (the game's handler run
+    // 0x1433A5B50: one mission reacting to one message, e.g. an arrival or a cutscene's end) is logged with the mission, the
+    // message and the story crc ("[mission] node: ..."), and the host relays his steps (SCN1 NODE); the guest counts the ones she
+    // takes ahead of him. mission_hold=1 (opt-in; the guest): a step of an order the host leads (his ORD1) that his game has not
+    // taken yet is refused in her game, with the banner "<host> leads this order"; never a call that waits for a return value,
+    // never in the first 30 s of her world. 0: logged and counted only.
+    // Round 39 runs: no handler run at point 13 (an arrival, cargo events, an order start), so the hold has not fired yet.
+    // Off by default since the round 39 review: her run can land a frame before his NODE arrives (a step both take together is
+    // then refused, and the callers never retry it), so the hold stays opt-in until a grace or replay is built and proven.
+    bool mission_watch = true;
+    bool mission_hold = false;
+    // Round 39 (M5 G46, docs/coop-session.md "Order timers"; a host or guest with cutscene_sync=1 and order_relay=1):
+    // timer_hold=1 (default; the guest): her own copy of a timed order's mission timer (the game's mission event timers,
+    // order_timers.cpp) does not run out while the host runs that order and his copy has not ended: the update that would post
+    // its end (and fail or move the order on in her game) is skipped and her timer waits at its limit; the hold is logged and
+    // is at most one line in her game's own info log ("<host> runs Order N's timer: yours waits for theirs"; no banner, round
+    // 40); his end (or his order's end) is the one that counts, the story follow brings it. 0: her timer ends on its own. The
+    // host's timers ride ORD1 either way (the guest's log shows his time left).
+    bool timer_hold = true;
+    // timer_sync=1 (default; the guest, round 39 G46): her own copy of a mission timer the host's ORD1 lists (the same order,
+    // timer id and limit, an order he leads) follows his: once a second the two are compared, and when they are in the same
+    // state and hers is more than 0.5 s off, her timer's elapsed is set to his with the game's own SetCurTime (her game's
+    // native countdown then reads his; never within 2 s of his end, at most once per 5 s per timer; logged "[timers] guest:
+    // her timer ... set to the host's"). No custom timer is drawn. 0: compared and logged only.
+    bool timer_sync = true;
+    // Round 40 (native UI, docs/coop-session.md "Native UI"; any role): native_notices=1 (default): the mod's notices go to the
+    // game's own info log (the small lines at the side of the screen, kept in the cuff's history) through its own call
+    // 0x1430929F0 (native_ui.cpp: byte-checked, game thread, the same line not within 10 s, at most 3 lines in 2 s).
+    // 0: nothing is posted there.
+    bool native_notices = true;
+    // Round 48 (M14 G124, loc_rules.hpp): notice_language=auto (default): the mod's info-log lines in the game's written language
+    // where loc_rules.hpp has them (English and Japanese now), else English. en / ja force one (tests). -1 = auto.
+    int notice_language = -1;
+    // Round 40 (native UI): overlay_banners=1 draws the old co-op banner box at the top centre (a developer view; the F9 menu's
+    // header shows the same text as "Notice: ..."). 0 (default): never drawn; each notice is one info-log line (native_notices).
+    bool overlay_banners = false;
+    // Round 40 (native UI): startup_hint=1 shows the "F9: debug menu" toast once Sam is in the world (0, the default: none; the
+    // launcher's Local test, two windows on one PC, keeps it whatever this says).
+    bool startup_hint = false;
     // Round 6 (docs/real-partner-body.md section 31): what is in a player's hand on the other screen. held_items (0 off: only
     // the cutscene-prop weapons of v0.9; 1 the ladder, PCC and climbing anchor; 2, the default, every weapon / tool without a
     // cutscene prop) is drawn as a plain entity made from the item's own resource ("held clone").
     int held_items = 2;
+    // Round 46 (M12 G102, docs/coop-session.md "Held items the receiver does not own"): an item in the partner's hand that this
+    // game does not own. 0 off (not drawn, before round 46); 1, the default, its own resource loaded by path + GUID through the
+    // game's streaming manager and drawn as the held clone, else its class's cutscene prop (a gun for a gun; a tool none);
+    // 2 the class fallback prop only.
+    int held_stream = 1;
     // Round 14 (docs/real-partner-body.md section 39): the hip crates (the weapon case and the folding ladder Sam carries on his
     // waist slots) sent and drawn on the partner as the game's own baggage model. On by default since round 15 (39.6: the model's
     // representation is given its message handlers, so the crates are drawn); 0: v0.28 (not sent or drawn).
@@ -204,6 +532,14 @@ struct Config {
     // Round 20 (F2, section 39.8): the weapon cases and the folding ladder stacked on the back sent as well, still under
     // waist_cargo (the arms and hands not: never seen drawn). 0: the hips only (v0.32).
     bool cargo_cases_any_slot = true;
+    // Round 40 (M6 G54, docs/real-partner-body.md section 39.10): every carried piece of the partner drawn with the baggage
+    // config's own model (deliveries too, on the back, arms, hips and hands), the arms and hands sent. Our frames announce it
+    // (STC1 kGearCargoExactCap) and the partner sends those values only then; with waist_cargo on. 0: round 20's (deliveries as
+    // cutscene cases, the arms and hands unsent).
+    bool cargo_exact = true;
+    // Round 40 (M6 G55): each carried piece's contents life and coating sent in STC1's condition trailer (our frames announce it
+    // with kGearCargoCondCap; the partner sends its own only then) and the partner's logged when they move. 0: not sent or taken.
+    bool cargo_cond = true;
     // Vehicles (docs/real-partner-body.md section 22): the vehicle the player rides is sent (STM1) and shown under the
     // partner's body on the other screen as a visual copy. Section 22.11 (after v0.13): 1 = on, SOLID trike and truck
     // copies (default; each copy's collision turned off on its own entity), the roadster as its construction hologram (no
@@ -227,6 +563,10 @@ struct Config {
     bool world_sync = false;
     bool world_sync_set = false;
     int world_anim = 0;                // 0 "645", 1 bits (not in W1: as 645), 2 loaded, 3 off
+    // world_mirror_loaded=0/1 (default 1; G49, docs/world-sync.md "Build orders"): the guest creates every mirror 'loaded'
+    // (+0x644: no 'structure created' message for her copy of a build order, no build stats, no build-up on her screen);
+    // 0 = her mirrors follow world_anim as in W1. The host's own creations always follow world_anim.
+    bool world_mirror_loaded = true;
     // world_contrib=0/1 (default 1 when world_sync is on): contributions, upgrades, repair and durability (W2). Both games
     // must have it on (HELLO parts bit1); off on either side = each world keeps its own numbers.
     bool world_contrib = true;
@@ -236,6 +576,20 @@ struct Config {
     // world_ziplines=0/1 (default 1 when world_sync is on): ziplines either player builds, upgrades or dismantles (W4). Both
     // games must have it on (HELLO parts bit3); off on either side = each world keeps its own.
     bool world_ziplines = true;
+    // world_pods=0/1 (default 1 when world_sync is on; round 44 M10 G77): the host's landed cargo pods (catapult shells,
+    // type 37) are mirrored to the guest as structures, empty (their contents stay his). Her own pods stay in her world only
+    // (never sent). Both games must have it on (HELLO parts bit4); off on either side = each world keeps its own.
+    bool world_pods = true;
+    // world_partner_printer=0/1 (default 1; round 44 M10 G79): 1 = the host creates the guest's structures through the
+    // printer queue (SetLastBuilt: his "another structure is being built" slot while it prints), as before round 44. 0 (opt-in,
+    // a test): no queue; run m10-g78 showed her structure then starts its build-up but stays at level 0 in his world.
+    bool world_partner_printer = true;
+    // world_refund=0/1 (default 1; round 44 M10 G79): a build of hers the host refuses gives her consumed PCC / ladder /
+    // anchor back in HER sandbox (once per request). The host's world is never touched.
+    bool world_refund = true;
+    // world_pickup_one=0/1 (default 1; round 44 M10 G79): both players picked up the same ladder / rope at once = she gives
+    // back the piece her game gave (her sandbox), so the pick-up yields one item in total (the host's).
+    bool world_pickup_one = true;
     std::string world_test_fail;
     // gate_test_late=1: hidden runs only (M1, round 36): the road manager's create-road request is not dropped up front, so
     // its urn:otgc_create_road reaches the late drop at the request task send (the gate's real-game test). Ignored outside
@@ -259,6 +613,12 @@ struct Config {
     // passenger thrown off in a crash takes the same hit. Default on; 0 = the partner's vehicles never hurt THIS player's Sam
     // (each game decides for its own Sam; the launcher's Debug page "Partner's vehicles can knock me down").
     bool partner_vehicle_damage = true;
+    // Round 45 (M11 G99; partner_tackle.cpp, tackle_rules.hpp NpcTruckDrives): on the guest, a truck the host's MULE drives (her
+    // V3 follower, vehicle_mule_v3) hits her Sam like the partner's vehicle does (the MULE truck attack 0x157 through the direct
+    // path, amount 100, never an instant kill) and the hit is reported to the host (STH1, only to a host whose scene CAPS say
+    // kCap2TruckRam). Default 1; 0 = the host's MULE trucks never hurt her Sam. Not the partner's vehicle: partner_vehicle_damage
+    // does not apply. The launcher writes none.
+    bool enemy_truck_rams = true;
     // Shots (docs/enemy-sync.md P3a, "ship A", 7.5; shot_sync.hpp): a player's gunfire shown on the other screen through the
     // game's own CreateBullet (muzzle flash, trail, impacts). shots_sync: capture, send and replay. Default ON since round 16:
     // a replay is visual only, its hits are dropped at the bullet (shots_hit_drop) before any vehicle, cargo, structure or NPC
@@ -282,6 +642,10 @@ struct Config {
     // shots_bt_drop: the BT reaction's drop (a detour on the hit processor and the BT reaction; default 0 until a run against a BT
     // proves it: without it a replay that hits a BT may make it react; review 16).
     bool shots_bt_drop = false;
+    // Round 45 (M11 G98): shots_replay_noise (default 0): a replayed round's impact noise (the AI noise event the bullet's post-hit
+    // update 0x1429440B0 posts from +0x460 / +0x468) is dropped, so a partner's replayed rounds never alert this world's MULEs;
+    // 1: the game's own noise as before.
+    bool shots_replay_noise = false;
     // Enemy sync P1a (docs/enemy-sync.md 8; enemy_sync.hpp): the host owns every enemy; the guest freezes its own copies near her
     // (MsgGameActorSequenceOccupied), drives them to the host's places (SEN1) and poses the nearest from the host's joints (SEP1),
     // and the host MULEs' gunfire is replayed on her screen from the mirrors' guns (enemy_shots). Both games need it, with equal
@@ -315,19 +679,60 @@ struct Config {
     // than this far from it (m; 0 off): after his teleport his frames for it stop while his world loads, the silence window
     // would take 3 s.
     double enemy_host_far = 1500.0;
+    // Round 45 (M11 G87, docs/enemy-sync.md "Round 45: the per-GUID id table"): enemy_idtab: the open world's mirrors keyed by the
+    // per-GUID id table (the host sends its {actor id, GUID} pairs; the guest binds a host id only when her actor of the same id has
+    // the same GUID, and adopts the host's print, so a host-only mission enemy no longer turns ALL enemy sync off); both games must
+    // take it (scene CAPS kCap2EnemyIdtab), else the equal-print gate as before. enemy_reinforce_guard: the guest's MULE / Demens
+    // reinforcement calls (the script exports RequestMuleReinforce / RequestReinforceForEachRoute) are refused in her sandbox while
+    // her enemy sync is on (the host's world decides its enemies; her called-in MULEs would exist in her world only). The launcher
+    // writes neither.
+    bool enemy_idtab = true;
+    bool enemy_reinforce_guard = true;
+    // Round 45 (M11 G90 + G89, P5: the host decides every death; docs/enemy-sync.md "Round 45: corpses and lethal rounds"):
+    // enemy_corpses: the host sends its corpses (SCB1 CORPSE: lying, carried, hidden, unloaded, gone) to a partner that takes them
+    // (scene CAPS kCap2EnemyCorpse); her mirror of one stays a corpse lying where his lies (posed with his lying frame, kept),
+    // hidden while he carries it or once his is hidden, unloaded or gone, frozen again lying when she comes back. Both games need
+    // it (default 1; 0 or an older partner: the old rule, the dead mirror hidden at its release). The two opt-outs below act only
+    // when lethal rounds are refused (enemy_hits_lethal=0; the default is 1 since 2026-12-06, the user's decision: then neither
+    // changes anything). enemy_hits_lethal_stagger (default 0): her lethal round goes as a non-lethal stagger (attack 0x47, no
+    // damage amount) instead of nothing. enemy_owned_lethal_guard (default 1): her lethal rounds on the enemies she owns are dropped
+    // too (her world never makes a corpse of its own; run 20261206-101527-two-games-enemy-own-lethal-off). With lethal rounds
+    // allowed her kill of one she owns is carried to the host as dead at its return (run 20261206-101234-two-games-enemy-own-lethal).
+    // The launcher writes none of them.
+    bool enemy_corpses = true;
+    bool enemy_hits_lethal_stagger = false;
+    bool enemy_owned_lethal_guard = true;
+    // Round 45 (M11 G91 + G100; docs/enemy-sync.md 36): enemy_tie_keep (seconds 0..600, default 60): the owner of a MULE the partner
+    // tied up (HIT kind 5, the outcome setter k 2) fills its restraint gauge to the maximum once (the game's own strand fill) and, for
+    // a MULE type whose full gauge decays (the about-22 s untie), keeps it full that long; 0: the one fill only (the game's own decay
+    // from then). enemy_carry (default 1): the host sends a knocked-out, asleep or tied MULE his Sam carries (CORPSE entries flagged
+    // kCorpseDown, to a guest whose scene CAPS say kCap2EnemyCarry); her mirror of it is hidden while carried and shown at the drop;
+    // her own pick-up of a host-owned mirror is refused (hidden, one native info-log line). Both need enemy_corpses. The launcher
+    // writes neither.
+    int enemy_tie_keep = 60;
+    bool enemy_carry = true;
+    // Round 45 (M11 G94 + G95; docs/enemy-sync.md 38): enemy_pause_keep_s (seconds 0..600, default 120): while the guest's game is
+    // stopped (her pause menu, the cuff map, the system pause: the stop state on her poses, pose_wire.hpp kPoseStopped) the host
+    // keeps her camps hers and holds her last place, for at most this long of one stop; 0: the old rules (a pause over 3 s could
+    // hand a fight back). enemy_camp_alert (default 1): her world's camp alert on a camp the host owns (her CP's phase rising to
+    // Caution or above while every member is a frozen mirror: her sensor poles or another sensing of her) is relayed to the host
+    // (SCB1 type 15 ALERT, to a host whose scene CAPS say kCap2EnemyAlert); the host raises its members to at most Caution
+    // (RisePhase). The launcher writes neither.
+    int enemy_pause_keep_s = 120;
+    bool enemy_camp_alert = true;
     // Enemy sync P2 (round 17, docs/enemy-sync.md 9; enemy_combat.hpp): her hits on the enemies the host owns, applied there with the
     // game's own damage path, and the outcomes (faint, sleep, restrained, dead) back on her mirrors. enemy_hits: default on with
     // enemy_sync (enemy_hits_set: the key was given; both games need it: SEH1 parts bit1). enemy_hit_owner: whose attack the host
     // applies (0 credit: the partner body, the player's attacker id stamped so the takedown counts as the host's; 1 body; 2 none;
     // 3 sam: the falloff from the host's place). enemy_hit_path: 0 direct (M1, the bullet's path), 1 query (M2, the attack sphere
-    // query). enemy_hits_lethal: 1 lets her lethal rounds (the attack resource's damage > 0) through; default 0 until a lethal run
-    // passes (the kill would count as the host's, in the host's save): refused at the guest by hers and at the host by the host's
-    // (HITRES `lethal`). enemy_hit_rate: the host's HITs a second per enemy (60 in all). The launcher writes none of these keys.
+    // query). enemy_hits_lethal: 1 (the default since 2026-12-06, the user's decision: she can kill every enemy) lets her lethal
+    // rounds (the attack resource's damage > 0) through; the kill counts as the host's, in the host's save. 0: refused at the guest
+    // by hers and at the host by the host's (HITRES `lethal`). enemy_hit_rate: the host's HITs a second per enemy (60 in all). The launcher writes none of these keys.
     bool enemy_hits = false;
     bool enemy_hits_set = false;
     int enemy_hit_owner = 0;
     int enemy_hit_path = 0;
-    bool enemy_hits_lethal = false;
+    bool enemy_hits_lethal = true;
     // enemy_hits_lethal_section=1 (round 34 E; default 1 since two-games-section-enemy-ww1 passed with it on, run 20261128-224229): her lethal
     // rounds in a story section (WW1/WW2/WW3/Beach: erules::InSection), where the kill is mission content, not a takedown in the
     // host's open-world save: erules::LethalAllowed picks this key over enemy_hits_lethal when the local area is a section (the host
@@ -396,6 +801,13 @@ struct Config {
     int enemy_partner_melee = 1;
     // Round 28 E2: redirect bit 64 (enemy_target.cpp): the MULE melee state aimed at her body when its pick is her. Default off.
     bool enemy_melee_face = false;
+    // Round 45 (M11 G93; docs/enemy-sync.md 37): with enemy_partner_melee on, the relay's more strikes: a MULE's push 0x15E, its
+    // ElectricZone 0x17B and a paired grab at her partner body (relayed as a 'held' escape: the MULE's push 0x170 on her Sam; the
+    // host's grab detour goes in for it). Sent only to a guest whose scene CAPS say kCap2EnemyMelee. Default 1; the launcher writes none.
+    bool enemy_melee_more = true;
+    // Round 45 (M11 G97): hit feedback on her mirrors: the host poses a MULE she hit in the last 5 s first (its own native hit
+    // reaction reaches her mirror on his frames) and her game logs "[enemy] hit feedback played" per applied HITRES. Default 1.
+    bool enemy_hit_feedback = true;
     // Round 25 (docs/enemy-sync.md 14.18; cfgval::SetTakeKey). The single-take levers, never written by the launcher, ON by default
     // since round 26 (docs/enemy-sync.md 14.19, at the user's request: none fixed the problems; K1 / F1 / C1 break stealth), each
     // off with =0: enemy_take_know (K1: her game forces a player visual of her Sam into a MULE she takes alone; 1 once, 2 then 2 Hz
@@ -505,6 +917,9 @@ struct Config {
     // the destination kind; 0 leaves the baggages unheld at the world origin).
     int dev_give_slot = 1;
     bool one_shot = false;           // consumed on load (renamed to session.last.ini)
+    // Round 49 (M15 G132): every key=value line of session.ini in file order, for the session header at the top of the log
+    // (dllmain; logged through logrules::PackIniLines, secrets and the name masked). Never logged raw.
+    std::vector<std::pair<std::string, std::string>> ini_keys;
     // name=<text>: the name shown above this player's head on the partner's screen (name tags);
     // "" = the Steam persona name. Sent over the link (STN1), never logged in full.
     std::string player_name;
@@ -555,10 +970,11 @@ struct Config {
     // trouble (the hunter area, a gazer catching Sam, a catcher and its health) and its sensing gazers are told to the partner
     // (TROUBLE / GZST); nothing in the partner's world changes.
     bool bt_trouble = true;
-    // bt_markers=0|1 (default 1; round 30 BT S1): the partner's BT trouble drawn in this game's world through the overlay: a small
-    // diamond over the gazer that senses them, a tar ring around them while they are hunted, a catcher's health bar. No text
-    // banners; at most one short toast when the partner is caught or a catcher fight starts.
-    bool bt_markers = true;
+    // bt_markers=0|1 (default 0 since round 40; round 30 BT S1): 1 draws the partner's BT trouble in this game's world through the
+    // overlay: a small diamond over the gazer that senses them, a tar ring around them while they are hunted, a catcher's
+    // health bar (custom world-space UI: off by the user's rule, native UI only). 0: those events are one line each in the
+    // game's own info log instead (bt_sync's Toast: at most one per 8 s; a catcher fight once, without its health).
+    bool bt_markers = false;
     // bt_kill=0|1|2 (default 2; round 30 BT S2, bt_world.hpp; docs/enemy-sync.md section 24): gazers a player kills end in both
     // worlds. 1 = this game's kills are told to the partner (KILL); 2 = also the partner's kills applied here (the gazer update's
     // own rain-gone kill, no stats), only under the apply rules (a guest on a sandboxed save; the host only from a host-save guest
@@ -577,6 +993,10 @@ struct Config {
     //   sandboxed guest (RESPAWN). bt_sky=0|1 (default 0): the tarred sky with the partner's catcher. bt_kill_look=0|1 (default 1).
     int bt_weather = 2;
     int bt_rain = 1;
+    // Round 40 (M6 G55): bt_rain_cargo=0|1 (default 1): a partner's rain spot here may wear this game's carried cargo (it is real
+    // timefall where it falls). 0: a spot is held while this game's Sam is within its radius + 110 m (or his distance is unknown),
+    // with the short 3 s life, so no mirrored timefall reaches him or what he carries; it rains round the partner only.
+    int bt_rain_cargo = 1;
     int bt_tar = 1;
     int bt_gazer_mirror = 1;
     int bt_void = 1;
@@ -586,6 +1006,52 @@ struct Config {
     int bt_respawn = 1;
     int bt_sky = 0;
     int bt_kill_look = 1;
+    // Round 46 (M12 G103 / G104, bt_sense.hpp; docs/coop-session.md "BTs that sense the partner"; needs bt_sync):
+    // bt_sense=0|1 (default 1): this game's gazers sense the partner's body (the game's near rule on her place; its realized copy
+    //   reacts through bt_mirror, FOUND / catch dropped), the host sends HGZ (his gazers near her) to the guest, who shows the ones her
+    //   world lacks; one info-log line each.
+    // bt_sense_marker=0|1 (default 1): a host_save=1 guest also gets ONE of her game's own user markers on the nearest host-only gazer
+    //   (never the host, never a real-save guest: user markers are saved with the world).
+    int bt_sense = 1;
+    int bt_sense_marker = 1;
+    // Round 47 (M13 D3, the user's decision (b) of 2026-12-06; bt_sense.hpp; docs/coop-session.md "A real hunt from her body"):
+    // bt_sense_hunt=0|1 (default 1; 0 is the opt-out): on the host, a gazer of his world that senses the guest's body (bt_sense's
+    //   rule) 5 s in a row, or whose own FOUND the mirror dropped, starts a REAL hunt in his world through the game's own hunt start
+    //   FUN_1429B8D60 at her body's place: once per sensing episode, at most one per 60 s, never with a hunt up there, in a load, a
+    //   section / nightmare / boss fight, while she is down, loading or in another area, nor for a real-save guest. Her world feels
+    //   it through HUNT / bt_tar. The launcher writes none.
+    int bt_sense_hunt = 1;
+    // Round 48 (the M13 D3 carry-over; docs/coop-session.md "A real hunt from her body"): bt_sense_hunt_hold=0|1 (default 1; 0 is the
+    //   opt-out): the host keeps a hunt he started from her body going while her body is within its crowd's reach, by writing the
+    //   crowd's own "no actor" id (0x1FFFFF) over the player id the game gave it as its target (bt_sense_rules.hpp HoldStep); the
+    //   player id goes back when she leaves, is down, stale, in another area, after 2 min, on a link drop. 0: round 47's start only
+    //   (the game ends it at once when his Sam is outside its radius). The launcher writes none.
+    int bt_sense_hunt_hold = 1;
+    // Round 48 (M14 G115, bt_clock.hpp; docs/coop-session.md "The host's clock of day"; needs bt_sync): time_sync=0|1 (default 1; 0 is
+    //   the opt-out): the host sends his clock of day (WXCLK, with the WX beat: every 5 s and at once when it jumps) to a guest whose
+    //   CAPS say kCap2Time; a sandboxed guest (host_save=1) follows it when more than 2 game minutes off, outside cutscenes, menus and
+    //   loads, in the same area (a guest on her own real save: compared and logged only). On the guest the F9 time rows are off while
+    //   it is on (player_tab_rules.hpp). The launcher writes none.
+    int time_sync = 1;
+    // Round 46 (M12 G105, bt_catlink.hpp; docs/coop-session.md "Catcher fights after a capture"; needs bt_sync and bt_catcher):
+    // catcher_link=0|1 (default 1 since 2026-12-06, the user's decision; 0 is the opt-out): an open-world catcher fight shared by
+    //   LIFE. The host applies the guest's relayed (measured) hits on his catcher (never below 1 with boss_hits_lethal=0; with
+    //   boss_hits_lethal=1, the default, a hit that ends it leaves it at 0.01 and the game's own hematic hit finishes it: round 47
+    //   M13 D2); a host_save=1 guest pairs her catchers with his by class and place, her paired catcher's life follows his, her hits
+    //   on it are measured and relayed, and it retreats when his is gone. Both games need it (the scene CAPS bit kCap2CatcherLink).
+    //   The types it takes by default are catcher_link_types' (the Quad, the one a two-game run proves); the Titan stays opt-in.
+    int catcher_link = 1;
+    // Round 47 (M13 G106 / G107, bt_catlink.hpp / bt_catpuppet.hpp; docs/coop-session.md "Catcher fights after a capture"):
+    // catcher_link_types=quad (default: the Quad only, the one type a two-game pair run passed with): the catcher types the link pairs
+    //   and the one-sided puppet draws (octopus, quad, whale, ghost, titan; "all"; "none"). The Titan is never paired (its life is its
+    //   own); round 47 (M13 G108): "titan" turns on the Titan link: the host takes her relayed hits on his Titan's own life (never across
+    //   its current phase; scene CAPS kCap2TitanLink) and her screen draws his Titan's puppet (not in the default: no two-game Titan run
+    //   has passed). The Whale and the ghost catcher have no cutscene body (no puppet). A bit mask by the record type + 1
+    //   (btrules::catlink::TypeBit; 0x4 = quad).
+    // catcher_puppet=0|1 (default 1; only with catcher_link=1 on a host_save=1 guest): his catcher that her world lacks is drawn on her
+    //   screen as the catcher's own cutscene body (collision off, no AI, placed at his catcher from CATCH, facing her Sam).
+    std::uint32_t catcher_link_types = 0x4;
+    int catcher_puppet = 1;
     // bt_test_real_save=0|1 (default 0; round 31; a guest in a hidden run only, else ignored): this guest counts as on her own
     // real save (host_save=0) for the BT sync and its feature modules (no RESET, kill, forecast, crater, respawn or tar applied;
     // the hello without kCapResetApply). The gates' host_save=0 legs use it: a hidden run always redirects the saves.
@@ -603,8 +1069,10 @@ struct Config {
     // resource, as partner_voice=1 spawns it) kept at the partner body's head. 0: nothing is hooked, sent or played
     // for it (self_voice still mutes).
     bool voice_sync = false;
-    // voice_subtitles=0|1 (default 0): with voice_sync, the game may show the partner's lines as subtitles; 0 drops
-    // the subtitle of a line the partner voice just played (the subtitle hook, byte-checked), 1 leaves them.
+    // voice_subtitles=0|1 (default 0; the launcher writes 1 by default since round 48): with voice_sync, the game may show the
+    // partner's lines as subtitles; 0 drops the subtitle of a line the partner voice just played (the subtitle hook,
+    // byte-checked), 1 shows it in the game's own subtitles with the partner's name before it ("<name>: ...", round 48 M14 G124;
+    // the game's own subtitle option still decides whether subtitles show at all).
     bool voice_subtitles = false;
     // sound_sync=0|1 (default 0; docs/audio-research.md section 16, Phase 3; partner_sound.cpp): each player hears the
     // other's footsteps, foley, cargo and weapon sounds. The Wwise events posted on the local player's own game objects
@@ -696,13 +1164,26 @@ struct Config {
     // ("<host>'s Higgs: N%", " - hit" after her hit landed) in place of "<host> is in a boss battle". 0: logs only (the user: the
     // guest needs no UI for it).
     bool boss_puppet_life_line = false;
+    // Round 47 (M13 G109, docs/enemy-sync.md section 33 "Round 47: the story fight"; the guest; the launcher writes none):
+    // boss_puppet_tar=1 (default 1): while the host's Higgs is in his tar phase (phase 2), a tar disc of boss_puppet_tar_m metres
+    // (default 30, 5..100) at his place in her world (bt_tar's one record and its gate: bt_tar >= 1, never on her own real save,
+    // host_save=0). 0: no tar. boss_puppet_fight_hits=0 (default 0): in his fistfight (his HiggsFight, gs bit 34) her hits on the
+    // puppet are not armed (show only: the pair); 1 arms them as in the rest of the fight (the user's choice).
+    bool boss_puppet_tar = true;
+    float boss_puppet_tar_m = 30.0f;
+    bool boss_puppet_fight_hits = false;
     // boss_status_banner=1 (default 1): the guest sees the host's boss health ("<host>'s Cliff: 80%") through the co-op banner while
     // that boss is local or host_only, at most every 20 s and on big changes. 0: logs only.
     bool boss_status_banner = true;
-    // boss_hits_lethal=0 (default 0; round 35 S1, boss_share.hpp): the host's apply of the guest's relayed hits on the shared Cliff
-    // never takes his life below 1 (a hit at life <= 1 is refused, and the Cliff applier hook caps the life damage of a relayed
-    // hit so his life stays >= 1). 1: her hits are applied as they are (she can finish him).
-    bool boss_hits_lethal = false;
+    // boss_link_census=1 (default 1; round 47 M13 G106, design35b S3-0; read only): the boss census also lists this world's catcher
+    // records (the Octopus, Quad, Whale, Titan, ghost: class quad / titan / catcher, the life from the base or Titan damage component),
+    // sent in BST1 only to a partner whose scene CAPS say kCap2LinkCensus; boss_sync's modes, banner and watchdog leave them to the
+    // catcher link (one "[boss] link mode" line per change). 0: Cliff and Higgs only, as before.
+    bool boss_link_census = true;
+    // boss_hits_lethal=1 (default 1 since 2026-12-06, the user's decision: she can kill every enemy; round 35 S1, boss_share.hpp):
+    // her relayed hits on the shared boss are applied as they are (she can finish him). 0: the host's apply never takes his life
+    // below 1 (a hit at life <= 1 is refused, and the Cliff applier hook caps the life damage of a relayed hit so his life stays >= 1).
+    bool boss_hits_lethal = true;
     // boss_share=1 (default 1; round 35 S1, boss_share.hpp; needs boss_sync and the Cliff hook of boss_buff): a Cliff in both worlds,
     // his class in boss_shared_classes and both games capable, is ONE boss, the host's: the guest's copy is frozen and follows the
     // host's (place, pose, life; SBS1 at 10 Hz) and her hits on it are applied on the host's (BHT1). Any check failing: local.

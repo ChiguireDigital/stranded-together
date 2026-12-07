@@ -16,6 +16,7 @@
 #include "boss_puppet_rules.hpp"
 #include "boss_sync.hpp"
 #include "game_actions.hpp"
+#include "held_rules.hpp"
 #include "link.hpp"
 #include "log.hpp"
 #include "nametags.hpp"
@@ -67,6 +68,11 @@ constexpr std::uintptr_t kEntityCast = 0x1423816E0;     // receiver -> entity: r
 constexpr std::uintptr_t kHitProc = 0x14291CBC0;        // the bullet hit processor (bullet, system, f32)
 constexpr std::uintptr_t kBtReact = 0x142992D80;        // the BT reaction (hit, owner, u8, u32, [rsp+0x28] u16 attack)
 constexpr std::uintptr_t kBtSite = 0x14291D637, kBtRet = 0x14291D653;
+// Round 45 (M11 G98): the bullet's post-hit update (a vtable entry of the bullet classes, 0x144441278 / 0x1444412B8, and one direct
+// call 0x1429435AA). Its tail posts the AI noise of the impact: `cmp byte [rdi+0x460], 0; jz; lea r8, [rdi+0x464]; mov byte
+// [rdi+0x460], 0; lea rdx, [rdi+0x468]; mov cl, 3; call 0x14298B170` (a type-3 noise event: this world's MULEs hear it). The detour
+// clears +0x460 on one of our replays' bullets before the original runs (shots_replay_noise=0, the default).
+constexpr std::uintptr_t kBulletPostHit = 0x1429440B0, kBulletNoiseSite = 0x142944424, kBulletNoiseFlag = 0x460;
 constexpr std::uintptr_t kBulletRef = 0x38, kBulletOwner = 0x20, kBulletHitFlag = 0x16C, kBulletState = 0x164;
 constexpr std::uintptr_t kReceiverOfEntity = 0x38, kEntityParent = 0x70, kEntityComponents = 0x90;
 // The cargo of the aimed test (hidden runs, `shots 6`): the baggage manager [0x147BF4968] keeps every DSBaggage2 (0x240 B) at
@@ -74,10 +80,10 @@ constexpr std::uintptr_t kReceiverOfEntity = 0x38, kEntityParent = 0x70, kEntity
 // 13 bits) and PlaceTemporaryListBaggagesAroundPlayer(u8) take a piece off its holder (+0x90) and put it on the ground.
 constexpr std::uintptr_t kBagMgrGlobal = 0x147BF4968, kBagAddTemp = 0x142CD1380, kBagPlaceThunk = 0x142CD16F0, kBagPlaceBody = 0x142CD8F90;
 constexpr std::uintptr_t kBagArray = 0x20, kBagStride = 0x240, kBagTempList = 0x46DDA8;
-constexpr unsigned kBagMax = 8000;  // the array ends before the temporary list (+0x46DDA8)
+constexpr unsigned kBagMax = 7832;  // the array ends at +0x44D620 (the list count the range query 0x142CA8850 reads)
 constexpr std::uintptr_t kBagInUse = 0x21, kBagLife = 0x34, kBagPos = 0x38, kBagHolder = 0x90, kBagEntityIdx = 0xD8;
 
-enum class Group : std::uint8_t { core, npc, hit, bt, cargo };
+enum class Group : std::uint8_t { core, npc, hit, bt, cargo, noise };
 struct Site {
     std::uintptr_t va;
     const char* sig;
@@ -116,6 +122,10 @@ constexpr Site kSites[] = {
     {kBagPlaceThunk, "E9 9B 78 00 00", "PlaceTemporaryListBaggagesAroundPlayer (the export)", Group::cargo},
     {kBagPlaceBody, "4C 8B DC 56 48 81 EC 90 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 80 00 00 00 48 8B 05 B4 B9 F1 04 0F B6 F1 F6 80 D9 E0 46 00 20",
                     "PlaceTemporaryListBaggagesAroundPlayer", Group::cargo},
+    {kBulletPostHit, "4C 8B DC 57 48 81 EC 10 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 D0 00 00 00 80 B9 6C 01 00 00 00",
+                    "the bullet's post-hit update", Group::noise},
+    {kBulletNoiseSite, "80 BF 60 04 00 00 00 74 1C 4C 8D 87 64 04 00 00 C6 87 60 04 00 00 00 48 8D 97 68 04 00 00 B1 03 E8",
+                    "the post-hit update's impact noise (+0x460, type 3)", Group::noise},
 };
 // clang-format on
 
@@ -158,6 +168,7 @@ double g_attack_next = 0;
 unsigned g_attack_tries = 0, g_attack_narrowed = 0, g_attack_refused_logged = 0;
 std::uint16_t g_enemy_count = 0;
 std::uint32_t g_enemy_ids = 0, g_enemy_guids = 0;
+std::uint32_t g_enemy_world = 0;  // round 45 review (G87 fix): enemy sync's world load counter (0 unknown), the beacon's world
 shotw::Beacon g_peer_beacon;
 // the enemy shots' counters (game thread) and the kept enemy rounds on our Sam (worker threads)
 unsigned g_e_sent = 0, g_e_pulls = 0, g_e_frames = 0, g_e_capped = 0, g_e_no_peer = 0, g_e_rx = 0, g_e_replayed = 0, g_e_muzzle = 0, g_e_mag = 0, g_e_late = 0;
@@ -233,6 +244,10 @@ using FnHitProc = void (*)(std::uintptr_t bullet, std::uintptr_t sys, float dt);
 using FnBtReact = std::uint64_t (*)(std::uintptr_t hit, std::uintptr_t owner, std::uint8_t b58, std::uint32_t e0, std::uint16_t attack);
 FnBulletDmg o_bullet_a = nullptr, o_bullet_b = nullptr;
 FnHitProc o_hitproc = nullptr;
+using FnPostHit = void (*)(std::uintptr_t bullet);
+FnPostHit o_posthit = nullptr;  // round 45 (M11 G98)
+bool g_noise_checks_ok = false, g_noise_hooked = false;
+std::atomic<unsigned> g_noise_dropped{0}, g_noise_faults{0}, g_noise_logged{0};
 FnBtReact o_bt = nullptr;
 bool g_hit_checks_ok = false, g_bt_checks_ok = false, g_cargo_checks_ok = false;
 bool g_hit_hooked = false, g_bt_hooked = false;
@@ -1039,11 +1054,13 @@ bool JudgeBullet(std::uintptr_t bullet, std::uintptr_t receiver) {
     }
     const bool keep = kind == shotw::kReplayKindAimed && g_aimed_keep.load(std::memory_order_relaxed);
     if (our_sam) g_hd_sam.fetch_add(1, std::memory_order_relaxed);
-    const bool drop = shotw::BulletRule(true, true, our_sam, keep) == shotw::BulletVerdict::drop;
+    bool drop = shotw::BulletRule(true, true, our_sam, keep) == shotw::BulletVerdict::drop;
     if (!drop && !(keep && !our_sam)) return false;
     const char* name = "?";
     const char* pname = "";
     const shotw::HitClass c = ReceiverClass(receiver, &name, &pname);
+    // round 40 (M6 G55): a replay never reaches cargo, the test control included
+    if (!drop && shotw::ReplayCargoDrop(true, c)) drop = true;
     const unsigned ci = static_cast<unsigned>(c) < shotw::kHitClasses ? static_cast<unsigned>(c) : shotw::kHitClasses - 1;
     if (drop) g_hd_drop[ci].fetch_add(1, std::memory_order_relaxed);
     else g_hd_kept_test.fetch_add(1, std::memory_order_relaxed), g_hd_kept_cls[ci].fetch_add(1, std::memory_order_relaxed);
@@ -1089,6 +1106,33 @@ bool HitProcReplay(std::uintptr_t bullet) noexcept {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+// Round 45 (M11 G98): one of our replays' bullets with its impact noise pending: the flag cleared (the game posts no noise for it).
+bool NoiseOfReplay(std::uintptr_t bullet) noexcept {
+    __try {
+        if (!*reinterpret_cast<const volatile std::uint8_t*>(bullet + kBulletHitFlag) ||
+            !*reinterpret_cast<const volatile std::uint8_t*>(bullet + kBulletNoiseFlag))
+            return false;
+        const double now = link::NowMsPrecise();
+        if (!ReplaysLive(now)) return false;
+        const std::uint64_t ref = *reinterpret_cast<const volatile std::uint64_t*>(bullet + kBulletRef);
+        const std::uint64_t oref = *reinterpret_cast<const volatile std::uint64_t*>(bullet + kBulletOwner);
+        std::uint8_t kind = 0;
+        if (!ref || !OwnerDummy(oref ? static_cast<std::uintptr_t>(oref - 0x20) : 0) || !ReplayRef(ref, now, &kind)) return false;
+        *reinterpret_cast<volatile std::uint8_t*>(bullet + kBulletNoiseFlag) = 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_noise_faults.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+}
+void H_PostHit(std::uintptr_t bullet) {
+    if (bullet && NoiseOfReplay(bullet)) {
+        g_noise_dropped.fetch_add(1, std::memory_order_relaxed);
+        if (g_noise_logged.fetch_add(1, std::memory_order_relaxed) < 4)
+            LogLater("[shots] a replay's impact noise dropped (shots_replay_noise=0: this world's MULEs do not hear the partner's replayed rounds)");
+    }
+    o_posthit(bullet);
 }
 void H_HitProc(std::uintptr_t bullet, std::uintptr_t sys, float dt) {
     const bool prev = t_hit_replay;
@@ -1609,7 +1653,7 @@ void BeaconTick(const TickIn& in) {
     }
     const std::uint8_t ours = OurParts();
     static std::uint32_t sent_print = 0;
-    const std::uint32_t print = static_cast<std::uint32_t>(g_enemy_count) ^ g_enemy_ids ^ (g_enemy_guids * 3u) ^ g_enemy_freeze;
+    const std::uint32_t print = static_cast<std::uint32_t>(g_enemy_count) ^ g_enemy_ids ^ (g_enemy_guids * 3u) ^ g_enemy_freeze ^ (g_enemy_world * 0x9E3779B1u);
     if (print != sent_print) sent_print = print, g_beacon_next = g_now;  // new fingerprints: at once
     if (ours != g_last_logged_parts || g_peer_parts != g_last_logged_peer) {
         const bool changed_ours = ours != g_last_logged_parts;
@@ -1647,6 +1691,7 @@ void BeaconTick(const TickIn& in) {
     b.enemy_count = g_enemy_count;
     b.ids_fp = g_enemy_ids;
     b.guids_fp = g_enemy_guids;
+    b.world = g_enemy_world;
     b.freeze_mode = g_enemy_freeze;
     std::uint8_t out[shotw::kBeaconSize];
     if (shotw::EncodeBeacon(b, out, sizeof(out))) link::SendCombatFrame(out, sizeof(out));
@@ -2215,6 +2260,11 @@ void StatusLine(char* out, std::size_t cap) {
                       "reactions dropped %u, faults %u; hits on frozen mirrors dropped %u; reused references kept on our Sam %u; refused (dummy unknown) %u",
                       g_hit_hooked ? (g_bt_hooked ? "on, BT on" : "on, BT off") : "off", hd, g_hd_seen.load(), g_hd_sam.load(), g_hd_part.load(),
                       g_hd_kept_test.load(), g_hd_bt.load(), g_hd_faults.load(), g_hd_mirror.load(), g_kept_reuse.load(), g_ref_dummy);
+    // round 45 (M11 G98)
+    const std::size_t at = std::strlen(out);
+    if (at < cap)
+        std::snprintf(out + at, cap - at, "; replay noise %s: dropped %u, faults %u", g_noise_hooked ? "dropped" : "kept", g_noise_dropped.load(),
+                      g_noise_faults.load());
 }
 
 void LogTick() {
@@ -2401,7 +2451,7 @@ void Install(const Config& config) noexcept {
         Log("[shots] off: %s", g_off);
         return;
     }
-    unsigned n = 0, ok = 0, npc_bad = 0, hit_bad = 0, bt_bad = 0, cargo_bad = 0;
+    unsigned n = 0, ok = 0, npc_bad = 0, hit_bad = 0, bt_bad = 0, cargo_bad = 0, noise_bad = 0;
     const char* first_bad = nullptr;
     for (const Site& s : kSites) {
         ++n;
@@ -2413,6 +2463,7 @@ void Install(const Config& config) noexcept {
         else if (s.group == Group::hit) ++hit_bad;
         else if (s.group == Group::bt) ++bt_bad;
         else if (s.group == Group::cargo) ++cargo_bad;
+        else if (s.group == Group::noise) ++noise_bad;
         else if (!first_bad) first_bad = s.name;
         Log("[shots] byte check FAILED: %s at 0x%llX", s.name, static_cast<unsigned long long>(s.va));
     }
@@ -2449,6 +2500,7 @@ void Install(const Config& config) noexcept {
     g_hit_checks_ok = hit_bad == 0;
     g_bt_checks_ok = bt_bad == 0;
     g_cargo_checks_ok = cargo_bad == 0;
+    g_noise_checks_ok = noise_bad == 0;
     Log("[shots] byte checks: %u/%u ok", ok, n);
     if (!g_checks_ok) {
         std::snprintf(g_off, sizeof(g_off), "this game build differs (%s)", first_bad);
@@ -2514,6 +2566,24 @@ void Install(const Config& config) noexcept {
             Log("[shots] the BT reaction's byte checks failed: a replay that hits a BT still makes it react (the drop at the bullet is on)");
         }
     }
+    // round 45 (M11 G98): a replay's impact noise dropped (shots_replay_noise=0; with the drop at the bullet: replays only run with it)
+    if (g_hit_hooked && !config.shots_replay_noise) {
+        if (!g_noise_checks_ok) {
+            Log("[shots] replay noise: byte checks failed: a replay's impacts may still alert this world's MULEs");
+        } else {
+            MH_STATUS ns = MH_CreateHook(reinterpret_cast<void*>(A(kBulletPostHit)), reinterpret_cast<void*>(&H_PostHit), reinterpret_cast<void**>(&o_posthit));
+            if (ns == MH_OK) ns = MH_EnableHook(reinterpret_cast<void*>(A(kBulletPostHit)));
+            g_noise_hooked = ns == MH_OK;
+            if (!g_noise_hooked) {
+                MH_RemoveHook(reinterpret_cast<void*>(A(kBulletPostHit)));
+                Log("[shots] replay noise: the post-hit detour not hooked (%s): a replay's impacts may still alert this world's MULEs", MH_StatusToString(ns));
+            } else {
+                Log("[shots] replay noise: dropped (shots_replay_noise=0; byte checks 2/2 ok): a partner's replayed rounds alert no MULE here");
+            }
+        }
+    } else if (g_hit_hooked) {
+        Log("[shots] replay noise: kept (shots_replay_noise=1): a replay's impacts are heard by this world's MULEs");
+    }
     if (config.shots_hit_drop && !g_hit_hooked) {
         // a replay could damage this world's vehicles, cargo and structures: replays stay off (only shots_hit_drop=0 allows them)
         Log("[shots] OFF for replays: the drop at the bullet is not installed (%s): the partner's shots are not replayed here (ours are still sent)",
@@ -2546,6 +2616,48 @@ void Install(const Config& config) noexcept {
 }
 
 bool Active() noexcept { return g_on.load(); }
+
+// Round 46 (M12 G102): the shots' classification of the item in our hand (the maser gun was unclassified: whether its rounds
+// go through the bullet Enqueue this module captures). partner_gear's 100 ms read names the weapon in a hand; the rounds
+// captured (our Sam's, g_captured) and sent while it is held are logged when it is put away (heldrules::ClassifyShots).
+namespace {
+struct Hand {
+    bool on = false;
+    char path[96] = {};
+    int id = -1;
+    double since = 0;
+    unsigned cap0 = 0, sent0 = 0;
+} g_hand;
+unsigned g_hand_logs = 0, g_hand_maser_bullets = 0, g_hand_maser_none = 0;
+void HandSummary(double now, const char* why) {
+    const unsigned cap = g_captured.load(std::memory_order_relaxed) - g_hand.cap0, sent = g_sent - g_hand.sent0;
+    const double held = now - g_hand.since;
+    const heldrules::WClass c = heldrules::ClassOf(g_hand.path);
+    const heldrules::ShotVerdict v = heldrules::ClassifyShots(cap, sent, held);
+    if (c == heldrules::WClass::maser && (v == heldrules::ShotVerdict::bullets || v == heldrules::ShotVerdict::not_sent)) ++g_hand_maser_bullets;
+    if (c == heldrules::WClass::maser && v == heldrules::ShotVerdict::none_seen) ++g_hand_maser_none;
+    if (++g_hand_logs <= 200)
+        Log("[shots] our hand weapon '%s' (weapon id %d, %s) %s after %.1f s: %u round(s) captured, %u sent while held: %s%s%s", heldrules::ShortName(g_hand.path),
+            g_hand.id, heldrules::ClassText(c), why, held / 1000.0, cap, sent, heldrules::ShotVerdictText(v), g_on.load() ? "" : " (shot sync off: nothing captured)",
+            c == heldrules::WClass::maser ? " [the maser gun's classification]" : "");
+}
+}  // namespace
+
+void NoteHandWeapon(const char* path, int weapon_id, double now) noexcept {
+    const bool same = g_hand.on ? (path && std::strcmp(path, g_hand.path) == 0) : !path;
+    if (same) return;
+    if (g_hand.on) HandSummary(now, path ? "switched" : "put away");
+    g_hand = Hand{};
+    if (!path) return;
+    g_hand.on = true;
+    std::snprintf(g_hand.path, sizeof(g_hand.path), "%s", path);
+    g_hand.id = weapon_id;
+    g_hand.since = now;
+    g_hand.cap0 = g_captured.load(std::memory_order_relaxed);
+    g_hand.sent0 = g_sent;
+    if (g_hand_logs < 200)
+        Log("[shots] our hand weapon now '%s' (weapon id %d, %s)", heldrules::ShortName(path), weapon_id, heldrules::ClassText(heldrules::ClassOf(path)));
+}
 const char* OffReason() noexcept {
     if (g_on.load() || !g_cfg.shots_sync) return "";
     return g_off;
@@ -2584,6 +2696,15 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             char line[1400];
             StatusLine(line, sizeof(line));
             Log("[shots] status: %s", line);
+            // round 46 (G102): the item in our hand now, and the maser gun's classification so far
+            if (g_hand.on)
+                Log("[shots] hand weapon: '%s' (weapon id %d, %s) for %.1f s: %u round(s) captured, %u sent; maser gun: %u holding(s) with rounds through the "
+                    "Enqueue, %u without",
+                    heldrules::ShortName(g_hand.path), g_hand.id, heldrules::ClassText(heldrules::ClassOf(g_hand.path)),
+                    (static_cast<double>(GetTickCount64()) - g_hand.since) / 1000.0, g_captured.load() - g_hand.cap0, g_sent - g_hand.sent0, g_hand_maser_bullets,
+                    g_hand_maser_none);
+            else
+                Log("[shots] hand weapon: none; maser gun: %u holding(s) with rounds through the Enqueue, %u without", g_hand_maser_bullets, g_hand_maser_none);
             std::snprintf(msg, cap, "%s", line);
             return true;
         }
@@ -2697,8 +2818,8 @@ bool Echo(bool on, double offset_m, char* msg, std::size_t cap) noexcept {
 
 
 // ---------------------------------------------------------------- enemy sync's side (round 16, docs/enemy-sync.md 8)
-void SetEnemyBeacon(std::uint8_t parts, std::uint16_t count, std::uint32_t ids_fp, std::uint32_t guids_fp, std::uint8_t freeze) noexcept {
-    g_enemy_parts = parts, g_enemy_count = count, g_enemy_ids = ids_fp, g_enemy_guids = guids_fp, g_enemy_freeze = freeze;
+void SetEnemyBeacon(std::uint8_t parts, std::uint16_t count, std::uint32_t ids_fp, std::uint32_t guids_fp, std::uint8_t freeze, std::uint32_t world) noexcept {
+    g_enemy_parts = parts, g_enemy_count = count, g_enemy_ids = ids_fp, g_enemy_guids = guids_fp, g_enemy_freeze = freeze, g_enemy_world = world;
 }
 
 bool PeerBeacon(shotw::Beacon* out, double* age_ms) noexcept {

@@ -206,6 +206,59 @@ void TestDown() {
           !StoryLoadWhileDown(true, "KnotSpace", "Setup"));
 }
 
+// Round 38 (G31): the guest down in the open world: after kDownOpenMs a save of the host's loads; with none she asks for his
+// newest save from kDownRequestMs, again every kDownRequestRetryMs; a section keeps its own 20 s rule.
+void TestDownOpen() {
+    DownTrack t;
+    DownIn in;
+    in.on = true, in.open = true, in.down = true, in.now = 0;
+    CHECK(DownForceAfter(true) == kDownOpenMs && DownForceAfter(false) == kDownForceMs);
+    CHECK(DownStep(t, in) == DownAct::none && t.since == 0);
+    in.now = kDownOpenMs - 1;
+    CHECK(DownStep(t, in) == DownAct::none);
+    in.now = kDownOpenMs;
+    CHECK(DownStep(t, in) == DownAct::none);  // before kDownRequestMs: a host story save arriving soon wins
+    in.save_here = true;
+    CHECK(DownStep(t, in) == DownAct::load_save);  // a save here: loaded at once
+    in.save_here = false;
+    in.now = kDownRequestMs;
+    in.follow_busy = true;
+    CHECK(DownStep(t, in) == DownAct::none);  // a load/area change of hers runs
+    in.follow_busy = false;
+    in.follow_due = true;  // never a forced follow in the open world
+    CHECK(DownStep(t, in) == DownAct::request && t.requests == 1 && t.forces == 0);
+    in.now += 1000;
+    CHECK(DownStep(t, in) == DownAct::none);  // the retry gap
+    in.now = kDownRequestMs + kDownRequestRetryMs;
+    CHECK(DownStep(t, in) == DownAct::request && t.requests == 2);
+    in.save_here = true;
+    CHECK(DownStep(t, in) == DownAct::load_save);
+    // up again: a new episode asks afresh
+    in.down = false, in.save_here = false;
+    CHECK(DownStep(t, in) == DownAct::none && t.since < 0 && t.requests == 0 && t.last_request < 0);
+    in.down = true;
+    const double t0 = in.now;
+    DownStep(t, in);
+    in.now = t0 + kDownRequestMs;
+    CHECK(DownStep(t, in) == DownAct::request && t.requests == 1);
+    // a section wins over the open flag (the section's 20 s rule, no request)
+    DownTrack s;
+    DownIn d;
+    d.on = true, d.open = true, d.in_section = true, d.down = true, d.now = 0;
+    DownStep(s, d);
+    d.now = kDownRequestMs;
+    CHECK(DownStep(s, d) == DownAct::none);
+    d.now = kDownForceMs;
+    CHECK(DownStep(s, d) == DownAct::wait_host && s.requests == 0);
+    // off, or neither open nor a section: never
+    DownTrack u;
+    DownIn o;
+    o.on = false, o.open = true, o.down = true, o.now = 1e6;
+    CHECK(DownStep(u, o) == DownAct::none && u.since < 0);
+    o.on = true, o.open = false;
+    CHECK(DownStep(u, o) == DownAct::none && u.since < 0);
+}
+
 void TestDeathGuard() {
     CHECK(DeathGuardBlocks(1000.0f, 0.0f));      // the fatal fall: 1000 -> 0 in one write
     CHECK(DeathGuardBlocks(1000.0f, 0.5f));
@@ -225,6 +278,7 @@ int main() {
     TestGotoWatch();
     TestRescue();
     TestDown();
+    TestDownOpen();
     TestDeathGuard();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -214,6 +214,8 @@ void DeriveSessionKeys(const HmacKey& psk, const std::uint8_t (&ng)[kNonceSize],
     std::uint64_t sid = 0;
     for (unsigned i = 0; i < 8; ++i) sid |= static_cast<std::uint64_t>(raw[i]) << (8 * i);
     out.sid = sid ? sid : 1;
+    Kdf(psk, "seal-g2h", context, sizeof(context), out.seal_g2h);
+    Kdf(psk, "seal-h2g", context, sizeof(context), out.seal_h2g);
     SecureZero(raw, sizeof(raw));
 }
 

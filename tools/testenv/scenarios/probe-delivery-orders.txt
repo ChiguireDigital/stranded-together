@@ -1,0 +1,51 @@
+# Round 43 (M9 G67, docs/coop-session.md "Deliveries"): which story points' running orders are terminal deliveries (an order
+# whose resource has a destination point: the terminal's request builder 0x1433BD3B0 takes it there), and which order cargo
+# Sam carries there. Solo, hidden, read only:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios probe-delivery-orders -SeedSaves story-pack -Id <id>
+# Points 13 (Orders 5 and 6), 10 (Order 1), 11 (Order 2). Runs 20261205-002835 and 20261205-010822 (round 43): every story order
+# is resource kind 4; Order 5 (id 60) has delivery point 105, Order 1 (id 10) 101, Order 2 (id 20) and Order 6 (id 65) none (a
+# scene of their own); at point 10 two standard orders (kind 2, bit-62 keys) wait at point 101 too.
+# 'delivery 3 0' lists every running order with its kind and point; 'order_cargo 0' lists Sam's pieces with their orders.
+# covers: delivery story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start
+log point 13
+action story_load 13
+waitlog 150 \[story\] load of manualsave13: in the world after
+waitlog 20 \[story\] after the load of manualsave13:
+wait 6000
+action delivery 3 0
+waitnew 10 \[dlv\] solo: [0-9]+ running order\(s\) listed \(byte checks ok\)
+action delivery 3 60
+action delivery 3 10
+action delivery 3 20
+action order_cargo 0
+waitnew 10 \[cargo\] census: Sam carries
+log point 10
+action story_load 10
+waitlog 150 \[story\] load of manualsave10: in the world after
+waitlog 20 \[story\] after the load of manualsave10:
+wait 6000
+action delivery 3 0
+waitnew 10 \[dlv\] solo: [0-9]+ running order\(s\) listed \(byte checks ok\)
+action delivery 3 60
+action delivery 3 10
+action delivery 3 20
+action order_cargo 0
+waitnew 10 \[cargo\] census: Sam carries
+log point 11
+action story_load 11
+waitlog 150 \[story\] load of manualsave11: in the world after
+waitlog 20 \[story\] after the load of manualsave11:
+wait 6000
+action delivery 3 0
+waitnew 10 \[dlv\] solo: [0-9]+ running order\(s\) listed \(byte checks ok\)
+action delivery 3 60
+action delivery 3 10
+action delivery 3 20
+action order_cargo 0
+waitnew 10 \[cargo\] census: Sam carries
+quit

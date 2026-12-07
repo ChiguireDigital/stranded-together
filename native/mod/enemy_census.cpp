@@ -792,7 +792,7 @@ static bool CensusImpl(int tag, double radius_m, int flags, char* msg, std::size
     return true;
 }
 
-static bool FingerprintImpl(std::uint32_t* ids_fp, std::uint32_t* guids_fp, std::uint16_t* count) {
+static bool FingerprintImpl(std::uint32_t* ids_fp, std::uint32_t* guids_fp, std::uint16_t* count, std::vector<IdGuid>* pairs = nullptr) {
     const unsigned groups = Check();
     if (!(groups & kCore)) return false;
     const std::uintptr_t reg = Q(A(kRegGlobal));
@@ -862,7 +862,15 @@ static bool FingerprintImpl(std::uint32_t* ids_fp, std::uint32_t* guids_fp, std:
             if (!IsHumanEnemyId(id)) continue;
             ids.push_back(id);
             const auto it = by_actor.find(id);
-            if (it != by_actor.end()) guids.push_back(it->second);
+            if (it != by_actor.end()) {
+                guids.push_back(it->second);
+                if (pairs) {
+                    IdGuid p;
+                    p.id = id;
+                    std::memcpy(p.guid, it->second.b, 16);
+                    pairs->push_back(p);
+                }
+            }
         }
     }
     if (ids.empty() || ids.size() > 0xFFFF) return false;
@@ -879,6 +887,18 @@ bool Fingerprint(std::uint32_t* ids_fp, std::uint32_t* guids_fp, std::uint16_t* 
     try {
         return FingerprintImpl(ids_fp, guids_fp, count);
     } catch (...) {
+        return false;
+    }
+}
+
+bool IdGuids(std::vector<IdGuid>* pairs, std::uint32_t* ids_fp, std::uint32_t* guids_fp, std::uint16_t* count) noexcept {
+    try {
+        if (pairs) pairs->clear();
+        const bool ok = FingerprintImpl(ids_fp, guids_fp, count, pairs);
+        if (pairs) std::sort(pairs->begin(), pairs->end(), [](const IdGuid& a, const IdGuid& b) { return a.id < b.id; });
+        return ok;
+    } catch (...) {
+        if (pairs) pairs->clear();
         return false;
     }
 }
@@ -1095,6 +1115,14 @@ bool NearestBoss(const double (&at)[3], int cls, BossActor* out, double* dist_m)
     if (out) *out = a[best];
     if (dist_m) *dist_m = bd;
     return true;
+}
+
+std::uintptr_t CensusRegistry() noexcept {
+    try {
+        return (Check() & kCore) ? Q(A(kRegGlobal)) : 0;
+    } catch (...) {
+        return 0;
+    }
 }
 
 bool Census(int tag, double radius_m, int flags, char* msg, std::size_t cap) noexcept {

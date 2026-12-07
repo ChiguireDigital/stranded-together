@@ -25,6 +25,8 @@
 //   6 STORYTAG {u8 episode, u8 pad, u16 main_done, u16 sub_done, u16 highest_order, u32 crc}  20 B  (Stage D: host_save=0 story_warn)
 //   7 CUTPLAN  {u32 cut_no, u8 kind 1 idle start / 2 play fact, u8 pad, u16 area (0xFFFF unknown), u8[16] network GUID,
 //               u8[16] play fact GUID (zero for kind 1), f32 x, y, z the host's Sam}          60 B  (round 33 S3: the host's)
+//   8 DOWN     {u8 code 0 up / 1 died / 2 Seam / 3 Game Over, u8 flags (bit0 she asks for the host's newest save), u16 area
+//               (her last known area, 0xFFFF unknown), u32 down_ms, u32 request_no}     20 B  (round 38 G31: the guest's)
 // Round 33 S3 grows the message set rather than the header version: CUTPLAN goes only to a partner whose HELLO has kCapCutPlan,
 // and an older build that got one anyway refuses it cleanly (an unknown type: rx_bad). A version 2 header would have turned the
 // whole presence off between this build and an older one.
@@ -40,6 +42,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "room_outfit_rules.hpp"
@@ -72,14 +75,168 @@ inline std::uint8_t FlagsOf(std::uint64_t gs, bool bound) {
 
 // ---------------------------------------------------------------- wire
 inline constexpr std::size_t kScnHeader = 8, kScnMax = 64;
-enum ScnType : std::uint8_t { kScnHello = 0, kScnCut = 1, kScnPause = 2, kScnResume = 3, kScnSkip = 4, kScnArea = 5, kScnStoryTag = 6, kScnCutPlan = 7 };
+enum ScnType : std::uint8_t { kScnHello = 0, kScnCut = 1, kScnPause = 2, kScnResume = 3, kScnSkip = 4, kScnArea = 5, kScnStoryTag = 6, kScnCutPlan = 7, kScnDown = 8,
+                      kScnNode = 9, kScnFast = 10, kScnCaps = 11, kScnLike = 12, kScnLook = 13, kScnSets = 14 };
 inline constexpr std::size_t kScnHelloSize = 12, kScnCutSize = 46, kScnPauseSize = 16, kScnResumeSize = 16, kScnSkipSize = 28,
-                             kScnAreaSize = 30, kScnStoryTagSize = 20, kScnCutPlanSize = 60;
+                             kScnAreaSize = 30, kScnStoryTagSize = 20, kScnCutPlanSize = 60, kScnDownSize = 20,
+                             kScnNodeSize = 28, kScnFastSize = 44, kScnCapsSize = 16, kScnLikeSize = 20, kScnLookSize = 54,
+                             kScnSetsSize = 16;
 // What a game takes part in: kCapCut (the presence, the banner and the hold); Stage C: kCapPause (it sends and answers
 // PAUSE / RESUME: cutscene_pause_sync=1 in a host_save=1 session), kCapSkip (SKIP: a host_save=1 session); Stage E: kCapArea
 // (section_follow=1: the host sends AREA, the guest shows its banner and, host_save=1, holds by it); round 33 S3: kCapCutPlan
-// (cut_follow=1 in a host_save=1 session: the host sends CUTPLAN, the guest plays the host's cutscene by it).
-enum ScnCap : std::uint16_t { kCapCut = 1, kCapPause = 2, kCapSkip = 4, kCapArea = 8, kCapStoryTag = 0x10, kCapCutPlan = 0x20 };
+// (cut_follow=1 in a host_save=1 session: the host sends CUTPLAN, the guest plays the host's cutscene by it); round 38 G31:
+// kCapDown (a host_save=1 session: the guest sends DOWN, the host shows "<guest> is down" and answers her save request).
+// Round 38 (G35): kCapFaint (faint_regroup=1): this game takes the Faint bit (14) in AREA, the DOWN code kDownFaint and the
+// SEH1 beacon's faint code (erules::PlayerDown::faint); an older build's decoders refuse all three, so none goes to it.
+// Round 39 (G40): kCapOrders (order_relay=1): this game takes ORD1 (the host's orders, order_rules.hpp) on channel 6; an older
+// build would hand it to its SCB1 consumers as a bad message, so the host sends ORD1 only to a guest that says this.
+// Round 39 (G45): kCapNode (mission_watch=1 in a host_save=1 session with cutscene_sync=1): this game takes NODE, the host's
+// mission graph steps (mission_watch.cpp); the host sends them only to a guest that says this.
+// Round 39 (G48): kCapSub (sub_relay=1 with cutscene_sync=1): this game takes SUB1 (the host's subtitle lines, sub_rules.hpp) on
+// channel 6; the host sends SUB1 only to a guest that says this.
+// Round 40 (M6 G51-G53): kCapCargo (order_relay=1, with kCapOrders): this game takes ORD1's kFlagCargo trailer (the host's
+// story cargo: body bags, bombs, living cargo; order_rules.hpp); an older decoder refuses the flag, so the host sets it only
+// for a guest that says this.
+// Round 41 (M7 G57): kCapFast (ft_follow=1): this game takes FAST, a fast travel's start and end (each game sends its own);
+// an older build counts the type as reserved, and FAST goes only to a partner that says this.
+// Round 41 (M7 G60): kCapPing (ping_relay=1): this game takes PNG1, the partner's pings (ping_rules.hpp; a tag of its own on
+// channel 6, which an older build drops); PNG1 goes only to a partner that says this.
+// Round 42 (M8 G63): kCapLedger (resource_ledger=1, host_save=1): this game takes LDG1, the resource ledger (ledger_rules.hpp:
+// the guest's spend records, the host's answers); LDG1 goes only to a partner that says this (an old host pays nothing, logged).
+// Round 42 (M8 G64): kCapBb (bb_state=1): this game takes BBS1, the partner's BB state (bb_rules.hpp: shown only as the partner
+// body's pod look); BBS1 goes only to a partner that says this. The last bit of the u16 caps.
+enum ScnCap : std::uint16_t { kCapCut = 1, kCapPause = 2, kCapSkip = 4, kCapArea = 8, kCapStoryTag = 0x10, kCapCutPlan = 0x20, kCapDown = 0x40,
+                              kCapFaint = 0x80, kCapOrders = 0x100, kCapNode = 0x200, kCapSub = 0x400, kCapCargo = 0x800,
+                              kCapFast = 0x1000, kCapPing = 0x2000, kCapLedger = 0x4000, kCapBb = 0x8000 };
+// Round 42 (M7 G60 follow-up, the Hey relay): the HELLO's u16 caps are full and its pad byte must stay 0 for an older decoder, so
+// more caps go in CAPS (type 11, 16 B: the header, u32 caps2, u32 0), sent right after each HELLO. An older build's header decoder
+// refuses the unknown type (its rx_bad count; nothing else), so to it the partner says no caps2.
+// kCap2Hey (hey_relay=1 in a host or guest): this game takes HEY1, the partner's 'Hey' call (hey_rules.hpp); HEY1 goes only to a
+// partner that says this.
+// kCap2WorldCargo (round 43 M9 G68; world_cargo=1 in a host or guest with host_save=1): this game takes BAG1, the partner's census
+// of cargo on the ground and the cargo table's pick-up requests / answers (world_cargo_rules.hpp); BAG1 goes only to a partner
+// that says this.
+// kCap2Handover (round 43 M9 G69; handover=1 with world_cargo on): this game takes the hand-over's BAG1 types 4 / 5 (a grant made a
+// proxy on the guest, her proxy's state: handover_rules.hpp); the host grants a piece only to a guest that says this.
+// kCap2Delivery (round 43 M9 G67; delivery=1 with the hand-over on): this game takes the delivery's BAG1 types 6 / 7 (her delivery
+// of the host's piece completed in his world: delivery_rules.hpp); she asks only a host that says this (else her proxy stays out
+// of her delivery and the refusal is logged).
+// kCap2VehicleCargo (round 43 M9 G71; vehicle_cargo=1 with the world cargo on): this game takes VCAR, BAG1 type 8 (the host's
+// census of his shared vehicles' carriers: vehicle_cargo_rules.hpp); the host sends it only to a guest that says this (an old
+// guest is sent nothing, and that is logged).
+// kCap2MuleTheft (round 43 M9 G73; mule_theft=1 with the hand-over on): this game takes THEFT, BAG1 type 9 (a host MULE stole her
+// proxy into his MULE post: mule_theft_rules.hpp); the host steals her proxy only from a guest that says this (an old guest: no
+// theft, nothing sent, logged).
+// kCap2Bots (round 44 M10 G75; bot_sync=1 with host_save=1): this game takes BOT1, the host's bots out of their hangars
+// (bot_rules.hpp); the host sends BOT1 only to a guest that says this (an old guest is sent nothing, logged; her own hold of her
+// sandbox's bots does not need it).
+enum ScnCap2 : std::uint32_t {
+    kCap2Hey = 1,
+    kCap2WorldCargo = 2,
+    kCap2Handover = 4,
+    kCap2Delivery = 8,
+    kCap2VehicleCargo = 16,
+    kCap2MuleTheft = 32,
+    kCap2Bots = 64,
+    kCap2Carriers = 128,
+    kCap2VehicleBattery = 256,
+    kCap2Garage = 512,
+    kCap2OnlineVehicles = 1024,
+    kCap2WorldPods = 2048,
+    kCap2Roads = 4096,
+    kCap2EnemyIdtab = 8192,
+    kCap2EnemyCorpse = 16384,
+    kCap2EnemyCarry = 32768,
+    kCap2EnemyMelee = 0x10000,
+    kCap2EnemyAlert = 0x20000,
+    kCap2TruckRam = 0x40000,
+    kCap2Throw = 0x80000,
+    kCap2BtSense = 0x100000,
+    kCap2CatcherLink = 0x200000,
+    kCap2LinkCensus = 0x400000,
+    kCap2TitanLink = 0x800000,
+    kCap2WarShells = 0x1000000,
+    kCap2BtHunt = 0x2000000,
+    kCap2Time = 0x4000000,
+    kCap2Like = 0x8000000,
+    kCap2Look = 0x10000000,
+    kCap2Settings = 0x20000000
+};
+// kCap2Carriers (round 44 M10 G76; carrier_sync=1 with host_save=1): this game takes CAR1, the floating carriers' frames / claims
+// (carrier_rules.hpp); neither game sends CAR1 to a partner that does not say this (an old peer is sent nothing, logged).
+// kCap2VehicleBattery (round 44 M10 G83; vehicle_battery_sync=1 with host_save=1): this game takes VBT1, the VOWN owner's battery
+// (vehicle_battery_rules.hpp); neither game sends VBT1 to a partner that does not say this (an old peer is sent nothing, logged).
+// kCap2Garage (round 44 M10 G82; garage_sync=1 with host_save=1): this game takes PARK, the host's parking-slot census
+// (garage_rules.hpp); the host sends it only to a guest that says this (an old guest is sent nothing, logged).
+// kCap2OnlineVehicles (round 44 M10 G85; vehicle_online_share=1 in a guest with the shared vehicles on): this guest mirrors the
+// host's online vehicles (other players', request flag 0x800) his ADD announces; the host admits them only while no partner is
+// known yet or the partner says this (an old guest: dropped on both games as before, logged).
+// kCap2WorldPods (round 44 M10 G77; world_sync with world_pods=1): this guest mirrors the host's landed cargo pods (type 37) his
+// world sync ADD announces, empty (their cargo stays his); the host shares his pods only with a guest that says this (an old
+// guest: his pods stay in his world, logged).
+// kCap2Roads (round 45 M10 G80 phase B; road_contrib=1 with the resource ledger on): this game takes road devotes (the ledger's
+// Kind::road spends: the guest sends her auto-paver devotes, the host applies them to his paver and pays them); the guest sends
+// a road devote only to a host that says this (an old host: not sent, not paid, one native info-log line on her side).
+// kCap2EnemyIdtab (round 45 M11 G87; enemy sync on with enemy_idtab=1): this game keys the open world's enemy mirrors by the
+// per-GUID id table (SCB1 IDMP, type 13: the host sends its {actor id, GUID} pairs; the guest binds a host id only when her actor of
+// the same id has the same GUID, and adopts the host's print). Both games must say this; an old peer: the equal-print gate as
+// before (keyed by the id alone), logged once.
+// kCap2EnemyCorpse (round 45 M11 G90; enemy sync on with enemy_corpses=1): this game takes CORPSE (SCB1 type 14: the host's corpses
+// lying, carried, hidden, unloaded or gone); the host sends it only to a guest that says this. An old peer: nothing sent (her dead
+// mirror is hidden at its release, the old rule), logged once.
+// kCap2EnemyCarry (round 45 M11 G100; enemy sync on with enemy_corpses=1 and enemy_carry=1): this game takes the CORPSE entries
+// flagged kCorpseDown (a knocked-out, asleep or tied MULE the host's Sam carries: her mirror hidden while carried, shown at the
+// drop); the host sends them only to a guest that says this (the G90 decoder refuses the flag). An old peer: nothing sent, logged.
+// kCap2EnemyMelee (round 45 M11 G93; enemy_partner_melee on with enemy_melee_more=1): this game takes the PHIT relay's more strikes
+// (SCB1 type 12: a MULE's push 0x15E, its ElectricZone 0x17B, and kind 4, a paired grab at her partner body relayed as a 'held'
+// escape); the host sends them only to a guest that says this (the round-28 decoder refuses them). An old peer: nothing sent, logged.
+// kCap2EnemyAlert (round 45 M11 G95; enemy sync on with enemy_camp_alert=1): this game takes ALERT (SCB1 type 15: her world's camp
+// alert on a camp the host owns, raised on the host's members); the guest sends it only to a host that says this (an older decoder
+// refuses type 15). An old peer: nothing sent, logged.
+// kCap2TruckRam (round 45 M11 G99; the vehicle hits' STH1 handler registered): this game takes STH1 with crash 2 (kHitRam: the
+// guest's report that a truck the host's MULE drives hit her Sam; tackle_rules.hpp); the guest sends it only to a host that says
+// this (a round-44 decoder refuses crash 2). An old peer: nothing sent (the hit itself is her game's own), logged once.
+// kCap2Throw (round 46 M12 G101; throw_sync=1 in a host or guest): this game takes THR1 (the partner's throws: samples of a grenade's,
+// shell's or spear's flight and its end, throw_rules.hpp), drawn as collision-off props; neither game sends THR1 to a partner that does
+// not say this (an old peer: nothing sent, logged once).
+// kCap2BtSense (round 46 M12 G103 / G104; bt_sense=1 with bt_sync in a host or guest): this game takes HGZ, BTS1 type 17 (the host's live
+// gazers near the guest's body, bt_sense_rules.hpp; the BTS1 hello's u16 caps are full); the host sends HGZ only to a guest that says
+// this (an older guest's BTS1 decoder refuses the type).
+// kCap2CatcherLink (round 46 M12 G105; catcher_link=1 with bt_sync in a host or guest): this game takes the catcher link's BHT1
+// (class catcher / quad, kBhtMeasured: bt_catlink_rules.hpp): the guest relays her measured hits on a paired catcher only to a host
+// that says this, and pairs / follows only then (an older host would refuse the class as not shared).
+// kCap2LinkCensus (round 47 M13 G106, design35b S3-0; boss_sync on with boss_link_census=1 in a host or guest): this game takes the
+// catcher records' entries in BST1 (class quad / titan / catcher, the census of its partner's catchers: life, place) and keeps them
+// out of its Cliff / Higgs modes, banner and watchdog; neither game sends them to a partner that does not say this (an older build
+// would treat them as Cliff-like bosses: host_only lines and health steps; not sent, logged once).
+// kCap2TitanLink (round 47 M13 G108; the catcher link on with "titan" in catcher_link_types and the Titan byte checks passed, in a
+// host or guest): this game takes BHT1 class titan on its Titan record (bt_catlink: the host applies her relayed hit on his Titan's
+// own life, never across its current phase: bt_catlink_rules.hpp TitanHostApply); the guest sends a Titan hit only to a host that
+// says this (an older host would refuse the class as not shared; not sent, logged).
+// kCap2WarShells (round 47 M13 G111; war_gimmicks=1 with throw_sync=1 in a host or guest): this game takes THR1 of Kind::war_shell
+// (the host's war-section shells: his launchers', airplanes' and mortars' DSShells, throw_rules.hpp, drawn as collision-off props);
+// the host sends them only to a guest that says this (an older THR1 decoder refuses the kind; not sent, logged).
+// kCap2BtHunt (round 47 M13 D3; bt_sense=1 with bt_sync in a host or guest): this game takes HGZ's flag kHfHunt (bt_sense_rules.hpp:
+// a hunt the host's world started from her body is up there); the host sets the flag only for a guest that says this (an older
+// HGZ decoder refuses an unknown flag; not set, the hunt itself runs all the same).
+// kCap2Time (round 48 M14 G115; time_sync=1 with bt_sync in a host or guest): this game takes WXCLK (BTS1 type 18, bt_clock_rules.hpp:
+// the host's clock of day, which a sandboxed guest follows); the host sends it only to a guest that says this (an older BTS1 decoder
+// refuses the type; not sent, logged).
+// kCap2Like (round 48 M14 G123; like_relay=1 in a host): this game takes LIKE (SCN1 type 12, like_rules.hpp: the guest's likes, shown on
+// the host as a presentation-only like: the game's like counter pop and Sam's ReceivedLike line, never a saved count or a server
+// write); the guest sends her likes only to a host that says this (an older build counts the type as reserved; nothing sent, logged).
+// kCap2Look (round 48 M14 G120 / G128; look_sync=1 in a host or guest): this game takes LOOK (SCN1 type 13, look_rules.hpp: the
+// partner's skeleton light, suit battery, timefall wear and paint amounts, shown on the partner body as the game's own shader values);
+// neither game sends LOOK to a partner that does not say this (an older build counts the type as reserved; nothing sent, logged).
+// kCap2Settings (round 48 M14 G126; settings_match=1 in a host or guest): this game takes SETS (SCN1 type 14, settings_rules.hpp: the
+// partner's game difficulty, compared with ours: one native info-log line on a mismatch); neither game sends SETS to a partner that
+// does not say this (an older build counts the type as reserved; nothing sent, logged).
+inline constexpr std::uint32_t kCap2Known = kCap2Hey | kCap2WorldCargo | kCap2Handover | kCap2Delivery | kCap2VehicleCargo | kCap2MuleTheft |
+                                            kCap2Bots | kCap2Carriers | kCap2VehicleBattery | kCap2Garage | kCap2OnlineVehicles |
+                                            kCap2WorldPods | kCap2Roads | kCap2EnemyIdtab | kCap2EnemyCorpse | kCap2EnemyCarry | kCap2EnemyMelee |
+                                            kCap2EnemyAlert | kCap2TruckRam | kCap2Throw | kCap2BtSense | kCap2CatcherLink | kCap2LinkCensus |
+                                            kCap2TitanLink | kCap2WarShells | kCap2BtHunt | kCap2Time | kCap2Like | kCap2Look |
+                                            kCap2Settings;
 
 struct ScnHeader {
     std::uint8_t type = 0;
@@ -125,12 +282,14 @@ inline bool OpenArea(int a) { return a == 0 || a == 100 || a == 200 || a == 300 
 inline bool NoSaveArea(int a) { return a == 500 || a == 510 || a == 520; }
 // DSGameState bits AREA carries (the first enum, and the second at base 31 [R naming]: Night 31 set by area 520, WW1 32 by 500,
 // FiringRangeMode 57 by 700; the others are logged and, the hold ones, acted on).
-inline constexpr std::uint64_t kGsSubspace = 1ull << 8, kGsKnotSpace = 1ull << 9, kGsGameOver = 1ull << 13, kGsBossBattle = 1ull << 15,
+inline constexpr std::uint64_t kGsSubspace = 1ull << 8, kGsKnotSpace = 1ull << 9, kGsGameOver = 1ull << 13, kGsFaint = 1ull << 14, kGsBossBattle = 1ull << 15,
                                kGsAreaChanging = 1ull << 29, kGsNight = 1ull << 31, kGsWW1 = 1ull << 32, kGsBeach = 1ull << 33,
                                kGsHiggsFight = 1ull << 34, kGsStaySubspace = 1ull << 50, kGsCliffMemories = 1ull << 51, kGsStaffRoll = 1ull << 52,
                                kGsFiringRange = 1ull << 57;
-inline constexpr std::uint64_t kAreaGsMask = kGsSubspace | kGsKnotSpace | kGsGameOver | kGsBossBattle | kGsAreaChanging | kGsNight | kGsWW1 |
+// Round 38 (G35): kGsFaint goes only to a guest whose HELLO has kCapFaint (AreaGsFor): an older decoder refuses it.
+inline constexpr std::uint64_t kAreaGsMask = kGsSubspace | kGsKnotSpace | kGsGameOver | kGsFaint | kGsBossBattle | kGsAreaChanging | kGsNight | kGsWW1 |
                                              kGsBeach | kGsHiggsFight | kGsStaySubspace | kGsCliffMemories | kGsStaffRoll | kGsFiringRange;
+inline constexpr std::uint64_t AreaGsFor(std::uint64_t gs, bool peer_faint) { return gs & kAreaGsMask & (peer_faint ? ~0ull : ~kGsFaint); }
 enum SectionPhase : std::uint8_t { kSecOpen = 0, kSecEntering = 1, kSecIn = 2, kSecLeaving = 3 };
 struct AreaMsg {
     std::uint16_t area = kNoArea, prev = kNoArea, pending = kNoArea;
@@ -212,6 +371,13 @@ inline std::size_t ScnSizeOf(std::uint8_t type) {
         case kScnArea: return kScnAreaSize;
         case kScnStoryTag: return kScnStoryTagSize;
         case kScnCutPlan: return kScnCutPlanSize;
+        case kScnDown: return kScnDownSize;
+        case kScnNode: return kScnNodeSize;
+        case kScnFast: return kScnFastSize;
+        case kScnCaps: return kScnCapsSize;
+        case kScnLike: return kScnLikeSize;
+        case kScnLook: return kScnLookSize;
+        case kScnSets: return kScnSetsSize;
     }
     return 0;
 }
@@ -240,6 +406,187 @@ inline bool DecodeHello(const std::uint8_t* d, std::size_t size, HelloMsg& m) {
     m.caps = detail::G16(d, at);
     m.role = detail::G8(d, at);
     return detail::G8(d, at) == 0 && (m.role == 1 || m.role == 2);
+}
+
+// CAPS (round 42): u32 caps2 (bits this build does not know are kept: a newer partner's), u32 reserved 0.
+inline std::size_t EncodeCaps(std::uint16_t seq, std::uint32_t caps2, std::uint8_t* out, std::size_t cap) {
+    if (!out || cap < kScnCapsSize) return 0;
+    std::size_t at = detail::Head(out, kScnCaps, seq);
+    detail::P32(out, at, caps2);
+    detail::P32(out, at, 0);
+    return at;
+}
+inline bool DecodeCaps(const std::uint8_t* d, std::size_t size, std::uint32_t& caps2) {
+    ScnHeader h;
+    if (!DecodeScnHeader(d, size, h) || h.type != kScnCaps) return false;
+    std::size_t at = kScnHeader;
+    const std::uint32_t c = detail::G32(d, at);
+    if (detail::G32(d, at) != 0) return false;
+    caps2 = c;
+    return true;
+}
+
+// LIKE (round 48 M14 G123, like_rules.hpp; the guest to a host whose CAPS say kCap2Like): u32 id (the guest's, never twice in a
+// session), u16 likes (1..kLikeMax), u8 flags (kLikeFlag*), u8 0, u32 the sender's clock (ms). 20 B.
+inline constexpr std::uint16_t kLikeMax = 99;
+enum LikeFlag : std::uint8_t { kLikeFlagGame = 1, kLikeFlagTest = 2 };
+inline constexpr std::uint8_t kLikeFlagMask = 3;
+struct LikeMsg {
+    std::uint32_t id = 0;
+    std::uint16_t likes = 0;
+    std::uint8_t flags = 0;
+    std::uint32_t sender_ms = 0;
+};
+inline std::size_t EncodeLike(std::uint16_t seq, const LikeMsg& m, std::uint8_t* out, std::size_t cap) {
+    if (!out || cap < kScnLikeSize || !m.id || m.likes == 0 || m.likes > kLikeMax || (m.flags & ~kLikeFlagMask) || !m.flags) return 0;
+    std::size_t at = detail::Head(out, kScnLike, seq);
+    detail::P32(out, at, m.id);
+    detail::P16(out, at, m.likes);
+    detail::P8(out, at, m.flags);
+    detail::P8(out, at, 0);
+    detail::P32(out, at, m.sender_ms);
+    return at;
+}
+inline bool DecodeLike(const std::uint8_t* d, std::size_t size, LikeMsg& m) {
+    ScnHeader h;
+    if (!DecodeScnHeader(d, size, h) || h.type != kScnLike) return false;
+    std::size_t at = kScnHeader;
+    LikeMsg r;
+    r.id = detail::G32(d, at);
+    r.likes = detail::G16(d, at);
+    r.flags = detail::G8(d, at);
+    if (detail::G8(d, at) != 0) return false;
+    r.sender_ms = detail::G32(d, at);
+    if (!r.id || r.likes == 0 || r.likes > kLikeMax || !r.flags || (r.flags & ~kLikeFlagMask)) return false;
+    m = r;
+    return true;
+}
+
+// LOOK (round 48 M14 G120 / G128, look_rules.hpp; either game to a partner whose CAPS say kCap2Look): what the sender's Sam looks
+// like beyond his outfit. u8 flags (kLook*), u8 lights (0..kLookMaxLights), u16 battery (permille, 0..1000), u16 blood, u16 mud,
+// u16 tar (the game's paint amounts x 1000), u16 wear (the suit's timefall wear 0x32D5AE44, 0..65535 = 0..1), u16 gauge (the
+// battery gauge 0x43FC0EA7 on part 13, x 10), then kLookMaxLights x {u8 part, u8 0, u16 r, g, b (x 10000), u16 intensity (x 100)}
+// (unused entries all 0), u16 0. 54 B. A field whose flag is clear is 0.
+inline constexpr unsigned kLookMaxLights = 3;
+enum LookFlag : std::uint8_t {
+    kLookBattery = 1,  // battery (and gauge) valid
+    kLookPaint = 2,    // blood / mud / tar valid
+    kLookWear = 4,     // wear valid
+    kLookLight = 8,    // the lights valid (lights 0 with it: the sender's suit shows no skeleton light)
+    kLookTest = 16,    // a test look (look_sync 4): the lights were forced by the sender's debug op
+};
+inline constexpr std::uint8_t kLookFlagMask = 31;
+struct LookLight {
+    std::uint8_t part = 0;
+    std::uint16_t rgb[3] = {};
+    std::uint16_t intensity = 0;
+    bool operator==(const LookLight& o) const { return part == o.part && rgb[0] == o.rgb[0] && rgb[1] == o.rgb[1] && rgb[2] == o.rgb[2] && intensity == o.intensity; }
+};
+struct LookMsg {
+    std::uint8_t flags = 0;
+    std::uint8_t lights = 0;
+    std::uint16_t battery = 0, blood = 0, mud = 0, tar = 0, wear = 0, gauge = 0;
+    LookLight light[kLookMaxLights];
+};
+inline std::size_t EncodeLook(std::uint16_t seq, const LookMsg& m, std::uint8_t* out, std::size_t cap) {
+    if (!out || cap < kScnLookSize || (m.flags & ~kLookFlagMask) || m.lights > kLookMaxLights || m.battery > 1000) return 0;
+    if (m.lights && !(m.flags & kLookLight)) return 0;
+    std::size_t at = detail::Head(out, kScnLook, seq);
+    detail::P8(out, at, m.flags);
+    detail::P8(out, at, m.lights);
+    detail::P16(out, at, m.battery);
+    detail::P16(out, at, m.blood);
+    detail::P16(out, at, m.mud);
+    detail::P16(out, at, m.tar);
+    detail::P16(out, at, m.wear);
+    detail::P16(out, at, m.gauge);
+    for (unsigned i = 0; i < kLookMaxLights; ++i) {
+        const LookLight l = i < m.lights ? m.light[i] : LookLight{};
+        detail::P8(out, at, l.part);
+        detail::P8(out, at, 0);
+        for (unsigned c = 0; c < 3; ++c) detail::P16(out, at, l.rgb[c]);
+        detail::P16(out, at, l.intensity);
+    }
+    detail::P16(out, at, 0);
+    return at;
+}
+inline bool DecodeLook(const std::uint8_t* d, std::size_t size, LookMsg& m) {
+    ScnHeader h;
+    if (!DecodeScnHeader(d, size, h) || h.type != kScnLook) return false;
+    std::size_t at = kScnHeader;
+    LookMsg r;
+    r.flags = detail::G8(d, at);
+    r.lights = detail::G8(d, at);
+    r.battery = detail::G16(d, at);
+    r.blood = detail::G16(d, at);
+    r.mud = detail::G16(d, at);
+    r.tar = detail::G16(d, at);
+    r.wear = detail::G16(d, at);
+    r.gauge = detail::G16(d, at);
+    if ((r.flags & ~kLookFlagMask) || r.lights > kLookMaxLights || r.battery > 1000 || (r.lights && !(r.flags & kLookLight))) return false;
+    if (!(r.flags & kLookBattery) && (r.battery || r.gauge)) return false;
+    if (!(r.flags & kLookPaint) && (r.blood || r.mud || r.tar)) return false;
+    if (!(r.flags & kLookWear) && r.wear) return false;
+    for (unsigned i = 0; i < kLookMaxLights; ++i) {
+        LookLight l;
+        l.part = detail::G8(d, at);
+        if (detail::G8(d, at) != 0) return false;
+        for (unsigned c = 0; c < 3; ++c) l.rgb[c] = detail::G16(d, at);
+        l.intensity = detail::G16(d, at);
+        if (i < r.lights) r.light[i] = l;
+        else if (l.part || l.rgb[0] || l.rgb[1] || l.rgb[2] || l.intensity) return false;  // unused entries are all 0
+    }
+    if (detail::G16(d, at) != 0) return false;
+    m = r;
+    return true;
+}
+
+// SETS (round 48 M14 G126, settings_rules.hpp; either game to a partner whose CAPS say kCap2Settings): the sender's settings that
+// change shared rules. u8 flags (kSets*), u8 difficulty (the profile's GameDifficulty, EDSDifficulty 0 Very Easy .. 4 Very Hard),
+// u8 effective (what the game plays by: the difficulty getter 0x142E1EF10, a forced value when kSetsForced), u8 0, u32 changes
+// (the sender's own difficulty changes seen this process). 16 B. Without kSetsDifficulty both values are 0.
+inline constexpr std::uint8_t kSetsDifficultyMax = 4;
+enum SetsFlag : std::uint8_t {
+    kSetsDifficulty = 1,  // difficulty / effective read
+    kSetsForced = 2,      // the game forces another difficulty than the profile's (effective is that one)
+    kSetsTest = 4,        // the difficulty was set by the sender's test op (settings_match 1)
+    kSetsFollow = 8,      // the sender (a sandboxed guest with difficulty_follow=1) follows the host's difficulty
+};
+inline constexpr std::uint8_t kSetsFlagMask = 15;
+struct SetsMsg {
+    std::uint8_t flags = 0;
+    std::uint8_t difficulty = 0, effective = 0;
+    std::uint32_t changes = 0;
+    bool operator==(const SetsMsg& o) const { return flags == o.flags && difficulty == o.difficulty && effective == o.effective && changes == o.changes; }
+};
+inline bool SetsValid(const SetsMsg& m) {
+    if (m.flags & ~kSetsFlagMask) return false;
+    if (!(m.flags & kSetsDifficulty)) return m.difficulty == 0 && m.effective == 0 && !(m.flags & (kSetsForced | kSetsTest));
+    return m.difficulty <= kSetsDifficultyMax && m.effective <= kSetsDifficultyMax && ((m.flags & kSetsForced) != 0 || m.effective == m.difficulty);
+}
+inline std::size_t EncodeSets(std::uint16_t seq, const SetsMsg& m, std::uint8_t* out, std::size_t cap) {
+    if (!out || cap < kScnSetsSize || !SetsValid(m)) return 0;
+    std::size_t at = detail::Head(out, kScnSets, seq);
+    detail::P8(out, at, m.flags);
+    detail::P8(out, at, m.difficulty);
+    detail::P8(out, at, m.effective);
+    detail::P8(out, at, 0);
+    detail::P32(out, at, m.changes);
+    return at;
+}
+inline bool DecodeSets(const std::uint8_t* d, std::size_t size, SetsMsg& m) {
+    ScnHeader h;
+    if (!DecodeScnHeader(d, size, h) || h.type != kScnSets) return false;
+    std::size_t at = kScnHeader;
+    SetsMsg r;
+    r.flags = detail::G8(d, at);
+    r.difficulty = detail::G8(d, at);
+    r.effective = detail::G8(d, at);
+    if (detail::G8(d, at) != 0) return false;
+    r.changes = detail::G32(d, at);
+    if (!SetsValid(r)) return false;
+    m = r;
+    return true;
 }
 
 inline std::size_t EncodeCut(std::uint16_t seq, const CutMsg& m, std::uint8_t* out, std::size_t cap) {
@@ -430,6 +777,174 @@ inline bool DecodeCutPlan(const std::uint8_t* d, std::size_t size, CutPlanMsg& m
     return pad == 0 && CutPlanOk(m);
 }
 
+// Round 38 G31: the guest's DOWN (docs/coop-session.md "The guest down in the open world"). code: why she is down (0 up again);
+// flags bit0: she asks for the host's newest save (request_no counts her asks this down episode, 0 none); area: her last known
+// area (0xFFFF unknown); down_ms: how long she has been down.
+// Round 38 (G35): kDownFaint: she fainted (knocked out by MULEs; gs bit 14). Not a down for the rescue rules (no save ask, no
+// force): the host's banner only, and only to a host whose HELLO has kCapFaint (DownCodeFor).
+enum DownCode : std::uint8_t { kDownUp = 0, kDownDied = 1, kDownSeam = 2, kDownGameOver = 3, kDownFaint = 4 };
+inline constexpr std::uint8_t kDownWantsSave = 1, kDownFlagMask = 1;
+struct DownMsg {
+    std::uint8_t code = kDownUp;
+    std::uint8_t flags = 0;
+    std::uint16_t area = 0xFFFF;
+    std::uint32_t down_ms = 0;
+    std::uint32_t request_no = 0;
+};
+inline bool DownMsgOk(const DownMsg& m) {
+    if (m.code > kDownFaint || (m.flags & ~kDownFlagMask)) return false;
+    if (m.code == kDownUp && (m.flags || m.request_no || m.down_ms)) return false;  // up: nothing else
+    if (m.code == kDownFaint && m.flags) return false;                               // a faint asks for no save
+    return ((m.flags & kDownWantsSave) != 0) == (m.request_no != 0);                 // an ask has its number
+}
+// The down code from the guest's game state bits (KnotSpace bit 9, GameOver bit 13, PlayerDied bit 42; cur | req): the Seam first
+// (she is in it), then Game Over, then the death itself.
+inline std::uint8_t DownCodeOf(std::uint64_t gs) {
+    if (gs & (1ull << 9)) return kDownSeam;
+    if (gs & (1ull << 13)) return kDownGameOver;
+    if (gs & (1ull << 42)) return kDownDied;
+    return kDownUp;
+}
+inline const char* DownCodeName(std::uint8_t code) {
+    switch (code) {
+        case kDownUp: return "up";
+        case kDownDied: return "died";
+        case kDownSeam: return "in the Seam";
+        case kDownGameOver: return "Game Over";
+        case kDownFaint: return "fainted";
+        default: return "?";
+    }
+}
+// Round 38 (G35): the code DOWN carries: a down's own code; else kDownFaint while she is fainted (gs bit 14) and the host takes it
+// (kCapFaint); else up.
+inline std::uint8_t DownCodeFor(std::uint8_t down_code, bool fainted, bool peer_faint) {
+    if (down_code != kDownUp) return down_code;
+    return fainted && peer_faint ? static_cast<std::uint8_t>(kDownFaint) : static_cast<std::uint8_t>(kDownUp);
+}
+inline bool DownChanged(const DownMsg& a, const DownMsg& b) { return a.code != b.code || a.flags != b.flags || a.request_no != b.request_no || a.area != b.area; }
+inline std::size_t EncodeDown(std::uint16_t seq, const DownMsg& m, std::uint8_t* out, std::size_t cap) {
+    if (!out || cap < kScnDownSize || !DownMsgOk(m)) return 0;
+    std::size_t at = detail::Head(out, kScnDown, seq);
+    detail::P8(out, at, m.code);
+    detail::P8(out, at, m.flags);
+    detail::P16(out, at, m.area);
+    detail::P32(out, at, m.down_ms);
+    detail::P32(out, at, m.request_no);
+    return at;
+}
+inline bool DecodeDown(const std::uint8_t* d, std::size_t size, DownMsg& m) {
+    ScnHeader h;
+    if (!DecodeScnHeader(d, size, h) || h.type != kScnDown) return false;
+    std::size_t at = kScnHeader;
+    m.code = detail::G8(d, at);
+    m.flags = detail::G8(d, at);
+    m.area = detail::G16(d, at);
+    m.down_ms = detail::G32(d, at);
+    m.request_no = detail::G32(d, at);
+    return DownMsgOk(m);
+}
+
+// Round 39 (G45): the host's NODE, one mission graph step his game ran this world (docs/coop-session.md "Mission steps and the
+// guest's hold"; mission_watch.cpp): the mission id, the message hash, his run count, his world's number (a new world: her
+// table of his steps starts again), the Order No. (0 unknown) and how many steps his table holds. kNodeReset: a world's
+// announcement (no step: mission, msg and count 0; sent first in each new world and before each whole-table resend).
+inline constexpr std::uint8_t kNodeReset = 1, kNodeMain = 2, kNodeFlagMask = 3;
+struct NodeMsg {
+    std::uint32_t mission = 0, msg = 0, count = 0;
+    std::uint16_t world = 0, order_no = 0;
+    std::uint8_t flags = 0;
+    std::uint16_t total = 0;
+};
+inline bool NodeMsgOk(const NodeMsg& m) {
+    if (m.flags & ~kNodeFlagMask) return false;
+    if (m.flags & kNodeReset) return !m.mission && !m.msg && !m.count && !m.order_no && !(m.flags & kNodeMain);
+    return m.mission != 0 && m.count != 0;
+}
+inline std::size_t EncodeNode(std::uint16_t seq, const NodeMsg& m, std::uint8_t* out, std::size_t cap) {
+    if (!out || cap < kScnNodeSize || !NodeMsgOk(m)) return 0;
+    std::size_t at = detail::Head(out, kScnNode, seq);
+    detail::P32(out, at, m.mission);
+    detail::P32(out, at, m.msg);
+    detail::P32(out, at, m.count);
+    detail::P16(out, at, m.world);
+    detail::P16(out, at, m.order_no);
+    detail::P8(out, at, m.flags);
+    detail::P8(out, at, 0);
+    detail::P16(out, at, m.total);
+    return at;
+}
+inline bool DecodeNode(const std::uint8_t* d, std::size_t size, NodeMsg& m) {
+    ScnHeader h;
+    if (!DecodeScnHeader(d, size, h) || h.type != kScnNode) return false;
+    std::size_t at = kScnHeader;
+    m.mission = detail::G32(d, at);
+    m.msg = detail::G32(d, at);
+    m.count = detail::G32(d, at);
+    m.world = detail::G16(d, at);
+    m.order_no = detail::G16(d, at);
+    m.flags = detail::G8(d, at);
+    const std::uint8_t pad = detail::G8(d, at);
+    m.total = detail::G16(d, at);
+    return pad == 0 && NodeMsgOk(m);
+}
+
+// Round 41 (M7 G57): FAST, a player's own fast travel (DSGameState bit 12; docs/coop-session.md "Fast travel"): kFastStart when
+// the bit comes on (from: the last position before it), kFastEnd once it settled 2 s after the bit's end (to: the position
+// then; jump_m from -> to, flat; -1 unknown). kFastFlagGuest: the guest's own (her game sent it); kFastFlagMoved: the end of
+// one that moved him more than kFastJumpM. no: this game's fast travels so far; area: its area (kNoArea unknown).
+inline constexpr std::uint8_t kFastStart = 1, kFastEnd = 2;
+inline constexpr std::uint8_t kFastFlagGuest = 1, kFastFlagMoved = 2, kFastFlagMask = 3;
+struct FastMsg {
+    std::uint8_t phase = 0, flags = 0;
+    std::uint16_t area = 0xFFFF;
+    std::uint32_t no = 0;
+    float from[3] = {}, to[3] = {};
+    float jump_m = -1;
+};
+inline bool FastMsgOk(const FastMsg& m) {
+    if ((m.phase != kFastStart && m.phase != kFastEnd) || (m.flags & ~kFastFlagMask) || m.no == 0) return false;
+    if (m.phase == kFastStart && (m.flags & kFastFlagMoved)) return false;
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(m.from[i]) || !std::isfinite(m.to[i]) || std::fabs(m.from[i]) > 1.0e6f || std::fabs(m.to[i]) > 1.0e6f) return false;
+    return std::isfinite(m.jump_m) && m.jump_m >= -1.0f && m.jump_m <= 1.0e6f;
+}
+inline std::size_t EncodeFast(std::uint16_t seq, const FastMsg& m, std::uint8_t* out, std::size_t cap) {
+    if (!out || cap < kScnFastSize || !FastMsgOk(m)) return 0;
+    std::size_t at = detail::Head(out, kScnFast, seq);
+    detail::P8(out, at, m.phase);
+    detail::P8(out, at, m.flags);
+    detail::P16(out, at, m.area);
+    detail::P32(out, at, m.no);
+    auto pf = [&](float v) {
+        std::uint32_t u = 0;
+        std::memcpy(&u, &v, 4);
+        detail::P32(out, at, u);
+    };
+    for (float v : m.from) pf(v);
+    for (float v : m.to) pf(v);
+    pf(m.jump_m);
+    return at;
+}
+inline bool DecodeFast(const std::uint8_t* d, std::size_t size, FastMsg& m) {
+    ScnHeader h;
+    if (!DecodeScnHeader(d, size, h) || h.type != kScnFast) return false;
+    std::size_t at = kScnHeader;
+    m.phase = detail::G8(d, at);
+    m.flags = detail::G8(d, at);
+    m.area = detail::G16(d, at);
+    m.no = detail::G32(d, at);
+    auto gf = [&]() {
+        const std::uint32_t u = detail::G32(d, at);
+        float v = 0;
+        std::memcpy(&v, &u, 4);
+        return v;
+    };
+    for (float& v : m.from) v = gf();
+    for (float& v : m.to) v = gf();
+    m.jump_m = gf();
+    return FastMsgOk(m);
+}
+
 // ---------------------------------------------------------------- presence rules
 inline bool GuidZero(const std::uint8_t (&g)[16]) {
     for (std::uint8_t b : g)
@@ -472,12 +987,36 @@ struct HoldIn {
     std::uint8_t partner_kind = 0;  // the partner's CUT kind (0 when stale)
     bool linked = false;
     double partner_ms = 0;      // how long the partner has been in it
+    // Round 38 (M4 G33): 'Keep playing'. release_ms: session.ini cutscene_hold_max_s in ms (0: only the 10 min cap); keep: the
+    // player chose Keep playing for this cutscene (the F9 menu's button, or the scene 9 test op).
+    double release_ms = 0;
+    bool keep = false;
+    // Round 38 review fix (G33): the host is down (his fresh AREA's Knot Space / Game Over, until he is back: the cutscenes of
+    // his death and his wake-up, kind 1, the GUID zero at first, run 20261204-025829) and neither he nor this game is in a
+    // linear section (linear): a banner only, as SectionHold's moment (MomentHoldsIn).
+    bool host_down = false;
+    bool linear = false;
 };
 struct HoldOut {
     Hold what = Hold::none;
     const char* why = "";
+    bool keep = false;          // round 38: released by Keep playing (the choice or cutscene_hold_max_s): "you keep playing"
 };
+// Round 38 (G33): the default and the range of session.ini cutscene_hold_max_s (0: no release before the 10 min cap).
+inline constexpr int kHoldMaxDefaultS = 60, kHoldMaxMinS = 10, kHoldMaxMaxS = 600;
+// session.ini cutscene_hold_max_s: 0, or 10..600; anything else: -1 (the caller keeps its default).
+inline int ParseHoldMaxS(const char* v) {
+    if (!v || !*v) return -1;
+    char* end = nullptr;
+    const long s = std::strtol(v, &end, 10);
+    if (!end || *end) return -1;
+    if (s == 0) return 0;
+    return s >= kHoldMaxMinS && s <= kHoldMaxMaxS ? static_cast<int>(s) : -1;
+}
 // What this game shows while the partner is in a cutscene: nothing, the banner, or the banner and the guest's input held.
+// Round 38 (G33): a cutscene the guest cannot follow holds her at most cutscene_hold_max_s (her world keeps running behind
+// the hold: BTs, timefall, replayed rounds), or until she chooses Keep playing; then a banner only, her input free (the host's
+// next save still brings his story).
 inline HoldOut HoldGuest(const HoldIn& in) {
     if (!in.sync_on) return {Hold::none, "cutscene_sync=0"};
     if (!in.link_up) return {Hold::none, "no link"};
@@ -489,7 +1028,11 @@ inline HoldOut HoldGuest(const HoldIn& in) {
     if (!in.session) return {Hold::banner, "the co-op save session is off"};
     // A guest at the title screen (EXIT GAME, the menus) or in a load is never held: it re-holds when it is back in the world.
     if (!in.in_world) return {Hold::banner, "not in the world"};
+    // round 38 review fix (G33): the host's death in the open world never holds her (her world keeps running: BTs, timefall, a ride)
+    if (in.host_down && !in.linear) return {Hold::banner, "the host is down in the open world"};
     if (in.partner_ms >= kHoldCapMs) return {Hold::banner, "the 10 min cap"};
+    if (in.keep) return {Hold::banner, "Keep playing (the player's choice)", true};
+    if (in.release_ms > 0 && in.partner_ms >= in.release_ms) return {Hold::banner, "Keep playing (cutscene_hold_max_s)", true};
     return {Hold::hold, "held"};
 }
 
@@ -634,6 +1177,10 @@ struct Episode {
     std::uint8_t guid[16] = {};
     Hold what = Hold::none;
     bool held = false, ever_held = false, linked = false;
+    bool keep = false;          // round 38: the player chose Keep playing during this cutscene (set by the caller)
+    bool kept = false;          // round 38: this tick's decision is a Keep playing release ("you keep playing")
+    bool down = false;          // round 38 review fix (G33): the host was down during this cutscene (latched to its end: his
+                                // wake-up cutscene goes on after his down ends)
 };
 struct StepIn {
     double now = 0;
@@ -676,8 +1223,12 @@ inline StepOut StepEpisode(Episode& e, const StepIn& in) {
     h.partner_kind = in.kind;
     h.partner_ms = in.now - e.since;
     h.linked = in.linked;
+    h.keep = h.keep || e.keep;
+    if (h.host_down) e.down = true;
+    h.host_down = e.down;
     o.decision = HoldGuest(h);
     e.what = o.decision.what;
+    e.kept = o.decision.keep;
     if (in.linked && !e.linked) o.linked = true;
     e.linked = in.linked;
     const bool want = o.decision.what == Hold::hold;
@@ -697,7 +1248,8 @@ inline StepOut StepEpisode(Episode& e, const StepIn& in) {
 // move between them, the way back and the open regions), at the host's own position; an area entered this way has no mission
 // on the guest, so the host's next save there (story follow) still brings the mission state (the flashbacks never save: the
 // exit save carries it). The guest is held only while that follow cannot run (SectionHold). The other linear moments: the
-// host's Game Over, Knot Space and the staff roll hold the guest, Subspace and a boss battle are a banner.
+// host's Game Over and Knot Space hold the guest inside a linear section only (round 38: a banner only in the open world), the
+// staff roll holds her, Subspace and a boss battle are a banner.
 inline const char* SectionName(int a) {
     switch (a) {
         case 500: return "WW1";
@@ -880,16 +1432,25 @@ inline AreaMsg AreaOf(const SectionState& s, std::uint16_t pending, std::uint64_
 }
 
 // The other linear moments, from the host's state bits: the hold ones first.
-enum Moment : std::uint8_t { kMomNone = 0, kMomGameOver, kMomKnotSpace, kMomStaffRoll, kMomSubspace, kMomBoss };
+// Round 38 (G35): kMomFaint, the host fainted (knocked out by MULEs; the game moves him to a wake point, often km away): a
+// banner only, anywhere (MomentHolds false); the regroup offer follows its end (FaintStep, RegroupAfter).
+enum Moment : std::uint8_t { kMomNone = 0, kMomGameOver, kMomKnotSpace, kMomStaffRoll, kMomSubspace, kMomBoss, kMomFaint };
 inline std::uint8_t MomentOf(std::uint64_t gs) {
     if (gs & kGsGameOver) return kMomGameOver;
     if (gs & kGsKnotSpace) return kMomKnotSpace;
     if (gs & kGsStaffRoll) return kMomStaffRoll;
+    if (gs & kGsFaint) return kMomFaint;
     if (gs & (kGsSubspace | kGsStaySubspace)) return kMomSubspace;
     if (gs & kGsBossBattle) return kMomBoss;
     return kMomNone;
 }
 inline bool MomentHolds(std::uint8_t m) { return m == kMomGameOver || m == kMomKnotSpace || m == kMomStaffRoll; }
+// Round 38 (M4 G33): the host's Game Over and Knot Space hold the guest only inside a linear section (the host's, or one this
+// game is still in): there the section follow and the host's retry inside it decide where she goes, and its scripted world
+// is the host's. In the open world they are a banner only: her game is not paused (replayed rounds, BTs and timefall would
+// hurt a held Sam, possibly on a vehicle), and the host's retry load or next save brings her along anyway. The staff roll
+// holds anywhere (the ending).
+inline bool MomentHoldsIn(std::uint8_t m, bool linear) { return MomentHolds(m) && (linear || m == kMomStaffRoll); }
 // Round 35: the moment's banner on the guest. The host's boss battle shows none while she is in the same synced fight
 // (bosssync::GuestInSyncedFight: the shared Cliff, or the puppet Higgs fed): she is there, the banner says nothing new.
 inline bool MomentBannerShows(std::uint8_t m, bool guest_in_synced_fight) { return m != kMomNone && !(m == kMomBoss && guest_in_synced_fight); }
@@ -900,8 +1461,284 @@ inline const char* MomentName(std::uint8_t m) {
         case kMomStaffRoll: return "the staff roll";
         case kMomSubspace: return "Subspace";
         case kMomBoss: return "a boss battle";
+        case kMomFaint: return "faint";
     }
     return "none";
+}
+
+// ---------------------------------------------------------------- Round 38 (M4 G35): the faint and the regroup after it
+// The game's Faint flow (flow id 5, 0x1433EBB80; docs/coop-session.md "A faint"): gs bit 14 on, 4 s later the fade and the
+// teleport to a wake point (the player system's first valid candidate, often km away), the fade in, then the bit off. Each game
+// tracks its own Sam's faint, and the guest tracks the host's (his AREA's kGsFaint and his newest pose): FaintStep keeps the
+// last position before the faint and measures the jump kFaintSettleMs after the bit's end (horizontal: x, y; z is up).
+inline constexpr double kFaintJumpM = 200.0;          // a jump above it is "moved" (the regroup); below it "stayed"
+inline constexpr double kFaintSettleMs = 2000.0;      // after the bit's end: the position read then
+inline constexpr double kFaintEndWaitMs = 20000.0;    // no position that long after the end: "lost" (no regroup)
+inline constexpr double kRegroupNearM = 30.0;         // within it of the host: no regroup (already together)
+inline constexpr double kRegroupOfferMs = 60000.0;    // the guest's offer stays this long
+inline constexpr double kRegroupHoldMs = 800.0;       // the key / pad button held this long accepts it
+inline double FlatDistM(const double* a, const double* b) {
+    const double dx = a[0] - b[0], dy = a[1] - b[1];
+    return std::sqrt(dx * dx + dy * dy);
+}
+struct FaintTrack {
+    bool on = false;          // a faint under way (the bit seen, its end not settled yet)
+    bool have_last = false;
+    double last[3] = {};      // the newest position while not fainted
+    bool have_from = false;
+    double from[3] = {};      // the last position before this faint
+    double since = -1;        // its start (local clock)
+    double end_ms = -1;       // the bit's end (-1: still on)
+    std::uint32_t count = 0;  // faints seen
+};
+struct FaintIn {
+    bool faint = false;       // gs bit 14 (this game's cur | req, or the host's AREA)
+    bool pos_ok = false;
+    double pos[3] = {};
+    double now = 0;
+};
+enum class FaintEdge : std::uint8_t { none, start, moved, stayed, lost };
+struct FaintOut {
+    FaintEdge edge = FaintEdge::none;
+    double jump_m = -1;       // moved / stayed: from the last position before it to the one after (-1 unknown)
+    double faint_ms = 0;      // start to the bit's end
+};
+// Round 41 (G57): jump_min_m: the "moved" threshold (kFaintJumpM for a faint, kFastJumpM for a fast travel; the same tracker).
+inline FaintOut FaintStep(FaintTrack& t, const FaintIn& in, double jump_min_m = kFaintJumpM) {
+    FaintOut o;
+    if (!t.on) {
+        if (in.faint) {
+            t.on = true, t.since = in.now, t.end_ms = -1, ++t.count;
+            t.have_from = t.have_last;
+            for (int i = 0; i < 3; ++i) t.from[i] = t.last[i];
+            o.edge = FaintEdge::start;
+            return o;
+        }
+        if (in.pos_ok) {
+            t.have_last = true;
+            for (int i = 0; i < 3; ++i) t.last[i] = in.pos[i];
+        }
+        return o;
+    }
+    if (in.faint) {
+        t.end_ms = -1;  // on again within the settle (the flow's own flicker): one faint
+        return o;
+    }
+    if (t.end_ms < 0) t.end_ms = in.now;
+    o.faint_ms = t.end_ms - t.since;
+    if (in.now - t.end_ms < kFaintSettleMs) return o;
+    if (in.pos_ok) {
+        t.on = false;
+        t.have_last = true;
+        for (int i = 0; i < 3; ++i) t.last[i] = in.pos[i];
+        o.jump_m = t.have_from ? FlatDistM(t.from, in.pos) : -1;
+        o.edge = o.jump_m > jump_min_m ? FaintEdge::moved : FaintEdge::stayed;
+        return o;
+    }
+    if (in.now - t.end_ms >= kFaintEndWaitMs) {
+        t.on = false, t.have_last = false;
+        o.edge = FaintEdge::lost;
+    }
+    return o;
+}
+inline const char* FaintEdgeName(FaintEdge e) {
+    switch (e) {
+        case FaintEdge::start: return "start";
+        case FaintEdge::moved: return "moved";
+        case FaintEdge::stayed: return "stayed";
+        case FaintEdge::lost: return "lost";
+        default: return "none";
+    }
+}
+// After a faint's end: the guest's own one moved her (a jump above kFaintJumpM) and she is more than kRegroupNearM from the host:
+// she is taken back to him at once (teleport); the host's one moved him and she is that far from him: the one-time offer.
+// gap_m < 0 (unknown: no pose from the host): nothing. on: session.ini faint_regroup.
+enum class Regroup : std::uint8_t { none, teleport, offer };
+inline Regroup RegroupAfter(bool on, bool guest_fainted, FaintEdge edge, double gap_m) {
+    if (!on || edge != FaintEdge::moved || gap_m < 0 || gap_m <= kRegroupNearM) return Regroup::none;
+    return guest_fainted ? Regroup::teleport : Regroup::offer;
+}
+inline const char* RegroupName(Regroup r) { return r == Regroup::teleport ? "teleport" : r == Regroup::offer ? "offer" : "none"; }
+// Round 38 review fix (G35): may a regroup put her at the host's position (her own faint's at once, the accepted offer's)? Only
+// when both are in the same open region: the host's fresh AREA in a section (entering, in or leaving it), naming another
+// region or an area change under way means his coordinates belong to another map (the section / region follow decides where
+// she goes); this game in a linear area of its own, or its area unknown, likewise. A stale AREA says nothing about him.
+enum class RegroupWhere : std::uint8_t { ok, host_section, host_region, local_area };
+inline RegroupWhere RegroupPlace(bool area_fresh, const AreaMsg& host, bool local_ok, std::uint16_t local_area) {
+    if (area_fresh && (host.phase != kSecOpen || host.section)) return RegroupWhere::host_section;
+    if (!local_ok || !OpenArea(local_area)) return RegroupWhere::local_area;
+    if (area_fresh && (host.pending != kNoArea || (host.area != kNoArea && host.area != local_area))) return RegroupWhere::host_region;
+    return RegroupWhere::ok;
+}
+inline const char* RegroupWhereText(RegroupWhere w) {
+    switch (w) {
+        case RegroupWhere::host_section: return "the host is in a section";
+        case RegroupWhere::host_region: return "the host is in another region";
+        case RegroupWhere::local_area: return "she is not in the open world";
+        default: return "ok";
+    }
+}
+// The guest's offer: open for kRegroupOfferMs; the key (F) or the pad's X held kRegroupHoldMs while it may run (can: in the
+// open world, not loading, not carried, the host's pose known) accepts; the host within kRegroupNearM (she walked or rode
+// there), or gone (no link, a section, the session off), closes it.
+struct RegroupOffer {
+    bool open = false;
+    double since = 0;
+    double held_since = -1;
+    double jump_m = 0;        // the host's jump (the text)
+    std::uint32_t no = 0;     // offers so far
+    bool repat = false;       // round 38 (G34): after the host's death (a repatriation at his last save's place), not a faint
+    bool fast = false;        // round 41 (G57): after the host's fast travel (the fallback of the automatic follow)
+};
+struct OfferIn {
+    bool pressed = false;
+    bool can = false;
+    bool gone = false;
+    double gap_m = -1;        // she to the host (-1 unknown)
+    double now = 0;
+};
+enum class OfferAct : std::uint8_t { none, accept, expire, nearby, cancel };
+inline void OfferOpen(RegroupOffer& o, double now, double jump_m, bool repat = false, bool fast = false) {
+    o.open = true, o.since = now, o.held_since = -1, o.jump_m = jump_m, o.repat = repat, o.fast = fast && !repat, ++o.no;
+}
+inline double OfferLeftMs(const RegroupOffer& o, double now) {
+    const double l = kRegroupOfferMs - (now - o.since);
+    return o.open && l > 0 ? l : 0;
+}
+inline OfferAct OfferStep(RegroupOffer& o, const OfferIn& in) {
+    if (!o.open) return OfferAct::none;
+    auto close = [&](OfferAct a) {
+        o.open = false, o.held_since = -1;
+        return a;
+    };
+    if (in.gone) return close(OfferAct::cancel);
+    if (in.gap_m >= 0 && in.gap_m <= kRegroupNearM) return close(OfferAct::nearby);
+    if (in.now - o.since >= kRegroupOfferMs) return close(OfferAct::expire);
+    if (!in.pressed || !in.can) {
+        o.held_since = -1;
+        return OfferAct::none;
+    }
+    if (o.held_since < 0) o.held_since = in.now;
+    return in.now - o.held_since >= kRegroupHoldMs ? close(OfferAct::accept) : OfferAct::none;
+}
+inline const char* OfferActName(OfferAct a) {
+    switch (a) {
+        case OfferAct::accept: return "accepted";
+        case OfferAct::expire: return "expired";
+        case OfferAct::nearby: return "not needed (she is near the host)";
+        case OfferAct::cancel: return "cancelled";
+        default: return "none";
+    }
+}
+inline void DistText(double m, char* out, std::size_t cap) {
+    if (!out || !cap) return;
+    if (m < 0) std::snprintf(out, cap, "far");
+    else if (m >= 1000.0) std::snprintf(out, cap, "%.1f km", m / 1000.0);
+    else std::snprintf(out, cap, "%.0f m", m);
+}
+// The offer's banner: "<name> fainted and woke up 2.1 km away: hold F or the pad's X to join them (52 s)".
+// Round 38 (G34) repat: the host died and came back at his last save's place (run 20261204-025829: 3.0 km, no load request):
+// "Alice died and was repatriated 3.0 km away: hold F or the pad's X to join them (52 s)".
+// Round 41 (G57) fast: "Alice fast-travelled 2.1 km away: hold F or the pad's X to join them (52 s)".
+inline void RegroupText(const char* name, double jump_m, double left_ms, char* out, std::size_t cap, bool repat = false, bool fast = false) {
+    if (!out || !cap) return;
+    char d[32];
+    DistText(jump_m, d, sizeof(d));
+    const int s = static_cast<int>((left_ms + 999.0) / 1000.0);
+    const char* what = repat ? "died and was repatriated" : fast ? "fast-travelled" : "fainted and woke up";
+    // round 40 (the info log's stable line): left_ms < 0 drops the seconds
+    if (left_ms < 0) {
+        std::snprintf(out, cap, "%s %s %s away: hold F or the pad's X to join them", name && name[0] ? name : "The host", what, d);
+        return;
+    }
+    std::snprintf(out, cap, "%s %s %s away: hold F or the pad's X to join them (%d s)", name && name[0] ? name : "The host", what, d, s < 0 ? 0 : s);
+}
+// Her own faint's banner: "You fainted and woke up 2.1 km from <name>: you are taken back to them".
+inline void FaintBackText(const char* name, double jump_m, char* out, std::size_t cap) {
+    if (!out || !cap) return;
+    char d[32];
+    DistText(jump_m, d, sizeof(d));
+    std::snprintf(out, cap, "You fainted and woke up %s away: you are taken back to %s", d, name && name[0] ? name : "the host");
+}
+
+// ---------------------------------------------------------------- Round 41 (M7 G57): fast travel followed
+// The game's FastTravel flow (flow record 8, DSMissionLogicCommand FastTravel 0x1433C9A10(construction point id); docs/coop-session.md
+// "Fast travel"): gs bit 12 on, the fade, Sam put at the point (same area) or an area change (another region), the fade in, the
+// bit off. Each game tracks its own (FaintStep with kFastJumpM) and sends FAST start / end. The guest takes the host's end
+// (one that moved him more than kFastJumpM): one info-log line, then she is taken to him (the regroup's teleport, its ground
+// snap) once his pose is fresh (a live one, after the travel, within kFastDestM of his FAST's `to`), he is on foot and both are
+// in one open region; not within kFastAutoMs: the hold-F / pad X offer. Her own fast travel is never refused: the host's info
+// log says so, and she rejoins him by the usual means (walking, the late-join teleport, the Teleport to partner action).
+inline constexpr double kFastJumpM = 500.0;       // a fast travel that moved a player more than this is followed / announced
+inline constexpr double kFastAutoMs = 90000.0;    // the automatic follow waits this long for its conditions, then the offer
+inline constexpr double kFastDestM = 100.0;       // his pose within this of his FAST's `to`: a pose from after the travel
+inline constexpr double kFastHoldMaxMs = 60000.0; // the partner's travel hold (mirrors kept) lasts at most this long
+inline constexpr std::uint64_t kGsFastTravel = 1ull << 12;  // DSGameState bit 12, FastTravel
+// The guest's step after the host's FAST end (moved).
+enum class FastAct : std::uint8_t { wait, teleport, nearby, offer, elsewhere, off };
+struct FastFollowIn {
+    bool on = false;          // ft_follow=1, a host_save=1 guest in a live session
+    RegroupWhere where = RegroupWhere::ok;
+    bool where_known = true;  // her area read (a read gap: wait)
+    bool host_fresh = false;  // a live pose of his within kFaintPoseFreshMs
+    bool host_riding = false;
+    double host_to_dest_m = -1;  // his pose to his FAST's `to` (-1 unknown)
+    bool can = false;         // she may be placed now (not loading, not carried, the world ready, the placement gate)
+    double gap_m = -1;        // she to him (-1 unknown)
+    double since_ms = 0;      // since his FAST end arrived
+};
+inline FastAct FastFollow(const FastFollowIn& in) {
+    if (!in.on) return FastAct::off;
+    if (in.where_known && in.where != RegroupWhere::ok) return FastAct::elsewhere;
+    if (in.gap_m >= 0 && in.gap_m <= kRegroupNearM) return FastAct::nearby;
+    if (in.since_ms >= kFastAutoMs) return FastAct::offer;
+    if (!in.where_known || !in.host_fresh || in.host_riding || in.host_to_dest_m < 0 || in.host_to_dest_m > kFastDestM || !in.can || in.gap_m < 0)
+        return FastAct::wait;
+    return FastAct::teleport;
+}
+inline const char* FastActName(FastAct a) {
+    switch (a) {
+        case FastAct::wait: return "wait";
+        case FastAct::teleport: return "teleport";
+        case FastAct::nearby: return "nearby";
+        case FastAct::offer: return "offer";
+        case FastAct::elsewhere: return "elsewhere";
+        default: return "off";
+    }
+}
+// Why the automatic follow waits (the log's words; the first reason only).
+inline const char* FastWaitText(const FastFollowIn& in) {
+    if (!in.where_known) return "her area unknown";
+    if (!in.host_fresh) return "no live pose of the host yet";
+    if (in.host_riding) return "the host is in a vehicle";
+    if (in.host_to_dest_m < 0 || in.host_to_dest_m > kFastDestM) return "the host's pose is not from after the travel yet";
+    if (!in.can) return "she cannot be placed now";
+    if (in.gap_m < 0) return "her position unknown";
+    return "ready";
+}
+// The partner's travel hold (enemy mirrors not released as "host far / hidden / unrealized" meanwhile): from his FAST start to
+// his FAST end, at most kFastHoldMaxMs (a lost end).
+struct TravelHold {
+    double start_ms = -1;
+    double end_ms = -1;
+};
+inline bool TravelHeld(const TravelHold& h, double now) {
+    if (h.start_ms < 0 || now < h.start_ms || now - h.start_ms > kFastHoldMaxMs) return false;
+    return h.end_ms < h.start_ms;
+}
+// The guest's info-log line on the host's fast travel: "Alice fast-travelled 2.1 km: you are taken to them".
+inline void FastFollowText(const char* name, double jump_m, char* out, std::size_t cap) {
+    if (!out || !cap) return;
+    char d[32];
+    DistText(jump_m, d, sizeof(d));
+    std::snprintf(out, cap, "%s fast-travelled %s: you are taken to them", name && name[0] ? name : "The host", d);
+}
+// The host's info-log line on the guest's own fast travel: "Bob fast-travelled 2.1 km away".
+inline void FastAwayText(const char* name, double jump_m, char* out, std::size_t cap) {
+    if (!out || !cap) return;
+    char d[32];
+    DistText(jump_m, d, sizeof(d));
+    std::snprintf(out, cap, "%s fast-travelled %s away", name && name[0] ? name : "Your partner", d);
 }
 
 // ---------------------------------------------------------------- Round 33 S2: the guest follows the host's area
@@ -974,8 +1811,13 @@ struct FollowIn {
     // Round 34: this game is in a load or its setup (game::LoadOrSetup, or DSGameState Loading | Setup: the host's kSecIn test).
     // The area manager names the target area during the load and the loading screen's Accept wait, so the landing waits for it.
     bool local_loading = false;
+    // Round 41 (M7 G58): session.ini frange_follow (default 0, the safe default): Frange (700, the firing range) is not followed
+    // (FollowOut::not_followed; no stuck-free entry into it is proven); 1: followed at its entrance (storyrules::FrangeArrival).
+    bool frange = false;
     double now = 0;
 };
+inline constexpr std::uint16_t kFrangeArea = 700;
+inline constexpr const char* kFrangeOffWhy = "Frange is not followed (frange_follow=0, the safe default: no stuck-free entry is proven)";
 struct FollowState {
     std::uint16_t local = kNoArea;      // this game's area at the last reading
     double landed_ms = -1e18;           // ... it last changed (our follow, a load)
@@ -994,6 +1836,7 @@ struct FollowOut {
     std::uint16_t target = kNoArea;     // the host's area (follow / wait)
     bool landed = false;                // this game reached the requested area, the host's
     double landed_after_ms = 0;         // ... this long after the host's area first differed
+    bool not_followed = false;          // round 41 (G58): the host's area is one this game does not follow (Frange, frange_follow=0)
     const char* why = "";
 };
 // One guest reading (game thread, every tick).
@@ -1024,12 +1867,14 @@ inline FollowOut FollowDecide(FollowState& s, const FollowIn& in) {
     // when that is another area this game follows to, so a section's start shows the follow, not a hold.
     const bool changing = (p.gs & kGsAreaChanging) || p.pending != kNoArea || p.phase == kSecEntering || p.phase == kSecLeaving;
     const std::uint16_t dest = p.pending != kNoArea ? p.pending : (p.phase == kSecEntering && p.section != 0) ? p.section : p.area;
-    const bool dest_ok = FollowableArea(dest) && (in.all || NoSaveArea(dest) || (OpenArea(dest) && NoSaveArea(in.local_area)));
+    const bool dest_ok = FollowableArea(dest) && (in.all || NoSaveArea(dest) || (OpenArea(dest) && NoSaveArea(in.local_area))) &&
+                         (dest != kFrangeArea || in.frange);
     if (changing && dest == in.local_area) return reset(), o.why = "the host comes to this game's area", o;
     if (changing && dest_ok) return reset(), o.target = dest, o.stage = FollowStage::settling, o.why = "the host's area change is under way", o;
     if (p.area == in.local_area) return reset(), o.why = "the same area", o;
     o.target = p.area;
     if (!FollowableArea(p.area)) return reset(), o.why = "not an area this game can follow to", o;
+    if (p.area == kFrangeArea && !in.frange) return reset(), o.not_followed = true, o.why = kFrangeOffWhy, o;
     if (!in.all && !NoSaveArea(p.area) && !(OpenArea(p.area) && NoSaveArea(in.local_area)))
         return reset(), o.why = "section_follow_area=0: the flashbacks only", o;
     if ((p.gs & kGsAreaChanging) || p.pending != kNoArea || p.phase == kSecEntering || p.phase == kSecLeaving)
@@ -1202,7 +2047,15 @@ inline const char* KeptSkipName(KeptSkip k) { return k == KeptSkip::run ? "run" 
 // Where the follow lands: the host's own position when it is fresh and in the target area (not a vehicle's: a seat is no
 // floor), else the area's arrival point (storyrules::ArrivalPoint), else this game's pose before its last follow when that is
 // in the target area (the way back), else nothing (the follow waits).
-enum class FollowPose : std::uint8_t { none, host, arrival, origin };
+// Round 41 (M7 G58, docs/coop-session.md "Arrival points"): the host's fresh pose on a vehicle lands her kVehicleSideM beside
+// it (vehicle: VehicleSideTransform; the arrival snap after the landing puts her beside him again when he drove on); with no
+// fresh pose of his in an open region, the facility nearest his last pose there (facility: storyrules::FacilityNear); in a
+// linear area without an arrival point (the nightmares), his last on-foot pose there when under kFollowLastMaxMs old
+// (host_last); with no pose of his in that open region at all and no way back, the region's default facility
+// (facility_default). The order: host, vehicle, facility, arrival, host_last, origin, facility_default, none. So a host who
+// drives off no longer leaves her waiting (and held up to 10 min): the vehicle landing replaces that wait.
+enum class FollowPose : std::uint8_t { none, host, arrival, origin, vehicle, facility, host_last, facility_default };
+inline constexpr double kFollowLastMaxMs = 300000;  // host_last: his last on-foot pose in a linear area counts this long (5 min)
 struct FollowPoseIn {
     bool host_ok = false;        // a pose received from the host (sync::PartnerNewestPose)
     double host_age_ms = 1e18;   // its age
@@ -1210,11 +2063,20 @@ struct FollowPoseIn {
     bool host_riding = false;    // it is a vehicle's (kPoseInVehicle)
     bool arrival_ok = false;     // the target area has an arrival point
     bool origin_ok = false;      // this game's pose before its last follow is in the target area
+    bool facility_ok = false;    // round 41 (G58): the target (an open region) has a facility near the host's last pose in it
+    bool facility_default_ok = false;  // ... the target has a default facility (no pose of the host's in it needed)
+    bool linear = false;         // ... the target is a linear area (host_last)
 };
 inline FollowPose ChooseFollowPose(const FollowPoseIn& in) {
-    if (in.host_ok && in.host_age_ms >= 0 && in.host_age_ms <= kFollowPoseMaxMs && in.host_in_area && !in.host_riding) return FollowPose::host;
+    const bool in_area = in.host_ok && in.host_age_ms >= 0 && in.host_in_area;
+    const bool fresh = in_area && in.host_age_ms <= kFollowPoseMaxMs;
+    if (fresh && !in.host_riding) return FollowPose::host;
+    if (fresh && in.host_riding) return FollowPose::vehicle;
+    if (in.facility_ok && in_area) return FollowPose::facility;
     if (in.arrival_ok) return FollowPose::arrival;
+    if (in_area && in.linear && !in.host_riding && in.host_age_ms <= kFollowLastMaxMs) return FollowPose::host_last;
     if (in.origin_ok) return FollowPose::origin;
+    if (in.facility_default_ok) return FollowPose::facility_default;
     return FollowPose::none;
 }
 inline const char* FollowPoseText(FollowPose p) {
@@ -1222,9 +2084,17 @@ inline const char* FollowPoseText(FollowPose p) {
         case FollowPose::host: return "at the host's position";
         case FollowPose::arrival: return "at the arrival point";
         case FollowPose::origin: return "at the pose before";
+        case FollowPose::vehicle: return "beside the host's vehicle";
+        case FollowPose::facility: return "at the facility nearest the host";
+        case FollowPose::host_last: return "at the host's last position";
+        case FollowPose::facility_default: return "at the region's default facility";
         case FollowPose::none: break;
     }
     return "nowhere";
+}
+// The poses that land her somewhere other than at the host himself: the arrival snap runs after them (ArrivalSnapDecide).
+inline bool ArrivalSnapAfter(FollowPose p) {
+    return p == FollowPose::vehicle || p == FollowPose::facility || p == FollowPose::facility_default || p == FollowPose::host_last;
 }
 // A pose received at rx_ms (local clock) belongs to the host's area that its AREA first named at area_since_ms (0: not now).
 inline bool HostPoseInArea(double rx_ms, double area_since_ms) { return area_since_ms > 0 && rx_ms >= area_since_ms + kFollowPoseAfterMs; }
@@ -1242,6 +2112,79 @@ inline void FollowTransform(const double (&pos)[3], float yaw, double (&out_pos)
     for (int i = 0; i < 9; ++i) out_rot[i] = rot[i];
 }
 inline float YawOfRows(const float (&m)[3][3]) { return static_cast<float>(std::atan2(static_cast<double>(m[0][1]), static_cast<double>(m[0][0]))); }
+
+// ---------------------------------------------------------------- Round 41 (M7 G58): the vehicle landing and the arrival snap
+// Beside the host's vehicle: kVehicleSideM to his left (the right row's negative: the driver's door side; his pose is his seat
+// on it), kFollowLiftM up, turned his way. The ground under it is not known before her area is loaded: the arrival snap below
+// checks it after the landing.
+inline constexpr double kVehicleSideM = 3.0;
+inline void VehicleSideTransform(const double (&pos)[3], float yaw, double (&out_pos)[3], float (&out_rot)[9]) {
+    const double c = std::cos(static_cast<double>(yaw)), s = std::sin(static_cast<double>(yaw));
+    out_pos[0] = pos[0] - c * kVehicleSideM;
+    out_pos[1] = pos[1] - s * kVehicleSideM;
+    out_pos[2] = pos[2] + kFollowLiftM;
+    const float fc = static_cast<float>(c), fs = static_cast<float>(s);
+    const float rot[9] = {fc, fs, 0.0f, -fs, fc, 0.0f, 0.0f, 0.0f, 1.0f};
+    for (int i = 0; i < 9; ++i) out_rot[i] = rot[i];
+}
+// Where the arrival snap puts her by the host's live pose: on foot 1 m behind him (FollowTransform), riding kVehicleSideM
+// beside him (VehicleSideTransform); z without the lift (the placement's own ground probe takes it from there).
+inline void BesideHost(const double (&pos)[3], float yaw, bool riding, double (&out)[3]) {
+    float rot[9];
+    if (riding) VehicleSideTransform(pos, yaw, out, rot);
+    else FollowTransform(pos, yaw, out, rot);
+    out[2] = pos[2];
+}
+// The arrival snap (the guest, after a follow landing of ArrivalSnapAfter's kinds, for kArrivalSnapMs): once the spawn has
+// settled (kArrivalSettleMs) and she can be placed, farther than kArrivalNearM from the host's fresh pose in her area: placed
+// beside him (to_host: the vehicle drove on, or the facility was far from him); else, when a ray under her says she is under
+// the ground (more than kGroundUnderM below its top) or hanging (more than kGroundHangM above it): placed on it (ground, once);
+// else, with his fresh pose and her within kArrivalNearM: done; with no fresh pose of his: wait (until the window is over).
+inline constexpr double kArrivalNearM = 20.0;
+inline constexpr double kArrivalSnapMs = 60000.0;
+inline constexpr double kArrivalSettleMs = 1500.0;
+inline constexpr double kArrivalCheckMs = 3000.0;
+inline constexpr double kGroundRayUpM = 5.0, kGroundRayDownM = 60.0;  // the ray under her: z + 5 .. z - 60
+inline constexpr double kGroundUnderM = 0.5, kGroundHangM = 3.0;
+// The ground top at gz is off for her z: she is inside it (gz above z) or hangs over it.
+inline bool GroundOff(double z, double gz) { return gz > z + kGroundUnderM || gz < z - kGroundHangM; }
+enum class ArrivalSnap : std::uint8_t { none, wait, to_host, ground, done };
+struct ArrivalSnapIn {
+    bool armed = false;         // a landing of ArrivalSnapAfter's kinds, not finished
+    double landed_ms = 0;       // when she was in the area out of her load (FollowOut::landed)
+    double now = 0;
+    bool can = false;           // she can be placed now (in the world, not loading, the placement gate free)
+    bool host_fresh = false;    // a fresh pose of the host's (kFollowPoseMaxMs), in her area
+    double gap_m = -1;          // her distance to it (3D; -1 unknown)
+    bool ground_off = false;    // the newest ray under her: GroundOff
+    bool ground_fixed = false;  // the ground placement ran already
+    bool placed_host = false;   // a to_host placement ran already: once per landing (he may drive on faster than she is placed)
+};
+inline ArrivalSnap ArrivalSnapDecide(const ArrivalSnapIn& in, const char** why) {
+    const char* w = "";
+    ArrivalSnap a = ArrivalSnap::wait;
+    if (!in.armed) w = "not armed", a = ArrivalSnap::none;
+    else if (in.now - in.landed_ms > kArrivalSnapMs) w = "60 s passed without a fresh host position near her", a = ArrivalSnap::done;
+    else if (in.now - in.landed_ms < kArrivalSettleMs) w = "the spawn settles";
+    else if (in.placed_host) w = "placed beside the host once already", a = ArrivalSnap::done;
+    else if (!in.can) w = "she cannot be placed now";
+    else if (in.host_fresh && in.gap_m > kArrivalNearM) w = "farther than 20 m from the host", a = ArrivalSnap::to_host;
+    else if (in.ground_off && !in.ground_fixed) w = "not on the ground", a = ArrivalSnap::ground;
+    else if (in.host_fresh && in.gap_m >= 0) w = "within 20 m of the host", a = ArrivalSnap::done;
+    else w = "no fresh host position in her area yet";
+    if (why) *why = w;
+    return a;
+}
+inline const char* ArrivalSnapName(ArrivalSnap a) {
+    switch (a) {
+        case ArrivalSnap::none: return "none";
+        case ArrivalSnap::wait: return "wait";
+        case ArrivalSnap::to_host: return "to the host";
+        case ArrivalSnap::ground: return "to the ground";
+        case ArrivalSnap::done: return "done";
+    }
+    return "?";
+}
 
 enum class SecText : std::uint8_t { none, in_section, left, countdown, moment, region };
 struct SectionHoldIn {
@@ -1261,6 +2204,9 @@ struct SectionHoldIn {
     bool held_at_end = false;   // this guest was held by that section when it ended
     double held_ms = 0;         // how long the current hold has lasted
     FollowStage follow = FollowStage::off;  // round 33 S2: this game's own area follow for the host's area (FollowDecide)
+    // Round 41 (M7 G58): this game does not follow the host into Frange (FollowIn::frange false, a follow guest): his Frange is
+    // a banner only, never held ("<host> is in Frange (the firing range): you stay here"; one line in the game's info log).
+    bool frange_stay = false;
 };
 struct SectionHoldOut {
     Hold what = Hold::none;
@@ -1269,12 +2215,14 @@ struct SectionHoldOut {
     std::uint16_t section = 0;
     double left_ms = 0;         // countdown: what is left
     bool follow = false;        // round 33 S2: this game follows the host by its own area change ("you follow them in")
+    bool stay = false;          // round 41 (G58): the host's section is not followed (Frange): "you stay here"
     std::uint16_t region = kNoArea;  // region: the host's open region
     const char* why = "";
 };
 // What the guest shows and whether it is held, for the host's AREA. Held while the host is in a section and this game is not
 // in the same area; while this game is still in a linear area the host has left; for kSectionCountdownMs after the end of a
-// section it was held through (no save inside); and through the host's Game Over, Knot Space and staff roll. host_save=0:
+// section it was held through (no save inside); and through the host's Game Over and Knot Space in a linear section (round
+// 38, G33: in the open world those are a banner only, MomentHoldsIn) and his staff roll. host_save=0:
 // the banner only, and nothing about this game's own linear areas (its own save). A moment that does not hold (Subspace, a
 // boss battle) never releases a section / left / countdown hold: its banner shows only when none of those applies.
 // Round 33 S2: while this game follows the host's area by its own area change (follow settling or running), a section or left
@@ -1310,19 +2258,25 @@ inline SectionHoldOut SectionHold(const SectionHoldIn& in) {
     const AreaMsg& p = in.partner;
     const std::uint8_t m = MomentOf(p.gs);
     o.moment = m;
-    if (m != kMomNone && MomentHolds(m)) return gate(SecText::moment);
+    // round 38 (G33): Game Over / Knot Space hold only in a linear section (the host's, or this game's own); the staff roll anywhere
+    const bool linear = (p.phase != kSecOpen && p.section) || (in.local_ok && LinearArea(in.local_area));
+    if (m != kMomNone && MomentHoldsIn(m, linear)) return gate(SecText::moment);
     // a moment that does not hold: its banner only when the section rules below give nothing
     auto open = [&](const char* why) {
         if (m == kMomNone) return o.why = why, o;
         o.what = Hold::banner;
         o.text = SecText::moment;
         o.section = 0;
-        o.why = "a banner only";
+        o.why = MomentHolds(m) ? "the host is in the open world (a banner only: the input stays free)" : "a banner only";
         return o;
     };
     if (p.phase != kSecOpen && p.section) {
         o.section = p.section;
         if (in.local_ok && in.local_area == p.section) return open("this game is in the same section");
+        if (in.frange_stay && p.section == kFrangeArea) {
+            o.text = SecText::in_section, o.what = Hold::banner, o.stay = true;
+            return o.why = "Frange is not followed (frange_follow=0): a banner only", o;
+        }
         return follows ? follow_gate(SecText::in_section) : gate(SecText::in_section);
     }
     if (!in.host_save) return open("the host is in the open world");
@@ -1354,13 +2308,19 @@ inline void GuidText(const std::uint8_t (&g)[16], char* out, std::size_t cap) {
 }
 // "<name> is in a cutscene (12 s)"; held: "<name> is in a cutscene: you wait until it ends (12 s)"; paused (the partner's
 // CUT has kFlagPaused): "<name> is in a cutscene (paused)...". name: the partner's Steam name (a nullptr or empty one:
-// "Your partner").
-inline void BannerText(const char* name, double secs, bool held, char* out, std::size_t cap, bool paused = false) {
+// "Your partner"). Round 38 (G33): held with a release time (go_in_s >= 0, cutscene_hold_max_s): "...: you wait until it ends
+// (12 s; you go on in 48 s)"; released by Keep playing (kept): "<name> is in a cutscene: you keep playing (75 s)".
+inline void BannerText(const char* name, double secs, bool held, char* out, std::size_t cap, bool paused = false, double go_in_s = -1,
+                       bool kept = false) {
     if (!out || !cap) return;
     const char* n = name && name[0] ? name : "Your partner";
     const char* p = paused ? " (paused)" : "";
     if (secs < 0) secs = 0;
-    if (held) std::snprintf(out, cap, "%s is in a cutscene%s: you wait until it ends (%.0f s)", n, p, secs);
+    if (held && go_in_s >= 0)
+        std::snprintf(out, cap, "%s is in a cutscene%s: you wait until it ends (%.0f s; you go on in %d s)", n, p, secs,
+                      static_cast<int>(go_in_s + 0.999));
+    else if (held) std::snprintf(out, cap, "%s is in a cutscene%s: you wait until it ends (%.0f s)", n, p, secs);
+    else if (kept) std::snprintf(out, cap, "%s is in a cutscene%s: you keep playing (%.0f s)", n, p, secs);
     else std::snprintf(out, cap, "%s is in a cutscene%s (%.0f s)", n, p, secs);
 }
 // Stage E: the section / moment banner. name: the host's Steam name ("" / nullptr: "The host").
@@ -1371,7 +2331,8 @@ inline void BannerText(const char* name, double secs, bool held, char* out, std:
 //   region:        "<name> is in the East: you follow them there" (round 33 S2: another open region)
 //   countdown:     "<name> is back in the open world: you go on in 7 s"
 //   moments:       "<name>'s game is over: you wait for the retry", "<name> is in Knot Space", "<name> watches the staff roll",
-//                  "<name> is in Subspace", "<name> is in a boss battle"
+//                  "<name> is in Subspace", "<name> is in a boss battle" (round 38: the open world's Game Over / Knot Space
+//                  are banners only: "<name>'s game is over", "<name> is in Knot Space")
 inline void SectionText(const char* name, const SectionHoldOut& o, char* out, std::size_t cap) {
     if (!out || !cap) return;
     out[0] = 0;
@@ -1381,7 +2342,8 @@ inline void SectionText(const char* name, const SectionHoldOut& o, char* out, st
         case SecText::none: return;
         case SecText::in_section:
             std::snprintf(out, cap, "%s is in %s%s", n, SectionPhrase(o.section),
-                          o.follow ? ": you follow them in"
+                          o.stay     ? ": you stay here"
+                          : o.follow ? ": you follow them in"
                           : !held  ? ""
                           : NoSaveArea(o.section) ? ": you follow them in"
                                                   : ": you join at their next save there");
@@ -1402,9 +2364,20 @@ inline void SectionText(const char* name, const SectionHoldOut& o, char* out, st
                 case kMomStaffRoll: std::snprintf(out, cap, "%s watches the staff roll%s", n, held ? ": you wait until it ends" : ""); return;
                 case kMomSubspace: std::snprintf(out, cap, "%s is in Subspace", n); return;
                 case kMomBoss: std::snprintf(out, cap, "%s is in a boss battle", n); return;
+                case kMomFaint: std::snprintf(out, cap, "%s fainted (knocked out)", n); return;
             }
             return;
     }
+}
+// Round 40 (native UI): the section / moment situation for the game's info log (coop's NoticeEvents): SectionText without
+// the countdown's seconds ("<name> is back in the open world: you go on shortly").
+inline void SectionEventText(const char* name, const SectionHoldOut& o, char* out, std::size_t cap) {
+    if (!out || !cap) return;
+    if (o.text == SecText::countdown) {
+        std::snprintf(out, cap, "%s is back in the open world: you go on shortly", name && name[0] ? name : "The host");
+        return;
+    }
+    SectionText(name, o, out, cap);
 }
 // Stage C: "Paused by <name>" while our cutscene pause is open because the partner paused.
 inline void PausedByText(const char* name, char* out, std::size_t cap) {

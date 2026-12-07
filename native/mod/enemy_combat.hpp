@@ -50,8 +50,8 @@ bool CaptureOurRounds() noexcept;
 // P1c (round 21)
 int AttackRegistry(std::uint8_t (&bits)[64], std::uint16_t* max_id) noexcept;  // the attack registry's ids (bits), their count; -1 unknown
 bool CarryReady() noexcept;                         // the outcome setter's checks passed
-// k 0 faint, 1 sleep, 2 restrained, on the in-use MULE `id` at `actor`: 1 done, 0 deferred (a queued hit), -1 not possible, -2 it is
-// down or dead here already (never set twice)
+// k 0 faint, 1 sleep, 2 restrained (3 dead: round 45 G90, the caller passes it only with lethal allowed on the host), on the in-use
+// MULE `id` at `actor`: 1 done, 0 deferred (a queued hit), -1 not possible, -2 it is down or dead here already (never set twice)
 int SetOutcome(std::uintptr_t actor, std::uint32_t id, int k) noexcept;
 int OutcomeNow(std::uintptr_t actor, std::uint32_t id) noexcept;  // erules::Defeat of the in-use MULE `id` at `actor`; -1 not it
 // An entity receiver (byte +8 set) whose vt+0x10 is Entity OnHit (fault-free reads).
@@ -63,10 +63,11 @@ void CountBullet(bool passed) noexcept;
 
 // ---- enemy_sync (game thread)
 std::uint8_t HostDefeat(std::uint32_t id) noexcept;   // the host's outcome table (erules::Defeat; 0 none)
+// Round 45 (M11 G97): when the host last applied her HIT on id (ms, the tick clock; -1e18 none or enemy_hit_feedback=0)
+double HerHitAt(std::uint32_t id) noexcept;
 std::uint8_t GuestDefeat(std::uint32_t id) noexcept;  // the guest's merged outcome (erules::Defeat; 0 none)
 void NoteSenDefeat(std::uint32_t id, std::uint8_t defeat) noexcept;  // SEN1 state bits 2-4 (the redundancy: dead only)
-std::uint32_t LastHitId() noexcept;                   // the newest HIT's enemy (the guest: sent; the host: applied), 0 none
-// P1b (enemy_sync.cpp): ecombat drains the reliable combat channel (and hands OWN / OWNACK / OWNRESET to esync::QueueOwnMessage);
+std::uint32_t LastHitId() noexcept;                   // the newest HIT's enemy (the guest: sent; the host: applied), 0 none// P1b (enemy_sync.cpp): ecombat drains the reliable combat channel (and hands OWN / OWNACK / OWNRESET to esync::QueueOwnMessage);
 // while it does not (not installed, stopped), enemy_sync drains it itself. A realized MULE entity's health and stamina (its
 // damage component; false: none).
 bool DrainsCombat() noexcept;
@@ -97,8 +98,11 @@ bool HitSend(const double (&v)[3], char* msg, std::size_t cap) noexcept;      //
 bool HitWatch(const double (&v)[3], char* msg, std::size_t cap) noexcept;     // enemy_hit_watch <id | 0> <0 | 1>
 // enemy_restrain <id | 0> <mode> (round 23, docs/enemy-sync.md 14; the guest, or the host while it relays): the tie-up relay's own
 // send path on our frozen copy (0: the look's, else the nearest): 0 native (the outcome setter k 2 on our copy, then the watch),
-// 1 fallback (a synthetic strand HIT through the capture path), 2 knockout (k 0 on our copy, then the watch).
+// 1 fallback (a synthetic strand HIT through the capture path), 2 knockout (k 0 on our copy, then the watch), 3 (round 45 G91) the
+// bola's fallback (a synthetic bola HIT, attack 0x102, through the capture path).
 bool Restrain(const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// Round 45 (M11 G91; docs/enemy-sync.md 36): the newest MULE whose partner tie-up this game keeps (0: none).
+std::uint32_t TieNewest() noexcept;
 // enemy_target <op> [id | 0] [arg] (round 20 M1, the host): 0 read her body / our Sam / the MULE (AI agent +0x170, faction +0x178,
 // IsHostileTowards), 1 / 2 L1 AlertForEntity(WithPerfectThreatInfo) -> 0 her body | 1 our Sam, 3 L3 RisePhase <1..5>, 4 <0 | 1>
 // the partner body's hit watch, 7 follow <s>: the MULE's facing against her body and our Sam once a second.
@@ -173,6 +177,9 @@ struct BossApplyIn {
     float amount = 0, mult = 1, a20 = 1;
     double point[3] = {};  // world
     float normal[3] = {1, 0, 0}, impulse[3] = {};
+    // round 47 (M13 D2): the context's owner: 0 the partner body (the default; Cliff / Higgs), 2 none (a blast attack's damage falls off
+    // from its owner's place (FUN_14298C7E0, the attack resource's flag 0x80): with no owner it is the attack's full damage)
+    int owner_mode = 0;
 };
 struct BossApplyOut {
     std::uintptr_t ctx = 0;
@@ -181,4 +188,10 @@ struct BossApplyOut {
     int step = 0;
 };
 int BossApply(const BossApplyIn& in, BossApplyOut* out, char* why, std::size_t cap) noexcept;
+// Round 47 (M13 D2; any role, game thread): one real DamageInfo of `attack` (amount, at `point`, no part) on `entity` through the
+// game's OnHit, with no owner (no credit stamp; a fresh serial 0x5A000000 | n): the catcher link's real-hit test on
+// the guest's paired catcher (her measure detour takes it as a hit on her paired catcher; no owner: a blast attack's damage falls off
+// from its owner's place, FUN_14298C7E0, so an owner far away would make it 0). Only in a hidden run or with the dev tools on a
+// sandboxed save (else refused). 1 delivered, 0 refused (`why`), -1 a fault (the boss / test apply stops).
+int TestHitEntity(std::uintptr_t entity, std::uint16_t attack, float amount, const double (&point)[3], char* why, std::size_t cap) noexcept;
 }  // namespace st::ecombat

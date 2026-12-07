@@ -4,7 +4,13 @@
 # As two-games-cutscene-follow, but `story_cut 1 16 1` sets the play fact as the mission does: not reported to the cut follow.
 # The host's 4 Hz play fact watch sees the fact go 0 -> 1 while the network waits and reports the start; the CUTPLAN, the
 # guest's start, the link and the skip follow as in two-games-cutscene-follow.
-# covers: cut-follow cutscene story host-save
+# Round 39 G47 (docs/coop-session.md "After a followed cutscene"): the guest's diff around the followed scene (her story, Sam's
+# baggage, her chiral crystals before it, at its end and 30 s after: progress and done crc unchanged) and the wide lock for
+# 30 s after its end: her lab completion of sub Order 6 (story_order 2 6, the G41 stand-in for a delivery) in that window is
+# refused (story_guest_lock=3, the launcher's: its bits refuse it too; a refusal by the wide lock alone, e.g. with bits 1,
+# needs an ini line launcherini refuses: unit tests only); the window's end line counts it. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-follow-mission -SeedSaves story-pack -GuestSeed profile-only -Id g47
+# covers: cut-follow cutscene story host-save story-follow
 role host
 graphics low
 timeout 360
@@ -18,6 +24,9 @@ waitlog 5 \[config\] cut_follow=1
 @guest waitlog 5 \[config\] cut_follow=1
 waitlog 5 \[scene\] cut follow on \(host: the DSNotifyStartSequence / network Start detours in
 @guest waitlog 5 \[scene\] cut follow on \(guest: the host's CUTPLAN starts the same network here\)
+@guest waitlog 5 \[config\] cut_diff=1 cut_diff_lock_s=30
+@guest waitlog 5 \[story\] guest lock on \(story_guest_lock=3: main and sub orders\)
+@guest waitlog 5 \[story\] cut diff on \(guest: .* the wide lock 30 s after its end: every order's start and success refused; crystals read\)
 waitlog 5 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
 waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
 @guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
@@ -48,6 +57,7 @@ waitlog 5 \[story\] play fact watch: cs02_s00850 \(row 16\): the mission set its
 waitlog 15 \[scene\] cut follow: host started network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
 @guest waitlog 10 \[scene\] cut follow: the host plays network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact
 @guest waitlog 10 \[scene\] cut follow: this game starts the same network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact [0-9a-f-]+\): the play fact set; watching
+@guest waitlog 5 \[story\] cut diff: before the followed cutscene \(host cut #[0-9]+, cs02_s00850; #1 here\): Episode 2, done crc 0x[0-9A-F]{8} \([0-9]+ completed\), in progress: .*Order 6 \(sub, id 65\).*; Sam holds [0-9]+ \([0-9]+ order pieces, crc 0x[0-9A-F]{8}\); chiral crystals [0-9]+
 @guest waitlog 25 \[story\] cut follow: the host's play fact back to 0 \(past the wait loop\): ok
 waitlog 30 \[scene\] linked \(guid
 @guest waitlog 30 \[scene\] linked \(guid
@@ -68,6 +78,14 @@ waitlog 10 \[scene\] host skip: the cutscene ended here within 3 s
 waitlog 60 \[story\] cut play cs02_s00850 \(row 16\): network started yes, ran yes, the play fact set, its wait loop left;
 @guest waitlog 60 \[story\] cut play \(cut follow\) \(row -1\): network started yes
 @guest waitlog 10 \[scene\] cut follow: the followed cutscene is over here
+@guest waitlog 5 \[story\] cut diff: the followed cutscene is over \(host cut #[0-9]+, cs02_s00850; [0-9.]+ s\): at its end: .*; the wide lock: every order's start and success refused for 30 s
+# ---- 4. (G47) in the wide window: her sub Order 6's lab completion refused (counted by the window)
+log GUEST: SUB ORDER 6 COMPLETE IN THE WIDE WINDOW (lab stand-in)
+@guest until 20 4000 \[story\] order 6 complete: refused by the guest lock \(id 65, attempt [0-9]+\) => action story_order 2 6
+@guest waitlog 5 \[story\] guest lock: the game's completion of sub Order 6 \(id 65\) refused: it counts on the host's game \(story_guest_lock=3\); the wide lock after a followed cutscene too \([0-9]+ s more\)
+@guest screenshot 03-guest-wide-refused
+@guest waitlog 45 \[story\] cut diff: 30 s after the followed cutscene \(host cut #[0-9]+, cs02_s00850\): (unchanged \(progress and done crc unchanged|MOVED \(not her story: progress and done crc unchanged)
+@guest waitlog 75 \[story\] cut diff: the wide lock is over \(host cut #[0-9]+; its time is up\): [1-9][0-9]* order call\(s\) refused in it, [0-9]+ of them by it alone
 wait 3000
 screenshot 03-host-after
 @guest screenshot 03-guest-after
@@ -82,6 +100,10 @@ nolog \[scene\] cut follow off
 @guest nolog \[scene\] host skipped: NOT skipped here
 @guest nolog \[scene\] cut follow: catch-up seek
 @guest nolog \[scene\] cut follow: teleported
+@guest nolog \[story\] cut diff: .*MOVED \(her story\)
+@guest nolog \[story\] cut diff: byte check FAILED
+@guest nolog \[story\] order 6 complete requested
+@guest nolog \[story\] guest lock OFF
 nolog \[story\] jump byte check FAILED
 nolog \[story\].*FAULT
 @guest nolog \[story\].*FAULT

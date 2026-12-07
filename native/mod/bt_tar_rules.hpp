@@ -45,6 +45,17 @@ constexpr float kTestRadiusM = 6.0f;
 constexpr double kTestMs = 20000.0, kTestSendMs = 250.0;
 constexpr std::uint16_t kTestEpisode0 = 0xF000;  // the test episodes count up from here (a partner's start at 1)
 enum class TestMode : std::uint8_t { bad, ahead, at, real_on, real_off, stop };
+// Round 47 (M13 G109): the boss tar (boss_puppet's tar mirror: the host's Higgs in his tar phase) has its own episodes, counting up
+// from here and wrapping below the test's (a partner's HUNT counts from 1).
+constexpr std::uint16_t kBossEpisode0 = 0xE000;
+inline std::uint16_t NextBossEpisode(std::uint16_t e) {
+    const unsigned n = static_cast<unsigned>(e) + 1u;
+    return n < kBossEpisode0 || n >= kTestEpisode0 ? kBossEpisode0 : static_cast<std::uint16_t>(n);
+}
+// Round 47 F0 (review lesson 11): the boss tar holds the view (a partner's HUNT is not taken meanwhile) only while the view is still
+// boss_puppet's and up. A view that expired (no feed for 3 s: boss_puppet stopped feeding without its CLEAR), was replaced, or
+// was reset by a load: the boss tar is down.
+inline constexpr bool BossTarHolds(bool boss_up, bool view_boss, bool view_up) { return boss_up && view_boss && view_up; }
 // v1 v2: 0 0 a test HUNT 8 m ahead of Sam; x y (x != 0) one centred at (x, y, Sam's z); 0 1 / 0 2 this game counts as a
 // real-save guest for the tar gate (on / off: the refusal path on a sandboxed save); 0 3 the running test ends now (its CLEAR).
 inline TestMode TestArgs(double a, double b) {

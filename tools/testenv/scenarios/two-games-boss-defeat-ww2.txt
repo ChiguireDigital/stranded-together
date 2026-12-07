@@ -1,0 +1,118 @@
+# Round 47 (M13 G110 + G114; docs/coop-session.md "Cliff to his defeat"): the shared Cliff in WW2 fought to his defeat on two games,
+# hidden, with the OPT-IN boss_hits_lethal=1 (its default stays 0: the user's choice):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-defeat-ww2 -SeedSaves story-pack -GuestSeed profile-only -Id r47-cliff-defeat
+# The launcher's Local test files, boss_shared_classes=cliff, boss_probe=1 on both (the gs bits 15 / 16 and the vitals, read only).
+# As two-games-boss-share-ww2: story point 13, the WW2 order (54, id 500)
+# and story_area 510, the guest follows; both 18 m from their Cliff; the pair shared, her copy frozen. The host's own
+# rounds are not fired here: shots 4's steered aim takes the partner body in a two-game run (20261206-074722). Her relayed test hits (boss_hit_send 0x47 50 400: BHT1, amount 400)
+# until his defeat.
+# Required: the host's apply takes her hits; his defeat in his world ("host's cliff <id> defeated (state 2"); her hit that took him to
+# 0 on both sides (the host's applied line "-> 0", her result "applied on the host (life a -> 0)"); her defeat hold (held, gauge 0,
+# her copy's own life 1); never her BeatBoss (her gs bit 16), never her copy NOT frozen, no share FAULT, no bad SBS1 / BHT1.
+# Then the end by story_area -1 (his world has no mission here): her copy held and hidden when his frames stop, released by her
+# follow's area change (never by the frames' stop).
+# covers: enemies story section-follow
+# select: probe
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini boss_shared_classes=cliff
+ini boss_hits_lethal=1
+ini boss_probe=1
+ini shots_sync=1
+@guest ini section_intro_link=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 10 \[config\] boss_sync=1 boss_shared_classes=cliff boss_status_banner=[01] boss_hits_lethal=1 boss_share=1
+@guest waitlog 10 \[config\] boss_sync=1 boss_shared_classes=cliff boss_status_banner=[01] boss_hits_lethal=1 boss_share=1
+waitlog 10 \[boss\] share on \(host\): cliff is in boss_shared_classes, byte checks ok, gauge ok, boss_hits_lethal 1
+@guest waitlog 10 \[boss\] share on \(guest\): cliff is in boss_shared_classes, byte checks ok
+@guest waitlog 10 \[boss\] probe on: 
+@guest waitplayer 60
+wait 2000
+# ---- the WW2 order (id 500), then started once its gate is free
+action story_order 0 54
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 54: id 500 .* ep [0-9]+
+until 90 5000 \[story\] order 54: id 500 .*; start gate free => action story_order 0 54
+action story_order 1 54
+waitlog 10 \[story\] order 54 start requested
+waitlog 40 \[story\] order 54 started: attempt [0-9]+ after
+wait 4000
+log HOST: AREA JUMP TO 510 (WW2)
+action story_area 510
+waitlog 10 \[story\] area jump [0-9]+ -> 510 requested
+waitlog 120 \[story\] area jump: in area 510 after
+@guest waitlog 150 \[story\] area jump: in area 510 after
+wait 2000
+log HOST: NEAR CLIFF
+?action enemy_probe 5 1
+action dev_god 2
+?@guest action dev_god 2
+?@guest action enemy_probe 5 1
+action enemy_look -13 18 1.4
+waitworld 45 goto
+?@guest action enemy_look -13 18 1.4
+?@guest waitworld 45 goto
+waitlog 30 \[boss\] census \(host\): .*cliff:[0-9A-F]{5}:
+@guest waitlog 30 \[boss\] census \(guest\): .*cliff:[0-9A-F]{5}:
+waitlog 30 \[boss\] share cliff [0-9A-F]{5}: on
+@guest waitlog 30 \[boss\] share cliff [0-9A-F]{5}: on
+waitlog 15 \[boss\] share: host sending cliff [0-9A-F]{5} \(SBS1 10 Hz; her hits applied here, boss_hits_lethal 1\)
+@guest waitlog 20 \[boss\] share: her Cliff [0-9A-F]{5} frozen \(the host's [0-9A-F]{5}
+@guest waitlog 20 \[boss\] share: SBS1 received from the host
+screenshot 00-host-cliff
+@guest screenshot 00-guest-copy
+@both action boss_share
+# ---- her relayed test hits (amount 400) in blocks until his defeat; the host 18 m from him again between blocks
+log GUEST: HER HITS UNTIL HIS DEFEAT (boss_hits_lethal=1)
+@guest action boss_hit_send 0x47 50 400
+waitnew 15 \[boss\] her hit #[0-9]+ on cliff [0-9A-F]{5} attack 0x47: applied \(life [0-9]+ -> [0-9]+\)
+# (one block: his escapes at 3/4, 1/2 and 1/4 of his life keep him within 3 m of where he stood in 20261206-074722 / -075143;
+# while he escapes (phase 3) the host refuses her hits and the block goes on)
+@guest until 150 8000 \[boss\] share: her Cliff [0-9A-F]{5} defeat hold \(the host's => action boss_hit_send 0x47 50 400
+# ---- his defeat: his world, the hit that took him to 0 on both sides, her defeat hold and gauge
+waitlog 15 \[boss\] share: host's cliff [0-9A-F]{5} defeated \(state 2
+waitlog 10 \[boss\] her hit #[0-9]+ on cliff [0-9A-F]{5} attack 0x47: applied \(life [0-9]+ -> 0\)
+@guest waitlog 10 \[boss\] her hit #[0-9]+ on cliff [0-9A-F]{5} attack 0x47: applied on the host \(life [0-9]+ -> 0\)
+@guest waitlog 10 \[boss\] share: her Cliff [0-9A-F]{5} defeat hold \(the host's [0-9A-F]{5} is defeated: state 2, .*her copy's own life [0-9]+ -> 1 \(never killed
+@guest waitlog 10 \[boss\] share: her Cliff [0-9A-F]{5} gauge -?[0-9]+ -> 0 \(the host's defeat; her copy's own life stays 1\)
+wait 2000
+@both action boss_share
+screenshot 01-host-defeat
+@guest screenshot 01-guest-defeat
+# ---- the end: a section entered by story_area has no mission in his world (story_jump: "a linear world entered this way has no
+# mission"; run 20261206-075143 waited 170 s after his defeat: no cutscene, no BeatBoss, no section end), so the host leaves by
+# story_area -1 as the section's end. His frames stop: her copy stays held (never released for it; hidden after 3 s, before her own
+# follow's load begins); her follow's unload or area change releases it.
+log HOST: BACK FROM WW2 (story_area -1)
+action story_area -1
+waitnew 60 \[boss\] share: host stopped sending cliff [0-9A-F]{5}
+@guest waitlog 15 \[boss\] share: her Cliff [0-9A-F]{5} hidden \(the defeat hold: no frame of the host's [0-9A-F]{5} for [0-9.]+ s\): vt\+0x48 called
+@guest screenshot 02-guest-held
+@guest waitlog 90 \[boss\] share: her Cliff [0-9A-F]{5} released \((the area changed|the world unloads)
+waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
+?@guest waitnew 90 \[story\] area jump: in area (?!510 )[0-9]+ after
+wait 2000
+screenshot 02-host-back
+@guest screenshot 02-guest-back
+@both action boss_share
+@guest nolog \[boss\] gs bits now .*BeatBoss 1
+@guest nolog \[boss\] share: her Cliff [0-9A-F]{5} NOT frozen
+@guest nolog \[boss\] share: her Cliff [0-9A-F]{5} released \((not shared|no SBS1|the SBS1 frames are late|the link is down)
+nolog \[boss\] FAULT in the boss apply
+nolog \[boss\] share: .*FAULTED
+@guest nolog \[boss\] share: .*FAULTED
+nolog \[boss\] share: a bad (SBS1|BHT1)
+@guest nolog \[boss\] share: a bad (SBS1|BHT1)
+nolog \[boss\] a bad BST1
+@guest nolog \[boss\] a bad BST1
+nolog \[enemy\] boss fallback: 
+@guest nolog \[enemy\] boss fallback: 
+@guest quit
+wait 3000
+quit

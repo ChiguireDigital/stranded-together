@@ -1,0 +1,222 @@
+// Round 42 (M8 G62, docs/coop-session.md "Her own kit across loads"): the guest's own loadout across loads of the host's save,
+// the pure part. No game memory, no Windows: unit-tested in tests/kit_rules_tests.cpp. The game side is guest_kit.cpp.
+//
+// The guest (host_save=1) plays a copy of the host's world: every load of his save (a story follow, her late join, a rejoin,
+// her Game Over's reload) puts on her Sam a copy of what HIS Sam carried at save time, so her weapons, gadgets, grenades and
+// PCCs reverted to his at every load. The user's cargo model: she keeps her own pack; only order cargo is the host's (M6 G50
+// strips her copy of it). So her kit is snapshotted before each load and, after the load and after G50's strip pass, the
+// difference is put back: the missing pieces through the game's own CreateAndAddBaggageToPlayer (dev_give's path), the
+// surplus CONSUMABLES (she threw a grenade, built with a PCC) through the game's own DeleteBaggage (G50's verified path).
+// Her kit counts only the pieces on dev give's allow list (give_rules.hpp kAllowed: weapons, grenades, tools, equipment,
+// boots, blood bags, spare magazines) that are not the host's (cargorules::HostOwned: order cargo, body bags, bombs).
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+
+#include "cargo_rules.hpp"
+#include "give_rules.hpp"
+
+namespace st::kitrules {
+
+// ---------------------------------------------------------------- session.ini guest_kit
+// 1 (default): restore (missing pieces added, surplus consumables removed); 2: the difference logged only (the control);
+// 0: off (nothing snapshotted).
+enum class Mode : int { off = 0, restore = 1, log = 2 };
+inline Mode ModeOf(int v) noexcept { return v == 0 ? Mode::off : v == 2 ? Mode::log : Mode::restore; }
+inline const char* ModeName(Mode m) noexcept {
+    return m == Mode::off ? "off" : m == Mode::log ? "logged only (the control)" : "restore";
+}
+// "0" / "1" / "2" -> the value; anything else keeps `keep` (and the caller logs it).
+inline bool ParseMode(const std::string& v, int* out) noexcept {
+    if (v.size() != 1 || v[0] < '0' || v[0] > '2') return false;
+    if (out) *out = v[0] - '0';
+    return true;
+}
+
+// Who keeps her kit: only the host_save=1 guest, whose game runs on its redirected sandbox (her world is a copy of the host's
+// save and is never kept). Never the host (his world is his real save), never a host_save=0 guest (her own real save).
+// nullptr = on, else why off.
+inline const char* Gate(int role, bool host_save, bool saves_redirected, Mode m) noexcept {
+    if (m == Mode::off) return "guest_kit=0";
+    if (role == 1) return "the host: his kit is his save's (nothing is added or removed here)";
+    if (role != 2) return "not a co-op guest";
+    if (!host_save) return "host_save=0: her own save, her own kit";
+    if (!saves_redirected) return "her saves are not redirected (never on a real save)";
+    return nullptr;
+}
+
+// ---------------------------------------------------------------- what counts
+// A consumable: a piece the game uses up (thrown, placed, built with, drunk, loaded). Only these are removed when her copy of
+// the host's Sam holds more of them than her snapshot: a weapon, equipment or boots surplus stays (logged), since deleting a
+// worn or equipped piece is not verified.
+// clang-format off
+inline constexpr std::uint32_t kConsumable[] = {
+    // grenades and throwables
+    796556776u, 1706476718u, 400377773u, 1994798938u, 687147902u, 1354087217u, 584988722u, 908617418u, 75489242u, 388967470u,
+    1884694227u, 37594576u, 445344244u, 1312886047u,
+    // tools: ladders, climbing anchors, PCCs, the container repair spray
+    1458972140u, 1575196008u, 614311663u, 2056166091u, 1006809425u, 386219546u, 1701756185u, 64582358u,
+    // blood bags, spare magazines
+    336212924u, 1717678271u, 1221065158u,
+};
+// clang-format on
+inline bool Consumable(std::uint32_t code) noexcept {
+    for (std::uint32_t c : kConsumable)
+        if (c == code) return true;
+    return false;
+}
+
+// A held piece is part of her kit: its list item read, its NameCode on the allow list, and not the host's (order cargo, a body
+// bag or bomb: cargorules::HostOwned). Anything else she holds (her own non-order cargo, materials) is "other": counted, not
+// restored.
+inline bool InKit(bool item_ok, std::uint32_t code, std::uint8_t attr, std::uint8_t kase, std::uint64_t mission_raw,
+                  std::uint8_t contents) noexcept {
+    if (!item_ok || !giverules::Find(code)) return false;
+    return !cargorules::HostOwned(cargorules::Classify(attr, kase, mission_raw, contents));
+}
+
+// ---------------------------------------------------------------- the kit
+inline constexpr int kMaxCodes = 96;       // the allow list has 79 codes
+inline constexpr int kMaxAdd = 24;         // pieces one restore adds at most (the rest: logged as cut)
+inline constexpr int kMaxRemove = 24;      // pieces one restore removes at most
+inline constexpr int kDropGuard = 3;       // a read with no kit piece after one with this many is not taken as her snapshot
+
+struct Count {
+    std::uint32_t code = 0;
+    int n = 0;
+};
+struct Kit {
+    Count c[kMaxCodes] = {};
+    int codes = 0;   // distinct codes
+    int pieces = 0;  // kit pieces
+    int other = 0;   // held pieces not in her kit (not on the list, or the host's)
+    bool read = false;
+};
+inline void Add(Kit& k, std::uint32_t code) noexcept {
+    for (int i = 0; i < k.codes; ++i)
+        if (k.c[i].code == code) {
+            ++k.c[i].n;
+            ++k.pieces;
+            return;
+        }
+    if (k.codes >= kMaxCodes) {
+        ++k.other;
+        return;
+    }
+    k.c[k.codes].code = code;
+    k.c[k.codes].n = 1;
+    ++k.codes;
+    ++k.pieces;
+}
+inline int CountOf(const Kit& k, std::uint32_t code) noexcept {
+    for (int i = 0; i < k.codes; ++i)
+        if (k.c[i].code == code) return k.c[i].n;
+    return 0;
+}
+inline bool Same(const Kit& a, const Kit& b) noexcept {
+    if (a.pieces != b.pieces || a.codes != b.codes) return false;
+    for (int i = 0; i < a.codes; ++i)
+        if (CountOf(b, a.c[i].code) != a.c[i].n) return false;
+    return true;
+}
+
+// A new read replaces her snapshot unless it is not plausible: not read, or suddenly no kit piece at all while the last
+// snapshot held kDropGuard or more (a world being torn down, a private room's empty Sam): kept, logged.
+inline bool SnapshotPlausible(const Kit& last, bool have_last, const Kit& now) noexcept {
+    if (!now.read) return false;
+    if (have_last && now.pieces == 0 && last.pieces >= kDropGuard) return false;
+    return true;
+}
+
+// ---------------------------------------------------------------- the difference
+struct Step {
+    std::uint32_t code = 0;
+    int n = 0;
+};
+struct Diff {
+    Step add[kMaxCodes] = {};      // missing from her Sam: given
+    int n_add = 0, add_pieces = 0, add_cut = 0;  // add_cut: over kMaxAdd (not given this pass)
+    double add_kg = 0;
+    Step remove[kMaxCodes] = {};   // surplus consumables: deleted
+    int n_remove = 0, remove_pieces = 0, remove_cut = 0;
+    Step extra[kMaxCodes] = {};    // surplus kept (not a consumable, or removing is off): logged
+    int n_extra = 0, extra_pieces = 0;
+};
+// `want`: her snapshot before the load; `have`: her Sam after the load (and after G50's strip). `remove_ok`: the delete path
+// is verified and the mode restores. Codes in `want` order first, then the ones only `have` holds.
+inline Diff Compute(const Kit& want, const Kit& have, bool remove_ok, int max_add = kMaxAdd, int max_remove = kMaxRemove) noexcept {
+    Diff d;
+    for (int i = 0; i < want.codes; ++i) {
+        const std::uint32_t code = want.c[i].code;
+        const int miss = want.c[i].n - CountOf(have, code);
+        if (miss <= 0) continue;
+        const int room = max_add - d.add_pieces;
+        const int take = miss < room ? miss : (room > 0 ? room : 0);
+        d.add_cut += miss - take;
+        if (take <= 0) continue;
+        d.add[d.n_add++] = Step{code, take};
+        d.add_pieces += take;
+        if (const giverules::Entry* e = giverules::Find(code)) d.add_kg += static_cast<double>(e->kg) * take;
+    }
+    for (int i = 0; i < have.codes; ++i) {
+        const std::uint32_t code = have.c[i].code;
+        const int over = have.c[i].n - CountOf(want, code);
+        if (over <= 0) continue;
+        if (remove_ok && Consumable(code)) {
+            const int room = max_remove - d.remove_pieces;
+            const int take = over < room ? over : (room > 0 ? room : 0);
+            d.remove_cut += over - take;
+            if (take > 0) {
+                d.remove[d.n_remove++] = Step{code, take};
+                d.remove_pieces += take;
+            }
+        } else {
+            d.extra[d.n_extra++] = Step{code, over};
+            d.extra_pieces += over;
+        }
+    }
+    return d;
+}
+// After the restore: her Sam holds her snapshot again (every missing piece back, every surplus consumable gone). Extras that
+// are kept by design (not consumables) do not count against it.
+inline bool Restored(const Kit& want, const Kit& have) noexcept {
+    const Diff d = Compute(want, have, true, 1 << 20, 1 << 20);
+    return d.add_pieces == 0 && d.remove_pieces == 0;
+}
+
+// ---------------------------------------------------------------- log text
+inline const char* NameOf(std::uint32_t code) noexcept {
+    const giverules::Entry* e = giverules::Find(code);
+    return e ? e->name : "?";
+}
+// "Sticky Gun x1, Hematic Grenade (Lv. 1) x2" ("-" when empty); cut with ", ..." when it does not fit.
+inline void Summary(const Step* s, int n, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return;
+    out[0] = 0;
+    if (n <= 0) {
+        std::snprintf(out, cap, "-");
+        return;
+    }
+    std::size_t at = 0;
+    for (int i = 0; i < n; ++i) {
+        char one[96];
+        std::snprintf(one, sizeof(one), "%s%s x%d", i ? ", " : "", NameOf(s[i].code), s[i].n);
+        std::size_t len = 0;
+        while (one[len]) ++len;
+        if (at + len + 6 >= cap) {
+            std::snprintf(out + at, cap - at, ", ...");
+            return;
+        }
+        std::snprintf(out + at, cap - at, "%s", one);
+        at += len;
+    }
+}
+inline void Summary(const Kit& k, char* out, std::size_t cap) noexcept {
+    Step s[kMaxCodes];
+    for (int i = 0; i < k.codes; ++i) s[i] = Step{k.c[i].code, k.c[i].n};
+    Summary(s, k.codes, out, cap);
+}
+
+}  // namespace st::kitrules

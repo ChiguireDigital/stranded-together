@@ -37,6 +37,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 #include "shot_wire.hpp"
 
@@ -124,6 +125,7 @@ private:
 inline constexpr unsigned kPoseSlots = 8;
 inline constexpr double kPoseRadiusM = 120.0, kPoseHystM = 10.0;
 inline constexpr double kPoseSeatedRankM = 1000.0;  // round 29 T2: a seated V3 occupant's rank lead
+inline constexpr double kPoseHitRankM = 500.0;      // round 45 (M11 G97): a MULE she hit lately (HitPoseBoost): behind a seated one
 inline constexpr double kPoseSeatedRadiusM = 270.0;  // and its radius: the mirrors' (enemy_mirror_radius 250 + 20; a V3 truck is sent from 145 m)
 inline constexpr double kPoseFastMs = 100.0, kPoseSlowMs = 200.0;
 struct PoseCand {
@@ -134,6 +136,7 @@ struct PoseCand {
                             // in the live ones' fast ranks
     bool seated = false;    // round 29 T2: a MULE riding a truck the host sends as V3 (its occupants go to the guest): ranked
                             // ahead of every other candidate, to kPoseSeatedRadiusM (the guest shows it only with the host's pose)
+    bool hit = false;       // round 45 (M11 G97): she hit it in the last kHitPoseMs (HitPoseBoost): ranked kPoseHitRankM nearer
 };
 class PoseSlots {
 public:
@@ -155,7 +158,7 @@ public:
             const bool member = SlotOf(c[i].id) >= 0;
             const double rad = c[i].seated && kPoseSeatedRadiusM > radius_m ? kPoseSeatedRadiusM : radius_m;
             if (c[i].dist > rad + (member ? hyst_m : 0.0)) continue;
-            r[nr++] = R{i, c[i].dist - (member ? hyst_m : 0.0) - (c[i].seated ? kPoseSeatedRankM : 0.0)};
+            r[nr++] = R{i, c[i].dist - (member ? hyst_m : 0.0) - (c[i].seated ? kPoseSeatedRankM : 0.0) - (c[i].hit ? kPoseHitRankM : 0.0)};
         }
         std::sort(r, r + nr, [&](const R& a, const R& b) { return a.score != b.score ? a.score < b.score : c[a.i].id < c[b.i].id; });
         if (nr > count) nr = count;
@@ -411,17 +414,60 @@ struct LeaseIn {
     bool v3_live = false;
     bool v3_seat = false;
     double v3_unseated_ms = 0;
+    // round 45 (M11 G99): the truck it last sat in here is still followed by her follower and within kV3SeatLagM of its host copy
+    // (SeatLagKeeps: her follower lags more than 5 m behind the host's truck; not a release "in a vehicle")
+    bool v3_lag_seat = false;
+    // round 45 (M11 G99): its host copy got out of the vehicle while this mirror was seated (hidden) here: since then (ms; -1 not),
+    // and whether the host copy's newest place stands clear of her truck's box (or no truck of hers is known)
+    double v3_exit_ms = -1;
+    bool v3_exit_clear = true;
 };
 inline constexpr double kV3SeatWaitMs = 3000.0;
+inline constexpr double kV3SeatLagM = 30.0;     // round 45 (M11 G99): the follower's lag a seated mirror tolerates
+inline constexpr double kV3ExitWaitMs = 3000.0; // round 45 (M11 G99): the MULE's exit: hidden here at most this long until clear
 enum class LeaseVerdict : std::uint8_t {
     none, keep, hold, release_off, release_unrealized, release_silence, release_range, forget_taken, release_host_unrealized, release_host_hidden,
-    release_host_far, release_vehicle, seated
+    release_host_far, release_vehicle, seated, seat_exit
 };
+// Round 45 (M11 G99): a seated mirror whose host copy is still in a vehicle but more than 5 m (trucks::kV3SeatNearM) from her truck
+// stays seated while the truck it sat in is still followed here (her follower attached) within kV3SeatLagM of its host copy
+// (round 28's open risk: a follower lag over 5 m for 3 s released it "in a vehicle", alive, beside her truck).
+inline constexpr bool SeatLagKeeps(bool followed, double dist_m) noexcept { return followed && dist_m >= 0 && dist_m <= kV3SeatLagM; }
+// Round 45 (M11 G99): the exit clock of a mirror seated (hidden) here: starts when its host copy is out of the vehicle, kept while
+// it stays out, cleared when the host copy is in a vehicle again or the mirror is no longer seated here. Returns the new `since`
+// (0: none).
+inline constexpr double SeatExitSince(double since, bool seat_hidden_here, bool in_vehicle_host, double now_ms) noexcept {
+    return (!seat_hidden_here || in_vehicle_host) ? 0.0 : (since > 0 ? since : (now_ms > 0 ? now_ms : 1.0));
+}
+// Round 45 (M11 G99): the host's MULE got out of the V3 truck although its host copy's ride fields (+0xE20) still name the truck:
+// they stay set while it climbs out and long after (run 20261206-021328: 10+ s, while it stood 5 m off and shot at her). Out, here:
+// it was seated (hidden or shown at its seat) here, her copy of the truck it sat in is known, its host place has stood clear of that
+// truck's box (truckv3::SeatClearOf) and no fresh occupant record (STO1) has named it for kV3GotOutMs. Then its host copy counts as
+// out of the vehicle (the exit above, then the usual rules) until the host's own test says out, or a fresh record names it again.
+inline constexpr double kV3GotOutMs = 1000.0;
+inline constexpr bool V3GotOutNow(bool seated_here, bool truck_known, bool clear, bool in_record) noexcept {
+    return seated_here && truck_known && clear && !in_record;
+}
+inline constexpr double V3GotOutSince(double since, bool now_out, double now_ms) noexcept {
+    return !now_out ? 0.0 : (since > 0 ? since : (now_ms > 0 ? now_ms : 1.0));
+}
+inline constexpr bool V3GotOut(double since, double now_ms) noexcept { return since > 0 && now_ms - since >= kV3GotOutMs; }
+// ... and it stays out (sticky) until the host's test says out (raw false) or a fresh record names it again.
+inline constexpr bool V3GotOutKeep(bool was, bool raw_in_vehicle_host, bool in_record) noexcept { return was && raw_in_vehicle_host && !in_record; }
 // Round 28 T1: the host's copy sits in a vehicle that is the same truck here (V3): kept frozen, hidden and asleep here (the
 // occupants are seated on her truck in T2), never given back alive to board her copy. Not while the host has it unloaded.
 inline constexpr bool SeatedV3(const LeaseIn& l) noexcept {
     return l.v3_live && l.vehicle_check && l.in_vehicle_host && !l.in_vehicle_here && !(l.host_guard && !l.host_realized) &&
-           (l.v3_seat || (l.v3_unseated_ms >= 0 && l.v3_unseated_ms < kV3SeatWaitMs));
+           (l.v3_seat || l.v3_lag_seat || (l.v3_unseated_ms >= 0 && l.v3_unseated_ms < kV3SeatWaitMs));
+}
+// Round 45 (M11 G99): the MULE's exit as a seat verdict. Its host copy got out of the V3 truck while this mirror was seated here:
+// kept frozen, hidden and asleep (as seated) until the host copy's newest place stands clear of her truck's box, at most
+// kV3ExitWaitMs; then the usual verdict (it is moved out of her truck, shown and placed at the host's frames). Never a MULE shown
+// inside her moving truck with its collision back (it shoves the truck), never one left at the boarding spot. Not while the host
+// has it unloaded.
+inline constexpr bool SeatExitV3(const LeaseIn& l) noexcept {
+    return l.v3_live && l.vehicle_check && !l.in_vehicle_host && !l.in_vehicle_here && !(l.host_guard && !l.host_realized) && l.v3_exit_ms >= 0 &&
+           l.v3_exit_ms < kV3ExitWaitMs && !l.v3_exit_clear;
 }
 inline LeaseVerdict Lease(const LeaseIn& l) noexcept {
     if (!l.frozen_by_us) return LeaseVerdict::none;  // never touch what we did not freeze
@@ -432,6 +478,8 @@ inline LeaseVerdict Lease(const LeaseIn& l) noexcept {
     if (l.frame_age_ms > (l.cls == Class::near10 ? kSilenceNearMs : kSilenceFarMs)) return LeaseVerdict::release_silence;
     // round 28 T1: its host copy seated in the truck she follows (V3): frozen and hidden here, not released
     if (SeatedV3(l)) return LeaseVerdict::seated;
+    // round 45 (M11 G99): its host copy just got out: hidden here until it stands clear of her truck (at most 3 s)
+    if (SeatExitV3(l)) return LeaseVerdict::seat_exit;
     // ... but a seated copy the host has unloaded is given back as unloaded there (M0), not as "in a vehicle"
     if (l.v3_live && l.vehicle_check && l.in_vehicle_host && !l.in_vehicle_here && l.host_guard && !l.host_realized)
         return LeaseVerdict::release_host_unrealized;
@@ -475,6 +523,7 @@ inline const char* LeaseText(LeaseVerdict v) noexcept {
         case LeaseVerdict::release_host_far: return "host far";
         case LeaseVerdict::release_vehicle: return "in a vehicle";
         case LeaseVerdict::seated: return "seated in a V3 truck";
+        case LeaseVerdict::seat_exit: return "getting out of a V3 truck";
         case LeaseVerdict::forget_taken: return "taken";
         case LeaseVerdict::hold: return "hold";
         case LeaseVerdict::keep: return "keep";
@@ -594,7 +643,8 @@ struct Print {
     std::uint32_t ids = 0, guids = 0;
 };
 // no_map (round 34 D): only SectionGate returns it; FingerprintGate (the open world) never does.
-enum class FpGate : std::uint8_t { on, not_ours, no_peer, stale, not_theirs, unready, differ, no_map };
+// no_table (round 45 G87): only IdtabGuestGate returns it.
+enum class FpGate : std::uint8_t { on, not_ours, no_peer, stale, not_theirs, unready, differ, no_map, no_table };
 inline constexpr double kPeerFreshMs = 20000.0;
 inline FpGate FingerprintGate(const Print& ours, const Print& theirs, bool have_peer, double peer_age_ms) noexcept {
     if (!(ours.parts & shotw::kPartMirror)) return FpGate::not_ours;
@@ -615,6 +665,7 @@ inline const char* FpGateText(FpGate g) noexcept {
         case FpGate::unready: return "fingerprints not ready";
         case FpGate::differ: return "fingerprints differ";
         case FpGate::no_map: return "the actor id map is not complete";
+        case FpGate::no_table: return "the host's per-GUID id table is not here yet";
     }
     return "?";
 }
@@ -779,6 +830,223 @@ private:
     unsigned n_ = 0;
 };
 
+// ---------------------------------------------------------------- round 45 (M11 G87): the open world's per-GUID id table (IDTAB)
+// The all-or-nothing fingerprint gate keyed every mirror by the actor id alone: a host-only mission enemy at world start turned
+// ALL enemy sync off, and an enemy spawned after the gate went on could bind by id to an unrelated enemy in her world. With
+// the table (both games take it: scene CAPS kCap2EnemyIdtab) the host, the key authority, sends its {actor id, GUID} pairs (IDMP,
+// SCB1 type 13: on every change of its census and every 30 s); the guest holds her own pairs (her census: when a walk sees the
+// enemy ids change, and every 30 s). A host
+// id is bound on the guest (mirrored, taken, driven by its frames) only when HER actor of the SAME id carries the SAME GUID: never
+// by the id alone. A GUID she has under another id (moved) or not at all (host only) is logged and never bound; an id whose
+// actor is another GUID in her world (collide) is the case the id-keyed mirrors bound wrongly before.
+enum class IdBind : std::uint8_t { bind, no_table, unlisted, host_only, moved, dup };
+inline const char* IdBindText(IdBind b) noexcept {
+    switch (b) {
+        case IdBind::bind: return "bound (the same id and GUID in both worlds)";
+        case IdBind::no_table: return "no id table yet";
+        case IdBind::unlisted: return "not in the host's table (no GUID there)";
+        case IdBind::host_only: return "host only (its GUID is not in her world)";
+        case IdBind::moved: return "moved (its GUID is another id in her world)";
+        case IdBind::dup: return "a GUID or id twice";
+    }
+    return "?";
+}
+struct IdtabStats {
+    unsigned host = 0, her = 0;  // the pairs each side listed (bad ids and zero GUIDs dropped)
+    unsigned bound = 0, host_only = 0, moved = 0, dup = 0;  // the host's pairs by verdict
+    unsigned collide = 0;   // host pairs whose id is another GUID in her world (never bound)
+    unsigned her_only = 0;  // her pairs whose GUID the host does not list
+};
+class Idtab {
+public:
+    // P: any pair type with `std::uint32_t id` and `std::uint8_t guid[16]` (ewire::IdmpPair, enemy::IdGuid). Replaces that side;
+    // an id 0 / >= 0x1FFFFF or a zero GUID is dropped. An empty list still counts as "listed" (HaveHost / HaveHer).
+    template <class P>
+    void SetHost(const P* p, unsigned n) {
+        Fill(host_id_, host_guid_, p, n);
+        have_host_ = true;
+        Count();
+    }
+    template <class P>
+    void SetHer(const P* p, unsigned n) {
+        Fill(her_id_, her_guid_, p, n);
+        have_her_ = true;
+        Count();
+    }
+    void Clear() noexcept {
+        host_id_.clear(), host_guid_.clear(), her_id_.clear(), her_guid_.clear();
+        have_host_ = have_her_ = false;
+        stats_ = IdtabStats{};
+    }
+    void ClearHer() noexcept {
+        her_id_.clear(), her_guid_.clear();
+        have_her_ = false;
+        Count();
+    }
+    bool HaveHost() const noexcept { return have_host_; }
+    bool HaveHer() const noexcept { return have_her_; }
+    const IdtabStats& Stats() const noexcept { return stats_; }
+    // The verdict for a host id (her_id: her id for a moved GUID, else the host id or 0).
+    IdBind Verdict(std::uint32_t host_id, std::uint32_t* her_id = nullptr) const noexcept {
+        if (her_id) *her_id = 0;
+        if (!have_host_ || !have_her_) return IdBind::no_table;
+        if (!IdOk(host_id)) return IdBind::unlisted;
+        const unsigned nh = CountId(host_id_, host_id);
+        if (nh == 0) return IdBind::unlisted;
+        const E& h = *FindId(host_id_, host_id);
+        if (nh > 1 || CountGuid(host_guid_, h.guid) > 1 || CountGuid(her_guid_, h.guid) > 1 || CountId(her_id_, host_id) > 1) return IdBind::dup;
+        const E* same = FindId(her_id_, host_id);
+        if (same && std::memcmp(same->guid, h.guid, 16) == 0) {
+            if (her_id) *her_id = host_id;
+            return IdBind::bind;
+        }
+        const E* g = FindGuid(her_guid_, h.guid);
+        if (g) {
+            if (her_id) *her_id = g->id;
+            return IdBind::moved;
+        }
+        return IdBind::host_only;
+    }
+    // True when her actor of this id carries another GUID than the host's for it (the wrong binding the table prevents).
+    bool Collides(std::uint32_t host_id) const noexcept {
+        const E* h = FindId(host_id_, host_id);
+        const E* s = FindId(her_id_, host_id);
+        return h && s && std::memcmp(h->guid, s->guid, 16) != 0;
+    }
+    // The host ids with verdict `which`, in id order, up to cap (the logs). The count of all of them.
+    unsigned List(IdBind which, std::uint32_t* ids, unsigned cap) const noexcept {
+        unsigned n = 0;
+        for (const E& e : host_id_)
+            if (Verdict(e.id) == which) {
+                if (ids && n < cap) ids[n] = e.id;
+                ++n;
+            }
+        return n;
+    }
+    // The host's GUID for a host id (false: not listed).
+    bool HostGuid(std::uint32_t host_id, std::uint8_t (&g)[16]) const noexcept {
+        const E* h = FindId(host_id_, host_id);
+        if (!h) return false;
+        std::memcpy(g, h->guid, 16);
+        return true;
+    }
+
+private:
+    struct E {
+        std::uint32_t id;
+        std::uint8_t guid[16];
+    };
+    template <class P>
+    static void Fill(std::vector<E>& by_id, std::vector<E>& by_guid, const P* p, unsigned n) {
+        by_id.clear();
+        if (!p) n = 0;
+        by_id.reserve(n);
+        for (unsigned i = 0; i < n; ++i) {
+            if (!IdOk(p[i].id) || Zero(p[i].guid)) continue;
+            E e{};
+            e.id = p[i].id;
+            std::memcpy(e.guid, p[i].guid, 16);
+            by_id.push_back(e);
+        }
+        std::sort(by_id.begin(), by_id.end(), [](const E& a, const E& b) { return a.id < b.id; });
+        by_guid = by_id;
+        std::sort(by_guid.begin(), by_guid.end(), [](const E& a, const E& b) { return std::memcmp(a.guid, b.guid, 16) < 0; });
+    }
+    static bool Zero(const std::uint8_t* g) noexcept {
+        for (int k = 0; k < 16; ++k)
+            if (g[k]) return false;
+        return true;
+    }
+    static const E* FindId(const std::vector<E>& v, std::uint32_t id) noexcept {
+        const auto it = std::lower_bound(v.begin(), v.end(), id, [](const E& a, std::uint32_t x) { return a.id < x; });
+        return it != v.end() && it->id == id ? &*it : nullptr;
+    }
+    static unsigned CountId(const std::vector<E>& v, std::uint32_t id) noexcept {
+        auto it = std::lower_bound(v.begin(), v.end(), id, [](const E& a, std::uint32_t x) { return a.id < x; });
+        unsigned c = 0;
+        for (; it != v.end() && it->id == id; ++it) ++c;
+        return c;
+    }
+    static const E* FindGuid(const std::vector<E>& v, const std::uint8_t* g) noexcept {
+        const auto it = std::lower_bound(v.begin(), v.end(), g, [](const E& a, const std::uint8_t* x) { return std::memcmp(a.guid, x, 16) < 0; });
+        return it != v.end() && std::memcmp(it->guid, g, 16) == 0 ? &*it : nullptr;
+    }
+    static unsigned CountGuid(const std::vector<E>& v, const std::uint8_t* g) noexcept {
+        auto it = std::lower_bound(v.begin(), v.end(), g, [](const E& a, const std::uint8_t* x) { return std::memcmp(a.guid, x, 16) < 0; });
+        unsigned c = 0;
+        for (; it != v.end() && std::memcmp(it->guid, g, 16) == 0; ++it) ++c;
+        return c;
+    }
+    void Count() noexcept {
+        stats_ = IdtabStats{};
+        stats_.host = static_cast<unsigned>(host_id_.size());
+        stats_.her = static_cast<unsigned>(her_id_.size());
+        if (!have_host_ || !have_her_) return;
+        for (const E& e : host_id_) {
+            switch (Verdict(e.id)) {
+                case IdBind::bind: ++stats_.bound; break;
+                case IdBind::host_only: ++stats_.host_only; break;
+                case IdBind::moved: ++stats_.moved; break;
+                case IdBind::dup: ++stats_.dup; break;
+                default: break;
+            }
+            if (Collides(e.id)) ++stats_.collide;
+        }
+        for (const E& e : her_id_)
+            if (!FindGuid(host_guid_, e.guid)) ++stats_.her_only;
+    }
+    std::vector<E> host_id_, host_guid_, her_id_, her_guid_;
+    bool have_host_ = false, have_her_ = false;
+    IdtabStats stats_;
+};
+// Round 45 review (G87 fix): the adoption needs evidence that her world is his. At least kIdtabAdoptMinBound host pairs bound (the
+// same id and GUID in both worlds) and the bound pairs at least kIdtabAdoptPct % of the host's pairs AND of hers (a world reloaded on
+// one side alone binds few: her old world's pairs against his new table). Once adopted it is kept down to kIdtabKeepPct % (a few
+// host-only spawns mid-session never make it flap). No pairs on either side: nothing to bind, never adopted.
+inline constexpr unsigned kIdtabAdoptMinBound = 1, kIdtabAdoptPct = 50, kIdtabKeepPct = 25;
+inline constexpr bool IdtabBoundEnough(const IdtabStats& s, bool adopted) noexcept {
+    const unsigned long long pct = adopted ? kIdtabKeepPct : kIdtabAdoptPct;
+    return s.bound >= kIdtabAdoptMinBound && 100ull * s.bound >= pct * s.host && 100ull * s.bound >= pct * s.her;
+}
+// Round 45 review (G87 fix): the host's world changed and hers has not since. pinned: the host print she adopted in her current
+// world (0 none; the caller clears it when her own world changes), pinned_world: his beacon's world load counter then (0 an older
+// host). With both counters known his counter alone decides (a reload of the same save moves it; a private-room visit or a
+// recomputed print in the same world does not). Otherwise (an older host, or his counter not known now) a table or beacon print of
+// his other than the pinned one (0: not known, never counts; his print stays for the world while she takes the table). Moved means
+// his world changed without hers: the adoption is refused (latched) until her own world changes (her follow load).
+inline constexpr bool IdtabHostMoved(std::uint32_t pinned, std::uint32_t pinned_world, std::uint32_t table_guids, std::uint32_t beacon_guids,
+                                     std::uint32_t beacon_world) noexcept {
+    return pinned != 0 && (pinned_world != 0 && beacon_world != 0 ? beacon_world != pinned_world :
+                           (table_guids != 0 && table_guids != pinned) || (beacon_guids != 0 && beacon_guids != pinned));
+}
+// Round 45 review 2 (G87 fix): his beacon's world counter and hers are the same counter (coop::WorldReady: the host's world
+// counter; hers is the one she loaded, kept across a story follow). Both known and different: she is not in his world (his reload
+// or another save while her follow is late), so the adoption is refused, even with no pin yet (the reload came before her first
+// adoption, or during a too-few-bound spell). 0 on either side: not known (an older host sends 0): the pin and print rules decide.
+inline constexpr bool IdtabWorldsDiffer(std::uint32_t beacon_world, std::uint32_t her_world) noexcept {
+    return beacon_world != 0 && her_world != 0 && beacon_world != her_world;
+}
+// The guest adopts the host's print (her beacon and her SCB1 headers say the host's, so both fingerprint gates agree) while the
+// host takes the table (peer_cap), her copy of its table is complete, the table's print is the host's beacon's newest, enough of
+// the pairs are bound (IdtabBoundEnough) and the host's world has not moved on without hers (host_moved, IdtabHostMoved latched).
+// The adopted print is the ENEMY key only (enemy sync's beacon / SCB1 headers, enemy_combat / enemy_phit HIT, PLACE, PHIT); every
+// other module's "same world" key stays her own print (esync::GateView::guids).
+inline constexpr bool IdtabAdopt(bool peer_cap, bool complete, std::uint32_t table_guids, std::uint32_t beacon_guids, const IdtabStats& s, bool adopted,
+                                 bool host_moved) noexcept {
+    return peer_cap && complete && table_guids != 0 && table_guids == beacon_guids && !host_moved && IdtabBoundEnough(s, adopted);
+}
+// The guest's gate with the table: while the host takes it and her table is not adopted, on / differ become no_table (the old
+// equal-print path would key by the id alone); an older host (no cap): the fingerprint gate as before.
+inline constexpr FpGate IdtabGuestGate(FpGate g, bool peer_cap, bool adopted) noexcept {
+    return !peer_cap || adopted ? g : g == FpGate::on || g == FpGate::differ ? FpGate::no_table : g;
+}
+// The host's IDMP: sent when its pairs changed, on a new link session, and again every 30 s (a guest whose world reloaded alone).
+// Our census: 300 ms after a walk (500 ms) sees the enemy ids change, else every 30 s (one census costs a few ms on the game thread).
+inline constexpr double kIdtabResendMs = 30000.0, kIdtabRecomputeMs = 30000.0;
+inline constexpr bool IdtabSendDue(bool changed, bool new_link, double now_ms, double last_ms) noexcept {
+    return changed || new_link || now_ms - last_ms >= kIdtabResendMs;
+}
+
 // ==================================================================================================================== P2
 // ---------------------------------------------------------------- attacks
 // (0x18D is the narrow table's placeholder row, never a real attack: review rv-correctness N5)
@@ -793,7 +1061,7 @@ enum class HitV : std::uint8_t { pass, drop, capture };
 inline constexpr HitV HitVerdict(bool mirror, bool ours, bool hits_on) noexcept {
     return !mirror ? HitV::pass : ours && hits_on ? HitV::capture : HitV::drop;
 }
-// The lethal policy (enemy_hits_lethal=0, the default until a lethal run passes): a round whose attack resource does damage
+// The lethal policy (with enemy_hits_lethal=0: the opt-out since 2026-12-06, when 1 became the default): a round whose attack resource does damage
 // (+0x24 > 0) is refused at the guest (her own setting) and again at the host (the host's setting decides: ApplyGate `lethal`).
 inline constexpr bool LethalRefused(bool lethal, bool lethal_allowed) noexcept { return lethal && !lethal_allowed; }
 
@@ -993,6 +1261,138 @@ inline bool MergeOutcome(OutcomeRec& cur, std::uint8_t defeat, std::uint16_t ver
 enum class ReleaseAs : std::uint8_t { alive, hide_sleep };
 inline constexpr ReleaseAs DeadRelease(std::uint8_t defeat) noexcept {
     return defeat == static_cast<std::uint8_t>(Defeat::dead) ? ReleaseAs::hide_sleep : ReleaseAs::alive;
+}
+
+// ==================================================================================================================== P5
+// Round 45 (M11 G90 + G89; docs/enemy-sync.md "Round 45: corpses and lethal rounds"): the host decides every death. The host's
+// corpses go to the guest as CORPSE (SCB1 type 14: the state, where it lies); her mirror of one stays a corpse lying where his lies
+// (the lying pose from his SEP1 frames, kept), hidden while he carries it or once his is hidden, unloaded or gone (incinerated,
+// voided, removed), and frozen again lying when she comes back to it. Her world never has a corpse of its own while lethal rounds
+// are refused (her lethal rounds on the enemies she owns are dropped too), so no necrosis and no crater there; his corpse's
+// necrosis voidout reaches her as the voidout blast only (bt_void's VB; craters are dropped).
+enum class CorpseState : std::uint8_t { none = 0, lying = 1, carried = 2, hidden = 3, unloaded = 4, gone = 5 };
+inline constexpr unsigned kCorpseStates = 6;
+inline const char* CorpseStateText(std::uint8_t s) noexcept {
+    static const char* const k[kCorpseStates] = {"alive again", "lying", "carried by the host's Sam", "hidden there", "unloaded there",
+                                                 "gone (incinerated, voided or removed)"};
+    return s < kCorpseStates ? k[s] : "?";
+}
+// The host: its copy's corpse state from its own read (`listed`: still that in-use enemy in its walk; `hidden`: actor +0x88 bit 0,
+// never bit 1 alone: a corpse may be put to sleep and still lie there; `carried`: its entity's parent chain reaches the host's Sam).
+struct CorpseHostIn {
+    bool dead = false;
+    bool listed = true;
+    bool realized = true;
+    bool hidden = false;
+    bool carried = false;
+};
+inline constexpr CorpseState HostCorpseState(const CorpseHostIn& c) noexcept {
+    return !c.listed     ? CorpseState::gone
+           : !c.dead     ? CorpseState::none
+           : c.carried   ? CorpseState::carried
+           : !c.realized ? CorpseState::unloaded
+           : c.hidden    ? CorpseState::hidden
+                         : CorpseState::lying;
+}
+// The host sends a corpse within this distance of her (her mirrors reach enemy_mirror_radius + 20 m), a change at once and the
+// whole set every kCorpseResendMs; a gone or alive-again record is sent and kept kCorpseForgetMs, then forgotten.
+inline constexpr double kCorpseSendM = 500.0, kCorpseResendMs = 5000.0, kCorpseForgetMs = 10000.0;
+// The guest keeps a record this long after its newest CORPSE (three resends).
+inline constexpr double kCorpseFreshMs = 15000.0;
+inline constexpr bool CorpseFresh(double age_ms) noexcept { return age_ms >= 0 && age_ms <= kCorpseFreshMs; }
+// The guest's merge: a new epoch replaces the record, else a newer version wins. True: take it.
+inline constexpr bool CorpseNewer(bool have, std::uint8_t cur_epoch, std::uint16_t cur_ver, std::uint8_t epoch, std::uint16_t ver) noexcept {
+    return !have || epoch != cur_epoch || VerNewer(ver, cur_ver);
+}
+// The guest, each tick, for a frozen mirror whose host copy is dead (the OUTCOME table): what the corpse rules do with the usual
+// lease verdict.
+//   usual    the usual rules (not a corpse, the switch off, or a verdict the corpse never changes: none, a cutscene hold, taken by
+//            a game sequence, off, unrealized here, a vehicle, seated, range: a far corpse is given back hidden and asleep here,
+//            DeadRelease, and frozen again lying when she comes back)
+//   keep     frozen and shown, posed with the lying frame (the host's live SEP1 or the newest one kept), placed where his lies
+//   hide     frozen, hidden here (carried by the host's Sam; no lying frame yet: never a standing corpse)
+//   release  given back hidden and asleep here (DeadRelease): his corpse is hidden, unloaded or gone there
+enum class CorpseAct : std::uint8_t { usual, keep, hide, release };
+inline const char* CorpseActText(CorpseAct a) noexcept {
+    static const char* const k[4] = {"usual", "kept lying", "hidden here (kept frozen)", "released hidden"};
+    return k[static_cast<unsigned>(a) < 4 ? static_cast<unsigned>(a) : 0];
+}
+struct CorpseIn {
+    bool on = false;          // enemy_corpses and the partner sends CORPSE (scene CAPS kCap2EnemyCorpse)
+    bool dead = false;        // her OUTCOME table: the host's copy is dead
+    bool have_rec = false;    // a fresh CORPSE record for it
+    CorpseState state = CorpseState::none;
+    LeaseVerdict lease = LeaseVerdict::keep;
+    bool have_pose = false;   // a lying frame to apply (the host's live SEP1 or the kept one) and a pose slot for it
+};
+inline CorpseAct CorpseLease(const CorpseIn& c) noexcept {
+    if (!c.on || !c.dead) return CorpseAct::usual;
+    switch (c.lease) {
+        case LeaseVerdict::none:
+        case LeaseVerdict::hold:
+        case LeaseVerdict::forget_taken:
+        case LeaseVerdict::release_off:
+        case LeaseVerdict::release_unrealized:
+        case LeaseVerdict::release_vehicle:
+        case LeaseVerdict::seated:
+        case LeaseVerdict::seat_exit:
+        case LeaseVerdict::release_range: return CorpseAct::usual;
+        default: break;
+    }
+    if (c.have_rec) {
+        if (c.state == CorpseState::carried) return CorpseAct::hide;
+        if (c.state != CorpseState::lying) return CorpseAct::release;  // hidden, unloaded, gone (none: the OUTCOME's revive comes)
+        // lying there: kept whatever SEN1's bits say (asleep is the "hidden" bit there), its frames' silence or the host's distance
+        return c.have_pose ? CorpseAct::keep : CorpseAct::hide;
+    }
+    // no record (an older host, or none yet): the usual releases; kept only while the usual rules keep it
+    if (c.lease != LeaseVerdict::keep) return CorpseAct::usual;
+    return c.have_pose ? CorpseAct::keep : CorpseAct::hide;
+}
+// The guest's entry of a corpse (TryEnter): her copy of an enemy the host's world keeps lying dead is mirrored again, even when the
+// host's SEN1 says asleep (kHidden) and even when this game hid and put it to sleep at an earlier release (HideDead: every one of
+// its +0x88 bits is one this game set). Her own dead copy (she killed it) is never one.
+struct CorpseEntryIn {
+    bool on = false, dead = false, have_rec = false;
+    CorpseState state = CorpseState::none;
+    std::uint32_t a88 = 0;       // her copy's +0x88 & 3 now
+    std::uint32_t ours = 0;      // the +0x88 bits HideDead set on it (0: never hidden by this game)
+    bool her_dead = false;       // her own corpse that is not the host's (HerCorpseRefused: false once his copy is dead too)
+};
+inline constexpr bool CorpseEntry(const CorpseEntryIn& e) noexcept {
+    return e.on && e.dead && e.have_rec && e.state == CorpseState::lying && !e.her_dead && ((e.a88 & 3u) & ~(e.ours & 3u)) == 0;
+}
+
+// Round 47 (M13 D1): her copy dead here (entity +0x88 bit 7, or the MULE state 3 / 5: a MULE corpse need not carry the entity bit;
+// run 20261206-100745 mirrored her own corpse with the bit clear) is never a mirror of a live host copy (a corpse that walks:
+// rv-safety 6, the opt-out enemy_hits_lethal=0 carries her kill as a faint). Once the host's copy is dead too (her owned kill
+// carried as dead, k 3: his OUTCOME or SEN1 says dead) her corpse is HIS corpse here: mirrored, kept lying where his lies, frozen
+// again lying on her return (round 45 G90: the host decides every death).
+inline constexpr bool HerCorpseRefused(bool her_dead_here, bool host_dead) noexcept { return her_dead_here && !host_dead; }
+
+// ---------------------------------------------------------------- P5: her lethal rounds (G89) and her own kills
+// The lethal policy at her capture: send (not lethal, or lethal allowed: enemy_hits_lethal=1, the default since 2026-12-06, the
+// user's decision), refuse (the opt-out enemy_hits_lethal=0), or stagger (with it, enemy_hits_lethal_stagger=1: the round goes as
+// the Non-Lethal Assault Rifle's 0x47 with no damage amount, so his MULE staggers and falls as from her non-lethal rifle; nothing
+// lethal reaches his world).
+enum class LethalAct : std::uint8_t { send, refuse, stagger };
+inline constexpr std::uint16_t kAttackStagger = 0x47;
+inline constexpr LethalAct LethalPolicy(bool lethal, bool lethal_allowed, bool stagger) noexcept {
+    return !lethal || lethal_allowed ? LethalAct::send : stagger ? LethalAct::stagger : LethalAct::refuse;
+}
+// One native info-log line, the first time a lethal round of hers is refused or staggered (a session): never again after.
+inline constexpr bool LethalNoticeDue(bool posted, LethalAct a) noexcept { return !posted && a != LethalAct::send; }
+// Its text (the game's info log; the user's rule: native UI only).
+inline constexpr const char* LethalNoticeText(LethalAct a) noexcept {
+    return a == LethalAct::stagger ? "Co-op: lethal rounds only stagger enemies here"
+                                   : "Co-op: lethal rounds have no effect on enemies here (non-lethal weapons work)";
+}
+// Her lethal round on an enemy SHE owns (her copy runs it: the host's is a frozen follower) is dropped at OnHit / the MULE handler
+// while lethal rounds are refused (the opt-out enemy_hits_lethal=0 with enemy_owned_lethal_guard, default 1): her world never makes
+// a corpse of its own (P5; else her kill left a corpse in her world and a fainted MULE on the host). With lethal rounds allowed (the
+// default) nothing is dropped: her kill is carried to the host as dead at its return (CarryOutcome k 3, HerDeadSticky). Hers: her Sam, his weapon or vehicle, or her player id.
+inline constexpr bool OwnedLethalDrop(bool guard_on, bool owned, bool ours, bool lethal, bool lethal_allowed) noexcept {
+    return guard_on && owned && ours && lethal && !lethal_allowed;
 }
 
 // ==================================================================================================================== P1b
@@ -1245,6 +1645,9 @@ struct CampIn {
     bool forced = false;            // enemy_own / enemy_camp forced it back, or a game sequence took a host follower
     bool down_guest = false;        // a member down or dead on her side
     bool outcomes_ok = true;        // the outcome setter can carry her outcomes (enemy_owner_outcomes and its checks)
+    // Round 45 (M11 G94): her game is stopped (her pause menu, map or system pause: PauseKeeps): no take; a camp of hers stays hers
+    // (no silence, range, unrealized or proximity back: only her refusal, a forced back or an OWNACK timeout end it)
+    bool paused = false;
 };
 // Why a host-owned camp is not taken now (nullptr: take it). The order is the log's.
 inline const char* CampTakeBlock(const CampIn& in) noexcept {
@@ -1263,6 +1666,7 @@ inline const char* CampTakeBlock(const CampIn& in) noexcept {
         if (!Calm(in.phase)) return "a member's phase";
         if (CampAlerted(in.cp_phase)) return "the camp's phase";
     }
+    if (in.paused) return "the guest is stopped (her pause menu, map or system pause)";
     if (!in.guest_ok) return "the guest (a cutscene, refusals)";
     if (!in.host_ok) return "the host (a cutscene, a save, the guards)";
     if (!in.hold_over) return "the hold";
@@ -1283,7 +1687,7 @@ inline bool CampTakeFirst(const CampIn& in, double close_ms) noexcept {
     if (!in.host_loaded || !(in.d_g >= 0) || !(in.d_h >= 0)) return false;
     if (in.d_h < in.d_g + CampMargin(in.r) || in.d_h <= kTakeHostMinM) return false;
     if (!Calm(in.phase) || CampAlerted(in.cp_phase)) return false;
-    if (!in.guest_ok || !in.host_ok) return false;
+    if (!in.guest_ok || !in.host_ok || in.paused) return false;
     return close_ms < kTakeFirstCloseMaxMs;
 }
 inline OwnVerdict CampDecide(const CampIn& in) noexcept {
@@ -1292,6 +1696,8 @@ inline OwnVerdict CampDecide(const CampIn& in) noexcept {
         if (in.refused) return {OwnAct::forced_back, OwnReason::refused};
         if (in.forced) return {OwnAct::forced_back, OwnReason::forced};
         if (in.pending) return in.ack_wait_ms > kAckTimeoutMs ? OwnVerdict{OwnAct::forced_back, OwnReason::ack_timeout} : OwnVerdict{};
+        // round 45 (M11 G94): her game is stopped: hers while the keep lasts (critique R7: her map over 3 s handed a fight back)
+        if (in.paused) return {};
         if (in.silence_ms > kOwnSilenceMs) return {OwnAct::forced_back, OwnReason::silence};
         if (in.d_g > in.range_m) return {OwnAct::forced_back, OwnReason::range};
         if (in.unrealized_guest && in.host_loaded) return {OwnAct::forced_back, OwnReason::unrealized};
@@ -1313,6 +1719,7 @@ inline OwnVerdict CampDecide(const CampIn& in) noexcept {
 // Why a guest-owned camp stays hers now (the 10 s log line).
 inline const char* CampStaysWhy(const CampIn& in) noexcept {
     if (in.pending) return "pending";
+    if (in.paused) return "her game is stopped (the pause keep)";
     if (in.down_guest && !in.outcomes_ok) return "a member down on her side (no outcome carry)";
     if (!in.hold_over) return "the hold";
     if (!Calm(in.phase)) return "alerted on her side";
@@ -1332,6 +1739,31 @@ inline constexpr double kCampNoTakeWorld = -1.0;
 inline constexpr double CampNoTakeMs(std::uint8_t refusal) noexcept {
     return refusal == static_cast<std::uint8_t>(OwnRefuse::dead) ? kCampNoTakeWorld : kCampRefuseHoldMs;
 }
+// Round 49 (M15 G08, the -net scenarios): one camp's owner changes the camp rules made on their own (every take and back but a
+// test op's forced one: reason forced), the newest kCampChangeRing kept; the gate is at most kCampFlipMaxPerMin within any minute.
+inline constexpr unsigned kCampChangeRing = 8, kCampFlipMaxPerMin = 2;
+inline constexpr double kCampFlipWindowMs = 60000.0;
+inline constexpr bool CampChangeCounts(OwnReason why) noexcept { return why != OwnReason::forced; }
+struct CampChangeWindow {
+    double t[kCampChangeRing] = {};
+    unsigned total = 0;    // every counted change
+    unsigned max_min = 0;  // the most counted changes within one window seen
+    // Adds a change at now; returns the changes within the window ending now (this one included).
+    unsigned Add(double now, double window_ms = kCampFlipWindowMs) noexcept {
+        t[total % kCampChangeRing] = now;
+        ++total;
+        const unsigned k = InLast(now, window_ms);
+        if (k > max_min) max_min = k;
+        return k;
+    }
+    unsigned InLast(double now, double window_ms = kCampFlipWindowMs) const noexcept {
+        const unsigned m = total < kCampChangeRing ? total : kCampChangeRing;
+        unsigned k = 0;
+        for (unsigned i = 0; i < m; ++i)
+            if (now - t[i] < window_ms) ++k;
+        return k;
+    }
+};
 // A refusal that counts toward the "refusals under the cap" of CampIn::guest_ok (3 a minute): the hard ones only.
 inline constexpr bool CampRefuseCounts(std::uint8_t refusal) noexcept { return !CampRefuseSplits(refusal); }
 
@@ -1342,6 +1774,65 @@ inline constexpr double kCampUnrealizedMs = 2000.0;
 inline constexpr double kGuestPlaceHoldMs = 3000.0;
 // A camp key kept for a member that a camp walk did not list (a partial walk while loading): this long (review rv-gameplay 12).
 inline constexpr double kCampKeyKeepMs = 5000.0;
+
+// ---------------------------------------------------------------- round 45 (M11 G94): the co-op pause policy
+// docs/enemy-sync.md "Round 45: the co-op pause policy". Each game sends its stop state on its poses (pose_wire.hpp kPoseStopped:
+// its pause menu, the cuff map, the system pause). While the guest's is fresh the host keeps her camps hers (CampIn::paused: no
+// silence, range, unrealized or proximity back, no take) and holds her last place, for at most session.ini enemy_pause_keep_s of
+// one stop run (default 120 s; 0 = the old rules: a pause over 3 s could hand a fight back). Past the cap the ordinary rules apply.
+inline constexpr double kPauseKeepDefaultS = 120.0, kPauseKeepMaxS = 600.0;
+inline constexpr double ClampPauseKeepS(double s) noexcept { return !(s > 0) ? 0.0 : s > kPauseKeepMaxS ? kPauseKeepMaxS : s; }
+// The keep holds: her stop state fresh, its run at most cap_ms old (cap_ms 0: off).
+inline constexpr bool PauseKeeps(bool fresh, double run_ms, double cap_ms) noexcept { return cap_ms > 0 && fresh && run_ms >= 0 && run_ms <= cap_ms; }
+// Her place while her body is missing on the host: held kGuestPlaceHoldMs, or for as long as the keep holds.
+inline constexpr bool HoldGuestPlace(double since_seen_ms, bool keep) noexcept { return keep || since_seen_ms <= kGuestPlaceHoldMs; }
+// The follower guard (her copy's frame missing or bad there) hides no host follower of hers while the keep holds: her paused
+// world's state is not a reason (one already hidden stays hidden until her frames say realized and free).
+inline constexpr bool PauseGuardHide(bool hide, bool keep) noexcept { return hide && !keep; }
+// The native info-log line (the roadmap's 'visible hold banners'; the native-UI rule: no banner) on the game that waits: once per
+// partner stop run, after kPauseNoticeAfterMs of it, at most every kPauseNoticeGapMs, and only while something waits for it (the
+// host: a camp of hers kept; the guest: a frozen mirror of the host's enemies).
+inline constexpr double kPauseNoticeAfterMs = 3000.0, kPauseNoticeGapMs = 60000.0;
+inline constexpr bool PauseNoticeDue(bool fresh, double run_ms, bool waits, bool posted_this_run, double since_last_post_ms) noexcept {
+    return fresh && waits && !posted_this_run && run_ms >= kPauseNoticeAfterMs && since_last_post_ms >= kPauseNoticeGapMs;
+}
+inline constexpr const char* PauseNoticeText(int role) noexcept {
+    return role == 1 ? "Co-op: your partner paused: the fight near her waits" : "Co-op: the host paused: the enemies near you wait";
+}
+
+// ---------------------------------------------------------------- round 45 (M11 G95): her camp alert relayed (ALERT, SCB1 type 15)
+// docs/enemy-sync.md 38.3. A camp the host owns is frozen mirrors in her world, but its CP (DSMuleCPGameActor) and her world's
+// sensor poles still run there: when her world alerts that camp (its CP phase +0x210 rises to Caution or above: the poles sensing
+// her cargo, or any other sensing of her Sam), the host's own camp never knew (critique: "she walks through host-owned pole
+// fields unseen"). The guest relays it; the host raises the members it owns to at most Caution (RisePhase: escalation only, the
+// game's own decay brings them down). The pole itself is not reverse engineered: the CP phase is the signal.
+inline constexpr double kAlertGapMs = 10000.0;   // one ALERT per camp at most this often (while it stays alerted: a refresh)
+inline constexpr double kAlertNearM = 150.0;     // her Sam within this of the camp's nearest member (a far camp's phase is not hers)
+struct AlertCampIn {
+    std::uint8_t cp_phase = kPhaseUnknown;  // her CP's phase
+    unsigned members = 0;                   // the CP's members in her world
+    unsigned mirrors = 0;                   // of them her frozen mirrors of the host's enemies
+    unsigned hers = 0;                      // of them owned here (her game runs them)
+    double since_sent_ms = 1e18;            // since this camp's last ALERT
+    double her_dist_m = -1;                 // her Sam to the nearest member (< 0 unknown)
+};
+// Why no ALERT goes for this camp now (nullptr: send one).
+inline const char* AlertBlock(const AlertCampIn& in) noexcept {
+    if (!CampAlerted(in.cp_phase) || in.cp_phase > kPhaseMax) return "not alerted here";
+    if (in.members == 0 || in.mirrors == 0) return "no mirror of the host's";
+    if (in.hers != 0 || in.mirrors != in.members) return "not wholly the host's";
+    if (!(in.her_dist_m >= 0) || in.her_dist_m > kAlertNearM) return "her Sam not near it";
+    if (in.since_sent_ms < kAlertGapMs) return "sent within 10 s";
+    return nullptr;
+}
+// The host: the phase a member of his gets for her ALERT phase (Caution at most; kPhaseUnknown: nothing).
+inline constexpr std::uint8_t AlertRaiseTo(std::uint8_t her_phase) noexcept {
+    return her_phase < kPhaseCaution || her_phase > kPhaseMax ? kPhaseUnknown : kPhaseCaution;
+}
+// The host raises a member when it is his (not hers, not in flight), realized there, and calmer than the raise.
+inline constexpr bool AlertRaises(bool host_owned, bool pending, bool realized, std::uint8_t phase_now, std::uint8_t to) noexcept {
+    return host_owned && !pending && realized && to != kPhaseUnknown && phase_now != kPhaseUnknown && phase_now < to;
+}
 
 // One member of one camp at the host's 2 Hz walk, as CampAggregate reads it.
 struct CampMember {
@@ -1431,19 +1922,30 @@ inline bool CampStragglerOk(const CampIn& in) noexcept {
 }
 // A carry that waits (a queued hit, the host's game saving, a cutscene holding the copy's return) gives up after this.
 inline constexpr double kCarryWaitMs = 15000.0;
-// Her outcome carried onto the host's copy at its return: the outcome setter's k (0 faint, 1 sleep, 2 restrained), -1 none.
-// Dead is carried as faint this round (a kill on the host is not the setter's k 3 path: untested); an unknown down as faint.
-inline constexpr int CarryOutcome(Defeat d, bool setter_ok) noexcept {
+// Her outcome carried onto the host's copy at its return: the outcome setter's k (0 faint, 1 sleep, 2 restrained, 3 dead), -1 none.
+// Dead is carried as dead, k 3, when the host allows lethal rounds here (`lethal`: erules::LethalAllowed with the host's
+// enemy_hits_lethal, 1 by default since 2026-12-06, the user's decision; the setter 0x142AA8000's k 3: on a realized MULE the damage
+// component's own state 5, else the MULE state 3 with the down bits cleared); as faint with lethal rounds refused (the opt-out
+// enemy_hits_lethal=0), an unknown down too.
+inline constexpr int CarryOutcome(Defeat d, bool setter_ok, bool lethal = false) noexcept {
     if (!setter_ok) return -1;
     switch (d) {
         case Defeat::none: return -1;
         case Defeat::faint: return 0;
         case Defeat::sleep: return 1;
         case Defeat::restrained: return 2;
-        case Defeat::dead: return 0;
+        case Defeat::dead: return lethal ? 3 : 0;
         case Defeat::other: return 0;
     }
     return -1;
+}
+// Round 47 (M13 D1): her kill of an enemy she owns, kept on the host until its return. Her newest SEN1 frame alone can lose it: her
+// copy unloaded or freed there before the back sends no kDead (and no defeat bits) any more, and the copy would come back standing.
+// Dead on her side (her frame's SenDefeat 4) sets it; only a frame of hers that says realized and neither dead nor down clears it
+// (the game brought it back there); an unrealized frame keeps it. A take, the return and a world change end it (the caller's).
+inline constexpr std::uint8_t kSenDead = 4;  // ewire::SenDefeat's dead
+inline constexpr bool HerDeadSticky(bool was, bool realized, std::uint8_t sen_defeat) noexcept {
+    return sen_defeat == kSenDead ? true : (was && realized && sen_defeat == 0) ? false : was;
 }
 // The host's follower guard (M0 the other way): a frozen host copy of a member of hers is hidden while her newest frame says it is
 // not realized there or held by a sequence there for a second, or while no frame of hers came for 3 s; shown again when her frames
@@ -1591,6 +2093,102 @@ inline constexpr float BlendBack(double since_ms) noexcept {
 // The replay flush: a shooter's queued shot replays are dropped when its outcome turns down (faint, sleep, restrained, dead, other).
 inline constexpr bool FlushOnDefeat(std::uint8_t was, std::uint8_t now) noexcept { return DownDefeat(now) && !DownDefeat(was); }
 
+// ==================================================================================================================== round 45 G91
+// Round 45 (M11 G91; docs/enemy-sync.md 36). The game's own restraint is a gauge on the MULE's damage component
+// (DSMuleDamageComponent +0x1F8, its maximum +0x1E8; ds.exe 0x142B26320 ties the MULE up when the gauge reaches the maximum, and the
+// strand's own fill sets it to the maximum). The component's tick (0x142B25E94) lets a FULL gauge decay only when its type's flag
+// +0x6D4 is set (the rate +0x20C x the game's factor 93); an empty gauge unties it (the about-22 s untie of the round-23 tie runs).
+// The OWNER of a MULE the PARTNER tied up (HIT kind 5, the outcome setter k 2) fills the gauge to its maximum once (what the game's
+// own strand does to a MULE it ties) and, for a type whose full gauge decays, keeps it full for enemy_tie_keep seconds (default 60;
+// 0: the one fill only), then the game's own decay runs. A MULE untied by the game meanwhile (a comrade frees it) stays untied.
+// The bola: its attack 0x102 as a damage message never restrains (9.6) and a frozen copy shows no native bit, so its contact goes to
+// the owner as the fallback (kind 5 k 2) like the strand's, from up to kBolaRangeM.
+inline constexpr double kBolaRangeM = 60.0;
+inline constexpr bool BolaFallback(std::uint16_t attack, double her_dist_m, bool test) noexcept {
+    return attack == kAttackBola && (test || (her_dist_m >= 0.0 && her_dist_m <= kBolaRangeM));
+}
+inline constexpr double kTieKeepTickMs = 500.0;
+inline constexpr int kTieKeepDefaultS = 60, kTieKeepMaxS = 600;
+inline constexpr int ClampTieKeep(int s) noexcept { return s < 0 ? 0 : s > kTieKeepMaxS ? kTieKeepMaxS : s; }
+// The gauge's values as read (finite, the maximum positive and sane): else nothing is written.
+inline bool TieGaugeOk(float gauge, float max) noexcept { return std::isfinite(gauge) && std::isfinite(max) && max > 0.0f && max < 1.0e6f && gauge >= 0.0f; }
+struct TieKeepIn {
+    double age_ms = 0;        // since the owner's setter k 2 for the partner
+    double keep_ms = 60000;   // enemy_tie_keep x 1000 (0: the one fill only)
+    bool same = true;         // still that in-use MULE here
+    bool owned = true;        // still this game's (the host: not hers; the guest: hers)
+    bool comp = true;         // realized, its damage component readable (kMuleDmgVt)
+    std::uint8_t defeat = static_cast<std::uint8_t>(Defeat::restrained);  // OutcomeOf now
+    bool filled = false;      // the one fill done
+    float gauge = 0, max = 0;  // +0x1F8, +0x1E8
+    bool decays = false;      // +0x6D4 != 0: its full gauge decays (the game's own untie)
+};
+// wait: nothing this tick; fill: the one fill (raise to the maximum; nothing written when full already); top_up: kept full (a type
+// that decays, within the keep); over: the keep is over (the game's own decay from now); untied: the game untied it (a comrade,
+// a script) or another outcome came: dropped; lost: no longer that MULE, or no longer this game's.
+enum class TieDo : std::uint8_t { wait = 0, fill = 1, top_up = 2, over = 3, untied = 4, lost = 5 };
+inline const char* TieDoText(TieDo d) noexcept {
+    static const char* const k[6] = {"wait", "filled to the maximum (the strand's own fill)", "kept full", "the keep is over", "untied in the game",
+                                     "no longer that MULE here, or no longer this game's"};
+    return k[static_cast<unsigned>(d) < 6 ? static_cast<unsigned>(d) : 0];
+}
+inline TieDo TieKeep(const TieKeepIn& t) noexcept {
+    if (!t.same || !t.owned) return TieDo::lost;
+    if (t.defeat != static_cast<std::uint8_t>(Defeat::restrained)) return TieDo::untied;
+    if (!t.comp || !TieGaugeOk(t.gauge, t.max)) return TieDo::wait;  // unrealized: the actor keeps its own copy of the gauge
+    if (!t.filled) return TieDo::fill;
+    if (t.age_ms >= t.keep_ms) return TieDo::over;
+    if (t.decays && t.gauge < t.max) return TieDo::top_up;
+    return TieDo::wait;
+}
+
+// ==================================================================================================================== round 45 G100
+// Round 45 (M11 G100; docs/enemy-sync.md 36). A knocked-out, asleep or tied MULE the host's Sam carries: the host's 2 Hz walk sends
+// it as a CORPSE entry flagged kCorpseDown (only to a guest whose scene CAPS say kCap2EnemyCarry): carried while his Sam carries it,
+// lying where he put it down, unloaded, gone, alive again (up: forget it). A record starts only when his Sam carries it. Her mirror
+// of it is hidden (kept frozen) while carried and shown again at the drop (his frames place it there). Her own pick-up of a mirror
+// of a host-owned MULE (her Sam's parent chain reaches it) is refused: hidden here, kept frozen, one native info-log line.
+struct DownCarryHostIn {
+    bool listed = true;     // still that in-use enemy in his walk
+    bool down = false;      // faint, sleep, restrained or another down (not dead: a dead one is a corpse)
+    bool realized = true;
+    bool carried = false;   // its entity's parent chain reaches his Sam
+};
+inline constexpr CorpseState HostDownCarryState(const DownCarryHostIn& c) noexcept {
+    return !c.listed     ? CorpseState::gone
+           : !c.down     ? CorpseState::none
+           : !c.realized ? CorpseState::unloaded
+           : c.carried   ? CorpseState::carried
+                         : CorpseState::lying;
+}
+// The host keeps a record of a down MULE once his Sam carries it (known: a record exists).
+inline constexpr bool HostDownTrack(bool known, bool down, bool carried) noexcept { return known || (down && carried); }
+enum class CarryAct : std::uint8_t { usual = 0, hide = 1 };
+struct DownCarryIn {
+    bool on = false;          // enemy_carry here and the host sends them (CAPS kCap2EnemyCarry)
+    bool down = false;        // her OUTCOME table: the host's copy is down, not dead
+    bool have_rec = false;    // a fresh kCorpseDown record for it
+    CorpseState state = CorpseState::none;
+    LeaseVerdict lease = LeaseVerdict::keep;
+};
+inline CarryAct DownCarryLease(const DownCarryIn& c) noexcept {
+    if (!c.on || !c.down || !c.have_rec || c.state != CorpseState::carried) return CarryAct::usual;
+    switch (c.lease) {
+        case LeaseVerdict::none:
+        case LeaseVerdict::hold:
+        case LeaseVerdict::forget_taken:
+        case LeaseVerdict::release_off:
+        case LeaseVerdict::release_unrealized:
+        case LeaseVerdict::release_vehicle:
+        case LeaseVerdict::seated:
+        case LeaseVerdict::seat_exit:
+        case LeaseVerdict::release_range: return CarryAct::usual;
+        default: return CarryAct::hide;
+    }
+}
+inline constexpr bool HerPickUpGuard(bool on, bool frozen_host_owned, bool carried_by_her) noexcept { return on && frozen_host_owned && carried_by_her; }
+inline constexpr const char* kHerPickUpText = "Co-op: this MULE is the host's; it can't be carried here";
+
 // ---------------------------------------------------------------- round 23 B: the mirrors (design 7.2; docs/enemy-sync.md 14.8)
 // Diagnostics (log only): the 5 s "mirror worst" line while the window's error p95 is above 5 m, one full line the first time an id's
 // error is above 20 m, and the 30 s "mirror error" summary.
@@ -1657,11 +2255,21 @@ inline const char* VehicleSideText(bool here, bool owner) noexcept {
 // faint (bit 14) or a stagger: MULEs knock Sam down to steal his cargo, and that must not change anything. Each game sends its own
 // player's code in its SEH1 beacon (byte 22; only to a partner whose parts carry kPartRestrain, a round-23 build: an older decoder
 // refuses a non-zero byte 22 and the whole beacon with it). 3 / 4 are the hidden-run fakes (enemy_sync 9).
-enum class PlayerDown : std::uint8_t { none = 0, dead = 1, knot = 2, test_down = 3, test_limbo = 4 };
-inline constexpr std::uint8_t kPlayerDownMax = 4;
+// Round 38 (M4 G35): 5 the faint (bit 14), a notice only: never a hold (DownHolds), and sent only to a partner whose scene
+// HELLO has kCapFaint (a round-38 G35 build: an older decoder's kBeaconDownMax is 4). Not 3 as the roadmap's first sketch said:
+// 3 / 4 were taken by the test fakes.
+enum class PlayerDown : std::uint8_t { none = 0, dead = 1, knot = 2, test_down = 3, test_limbo = 4, faint = 5 };
+inline constexpr std::uint8_t kPlayerDownMax = 5;
 inline constexpr std::uint64_t kGsKnotSpace = 1ull << 9, kGsGameOver = 1ull << 13, kGsFaint = 1ull << 14;
+// Round 38 (M4 G37): PlayerDied (bit 42) counts as down too, sent as the Knot Space code (2: old peers know it). A real death
+// sets bit 42 at once and Knot Space only ~4 s later, and in that same tick the host's game hides or puts to sleep his enemies:
+// with Knot Space alone the guest's mirrors were released as "hidden or asleep on the host" before the beacon's code came, so
+// the hold held 0 (run 20261204-025829). With bit 42 the hold is in force before the hide.
+inline constexpr std::uint64_t kGsPlayerDied = 1ull << 42;
 inline constexpr std::uint8_t DownOfState(std::uint64_t flags) noexcept {
-    return (flags & kGsGameOver) ? static_cast<std::uint8_t>(PlayerDown::dead) : (flags & kGsKnotSpace) ? static_cast<std::uint8_t>(PlayerDown::knot) : std::uint8_t{0};
+    return (flags & kGsGameOver)                     ? static_cast<std::uint8_t>(PlayerDown::dead)
+           : (flags & (kGsKnotSpace | kGsPlayerDied)) ? static_cast<std::uint8_t>(PlayerDown::knot)
+                                                      : std::uint8_t{0};
 }
 inline const char* PlayerDownText(std::uint8_t d) noexcept {
     switch (d) {
@@ -1670,8 +2278,16 @@ inline const char* PlayerDownText(std::uint8_t d) noexcept {
         case 2: return "KnotSpace: death, repatriation or limbo";
         case 3: return "test: down";
         case 4: return "test: limbo";
+        case 5: return "faint: knocked out (no hold)";
     }
     return "?";
+}
+// Round 38 (G35): whether a code holds the enemies (the round 23 C rules): every down but the faint.
+inline constexpr bool DownHolds(std::uint8_t c) noexcept { return c != 0 && c != static_cast<std::uint8_t>(PlayerDown::faint); }
+// The beacon's byte 22: the hold code (latched, or the fake) first; else the faint while this game's Sam is fainted and the
+// partner takes it; else 0.
+inline constexpr std::uint8_t BeaconDown(std::uint8_t hold, bool fainted, bool peer_takes_faint) noexcept {
+    return hold ? hold : fainted && peer_takes_faint ? static_cast<std::uint8_t>(PlayerDown::faint) : std::uint8_t{0};
 }
 // The sender's latch: down at once (a change of reason too); back only after 1 s of not down (the Seam's own cutscene and load steps
 // may flicker the flags).
@@ -1778,6 +2394,90 @@ inline const char* SingleVerdictText(SingleVerdict v) noexcept {
         case SingleVerdict::hold_behind: return "RULE-B";
     }
     return "?";
+}
+
+// ==================================================================================================================== round 45
+// ---------------------------------------------------------------- M11 G92: what kind of hit of hers on a mirror (the logs; the ram's
+// dedupe). Attack ids from the game's attack enum (its names next to "BaggageThrow" 0x106 at 0x143D96068, Ghidra): 0x104
+// BaggageAttack, 0x105 BaggageAttackBig, 0x106 BaggageThrow (a swung or thrown case), 0x10B PlayerTackle, 0x117..0x119
+// PlayerComboA_0..2 (pad X: her punch lands as 0x117 with a new context serial per punch, about 230 ms after the press; run
+// 20261206-010032: 10 of 20 presses at 0.8 m from a frozen mirror, serials 0x245, 0x247 ..), 0x11D PlayerSliding, 0x11E
+// PlayerLowKick, 0x11F, 0x124..0x129 (her other strikes, as boss_share's allow-list), 0x157 VehicleTackle, 0x158
+// VehicleTacklePlayer (a vehicle's ram). NOT melee: 0x15E Push, her body against the mirror's (one long-lived context, serial 0x5
+// in every run; it fires the frame enemy_look puts her 0.8 m into the mirror, before any press, and every ~300 ms while she stands
+// in contact). Review fix: round 45 had called it her pad X shove; it is body contact, see PushRelayed below. A MULE's push is the
+// same id (enemy_phit's relay, the other way).
+enum class HitSource : std::uint8_t { bullet, melee, ram, cargo, other };
+inline constexpr bool CargoAttack(std::uint16_t a) noexcept { return a >= 0x104 && a <= 0x106; }
+inline constexpr bool MeleeAttack(std::uint16_t a) noexcept {
+    return a == 0x10B || (a >= 0x117 && a <= 0x119) || (a >= 0x11D && a <= 0x11F) || (a >= 0x124 && a <= 0x129);
+}
+// Her push 0x15E on a mirror (G92 review fixes): her body against the mirror, never a HIT (the host's MULE is not hurt or shoved
+// by her walking into it or standing against it). Review 2: not even in her punch's frame: the same-frame push is the same
+// long-lived contact context (serial 0x5, run 20261206-032042) and her punch's own MeleeAttack HIT already carries the strike.
+inline constexpr std::uint16_t kAttackPush = 0x15E;
+inline constexpr bool PushAttack(std::uint16_t a) noexcept { return a == kAttackPush; }
+inline constexpr bool RamAttack(std::uint16_t a) noexcept { return a == 0x157 || a == 0x158; }
+// bullet: the hit came inside a bullet's damage (shot_sync's mark); our_vehicle: the attacker is the vehicle she drives
+inline constexpr HitSource HitSourceOf(std::uint16_t attack, bool bullet, bool our_vehicle) noexcept {
+    return bullet ? HitSource::bullet
+                  : RamAttack(attack) || our_vehicle ? HitSource::ram
+                  : CargoAttack(attack)              ? HitSource::cargo
+                  : MeleeAttack(attack)              ? HitSource::melee
+                                                     : HitSource::other;
+}
+inline constexpr const char* HitSourceText(HitSource s) noexcept {
+    return s == HitSource::bullet ? "a round" : s == HitSource::melee ? "melee" : s == HitSource::ram ? "a vehicle ram" : s == HitSource::cargo ? "cargo" : "other";
+}
+// A case she swung or threw (0x104..0x106) whose context names no attacker of hers (the attacker is the case itself; the context's
+// P+0x20 not her player id): still hers when the attacker is a cargo entity (its class a baggage) and her Sam is within
+// kThrownOursM of the mirror. In her world nobody else throws cargo at the host's enemies (her MULEs are mirrors or hers).
+inline constexpr double kThrownOursM = 40.0;
+inline constexpr bool ThrownOurs(std::uint16_t attack, bool attacker_is_cargo, double sam_dist_m) noexcept {
+    return CargoAttack(attack) && attacker_is_cargo && sam_dist_m >= 0 && sam_dist_m <= kThrownOursM;
+}
+// A ram is many contacts (the vehicle's capsule and sphere over several frames, each a new context serial): ONE HIT per mirror
+// per kRamDedupeMs (a sliding window: a repeat moves it on), so a ram on a frozen mirror is applied once on the host, never twice.
+inline constexpr double kRamDedupeMs = 800.0;
+struct RamDedupe {
+    static constexpr unsigned kN = 16;
+    std::uint32_t id[kN] = {};
+    double at[kN] = {};
+    // true: send it (and remember it); false: the same ram
+    bool Take(std::uint32_t key, double now_ms) noexcept {
+        int empty = -1;
+        unsigned oldest = 0;
+        for (unsigned i = 0; i < kN; ++i) {
+            if (id[i] == key && key) {
+                const bool repeat = now_ms >= at[i] && now_ms - at[i] < kRamDedupeMs;
+                at[i] = now_ms;
+                return !repeat;
+            }
+            if (!id[i]) {
+                if (empty < 0) empty = static_cast<int>(i);
+            } else if (at[i] < at[oldest] || !id[oldest]) {
+                oldest = i;
+            }
+        }
+        const unsigned s = empty >= 0 ? static_cast<unsigned>(empty) : oldest;
+        id[s] = key, at[s] = now_ms;
+        return true;
+    }
+    void Reset() noexcept { *this = RamDedupe{}; }
+};
+
+// ---------------------------------------------------------------- M11 G97: hit feedback on her mirrors
+// The host's MULE reacts to her applied HIT with its own native hit reaction (stagger, flinch, fall); her mirror shows it only
+// through his SEP1 frames, and only the nearest enemy_pose_count are posed. A MULE she hit in the last kHitPoseMs is ranked ahead
+// of the others (behind a seated V3 occupant) so the one she shoots is posed while she fights it (the count itself is unchanged).
+inline constexpr double kHitPoseMs = 5000.0;  // (kPoseHitRankM: the pose slots, above)
+inline constexpr bool HitPoseBoost(bool key, double last_hit_ms, double now_ms) noexcept {
+    return key && last_hit_ms > -1e17 && now_ms >= last_hit_ms && now_ms - last_hit_ms <= kHitPoseMs;
+}
+// Her side: one "hit feedback played" per mirror per kFeedbackGapMs (a burst's HITRES come 10 a second).
+inline constexpr double kFeedbackGapMs = 1000.0;
+inline constexpr bool FeedbackDue(bool key, std::uint8_t result, bool restrain, double last_ms, double now_ms) noexcept {
+    return key && result == 0 && !restrain && (last_ms < -1e17 || now_ms < last_ms || now_ms - last_ms >= kFeedbackGapMs);
 }
 
 }  // namespace st::erules

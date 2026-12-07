@@ -1,0 +1,118 @@
+# Round 47 (M13 G111, docs/coop-session.md "War-section gimmicks"): the war section's gimmicks on two games, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-war-gimmicks-ww1 -SeedSaves story-pack -GuestSeed profile-only -Id r47-war
+# The launcher's Local test files (host_save=1, dev_tools=1; war_gimmicks=1 and throw_sync=1 by default, the launcher writes none).
+# The host loads story point 13, starts the WW1 order (story_order 1 39: an order start only) and jumps into WW1 (story_area 500);
+# the guest follows by section follow; each game skips its own intro. In WW1: both games' census of the shell launchers, airplanes
+# and fixed guns; her launchers frozen (the host is in WW1 too); the host's test burst (war_gimmicks 1: the game's own update fires
+# his nearest launcher) and his natural shells: DSShells from his launchers tracked and sent (THR1 war shell, kCap2WarShells), began
+# and drawn on her screen as the stand-in prop; her test burst (war_gimmicks 1 on her nearest launcher): held, no shell of hers
+# made; her launchers never fire in her world (0 fires: nolog). Back (story_area -1): out of WW1, her launchers released.
+# covers: war-gimmicks
+role host
+graphics low
+timeout 360
+launcherini local-test
+# Each game skips its own intro here: the section intro link (the host's skip ends hers; her own skip refused) off
+@guest ini section_intro_link=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 10 \[config\] throw_sync=1 war_gimmicks=1
+@guest waitlog 10 \[config\] throw_sync=1 war_gimmicks=1
+waitlog 10 \[war\] host: war gimmicks on; the launcher fire \(0x142DF9460\) hooked: yes; census classes 3/3
+@guest waitlog 10 \[war\] guest: war gimmicks on; the launcher fire \(0x142DF9460\) hooked: yes; census classes 3/3; her launchers are frozen while
+waitlog 10 \[throw\] host: throw sync on: .*war shells \(DSShell's MsgEntityInit 0x142DFB8E0\): watched
+@guest waitlog 10 \[throw\] guest: throw sync on: .*war shells \(DSShell's MsgEntityInit 0x142DFB8E0\): watched
+waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[13579BDF][0-9A-F]{6}\)
+@guest waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[13579BDF][0-9A-F]{6}\)
+@guest waitplayer 60
+wait 3000
+# ---- the host: the WW1 order logged (must be id 320), then started once its gate is free
+action story_order 0 39
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order 39: id 320 .* ep [0-9]+
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+log HOST: ORDER 39 START
+action story_order 1 39
+waitlog 10 \[story\] order 39 start requested
+waitlog 40 \[story\] order 39 started: attempt 4 after
+wait 5000
+# ---- the host into WW1; the guest follows
+log HOST: AREA JUMP TO 500 (WW1)
+action story_area 500
+waitlog 10 \[story\] area jump [0-9]+ -> 500 requested
+waitnew 40 \[self\] cutscene \(state
+wait 2500
+action scene 2
+wait 1500
+action scene 4
+@guest waitlog 60 \[self\] cutscene(: Sam shown)? \(state
+wait 2500
+@guest action scene 2
+wait 1500
+@guest action scene 4
+waitlog 120 \[story\] area jump: in area 500 after
+@guest waitlog 150 \[story\] area jump: in area 500 after
+# ---- in WW1: the census on both, her launchers frozen
+waitlog 60 \[war\] host: census \(WW1, area 500\): launchers [1-9][0-9]* \(enabled
+@guest waitlog 60 \[war\] guest: census \(WW1, area 500\): launchers [1-9][0-9]* \(enabled
+@guest waitlog 60 \[war\] guest: her launchers frozen in WW1 \(entry #1; the host is in WW1 too\)
+wait 3000
+screenshot 01-host-ww1
+@guest screenshot 01-guest-ww1
+action war_gimmicks 0
+waitnew 10 \[war\] status \(host\): fire hooked yes; .*shells: the guest takes them \(kCap2WarShells\)
+@guest action war_gimmicks 0
+@guest waitnew 10 \[war\] status \(guest\): fire hooked yes; her launchers frozen: her launchers make no shell
+# ---- the natural shelling (round 47 run 20261206-083619: 7 enabled mortar launchers 40 m from the start fire every 2-5 s in each
+# world): his shells sent and drawn on her screen, hers held (waitnew: lines since the status steps)
+waitnew 30 \[throw\] host: war shell #[1-9][0-9]*: a DSMortarShell from launcher [0-9A-F]{5} at .*: tracked, sent to the guest
+@guest waitnew 30 \[throw\] guest: the host's #[0-9]+ \(war shell, an enemy's\): prop 'w_grenade' shown at
+@guest waitnew 30 \[war\] guest: launcher fire held #[1-9][0-9]* \(launcher [0-9A-F]{5}: no shell made in this world\)
+# ---- the host's shells: a test burst on his nearest launcher (the game's own update fires it); drawn on her screen
+log HOST: TEST BURST
+action war_gimmicks 1 4 380
+waitnew 10 \[war\] host: test burst \(hidden run\): launcher [0-9A-F]{5} at [0-9]+ m .*: set \(the game's update fires them\)
+waitnew 40 \[war\] host: test burst fire #[1-9][0-9]* \(launcher [0-9A-F]{5}\): fired, a shell made in this world
+waitnew 20 \[throw\] host: war shell #[1-9][0-9]*: a DS[A-Za-z]*Shell from .*: tracked, sent to the guest
+waitnew 20 \[throw\] host: #[1-9][0-9]* sent to the guest: THR1 id [0-9]+, war shell \(an enemy's\)
+@guest waitnew 30 \[throw\] guest: the host's #[0-9]+ began: war shell \(weapon [0-9]+, an enemy's\)
+@guest waitnew 30 \[throw\] guest: the host's #[0-9]+ \(war shell, an enemy's\): prop 'w_grenade' shown at
+@guest waitnew 30 \[throw\] guest: the host's #[0-9]+ \(war shell\) ended \((burst|lost)\) .*its prop drawn
+wait 3000
+screenshot 02-host-burst
+@guest screenshot 02-guest-burst
+# ---- her test burst: held (no shell of hers made)
+log GUEST: TEST BURST (FROZEN)
+@guest action war_gimmicks 1 4 380
+@guest waitnew 10 \[war\] guest: test burst \(hidden run\): launcher [0-9A-F]{5} at [0-9]+ m .*: set \(held here: her launchers are frozen\)
+@guest waitnew 40 \[war\] guest: test burst fire #[1-9][0-9]* \(launcher [0-9A-F]{5}\): held, no shell made in this world
+wait 5000
+action war_gimmicks 0
+@guest action war_gimmicks 0
+@guest waitnew 10 \[war\] status \(guest\): .*; fires 0, held [1-9][0-9]*
+action throw_sync 0
+waitnew 10 \[throw\] status \(host\): war shells \(DSShell\): watched; partner takes them: yes; [1-9][0-9]* seen \(from a launcher [1-9]
+@guest action throw_sync 0
+@guest waitnew 10 \[throw\] status \(guest\): war shells \(DSShell\): watched; partner takes them: yes
+# ---- back: the host by story_area -1; the guest follows
+log HOST: BACK FROM WW1
+action story_area -1
+waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
+@guest waitnew 120 \[war\] guest: her launchers released: not frozen \(not in a war section\)
+@guest waitlog 30 \[war\] guest: out of WW1
+wait 3000
+screenshot 03-host-back
+@guest screenshot 03-guest-back
+@guest nolog \[war\] guest: a launcher fired in her world
+nolog \[war\] byte check FAILED
+@guest nolog \[war\] byte check FAILED
+nolog \[throw\] this game's war shells are NOT watched
+@guest nolog \[throw\] this game's war shells are NOT watched
+@guest nolog \[throw\] guest: rx: a bad THR1
+@guest quit
+wait 3000
+quit

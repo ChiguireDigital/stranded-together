@@ -1,0 +1,95 @@
+# Round 48 (M14 G120 / G128 / G86; docs/coop-session.md "The partner's look: dirt, wet, the skeleton's light"), two games on the
+# launcher's own Local test files (host Sam, guest Fragile; both on the host's complete-100 save, speed skeleton):
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-look -SeedSaves complete-100 -GuestSeed profile-only -Id round48-look
+# Each game reads its Sam's look (the skeleton light the game keeps on parts 33 / 39 / 51, the battery gauge on part 13, the
+# timefall wear, the battery, the paint amounts) and sends it as LOOK (SCN1 type 13) to a partner whose CAPS say kCap2Look; the
+# other game puts it on the partner's skeleton pieces (her exo carrier on the host's screen, his Sam body on hers) with
+# gear_look's shader-variable set and reads it back.
+# A. Both looks arrive and are put on: lit (intensity 100), read back yes; shots 01.
+# B. Her skeleton dark (look_sync 4 0: her lights sent at intensity 0, flagged test): the host puts intensity 0 on her carrier's
+#    light parts (read back yes); shot 02 against 01: her skeleton's teal strips dark on his screen. Then lit again.
+# C. Her battery 0 (look_sync 2 0: a test write of her suit battery): her LOOK says 0 %, his log shows it; the gauge follows
+#    what her game makes of it. Back to full.
+# D. The host's Odradek scan on her screen (O3 with its survey step, the game's own scan on her side): shots 10 / 11 for the
+#    marks her game draws around his origin.
+# Pass: every step; no FAULTED / NOT set line; the run's own checks (host saves unchanged, 0 game-server writes, the Steam
+# stats guard).
+# covers: look skeleton odradek-scan
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] look_sync=1
+@guest waitlog 5 \[config\] look_sync=1
+waitlog 5 \[plook\] host: look sync on
+@guest waitlog 5 \[plook\] guest: look sync on
+@guest waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[13579BDF][0-9A-F]{7}\)
+waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[13579BDF][0-9A-F]{7}\)
+waitlog 60 \[sync\] partner body: real 'fragile_suit'
+@guest waitlog 60 \[sync\] partner body:
+@both goto mknot-road
+wait 6000
+@guest pad none 2400 ly=32767
+@guest pad none 900 ly=-32767
+waitlog 60 \[exo\] carrier [0-9A-Fa-fx]+: shown
+log A. BOTH LOOKS
+waitlog 20 \[plook\] host: our look sent #[0-9]+: battery 100\.0 % \(gauge 170\.0\), skeleton light lit
+@guest waitlog 20 \[plook\] guest: our look sent #[0-9]+: battery 100\.0 % \(gauge 170\.0\), skeleton light lit
+waitlog 20 \[plook\] host: the partner's look rx #[0-9]+: battery 100\.0 %
+waitlog 20 \[plook\] host: the partner's look on the exo carrier [0-9A-Fa-fx]+ \(a new apply #[0-9]+\): [1-9] variable\(s\) set; read back yes; .*skeleton light lit
+@guest waitlog 20 \[plook\] guest: the partner's look on the body [0-9A-Fa-fx]+ \(a new apply #[0-9]+\): [1-9] variable\(s\) set; read back yes; .*skeleton light lit
+wait 1500
+screenshot 01-host-sees-guest-lit
+@guest screenshot 01-guest-self
+log B. HER SKELETON DARK (TEST)
+# the op logs and the next tick sends (run 20261206-161017: 15 ms apart): each waitnew opens at the action step (the DARK lines exist
+# only after the op)
+@guest action look_sync 4 0
+@guest waitnew 5 \[plook\] guest: our look sent #[0-9]+: .*skeleton light DARK.*\(test\)
+@guest waitlog 1 \[plook\] guest: test: forced intensity 0\.0
+waitlog 5 \[plook\] host: the partner's look on the exo carrier [0-9A-Fa-fx]+ \(a new apply #[0-9]+\): [1-9] variable\(s\) set; read back yes; .*skeleton light DARK
+wait 1500
+screenshot 02-host-sees-guest-dark
+@guest action look_sync 4 -1
+@guest waitnew 5 \[plook\] guest: our look sent #[0-9]+: .*skeleton light lit
+waitnew 5 \[plook\] host: the partner's look on the exo carrier [0-9A-Fa-fx]+ \(a new apply #[0-9]+\): [1-9] variable\(s\) set; read back yes; .*skeleton light lit
+wait 1500
+screenshot 02b-host-sees-guest-lit-again
+log C. HER BATTERY 0 (TEST)
+@guest action look_sync 2 0
+@guest waitnew 5 \[plook\] guest: test: our suit battery [0-9.]+ -> 0\.0
+# waitlog: the send follows the op by one tick (run 20261206-161215: 47 ms, before a waitnew window opened); 0 % exists only after it
+@guest waitlog 5 \[plook\] guest: our look sent #[0-9]+: battery 0\.0 %
+waitlog 5 \[plook\] host: the partner's look rx #[0-9]+: battery 0\.0 %
+wait 4000
+@guest action look_sync 0
+@guest waitnew 5 \[plook\] guest status: .*partner takes LOOK yes
+action look_sync 0
+waitnew 5 \[plook\] host status: .*partner takes LOOK yes; sent [1-9][0-9]* .*rx [1-9][0-9]* .*carrier: [1-9][0-9]* applies \(0 failed\)
+screenshot 03-host-sees-guest-battery-0
+@guest action look_sync 2 1
+@guest waitnew 5 \[plook\] guest: test: our suit battery [0-9.]+ -> 1700\.0
+log D. THE HOST'S SCAN ON HER SCREEN
+@guest pad none 1300 rx=32767
+wait 1000
+@guest screenshot 09-guest-before-scan
+action odra 2
+waitnew 5 \[odra\] scan triggered
+@guest waitlog 10 \[odra\] partner scan shown origin=.* mode=(full|visual)
+wait 700
+@guest screenshot 10-guest-sees-host-scan
+screenshot 10-host-own-scan
+wait 1500
+@guest screenshot 11-guest-host-scan-later
+screenshot 11-host-own-scan-later
+wait 1500
+@guest screenshot 12-guest-host-scan-marks
+@both action look_sync 0
+nolog \[look\] .*FAULTED
+nolog \[plook\] .*NOT set
+@guest nolog \[look\] .*FAULTED
+@guest nolog \[plook\] .*NOT set
+quit

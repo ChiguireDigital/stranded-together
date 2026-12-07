@@ -110,7 +110,17 @@ void ScenarioParser(const std::wstring& dir) {
         Check(s.steps[3].optional && s.steps[3].kind == te::StepKind::mod, "? marks a step optional");
         Check(s.steps[6].kind == te::StepKind::mod && s.steps[6].text == "quit", "mod commands pass through");
     }
-    Check(!te::ParseScenario("timeout 999\nquit\n", &s, &err), "timeout above 360 s refused", err);
+    Check(te::ParseScenario("timeout 999\nquit\n", &s, &err) && s.timeout_s == 999, "timeout up to 1200 s parses (a long trip)", err);
+    Check(!te::ParseScenario("timeout 1201\nquit\n", &s, &err), "timeout above 1200 s refused", err);
+    Check(!te::ParseScenario("timeout 29\nquit\n", &s, &err), "timeout below 30 s refused", err);
+    Check(te::ParseScenario("quit\n", &s, &err) && s.timeout_s == te::kDefaultRunSeconds, "no timeout line: 360 s", err);
+    // The game's lifetime cap follows the limit: 360 s for every run up to 360 s (unchanged), the limit itself above.
+    Check(te::RunLifetimeSeconds(360) == 360 && te::StepsSeconds(360) == 315, "360 s: lifetime 360, steps 315 (as before)");
+    Check(te::RunLifetimeSeconds(150) == 360 && te::StepsSeconds(150) == 150, "150 s: lifetime 360, steps 150 (as before)");
+    Check(te::RunLifetimeSeconds(390) == 390 && te::StepsSeconds(390) == 345, "390 s: lifetime 390, steps 345");
+    Check(te::RunLifetimeSeconds(900) == 900 && te::StepsSeconds(900) == 855, "900 s: lifetime 900, steps 855");
+    Check(te::RunLifetimeSeconds(1200) == 1200 && te::StepsSeconds(1200) == 1155, "1200 s: lifetime 1200, steps 1155");
+    Check(te::RunLifetimeSeconds(5000) == 1200 && te::StepsSeconds(5000) == 1155, "above 1200 s: capped at 1200");
     Check(te::ParseScenario("role host\nnolog back to the real body\n@guest nolog x\nquit\n", &s, &err) && s.steps.size() == 3 &&
               s.steps[0].kind == te::StepKind::nolog && s.steps[0].text == "back to the real body" && s.steps[1].target == 1 &&
               s.steps[1].kind == te::StepKind::nolog,
@@ -1043,15 +1053,32 @@ void SandboxRules() {
     Check(te::ScenarioIniKeyAllowed("host_save") && te::ScenarioIniKeyAllowed("coop_test_build") && !te::ScenarioIniKeyAllowed("sandbox_saves"),
           "scenario ini: host_save and coop_test_build allowed, sandbox_saves not");
     Check(te::ScenarioIniKeyAllowed("cutscene_pause_sync") && te::ScenarioIniKeyAllowed("cutscene_guest_skip") &&
-              te::ScenarioIniKeyAllowed("cutscene_sync") && te::ScenarioIniKeyAllowed("cutscene_hold") && !te::ScenarioIniKeyAllowed("cutscene"),
+              te::ScenarioIniKeyAllowed("cutscene_sync") && te::ScenarioIniKeyAllowed("cutscene_hold") && te::ScenarioIniKeyAllowed("cutscene_hold_max_s") && !te::ScenarioIniKeyAllowed("cutscene"),
           "scenario ini: the round 32 cutscene keys");
     Check(te::ScenarioIniKeyAllowed("story_follow") && te::ScenarioIniKeyAllowed("story_follow_wait_s") &&
               te::ScenarioIniKeyAllowed("story_guest_lock") && te::ScenarioIniKeyAllowed("story_warn") && !te::ScenarioIniKeyAllowed("story"),
           "scenario ini: the round 32 D story follow keys");
+    Check(te::ScenarioIniKeyAllowed("story_follow_quicksave") && !te::ScenarioIniKeyAllowed("story_follow_quick"),
+          "scenario ini: story_follow_quicksave allowed (round 39 G42, the host's follow save)");
     Check(te::ScenarioIniKeyAllowed("section_follow") && te::ScenarioIniKeyAllowed("section_hold") && !te::ScenarioIniKeyAllowed("section"),
           "scenario ini: the round 32 E section keys");
     Check(te::ScenarioIniKeyAllowed("section_follow_area"), "scenario ini: section_follow_area allowed (round 33 S2 area follow)");
     Check(te::ScenarioIniKeyAllowed("cut_follow"), "scenario ini: cut_follow allowed (round 33 S3 cut follow)");
+    Check(te::ScenarioIniKeyAllowed("mission_watch") && te::ScenarioIniKeyAllowed("mission_hold") && te::LauncherIniOverrideAllowed("mission_hold") &&
+              !te::ScenarioIniKeyAllowed("mission"),
+          "scenario ini: mission_watch / mission_hold allowed (round 39 G45), over the launcher ini too");
+    Check(te::ScenarioIniKeyAllowed("timer_hold") && te::LauncherIniOverrideAllowed("timer_hold") && te::ScenarioIniKeyAllowed("timer_sync") &&
+              te::LauncherIniOverrideAllowed("timer_sync"),
+          "scenario ini: timer_hold / timer_sync allowed (round 39 G46), over the launcher ini too");
+    Check(te::ScenarioIniKeyAllowed("mule_theft") && te::LauncherIniOverrideAllowed("mule_theft") && te::ScenarioIniKeyAllowed("mule_guard") &&
+              te::LauncherIniOverrideAllowed("mule_guard") && !te::ScenarioIniKeyAllowed("mule"),
+          "scenario ini: mule_theft (opt-in since the round 43 G73 review fix) / mule_guard allowed, over the launcher ini too");
+    {
+        te::Scenario mt;
+        Check(te::ParseScenario("role host\ngraphics low\nlauncherini local-test\nini mule_theft=1\nquit\n", &mt, &err) && mt.ini.size() == 1 &&
+                  mt.ini[0] == "mule_theft=1" && mt.guest_ini.empty(),
+              "scenario ini: 'ini mule_theft=1' on top of launcherini (both games)", err);
+    }
     Check(te::ScenarioIniKeyAllowed("boss_puppet_classes") && te::LauncherIniOverrideAllowed("boss_puppet_classes") &&
               !te::ScenarioIniKeyAllowed("boss_puppet"),
           "scenario ini: boss_puppet_classes allowed (round 35 puppet phase 2), over the launcher ini too");
@@ -1080,6 +1107,8 @@ void SandboxRules() {
             Check(te::ScenarioIniKeyAllowed(k) && te::LauncherIniOverrideAllowed(k), "scenario ini: a round-25 key can be pinned (also on top of launcherini)", k);
     }
     Check(te::ScenarioIniKeyAllowed("test_net_latency_ms") && te::ScenarioIniKeyAllowed("test_net_burst"), "scenario ini: the test_net_* impairment allowed");
+    for (const char* k : {"test_net_latency_ms", "test_net_jitter_ms", "test_net_loss_permille", "test_net_burst"})
+        Check(te::LauncherIniOverrideAllowed(k), "scenario ini: the test_net_* impairment on top of launcherini (round 49 -net scenarios)", k);
     Check(te::ScenarioIniKeyAllowed("held_items") && te::LauncherIniOverrideAllowed("held_items"),
           "scenario ini: held_items allowed (also on top of launcherini)");
     // round 11: the room outfit and the hood keys, in scenarios and on top of the launcher's ini; exo_carrier only in scenarios
@@ -1108,6 +1137,8 @@ void SandboxRules() {
           "scenario ini: section_intro_link can be pinned (also on top of launcherini)");
     Check(te::ScenarioIniKeyAllowed("section_rescue") && te::LauncherIniOverrideAllowed("section_rescue"),
           "scenario ini: section_rescue can be pinned (also on top of launcherini)");
+    Check(te::ScenarioIniKeyAllowed("down_rejoin") && te::LauncherIniOverrideAllowed("down_rejoin"),
+          "scenario ini: down_rejoin can be pinned (also on top of launcherini)");
     {
         te::SessionOptions so2;
         so2.role = "host";

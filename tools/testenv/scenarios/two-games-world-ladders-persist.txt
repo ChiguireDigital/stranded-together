@@ -22,7 +22,7 @@ waitnew 5 \[world\] dev rope: the game's placement check accepts
 @guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 28 \(climbing rope\)
 action dev_ladder 0 0 8
 waitnew 5 \[world\] dev ladder: the game's placement check accepts
-@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 25 \(ladder\) anim 1 printer 0 \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 25 \(ladder\) anim 0 printer 0 mode loaded \(the host's build\)
 @guest action dev_ladder 0 0 12
 @guest waitlog 10 \[world\] guest: local build type 25 \(ladder\) held, request #1 sent
 waitlog 10 \[world\] host: the guest's build #1: created hid [0-9]+ type 25 \(ladder\) offline 1

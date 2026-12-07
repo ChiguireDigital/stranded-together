@@ -17,7 +17,36 @@ winhttp.dll                                 the mod (winhttp proxy; idle without
 stranded_together\package.json             what the launcher checks (below)
 stranded_together\README.txt               install, play, debug, uninstall (tools/launcher/package-readme.txt)
 stranded_together\THIRD_PARTY_NOTICES.txt  MinHook (BSD 2-clause) and Dear ImGui (MIT) licences
+stranded_together\FRIEND-GUIDE.txt         the plain-language guide for the player who joins (tools/launcher/FRIEND-GUIDE.txt)
+stranded_together\Collect-Logs.bat / .ps1  the redacted logs zip without the launcher (round 49, G132)
+stranded_together\Uninstall.bat / .ps1     removes the mod from the game folder (round 49, G130)
 ```
+
+Everything but the exe and the dll is under `stranded_together\`: every
+released launcher's updater refuses a zip with any other entry (a root-level
+`FRIEND-GUIDE.txt` would make 0.51.0 and older refuse the update to 1.0.0),
+so the guide sits next to `README.txt`, which points at it.
+
+**FRIEND-GUIDE.txt** (round 49, M15 G130) is for the other player, a
+non-developer: what is needed (DEATH STRANDING DIRECTOR'S CUT on Steam,
+Windows 10/11, Steam running, Steam friends, the same Stranded Together
+version), install (and "say No if Windows asks to replace winhttp.dll the
+first time": another mod uses it), SmartScreen, Join with the host's code
+(the version check, the waiting title, the save transfer), what to try in a
+first session, Collect logs (and Collect-Logs.bat when the launcher does not
+start) and what the zip holds, known limits, update, uninstall. ASCII + CRLF;
+`@VERSION@` becomes the package version.
+
+**Uninstall.bat** (`Uninstall.ps1`, Windows PowerShell 5.1, ASCII, CRLF):
+refused while `ds.exe` or `StrandedTogether.exe` runs from the folder (exit
+2), asks for Y (`-Yes` for tests), then removes `StrandedTogether.exe`
+(`.old`, `.st-new`, `.st-old`), `winhttp.dll` / `winhttp.dll.disabled` only
+when they are ours (the launcher's byte check; another program's is kept and
+named), and everything in `stranded_together\` except the host's save
+backups (`backups\`, kept unless `-RemoveBackups`; the script says where).
+The `.bat` then deletes the two scripts and the folder when it is empty
+(`(goto) 2>nul & del ...`). Nothing outside the game folder is touched (the
+saves, `Documents\Stranded Together\Textures`).
 
 The same files are staged in `dist\StrandedTogether-<version>\`. `dist\` gets
 its own `.gitignore` (`*`) the first time, so nothing there is committed.
@@ -44,7 +73,21 @@ hash>` once the repository has commits) from the build folder's
 and compares every entry with `package.json`, then runs the launcher's own
 check of the zip (`st_launcher_update_tests --verify-zip <zip> <version>`,
 the `VerifyUpdateZip` that Update now runs before installing) when that
-program is in the build folder. It works in PowerShell 7 and Windows
+program is in the build folder.
+
+**The audit** (round 49, M15 G130), before zipping: the stage holds exactly
+the package's list (nothing else, so no log, session file, save, seed or test
+file can slip in); every `.txt` / `.bat` / `.ps1` is ASCII (the licence
+texts aside); no file, the binaries included (Latin-1 and UTF-16 views),
+contains the builder's Windows user name or profile folder (so no path of
+this PC's saves, logs or Documents either; the public GitHub owner in the
+update URL is taken out first); no text file names `build-testenv`,
+`testenv-saves`, `tools\testenv` or `tools\devdash`. The binaries name the
+hidden-test tools on purpose (the mod's automation guard tells a stray
+`automation=1` to run `tools\testenv\Restore-TestRun.ps1`; the launcher's
+`--help`), and carry the checkout's path in Dear ImGui's assert strings and
+the PDB path (`C:\Projects\...`, no user name). Checked once with a planted
+profile path and a planted `tools\testenv` in the guide: both refused. It works in PowerShell 7 and Windows
 PowerShell 5.1.
 
 What the updater requires of the zip (so keep it when changing this script):
@@ -112,7 +155,63 @@ A plain developer deploy (`deploy.ps1` without `-Package`) copies
 `build\Release\winhttp.dll` and `StrandedTogether.exe` and removes an old
 `package.json`, so the launcher shows "development build".
 
+## Checking a package (tools\Test-Package.ps1)
+
+```powershell
+.\tools\Test-Package.ps1 -Zip dist\StrandedTogether-1.0.0.zip -OldZip dist\StrandedTogether-0.51.0.zip
+```
+
+Never the real game folder: a scratch copy of the game folder's own
+top-level files (`ds.exe`, `steam_api64.dll` and the game's DLLs; never the
+installed mod or `error.txt`) plus a stand-in `data\` and `settings.cfg`,
+with a SHA-256 manifest taken first. Install part: the zip extracted (every
+package.json file in place), `--selftest` (exit 0, "ours, matches
+package.json"), `--write-session local-test`, `--collect-logs`,
+`Collect-Logs.ps1` under Windows PowerShell 5.1, `Uninstall.bat -Yes` (the
+folder equals the manifest), kept save backups, a switched-off mod, a
+foreign `winhttp.dll` kept, the refusal while a `StrandedTogether.exe` runs
+from the folder. Update part (`-OldZip`): the older release installed, a
+loopback feed (`python -m http.server` on 127.0.0.1, GitHub's JSON with the
+new zip's size and digest), the OLD launcher started with `--update-feed ...
+--update-now` on a private desktop (nothing on your screen; the new launcher
+it starts inherits that desktop; texture extraction off in its settings),
+its `launcher.log` steps through the new launcher's `update=finished`, every
+file matching the new package.json, no leftovers, then `Uninstall.bat` and
+the manifest again. Exit code = failed checks; the work folder goes after a
+pass (`-Keep` keeps it).
+
+The real game with a package: `Start-TestRun.ps1 -PackageDir <extracted
+zip>` (docs/hidden-testing.md) deploys the package's `winhttp.dll` and has
+its `StrandedTogether.exe` write the Local test's files; scenario
+`two-games-package-local-test`.
+
 ## Checked so far
+
+**Round 49 (M15 G130):** `package.ps1 -BuildDir build -NoBuild -OutputRoot
+<scratch>` (0.51.0+3f0a51-87; never into `dist\`, which holds the released
+0.51.0 zip of the same version number): 10 entries, the audit passed, the
+launcher's `--verify-zip` ok. `Test-Package.ps1 -Zip <it> -OldZip
+dist\StrandedTogether-0.50.0.zip`: 20/20. 0.50.0's updater is 0.51.0's
+(`git diff v0.50.0 v0.51.0 -- native/launcher/core/core_update.cpp` is
+empty), so this is the path a 0.51.0 player takes to 1.0.0, and it shows
+that a released updater accepts the new `stranded_together/` files. Hidden
+`20261206-194359-two-games-package-local-test` PASS: the package's DLL
+(d9f50943...) in the real game, both games' `[session] mod 0.51.0+3f0a51-87`
+= package.json's build_id, CONNECTED, the save to the guest, both in the
+world, partner bodies real; saves unchanged, 0 game-server writes, Steam
+stats guard on. Not checked: a PC without the developer's tools (the
+binaries link the CRT statically, `CMAKE_MSVC_RUNTIME_LIBRARY`
+MultiThreaded, so no VC++ runtime is needed), SmartScreen on a downloaded
+zip (Mark of the Web; the guide says what to click), antivirus, non-ASCII
+game paths.
+
+**Round 49 (M15 G136):** the v1.0.0 dry run (`release.ps1 -Version 1.0.0
+-DryRun`, docs/release-1.0.md): 1.0.0+4e81675-87, 10 entries, the audit
+passed, `--verify-zip` ok, 5,131,556 bytes. `Test-Package.ps1 -Zip <it>
+-OldZip dist\StrandedTogether-0.51.0.zip`: 20/20, the released 0.51.0
+launcher updating itself to 1.0.0.
+
+**Earlier:**
 
 A zip made from `build-launcher` was extracted into a scratch folder with a
 stand-in `ds.exe`: `StrandedTogether.exe --selftest` reported "ours, matches

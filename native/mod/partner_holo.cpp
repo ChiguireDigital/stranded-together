@@ -375,6 +375,7 @@ double g_started_ms = 0;
 double g_next_progress_ms = 0;
 bool g_realized = false;
 game::Entity* g_entity = nullptr;
+game::Entity* g_last_realized = nullptr;  // the newest realized entity, kept after its removal (LastRealized)
 std::uintptr_t g_entity_vt = 0;
 game::Guid g_entity_guid;
 double g_next_maintain_ms = 0;
@@ -639,6 +640,7 @@ const char* PhaseName() {
 std::uint32_t CurrentHash() { return g_hash; }
 
 game::Entity* LiveEntity() { return g_phase == Phase::live && EntityAlive() ? g_entity : nullptr; }
+game::Entity* LastRealized() { return g_last_realized; }
 
 bool DbChanged() { return g_phase != Phase::idle && g_fn.db_global && Q(g_fn.db_global) != g_db; }
 
@@ -788,6 +790,7 @@ PollResult Poll(double now_ms, char* why, std::size_t cap) {
         return PollResult::failed;
     }
     g_entity = ev;
+    g_last_realized = ev;  // round 48 (M14 G129): npc_double never takes it for a story NPC (its World entry outlives it)
     partner::ReadVtable(ev, &g_entity_vt);
     partner::ReadGuid(ev, &g_entity_guid);
     Log("[holo] item %08X loaded after %.1f s; realized entity %p", g_hash, took / 1000.0, ev);

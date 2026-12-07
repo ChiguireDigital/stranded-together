@@ -1,0 +1,126 @@
+# Round 38 (M4 G33 + G34 + G37, docs/coop-session.md "The host's death and Retry", docs/enemy-sync.md 14.9): a real death of
+# each player in a camp fight with enemy sync on. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-camp-host-death -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed). The game refuses every save at the MULE
+# camp (refusal reasons 0x2 for an autosave and a manual save: runs 20261204-025209 / -025604), so the host saves on the
+# highway (road-holo) before the camp. The host's Retry (G34 R) is its own scenario, two-games-host-retry.
+# S. The checkpoint (coop_session 7 1) before and after a host save (story_save 1) on the highway.
+# A. (G33, G34, G37 A) Both at the MULE Camp Southwest of Lake Knot City (as two-games-enemy-camp), every MULE resurrected,
+#    the guest invulnerable until B (god mode stops dev_kill). The host's real death (dev_kill: the game's health setter to 0;
+#    no checkpoint). Measured in run 20261204-025829: bit 42 at once, Knot Space 4 s later, a 13 s death cutscene, the Seam,
+#    then 1.1 s after a pad A a loading screen (Setup, Resume Game) and he is back at his last save's place (3024 m away,
+#    road-holo) with no load request: a repatriation. Checked here: her enemy hold comes at the death (bit 42) and holds at
+#    least one mirror (G37 A); his Knot Space and his death's cutscene are a banner only for her (G33: the open world; no
+#    'guest held' line anywhere); after his repatriation her regroup offer opens (G34), accepted with scene 10, she is placed
+#    at him and her distance check is within 20 m; both back at the camp, a mirror on again (sync back on).
+# B. (G37 B) The guest dies while she owns the camp (a forced take, enemy_own 0 2; then dev_kill on her): the host holds his
+#    followers ("guest Fragile down"), her G31 ask, his newest save, her load from the Seam, the teleport, sync on again
+#    after her reload.
+# Pass: every non-optional step; no FAULT; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: enemy-own host-save story-follow section-follow
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[enemy\] own byte checks: 6/6 ok
+@guest waitlog 5 \[coop\] guest: in-world load redirect ON
+@guest waitlog 5 \[scene\] faint regroup on: her faint that moves her
+waitlog 10 \[coop\] host: story follow on
+# ---- S. the checkpoint before and after a host save (on the highway: no save at the camp)
+goto road-holo
+wait 2500
+action coop_session 7 1
+waitnew 5 \[coop\] test: checkpoint (PRESENT|absent)
+action story_save 1
+waitlog 30 \[story\] save here: written to manualsave[0-9]+
+wait 1500
+action coop_session 7 1
+waitnew 5 \[coop\] test: checkpoint (PRESENT|absent)
+# ---- A. both at the camp; his death
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+wait 4000
+?@guest action dev_god 2
+?action dev_god 0
+@both action dev_enemies 1
+waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+@guest waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+waitlog 40 \[enemy\] sync on \(host\)
+@guest waitlog 40 \[enemy\] sync on \(guest\)
+@guest waitlog 30 \[enemy\] mirror on id=
+wait 1500
+@both action log_positions
+log HOST: DEV KILL (G37 A / G34)
+action dev_kill
+waitlog 5 \[dev\] kill #1: Sam's health [0-9.]+ -> 0\.0 / [0-9.]+ \(the game's health setter 0x1427400F0\): he dies
+waitlog 10 \[scene\] down #1: this game's Sam \(his Sam\) is down
+# G37 A: the hold at the death (bit 42), before his game hides his MULEs on the Knot Space tick
+@guest waitlog 10 \[enemy\] host Sam down \(.*\): holding [1-9][0-9]* mirrors
+@guest waitlog 15 \[scene\] down: the host is down
+@guest waitlog 10 \[scene\] host Knot Space: banner only
+screenshot 01-host-down
+@guest screenshot 01-guest-host-down
+# his death's cutscene comes only with his input in the Seam (run 20261204-033942: none in 60 s without it; 025829: it began
+# during the third 5 s forward stick); then the Seam again, where a pad A brings the loading screen (his repatriation)
+untilnew 90 5500 \[self\] cutscene \(state 0x[0-9A-F]+, bound [0-9]+\) \[Cutscene\|KnotSpace => pad none 5000 ly=32767
+# G33: his death's cutscene (kind 1) is a banner only for her in the open world, never a hold
+@guest waitlog 10 \[scene\] host cutscene kind [0-9]+ \(guid [0-9a-f-]+\): banner only \(the host is down in the open world\)
+@guest screenshot 02-guest-host-death-cutscene
+waitlog 40 \[self\] cutscene over after [0-9.]+ s \(state now
+untilnew 70 4000 \[scene\] down #1 over => pad A 150
+screenshot 03-host-after-down
+@both action log_positions
+@guest waitlog 60 \[scene\] down over: the host is back after .* m from where he went down \(moved; .*no load here; the regroup offer opens \(his repatriation\)
+@guest waitlog 5 \[scene\] regroup offer #[0-9]+: '.* died and was repatriated .* away: hold F or the pad's X to join them
+@guest screenshot 04-guest-repat-offer
+# (the offer takes the accept only once his wake-up cutscene is over: run 20261204-034301, 15.5 s)
+@guest untilnew 40 3000 \[scene\] regroup offer #[0-9]+ accepted \(scene 10 held => action scene 10
+@guest waitlog 20 \[scene\] regroup #[0-9]+ \(the regroup offer\): placed at the host's position
+@guest waitlog 10 \[scene\] regroup #[0-9]+ check: she is ([0-9]|1[0-9])\.[0-9] m from the host
+wait 2000
+@both action log_positions
+@guest screenshot 05-guest-regrouped
+@guest nolog \[scene\] host cutscene kind [0-9]+ \(guid [0-9a-f-]+\): guest held
+@guest nolog \[scene\] host (Knot Space|Game Over): guest held
+# both back at the camp: sync back on (a mirror on again)
+@guest goto 1521.90 992.00 0
+goto mule-camp-sw-lkc
+@guest waitnew 60 \[enemy\] mirror on id=
+wait 3000
+# ---- B. the guest dies while she owns the camp
+log GUEST: FORCED TAKE, DEV KILL (G37 B)
+action enemy_own 0 2
+waitlog 10 \[enemy\] camp (cp|loose) [0-9A-F]+ -> guest \(forced: n=[1-9]
+# (her 5 s status: a proximity take of hers while the host was far after his repatriation is logged as "taken here" too)
+@guest waitnew 15 \[enemy\] owned here: n=[1-9][0-9]* \(ids [0-9A-F]{5}
+wait 1500
+@guest action dev_god 0
+@guest action dev_kill
+@guest waitlog 5 \[dev\] kill #1: Sam's health [0-9.]+ -> 0\.0 / [0-9.]+ \(the game's health setter 0x1427400F0\): he dies
+waitlog 15 \[enemy\] guest Fragile down \(.*\): holding [0-9]+
+@guest waitlog 30 \[rescue\] down: she is down .*asking the host for his newest save \(ask #1
+# her reload: sync on again and her mirrors back (5 s after her load; before or after her teleport: runs 20261204-034632 / -035230)
+@guest waitnew 90 \[enemy\] sync on \(guest\)
+@guest waitnew 30 \[enemy\] mirror on id=
+waitlog 10 \[coop\] host: the partner is down \(ask #1\)
+waitlog 30 \[enemy\] guest Fragile back: resuming
+@guest waitlog 60 \[coop\] guest: story follow: teleport to the host \(debug action
+wait 2500
+@both action log_positions
+@guest screenshot 06-guest-back-b
+@guest nolog \[coop\] guest: story follow MISMATCH
+nolog \[enemy\] FAULT
+@guest nolog \[enemy\] FAULT
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[(scene|coop|dev)\].*FAULT
+@guest nolog \[(scene|coop|dev|rescue)\].*FAULT
+@guest nolog \[scene\] regroup .*NOT placed
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

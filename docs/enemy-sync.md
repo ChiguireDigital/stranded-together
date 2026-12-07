@@ -494,7 +494,9 @@ A replay is visual only: the shooter's own game decides the real damage. Round 1
 - **Counters**: `[shots] replay hits dropped at the bullet: vehicle n cargo n structure n bt n npc n player n other n (seen
   n, our Sam passed n, test let through n, BT reactions dropped n, faults n; reused references kept on our Sam n)`, and the
   same in `shots 0` (`at the bullet (on, BT off): dropped ...; ... hits on frozen mirrors dropped n; reused references kept on
-  our Sam n; refused (dummy unknown) n`). The detours only format their lines (`LogLater`); the game thread writes them. The class is the receiving entity's (the game's type name, `shotw::ClassifyHit`);
+  our Sam n; refused (dummy unknown) n`). Round 40 (M6 G55): a replay never wears cargo: a replay's hit on a cargo-class
+  receiver (`shotw::ReplayCargoDrop`) is dropped even when the aimed test's control would let it through. A hit kept on our
+  own Sam (friendly fire, `enemy_shots_hurt`) may still wear what he carries by the game's own rules. The detours only format their lines (`LogLater`); the game thread writes them. The class is the receiving entity's (the game's type name, `shotw::ClassifyHit`);
   a part with no class of its own ("Entity") takes its first parent's that says more, else its components' (a postbox:
   a component names it a structure).
 - **The aimed test** (hidden runs, `shots 5 <target> <n>`): n replays (kind 4: a partner replay for every filter) of the
@@ -958,7 +960,7 @@ bit1 "hits": `[link] combat parts: ... hits on`).
 - **G3** (a detour on the MULE damage handler `0x142B020F0`): the direct senders' hits on a mirror, the same way (kind direct).
   No direct sender reached a mirror in any run.
 - **The game thread**: the 300 ms dedupe (the same key, serial and attack; the job path delivers one hit several times: 21
-  dropped in run `142244`), the lethal policy (`enemy_hits_lethal`, default 0: a round whose attack does damage is refused;
+  dropped in run `142244`), the lethal policy (`enemy_hits_lethal`, default 0 then, 1 since 2026-12-06 (section 35.4): with 0 a round whose attack does damage is refused;
   9.9), the values' ranges (`HitValuesOk`, 9.9), the point turned into the mirror's yaw frame (refused beyond 8 m), then SCB1
   HIT messages (up to 12 a message) on channel 6: `[enemy] HIT sent #n id=XXXXX attack 0x.. kind
   bullet|sphere/job|direct|test part P ...`.
@@ -1079,7 +1081,7 @@ host (run `142244`: it fainted where the host had stood); on her screen the mirr
 
 ### 9.8 Risks and open points
 
-- Lethal rounds (refused by default: `enemy_hits_lethal=0` on either game), a dead mirror's release (hide and sleep) and its
+- Lethal rounds (refused by default then: `enemy_hits_lethal=0` on either game; allowed by default since 2026-12-06, section 35.4), a dead mirror's release (hide and sleep) and its
   restore, grenades, the bola, melee, strand tie-ups and vehicle rams on a mirror are untested (G2 / G3 capture what reaches
   them).
 - Only the nearest `enemy_pose_count` (6) mirrors are posed: a MULE she downs farther away is placed (SEN1) but stands frozen
@@ -1093,8 +1095,8 @@ host (run `142244`: it fainted where the host had stood); on her screen the mirr
 
 ### 9.9 Review fixes (round 17 review, no run yet)
 
-- **Lethal**: `enemy_hits_lethal` defaults to 0 until a lethal run passes (a kill counts as the host's, in the host's save; an
-  undisposed corpse leads to necrosis there). Both games apply their own setting: the guest does not send a lethal round, and
+- **Lethal**: `enemy_hits_lethal` defaulted to 0 until a lethal run passed; since 2026-12-06 it is 1 (the user's decision: she can
+  kill every enemy; section 35.4). A kill counts as the host's, in the host's save; an undisposed corpse leads to necrosis there. Both games apply their own setting: the guest does not send a lethal round, and
   the host refuses one (`HITRES lethal`) when ITS setting is 0, by the HIT's flag or by its own registry entry for the attack
   (damage +0x24 > 0). Her rifle's 0x47 (the Non-Lethal Assault Rifle) and the tranquilizer 0x18 do no damage: unaffected.
 - **Values** (`erules::HitValuesOk`, both games): the DamageInfo amount 0..500, the multiplier 0..4, a20 0..2, the context's
@@ -1480,7 +1482,9 @@ above 0x18C: every id v0.33 replayed still travels without it (review fix R8). A
 
 `enemy_camp 0` the camp table (`[enemy] camp row cp|loose XXXXX: owner .., n=.. hers .., guest .. m, host .. m, r .. m, engage
 .. m, margin .. m, loaded .., phase .., camp ..`, then `camp rows n=.. (of .. known; owned here n=..; carried .., carry failed
-.., down already .., followers hidden .. now .., stragglers .., no-take ..)`); `enemy_camp 3 <id | 0> <k>` the outcome setter
+.., down already .., followers hidden .. now .., stragglers .., no-take ..; ...; own changes .., most in a minute ..)`; round 49:
+the camp rules' own changes, erules::CampChangeWindow, each take / back line ending `; change #n, k in the last minute`, ` (FLIP-FLOP)`
+above 2: the M2 G08 gate of the -net runs); `enemy_camp 3 <id | 0> <k>` the outcome setter
 on our copy (hidden runs; `down here already` when it is down); `enemy_camp 4 <id | 0> <1 hide | 0 show>` (the guest: her
 owned copy hidden or shown in her game, the nearest or by id; a show with 0 shows the one hidden last: `[enemy] camp test: her
 owned copy XXXXX hidden | shown here`, for the follower guard's gate step); `enemy_own` hands
@@ -1637,7 +1641,7 @@ who owns an enemy: camp ownership (section 13) works as before.
 | Her strand on a host MULE made it faint, not tied up | A tie-up is sent as a tie-up (HIT kind 5); the owner's game ties its own MULE up. Both directions | `enemy_restrain_relay` | 14.1-14.4 | Yes, both directions, with the test action `enemy_restrain .. 1`; a real strand not yet |
 | A MULE kept shooting on the other screen after it went down | Its queued shot replays are dropped when it goes down | `enemy_replay_flush` | 14.5 | Yes: no replay later than 0.5 s after the down (`enemy-tie.py`) |
 | Mirrors jumping around (p95 error up to 218 m) | Lines that name the worst copy; a copy that cannot hold its place is hidden for 5 s and tried again; a copy in a vehicle is given back to its own game | `enemy_mirror_hold_check`, `enemy_mirror_vehicle` | 14.8 | The lines and the vehicle give-back: yes. The 5 s hide never fired (p95 0.09-0.12 m in every gate) |
-| Every MULE stood up and walked off when the host's Sam died | Copies near the other player are held frozen (or hidden) until the player is back; ownership does not change meanwhile | `enemy_down_hold`, `enemy_down_hold_radius` | 14.9, 14.13 | Yes, both directions, with the test trigger `enemy_sync 9`; a real death not yet |
+| Every MULE stood up and walked off when the host's Sam died | Copies near the other player are held frozen (or hidden) until the player is back; ownership does not change meanwhile | `enemy_down_hold`, `enemy_down_hold_radius` | 14.9, 14.13 | Yes, both directions, with the test trigger `enemy_sync 9`; a real death of each (dev_kill) since round 38: run `20261204-035230` (his death: her hold of 6 mirrors; hers: his hold of 6 followers; her camp ownership does not survive her reload) |
 | An empty MULE truck was dragged across the other screen | MULE trucks are left to each game: no PARK frames, no re-placing, no mirroring | `vehicle_mule_log`, `vehicle_mule_hold` | 14.10 | Yes: MULEs drove a truck off in both games, 0 teleports |
 | The install line's "15..40 m farther" | Prints each camp's margin | none | 14.8 (7.4) | Log text only |
 
@@ -1834,12 +1838,17 @@ Before this change, when the host's Sam died or went to KnotSpace, his game hid 
 hidden" for every mirror, and M0 gave them all back to her game, alive. An enemy that had just fainted or been tied up near her
 stood up and walked off. The hand-over was also thrown away by the reload that follows a death.
 
-**What "down" means.** Death (the game state's GameOver bit) or KnotSpace (its KnotSpace bit: death, repatriation or limbo).
-A faint or a stagger is never down. Each game reads its own player's state every tick. Down counts at once. Back counts only
+**What "down" means.** Death (the game state's GameOver bit) or KnotSpace (its KnotSpace bit: death, repatriation or limbo),
+and since round 38 (M4 G37) PlayerDied (bit 42, sent as the KnotSpace code): a real death sets it 4 s before KnotSpace, and
+the host's game hides his MULEs on the KnotSpace tick (run `20261204-025829`: the hold came too late and held 0). A faint or a stagger is never down. Each game reads its own player's state every tick. Down counts at once. Back counts only
 after 1 s of not down, because the flags can flicker during the game's own cutscene and load steps.
 
 **How the partner learns it.** Through the SEH1 beacon, byte 22 (until now a 0 pad byte; the 24-byte size is unchanged). It
-holds 0 (up), 1 (death), 2 (KnotSpace), 3 or 4 (the test fake below). Byte 23 must still be 0. A change is sent at once and then
+holds 0 (up), 1 (death), 2 (KnotSpace), 3 or 4 (the test fake below), or, round 38 (roadmap G35), 5 (fainted: gs bit 14,
+knocked out). Code 5 is never a hold (`erules::DownHolds`): the partner logs it (`[enemy] host Sam fainted (its beacon, code
+5): no hold ...` / `... faint over (its beacon)`) and its mirrors keep the usual rules; it is sent only to a partner whose
+HELLO has `kCapFaint` (0x80; `erules::BeaconDown`; an older one gets 0, which it reads as up); a hold code (death, Knot Space)
+wins over it. Byte 23 must still be 0. A change is sent at once and then
 1 Hz for 5 s. The code is sent only to a partner that advertises the tie-up part (`kPartRestrain`), because an older build
 refuses a beacon whose pad byte is not 0. If the partner's build is older, or the partner has `enemy_restrain_relay=0` or
 `enemy_hits=0`, nothing is sent and the old rules apply. The log says so: `(not sent: the partner's build or settings cannot
@@ -1911,7 +1920,8 @@ host Sam test: down (...)`.
 * the `owner_down` refusal and its order after the cutscene check;
 * the keys.
 
-shot_wire_tests' `TestBeacon` covers byte 22's round trip for each code, the refusal of codes above 4 both ways, and byte 23
+shot_wire_tests' `TestBeacon` covers byte 22's round trip for each code, the refusal of codes above `kBeaconDownMax` (5 since
+round 38; 4 before) both ways, and byte 23
 still having to be 0.
 
 Open ([U] until a run):
@@ -1922,7 +1932,13 @@ Open ([U] until a run):
   right after `host Sam down`).
 * Whether the host's SEN1 "hidden" can reach the guest before his beacon's down code. Both travel on the same link, and the
   beacon goes out on the tick the latch sees KnotSpace. If the MULEs are hidden on that same frame, one lease pass could release
-  first.
+  first. **Answered in round 38 (M4 G37, run `20261204-025829`, a real host death by `dev_kill` at the MULE camp): yes.** His
+  game set PlayerDied (gs bit 42) at once and Knot Space 4 s later; on that tick his MULEs were hidden / asleep, and her four
+  mirrors went (`mirror refused id=..: hidden or asleep on the host`) 0.02 s before `[enemy] host Sam down (KnotSpace: ...;
+  its beacon): holding 0 mirrors`. Fix: `DownOfState` counts bit 42 as down (sent as code 2, Knot Space, which old peers
+  know), so the beacon says down at the death itself, 4 s before the hide. Not run since. His WorldReady question did not
+  come up (no `down hold: sync off` line; he came back after 53.8 s at his last save's place 3 km away with no load,
+  coop-session.md "The host's death and Retry").
 * Whether a held copy's pose slot keeps showing the last frame with no new one pushed [I]. If it does not, a held copy falls back
   to its own idle pose, still frozen in place.
 * Whether bit 42, seen with KnotSpace in the user's death log, or Subspace (bit 8) should also count as down.
@@ -2336,7 +2352,10 @@ here` when there is none). A given id is taken as it is. The scenario's checks a
   HIT's weapon byte 41 (which the fallback needs)? Does a bola reach the relay at all? (14.7)
 * **A real death or KnotSpace** of either player. Only the `enemy_sync 9` fake ran. Open: whether the host's reload turns her
   sync off (covered since 14.13, not run), whether his SEN1 "hidden" can arrive before his beacon's down code, and the host's
-  followers when his gate turns off while her Fragile is down (still the usual off path). (14.9, 14.13)
+  followers when his gate turns off while her Fragile is down (still the usual off path). (14.9, 14.13) Round 38 (M4 G37): a
+  real host death ran (`20261204-025829`): the "hidden" did arrive first (the hold held 0; fixed with bit 42, not run since);
+  a death without a checkpoint reloads nothing (he is moved to his last save's place), so the reload question stays open
+  for a Retry; her real death while she owns a camp (G37 B) has not run.
 * **The user's mirror jumps.** No gate reproduced them: p95 was 0.09-0.12 m and the 5 s "not holding" hide never fired. Its
   rule (10 m after 3 teleports in 2 s) has not run against a real case, and the cause of the 218 m error is still unknown. The
   new `mirror worst` / `first over 20 m` lines are there to name it in the user's next session. (14.8)
@@ -4082,7 +4101,7 @@ was planned as "section 23" and moved here.
 
 Config (session.ini, each needs bt_sync 1 or 2 and a two-game session):
 * `bt_trouble=0|1` (default 1): TROUBLE and GZST are sent and taken.
-* `bt_markers=0|1` (default 1): the partner's trouble is drawn as small marks in this game's world (with bt_trouble).
+* `bt_markers=0|1` (default 0 since round 40, native UI only; was 1): the partner's trouble is drawn as small marks in this game's world (with bt_trouble).
 * `bt_kill=0|1|2` (default 2): 2 kills go both ways and a partner's kill is applied here; 1 they are sent but not applied; 0
   off. It is capped by bt_sync (bt_sync=1 applies nothing). Log at start: `[config] bt_trouble=.. bt_markers=.. bt_kill=..`
   and `[bt] sync: TROUBLE / GZST on|off; KILL on (partner kills applied here)|relayed, not applied|off`.
@@ -4113,7 +4132,7 @@ The sender reads its census once a second:
 The receiver:
 * Logs `[bt] partner trouble: HUNTED|CATCHER hp 60%|CAUGHT|CLEAR (episode n[, test][, gold][, carried]) at (..), you d m` on
   a change of kind or episode, or a catcher health change of 10 points.
-* With the markers on (`bt_markers=1`, the default), shows no toast: the markers show it. It logs `[bt] partner trouble
+* With the markers on (`bt_markers=1`; the default is 0 since round 40), shows no toast: the markers show it. It logs `[bt] partner trouble
   toast (once this episode n): <text>: not shown (the markers show it)`. With the markers off it shows at most one toast per
   episode, only for "Your partner was caught by a BT" or "Your partner is fighting a catcher" (through the old 8 s gate):
   `[bt] partner trouble toast (once this episode n): ...`.
@@ -4688,6 +4707,11 @@ the gazers under it went ARMED about 6 s after the spot.
 * HUNT has no key of its own: it is on with `bt_sync` 1 or 2 in a two-game session and the partner's cap 0x400.
 * `bt_rain` (0 / 1) turns the rain spots on. It is built **0**, and flipped to **1** once `two-games-bt-trouble-dry` (leg D)
   passes. If leg D fails, RS is dropped and HUNT ships with the markers only.
+* `bt_rain_cargo` (0 / 1, default 1; round 40 M6 G55; the launcher does not write it): whether a rain spot may wear this
+  game's own cargo. A spot is real timefall here, so with 0 it is **held** (`bt_rain_cargo=0: our Sam is within its radius +
+  110 m (his cargo would wear)`) while our Sam is within r + 110 m (`kSpotRealMarginM`) or his distance is unknown, and every
+  spot gets the short life (3 s, `RainSpotLifeFor`), so one made far away is gone before he can reach it. 1 keeps round 31's
+  behaviour. Unit-tested (`st_bt_rules_tests`); no hidden run with 0.
 
 **Log lines** (each starts `[bt] hunt:`, and each is rate-limited: 12 lines a second, 30 for edges):
 
@@ -5041,8 +5065,9 @@ and GONE. An entry with no CATCH for 3 s expires. The primary catcher gets the m
 first, then the lowest hp, then the oldest.
 * The marker goes 3 m over its bar (btmarks::Catcher).
 * At bt_sync 2 it gets bt_hunt's rain spot: SpotWant(catcher, pos, 130 m). The wire carries no radius, so 130 m is fixed.
-* With bt_markers=0 a HUD line shows instead ("Your partner is fighting a catcher (lion) 63%"). It shows again at every
-  20-point step, inside the BT sync's one-toast-per-8-s limit.
+* With bt_markers=0 a HUD line shows instead ("Your partner is fighting a catcher (lion) 63%"; since round 40 the first
+  time only, without the %, as a line in the game's info log). Before round 40 it showed again at every
+  20-point step; now those steps go to the dev banner only (`overlay_banners=1`), inside the BT sync's one-toast-per-8-s limit.
 
 **RW (crystals): DROPPED this round.** REWARD (type 15, cap 0x8000) is never offered. A received one is refused with one log
 line. bt_crystals stays 0.
@@ -5197,6 +5222,101 @@ With every key 0 it reads `extra: off (bt_kill_look=0 bt_respawn=0 bt_sky=0)`.
 * `bt_respawn=0`. It goes to 1 after two-games-bt-kill-respawn passes and one natural respawn is logged on the host.
 * `bt_sky=0`. It goes to 1, together with kSkyRealSaveOk = true, only if bt-sky-sun passes. Otherwise SKY is DROPPED and its
   code is removed.
+
+### 26.8 The host's gazers sense the partner's body; host-only gazers on her side (round 46, M12 G103 + G104; bt_sense)
+
+**Why.** The gazer update FUN_142995210 keeps the distance to the local player only: +0x204 is the distance to
+FUN_14283EC70()+0x270, and the NEAR bit 0x1000 is set at 0x142995C6A when state 0, +0x204 <= [+0x388]+0x98 (the trigger
+radius), +0x3B0 is set and the flags lack 0x400000. No partner body ever enters that test, so there is no stimulus to inject;
+bt_sense applies the same rule itself (reads only, no new ds.exe call site or hook).
+
+**Sensing** (both roles, 4 Hz; `btrules::sense::Sense`). Per gazer of bt_sync's census: not loading, playing, the partner's
+place fresh; state 0 or 2; not dead (flags 0x8, or health <= 0; NaN is unknown); not skipped (+0x1B4 0x400000); the trigger
+radius known; on at <= trigger, kept to trigger + 2 m. Tracks for at most 32 gazers (`TrackTable`), a rise / fall each:
+`[bt] sense: <role>: rise #n: this game's gazer loc L (field F name) senses the partner's body d m from it (trigger T m, state
+S, flags 0xF), you D m from it; its realized copy reacts here (bt_mirror)` and `fall: gazer loc L ...`.
+
+**The reaction.** While on and bt_sync 2, each tick the gazer goes to bt_mirror as a local entry, `mirror::LocalSense(Gz2Entry,
+now)`: bits kGzNear (| kGzRealized for state 2), the kind from +0x214, agitation 255. A partner GZST2 entry for the same gazer
+fresher than 500 ms is kept instead. bt_mirror's own gate, writes and drops (26.4) do the rest: the realized copy 25-60 m from
+the local player gets the agitation pair (comp +0x80 = 1, +0x7C = 10), kind, the turn toward the partner's body, and its FOUND
+0x6221E6CB / catch 0x5A7E4B1D / caught 0x682DFB3B messages are dropped (no hunt, no catch, no GameOver); released 2 s after the
+last entry and read back. Its `on:` line ends `(source: this game's own gazer senses the partner's body)`; the status counts
+local entries and local starts. The host posts `A BT senses <guest>` in his info log (nativeui::Post, once per 30 s).
+
+**HGZ** (the host only; BTS1 type 17, header 12 + sender ms + flags + pad + u16 near_n + her place f32x3 = 32 B, then 24 B
+per entry: field, loc, place f32x3, bits, state, u16 distance in dm; at most 8; `kHgSensesHer 1, kHgNearHost 2, kHgRealized 4,
+kHgTest 8`; flags `kHfTest 1, kHfEnd 2`; decode strict: near_n >= n, pad 0, known bits, finite floats). Once a second while
+any (at once on a new rise): his live gazers within 60 m of her body, the nearest 8. Then one end message. Sent only when
+scene_sync says the guest takes it (`kCap2BtSense` 0x100000 in her scene CAPS). `[bt] sense: host: HGZ sent #n: m of his k live
+gazers within 60 m of her body (s sense her) ...`, `HGZ end sent`.
+
+**Her side.** Each entry against her own census by field + locator: `[bt] sense: guest: the host's gazer loc L ... d m from
+you: live in your world too | NOT in your world (host only)[; it senses you in his world]`. A "senses her" rise: one info-log
+line `A BT in <host>'s world senses you` (30 s), or `no line for loc L: your own copy of it senses you (your game warns you
+itself)` when her copy's NEAR bit is set within trigger + 10 m. Host-only entries start an episode (`host-only episode #n:
+...`, ended 5 s after the last: `ended: none listed for 5 s (x s long)`), with one info-log line `BTs in <host>'s world near
+you, not in yours: route D` and, on a host_save=1 guest with bt_sense_marker=1, one user marker (`MarkDecide`: add, move at
+10 m and 1 s, remove on the episode's end, a load, link loss, a save, the session's end; the pool through dev_tools' byte-
+checked MapMarkerPool / Add / Remove; a route letter none of her markers uses; ping_relay skips it).
+
+**Proof.** `two-games-bt-sense`: `20261206-051339` PASS (final build), `20261206-051114` PASS (an earlier build). Leg B: gazer
+40AB1A93 (field 390B7DE4 bt211_01, trigger 20.0 m, state 2, flags 0x90A01) sensed her body at 9.1 m with the host 46.7 m away
+and her GZST2 off; its copy mirrored from that alone (310 writes, the turn, released after 2 s, back yes). Her own copy's NEAR
+bit sensed her as well (no line). Leg D: the test host-only entry (`bt_sense 1 20`): episode #1, marker D0, both lines,
+removed 15.1 s after placement. A hunt from the host's sensing: the user decided (b) on 2026-12-06; round 47 built the start
+(FUN_1429B8D60 at her body), round 48 the hold that makes it last (the crowd's target id comp+0x140 set to the game's own "no
+actor" 0x1FFFFF while she is within its reach; docs/coop-session.md "A real hunt from her body"). Not built: host-only mirror
+copies, the scene activation relay. Gazers with 0x400000 are never sensed (the game's own rule; scripted gazers may carry it).
+
+**Config keys** (session.ini): `bt_sense=1` (needs bt_sync), `bt_sense_marker=1`. Status: `[bt] r31 status:` adds `hgz n` to
+the message counts and a `sense:` part (`bt_sense 0`).
+
+### 26.9 Open-world catcher fights shared by life (round 46, M12 G105; bt_catlink)
+
+**Why a link.** No lever freezes a catcher's AI, so each world runs its own (design35b S3b). The host's catcher is the real one;
+her paired copy follows its life, and her hits on her copy are measured and relayed to his.
+
+**Reverse-engineered facts** (byte-checked at install: `[bt] catlink: byte checks 8/8 ok; measure ok, retreat ok, command ok`).
+* Catcher manager `[0x147BEE060]`: records count +0x88, data +0x90, 0x110 bytes each: entity ref +0, key +0x20, type +0x28
+  (class1 = type + 1: type 1 is the Quad / lion, seen in boss-probe-catcher), place +0x68, gone +0xF0, hp % +0xF4.
+* DSCatcherBaseComponent: max +0x138, life +0x13C, key +0x58, the parameter resource +0x60 (radius at +0x20: 140 m), the
+  distance retreat +0x269, grabbed +0x26E, dismiss +0x271 (set only by the DsNotify 0x3DC0213F), a timer +0x290, the ratio step
+  +0x2C4.
+* The damage apply 0x142A68DA0(comp, P) (prologue `40 55 53 41 55 41 56 48 8D AC 24 58 FF FF FF 48 81 EC A8 01 00 00`; reached
+  through the gate jmp at 0x142A25A7F) has a floor of 0.01 and is the only writer of +0x13C; the catcher update FUN_142A56D30
+  reads it only. Round 47 (M13 D2): the floor is 0 when the parsed info flags (+0x2C) have 0x80 and not 0x2000 (FUN_1429F0E60
+  sets 0x80 when the attack resource +0x90 bit 6 is clear: the hematic attacks 0x0E..0x10, 0x168..0x16A BloodGrenadeBlast). At 0
+  the apply sets the killed flag 0x200, records the death hit (+0x538 place, +0x550 part) and posts the health message
+  0x25B051A2 (ratio 0) to the entity through FUN_14235C990; the catcher's handlers (FUN_142A31050 and others) start the death
+  action, and its anim event 0x3F3 (FUN_142A241D0) posts DEFEAT 0x4C8F5A9D through FUN_142A1C0E0(cm, key, hash, 0). A raw write of
+  0 skips all of that. The damage amount is FUN_14298C710's: with res +0x90 bit 8 clear it is FUN_14298C7E0(res, point, owner,
+  ...), where a blast (res flag 0x80) with an owner falls off from the owner's place (owner +200): an owner far away gives 0; no
+  owner, no falloff. The DamageInfo amount +0x78 is not used for these attacks.
+* The single-target retreat: FUN_142A6CF20(cm, key, &0x3DC0213F, 0, 0) (prologue `4C 8B DC 55 53 49 8D 6B A9 48 81 EC B8 00 00
+  00`; the call site 0x142A92A88 in the command checked for its rel32). The catcher command FUN_142A928C0(u8): 0 the open-world
+  bring, 1 all retreat (it loads 0x147BEE060 at 0x142A928DC).
+
+**The host** (BHT1 class catcher_base 5 / quad 4 with kBhtMeasured, handed over by boss_share's DrainBht; kind 3 her hit, kind 4
+a test): `HostGate` (the link on, a live record of the key with its component, not dismissed, 10 a second, the amount capped to
+min(25, max / 4)), the seq ring (64, dupes answered `dup`), life written `max(life - d, floor)` (floor 1 with
+`boss_hits_lethal=0`; with `boss_hits_lethal=1`, the default, down to 0.01, and a hit that ends it is FINISHED by one real
+hematic DamageInfo, 0x168 with no owner, handed to the catcher through `ecombat::BossApply`, the game's OnHit, so the game's apply
+takes it to 0 and runs its death and DEFEAT: round 47 D2, docs/coop-session.md "Her hit may finish his catcher"), read back, the result back as BHT1 with the HitR byte. A catcher retreating by distance still takes hits;
+only a dismissed one is gone.
+
+**Her side** (host_save=1): `KeepPairs` / `PairCatchers` (same class, 60 m, nearest first, one to one, a valid pair kept) against
+bt_catcher's CATCH view of his catchers (`catcher::PartnerCatchers`, test entries skipped) and her own records
+(`catcher::OwnRecords`), her dismissed or already-retreated ones left out. `FollowLife` (his hp % times her max, clamped to [1,
+max], when it differs by 0.5 or more). The measure detour (installed at the first pair): for her paired comps only, life raised
+to max, the original apply, the drop read (`Measure`: none, one-shot, bad values refused), life and +0x2C4 restored (unless the
+game set life <= 0), the hit pushed to a lock-free ring and relayed on the game thread. `RetreatDue`: her paired catcher retreats
+once when his is gone from her view, the link is down or the partner is gone; a load clears the pairs without a call.
+
+**Proof.** `20261206-054245-two-games-catcher-link` PASS (hidden-testing.md, round 46 G105): three Quads paired by place, three
+relayed test hits applied once each on his 0E001 (100 -> 85), her follow to 85, her three catchers dismissed by the single-target
+call. Not built: the one-sided puppet (M13 G106), design35b guards 1-3, other catcher classes (Octopus, Whale, Titan), the S3-0
+census entries in BST1. Not proven: a real hit through the detour; the automatic retreat when his catcher ends.
 
 ## 27. Round 34 probes (P0a / P0b: bosses, read only)
 
@@ -5832,7 +5952,38 @@ until they pass ([hidden-testing.md](hidden-testing.md) "Round 35 S1").
 * That the solo game's credit id is found (`boss-hit-ww1` answers it) and that Cliff is awake (+0x88 bits clear) at 18 m.
 * That Occupied{1} keeps her copy still while it is placed every tick (round 35 P's lever 2 is the closest proof).
 * Not done this stage: hiding her copy when the host's Cliff is hidden after the freeze (before it, a hidden or asleep Cliff
-  is never frozen), and blending the pose on a hold.
+  is never frozen), and blending the pose on a hold. Round 47: the hiding is done (below); the blend is not.
+
+### Round 47: to his defeat (M13 G110 / G114)
+
+* **The fight in a run** (WW2, `20261206-080545`, her relayed hits with the opt-in `boss_hits_lethal=1`): his max life 21000
+  (DSCliffConfig +0x20; WW1 14000). His escapes come at 15750, 10500 and 5250 (`LossLifeRateToEscape` 0.25: max x (1 - 0.25 x
+  (n + 1)), the life function 0x142FE9C10): the crossing hit clamps his life to the threshold, +0x1F8 gets 0x200 / 0x401CE0, his
+  phase (+0x1FC) is 3 for some seconds (the host refuses her hits: `phase 3`) and +0x1F4 goes 1 / 3 / 0; he stayed within 3 m of
+  where he stood, and his +0x88 bit 0 (hidden) never rose. At 0 his death 0x142FBCB20 sets +0x1F4 = 2 (f1F8 0x9420); his
+  actor stays realized and its frames keep coming until the area changes. A section entered with `story_area` has no mission
+  graph: no defeat cutscene, no gs bit 16 and no section end followed in 170 s (`20261206-075143`).
+* **The host** logs his defeat once per sender (`[boss] share: host's cliff XXXXX defeated (state 2, life 0/21000, phase 0): SBS1
+  carry the dead flag ...`; `bshare::HostDefeated`: kSbsDead or state 2, never a life of 0 alone: the life function sets 1 when he
+  may not die). The applied line of the hit that took him to 0 is always logged (and her result line on the guest).
+* **The guest's defeat hold** (`Profile::defeat_hold`, Cliff only; `bshare::DefeatLatch`, `GuestStep`'s `defeated` branch,
+  `GaugeValue`, `DefeatHide`; unit-tested): latched once when her copy is frozen and his newest frame of the boss it follows says
+  defeated. Then: a cutscene holds; the link's loss (`link_lost`), her copy unrealized or `kDefeatHoldMaxMs` (5 min, `defeat_max`)
+  release it; Occupied dropped is posted again (never given up); with fresh frames of the pair it is placed (his body as he lies),
+  else held where it is (stale or no frames, the pair gone from boss_sync, a phase the share does not hold, not holding). Her
+  gauge is posted with 0 (the life function's own post at his death is `(int)0`) while her copy's +0x160 stays `ClampLife`'s 1.
+  After 3 s without his frames her copy is hidden through his vt+0x48 (`we_hid`: a release shows it again). The area change
+  (before `GuestStep`) or the world's unload releases it as before. `bossshare::MirrorWatch` reports a held copy with age 0, so
+  the boss watch neither fires B1 (stale frames: F1 would give her copy back alive at life 1) nor B2 (two bosses: in run
+  `20261206-075804` F2 forced the pair local).
+* **The freeze-hide fix:** Cliff's profile has `hidden_follow` (his vt+0x48 0x142FC58B0, checked by the boss lever's 7 checks that
+  the share's byte checks include); `ShowAfter` now undoes the hidden follow's own hide for every profile (the X7 show stays
+  Higgs'). Not exercised in a run: his WW2 escapes do not hide him.
+* **Test hits:** `boss_hit` / `boss_hit_send` and the host's take of a kind-4 BHT1 (`BhtKindGate`'s host_tools) now need
+  `automation::Enabled()` or dev tools with `dev::RealSaveRefusal() == nullptr`. `boss_hit_send` takes an amount (v[2], at most
+  `erules::kHitAmountMax`).
+* **Not done:** a defeat by his own real rounds (in a two-game run `shots 4` aims at the partner body), Vietnam and WW1 to the
+  defeat, the end cutscene (needs a mission: a seed inside Order 54 / 67, G26), the tank and napalm events, the pose blend.
 
 ## 32. Round 35 S2: the profile table and the shared Higgs
 
@@ -5861,7 +6012,8 @@ The same online gate as section 31: nothing relays NotifyBeatBoss 0x1433CA050 / 
 | lethal rule | refused at life <= 1 unless `boss_hits_lethal=1` | phases 0 / 1: refused only at life <= 0 (his applier 0x142FEA2E0 floors at 0 and the phase ends on the host); phase 2: as Cliff's |
 | attacks | any a hit carries (`erules::AttackOk`) | his handler's allow-list: 0x104-0x106, 0x10B, 0x117-0x119, 0x11D-0x11F, 0x124-0x129, 0x15C |
 | immune | never read | entity +0x88 bit 8 (his hit handler 0x142FC8CE0 drops a hit while it is set): `HitR::immune` |
-| hidden follow | no | yes (Higgs teleports by hiding [I]) |
+| hidden follow | yes since round 47 (the freeze-hide fix) | yes (Higgs teleports by hiding [I]) |
+| defeat hold (round 47) | yes (his death, +0x1F4 = 2) | no |
 | shown after a release (X7) | no | yes |
 | her local damage skipped | the Cliff applier detour (`bossbuff::SetMirrorActor`) | the Higgs applier detour 0x142FEA2E0 (`bossbuff::SetMirrorHiggs`, X8) |
 | test attack (`boss_hit 0`) | 0x47 | 0x104 |
@@ -6229,3 +6381,745 @@ attacker id 0, reach at most 0.75 m; a punch at the air queries too. 0x118 / 0x1
 * **On by default**: `boss_puppet_classes` defaults to `higgs` (`none`: off). Both players need v0.50.0: an older peer drops
   every BST1 with byte 18 and loses the boss status (section 5 of the design). `two-games-boss-puppet-defaults` runs with no
   boss keys; `-leave`, `-host-dies` and `-intro` cover the teardown.
+
+### Round 47: the story fight (M13 G109)
+
+The Higgs story fight (Order 65, m615, Episode 9) and its DC rematch (20615). The pure part is `boss_puppet_rules.hpp` (PhaseName,
+PhaseTrack, TarWhy, TarRadius, FightOn, TestOverride / OverrideArgs; `TestStoryFight` in `st_boss_puppet_rules_tests`); the module
+is `boss_puppet.cpp` (LiveTick, LinkTick, TarTick, op 5) with `bt_tar`'s boss source (`bt::tar::BossTar`).
+
+* **What his phase byte means (RE, round 47).** DSHiggsGameActor `+0x154` (u8). His actor update 0x142FF0010: when `+0x154 == 3`
+  it calls SetPhase 0x142FE3320 with the byte at 0x147BFF310, which the script export Higgs_SetInitialPhase (0x142FF1620,
+  registered in 0x142FAB3D0) writes, clamped to 0..2 or 0xFF. So 3 is a pending reset that lasts one update, not a fight phase;
+  his AI 0x142FEE350 sets phase 2. **The tar phase is his phase 2** [I, strong]: his damage applier 0x142FEA2E0 takes the tar
+  (type 6) damage down to life 0 only in phase 2 and holds every other kind at 1; the mission layer
+  `M00615_vs_higgs_phase3` (the mission's own "phase 3") handles `higgs_is_in_tar`.
+* **No phase hides the puppet.** The old HideWhy line `his phase 3 (not followed yet)` is gone: phases 0, 1, 2, 3 and 0xFF keep
+  it shown (he still hides it when he is dead, hidden or out of the feed). Every change of his phase is logged once:
+  `[bpup] his phase <a> -> <name> (change #n[, boss_puppet 5]): the puppet stays shown|hidden: <why>` (the first frame:
+  `(first frame, change #0)`). The phase 4 design (his rounds in her world) stays as it is: not built (the user).
+* **The tar mirror** (`boss_puppet_tar`, default 1; it needs `bt_tar>=1`; radius `boss_puppet_tar_m`, default 30, 5..100). While
+  her puppet is in puppet mode (SBS1 under 1 s old), he is alive, his place is known, it is not his fistfight and his phase is 2
+  (or the one reset frame 3 right after it), boss_puppet feeds `bt::tar::BossTar(up, his place, r)` every 250 ms. bt_tar puts
+  its one tar record (0x20, the hunter manager's list 0) at his place in her world, under its own episodes from 0xE000
+  (`kBossEpisode0`, below the test episodes), with its own gate (the FeelGate: a sandboxed guest only, as the partner's hunt).
+  The boss source is refused while the bt_sync 12 test or a partner's hunt holds bt_tar's view; a partner's HUNT is not taken
+  while the boss tar is up. A link loss or the partner leaving clears it. Lines: `[bpup] tar mirror on (#n): his phase 2 (the tar
+  phase): a tar disc r 30 m at his place (x, y, z) in her world (bt_tar's record, its gate)`, `[bpup] tar mirror off (#n): <why>`,
+  `[bt] tar: boss tar (the host's Higgs in his tar phase): UP|CLEAR at (...) r 30.0 m (episode 57344), Sam d m from it`, and
+  bt_tar's own `record in ... (episode 57344, boss: the host's Higgs tar)` / `record out ... (episode 57344, boss)`.
+  The disc's centre and radius are a stand-in [I]: the tar sea's real shape in m615 is not measured.
+* **The hunter manager's +0x138 for the boss tar.** bt_tar's normal rule waits for `hm+0x138` (HmReady). At the Beach in the
+  rematch it is never set (run 20261206-072132: `boss tar held out (the hunter manager is not ready (+0x138); ... count 0)`).
+  The locomotion 0x1428097C0 reads the tar list through FUN_1429BE1F0 (call 0x14280AF02) after testing only `hm != 0`
+  (0x14280AEDD `TEST RCX,RCX; JZ`). For the boss source only, a sane manager is enough once two byte checks pass: the load of
+  `[0x147BECBD0]` at 0x14280AEBB (its RIP target checked) and the test / jump / call at 0x14280AEDD: `[bt] tar: boss tar: the
+  locomotion's tar read needs only the manager (2/2 byte checks ok): its +0x138 is not required`; a failure keeps the old rule
+  (`... byte check FAILED ...`) and the boss tar held out with its reason.
+* **The fistfight** (gs bit 34, HiggsFight). The host's BST1 entry for his Higgs carries his gs byte (`boss::kGsHiggsFight` 8);
+  boss_sync's ShareView now hands it on (`peer_gs`, `peer_gs_ok`) and `FightOn` reads it in puppet mode. In the fistfight the
+  puppet stays shown beside his body (the pair: the puppet Higgs and the partner body of his Sam); her hold behind his cutscene
+  does not hide it (GateWhy); the tar mirror is off; her hits are not armed unless `boss_puppet_fight_hits=1` (default 0, needs
+  the user's choice). Lines: `[bpup] fistfight on (#n): the host's HiggsFight (gs bit 34 in his BST1): the puppet stays shown
+  beside his body (the pair; ...); her hits not armed (show only: boss_puppet_fight_hits=0); the partner body <phase>` and
+  `[bpup] fistfight over (#n)`.
+* **Not reached with test hits.** The host's `boss_hit 0x104` bursts take his life 12000 -> 0 in about 10 s, but his phase byte
+  stays 0 (census `s154 0`) and he hides at life 0 for 90 s; no HiggsFight. His phase moves are AI / script driven (the AI's
+  phase 2 needs `[0x147BE7980]+0x20450` bit 0 and `FUN_14283EC70()+0x336`), so the real phase 2 / reset / fistfight frames come
+  only from a real fight, which needs a seed past m610 (G26). Run 20261206-072132 and the PASS run below prove the puppet's side
+  with `boss_puppet 5` (hidden runs only) standing in for his frames.
+* **The shared Higgs** (boss_share, `GuestWhy` "Higgs: 3, or unknown") is unchanged: it is the other Higgs path, off by default.
+* Proof: **`20261206-072913-two-games-boss-puppet-story` PASS** ([hidden-testing.md](hidden-testing.md) "Round 47 G109: the puppet through the story
+  fight").
+
+## 34. Round 45 (M11 G87 + G88): the per-GUID id table and Demens
+
+### 34.1 Round 45: the per-GUID id table (G87)
+
+Before round 45 the open world bound a mirror by actor id after an all-or-nothing gate: both games' enemy census prints
+(`ids_fp`, `guids_fp`, count) equal, or no sync at all (section 14). One host-only mission enemy switched all sync off, the print
+was never recomputed, and an enemy spawned later (an order's ambush, a reinforcement, `dev_enemies`) bound by id alone to
+whatever her actor of that id was. Now, when both games carry the scene CAPS bit `kCap2EnemyIdtab` (8192; caps2 `0x3FFF`):
+
+* **The host's table.** The host's census keeps every enemy's {actor id, GUID} pair (`ecensus::IdGuids`, sorted by id). It sends
+  the table on the reliable combat channel as IDMP (SCB1 type 13, the section id map's packet: up to 48 pairs a packet, at most
+  512 pairs) with its count, a table sequence, its `guids_fp` in the header and its `ids_fp` in the classes field: at the link
+  start, on a census change, and every 30 s. `[enemy] idtab: sent the table #n: m pairs in k packets (count .., ids .., guids ..)`.
+* **Her verdict per id.** She reassembles it (`[enemy] idtab: the host's table #n: ...`) and compares it with her own census
+  (`erules::Idtab`, pure, `st_enemy_rules_tests`): `bind` (the same id with the same GUID in both worlds), `host_only` (his GUID is
+  not in her world, or her actor of that id is another GUID: `collide`), `moved` (the same GUID under another id), `dup`,
+  `unlisted`. Only `bind` mirrors: `LocalActor` returns nothing for any other id, so no SEN1 / SEP1 / HIT / OWN acts on it. A
+  refused id is logged once (`[enemy] idtab: id=XXXXX not bound: host only (host GUID ...; her actor of this id is ANOTHER GUID:
+  the id alone would have bound the wrong enemy)`); the host-only and moved lists are logged at each change (`logged only: no
+  marker or puppet is drawn`: the native-UI rule). A mirror whose verdict changes is released at once (`[enemy] idtab: mirror
+  id=XXXXX released: ...`).
+* **The print the host's gate sees.** Once her table is complete she adopts the host's print: her SEH1 beacon and her SCB1
+  headers carry his `ids_fp` / `guids_fp` / count (`[enemy] idtab: adopted the host's print (...)`), so his `FingerprintGate`
+  reads `equal` without a change, and sync comes on in both games (`sync on (equal: key = actor id; idtab: bound only on the same
+  GUID)`; the host: `...; idtab: the guest binds only on the same GUID`). The host keeps his first print of the world (his
+  30 s re-fingerprint is skipped while she takes the table); his table follows his census. The guest's gate is
+  `erules::IdtabGuestGate`: while the host has the cap and her table is not adopted, `no_table` (`the host's per-GUID id table is
+  not here yet`).
+* **Recomputed on census changes.** Each game hashes its enemy walk's ids each tick; a change brings the census forward to 300
+  ms (otherwise every 30 s; QPC-timed, ~1-16 ms). `[enemy] idtab: our census changed: ...`. The host resends; the guest
+  re-judges every id.
+* **Sections** keep the equal-print gate and the section IDMP map (section 26); the table is off there (`adopted (a section: the
+  equal-print gate)`).
+* **Old peers:** a peer without the bit gets no IDMP and the old gate applies (`[enemy] idtab: the partner does not take the
+  per-GUID id table (an older build, or enemy_idtab=0 there): the equal-print gate as before ...`). session.ini `enemy_idtab=0|1` (default 1).
+
+### 34.2 The guest's reinforce guard
+
+While her sync is on in the open world, her sandbox must not call its own reinforcements (they would be enemies only her world
+has). Her game's script exports `DSMuleManager.RequestMuleReinforce` (0x142B2DCE0, 13 args; returns at once when its first
+argument is 0) and `RequestReinforceForEachRoute` (0x142B2EB70, 12 args) are detoured (MinHook). The byte checks: each code's
+first bytes, and the registration builder 0x142AE8880's name LEAs (0x142AE8AC4 / 0x142AE89D8 to the strings 0x143DB8B70 /
+0x143DB8B28) and function LEAs (0x142AE8ACB / 0x142AE89DF) resolve to the two functions; any check failing leaves the guard off
+(`[enemy] reinforce guard: byte check FAILED: ...: the guard OFF`). The detour refuses (returns without calling, the out list
+left empty) only while role guest, sync on, not in a section; otherwise it calls the game. Refusals are logged (`[enemy]
+reinforce guard: refused n reinforcement call(s) in her sandbox ...`). session.ini `enemy_reinforce_guard=0|1` (default 1). The
+host's reinforcements spawn in his world and reach her through his census and table like any new enemy.
+
+### 34.3 Round 45: Demens (G88)
+
+`two-games-enemy-demens` ([hidden-testing.md](hidden-testing.md)) runs the hit, camp and shots checks at the Terrorist Camp
+Northwest of Mountain Knot City (`terrorist-camp-nw`); Demens had never run with enemy sync. Nothing differed from the MULE camps
+that needed a code change: their census, hits, outcome, ownership and rounds use the same paths.
+
+### 34.4 Proof
+
+Runs `20261205-231448-two-games-enemy-demens` PASS (112 steps, 106 s) and, on the final build (the 30 s census, QPC timing),
+`20261205-231931-two-games-enemy-demens` PASS (112 steps, 123 s); the launcher's Local test files, complete-100 host, profile-only
+guest. The numbers below are the first run's; the second matched them (census 4-5 ms; rounds n=109 replayed by the last status;
+her reinforce counters 0 / 0 after the dev check):
+
+* Both games said `kCap2EnemyIdtab`. The host sent table #1: 150 pairs in 4 packets (count 150). Her table: bound 150, host only
+  0, moved 0, collide 0; she adopted the print and sync came on in both games with the idtab text.
+* 13 Demens mirrors bound by GUID (5 seated in V3 trucks).
+* G87 A (`enemy_sync 10 1 -1`): her GUID for id 02060 made to differ: that mirror released at once and the id refused (`ANOTHER
+  GUID`); cleared: bound 150 again.
+* G88: a non-lethal test HIT (0x47) on Demens 02066 applied on the host (stamina 1500 -> 1346.2), HITRES applied, lethal refused
+  0. The host's Demens rounds: n=150 sent, n=134 replayed in her game (muzzle 134). Ownership: a forced take of camp cp 04000 (8
+  of 13 members, epoch 1) and a forced give-back (all 8 back with OWNACK, epoch 2).
+* The reinforce guard's dev check: refused, nothing called. No real reinforcement call came in the run (passed 0 / 0).
+* G87 B: `dev_enemies 1` on the host only after sync was on: afterwards her frozen mirrors 13, `every one the same GUID in both
+  worlds`; the nolog check `NOT the same GUID in both worlds` held.
+* Saves unchanged, 0 game-server writes, the Steam stats guard on in both games, the online gate on.
+
+**Not proven / not built:**
+
+* `dev_enemies 1` on the host keeps every enemy's id and GUID (ResetAndResurrect): his census did not change, so the
+  "new enemy after sync" path ran only through the fake (`enemy_sync 10 1`) and the unit tests. A host order with spawns was not
+  run.
+* `moved` ids (the same GUID under another id) are refused, not translated.
+* Host-only enemies are logged only: no marker or puppet on her map (the native-UI rule; the map's user markers share their
+  route letters with partner_map and pings).
+* The reinforce guard is proven by its dev check only; no real reinforcement call came in a synced run.
+* Demens rounds replayed on her: 76 replay hits on her Sam were kept (she was invulnerable by `dev_god`). In the open world those
+  rounds can hurt her (G31); `enemy_hits_lethal` and the stealth levers stay at their defaults (the user's choice).
+
+### 34.5 Round 45 review fix: the enemy key is not the world key
+
+The first build returned the adopted host print from `esync::Gate().guids`, the "same world" key of other modules too, and
+adopted on any complete table whose print matched his beacon (0 bound pairs still adopted). Failure: the host loads another save
+and her follow is late; she adopts his NEW print against her OLD world; a BT gazer kill in her old world goes out carrying his
+print, and his `ProcessKills` reads `world_equal` on his real save. Fixed:
+
+* **Two keys.** `GateView::guids` is each game's OWN world print again (`g_fp_done ? g_guids : 0`). `GateView::key_guids` is enemy
+  sync's key (`KeyGuids()`: the host's print once she adopted it). Users: `key_guids`: enemy_combat (HIT / RES / OUT headers,
+  HostHit and OwnerRestrain `fp_equal`, GuestPlace's world check, SendPlace, the PHIT relay's `OnScb`), enemy_phit (SendPhit, the
+  grab and strike `no world` checks, the hello's world). `guids` (world key): bt_sync (KILL send, KILL received log,
+  `ProcessKills` `world_equal`), bt_void (VOID2 send / test / receive), odradek_sync (SCAN world, its kill world, the receive
+  check). boss_watch reads the role only. enemy_sync's own beacon and SCB1 headers use `KeyGuids()` directly.
+* **A bound share.** `erules::IdtabBoundEnough`: at least `kIdtabAdoptMinBound` (1) pair bound and the bound pairs at least
+  `kIdtabAdoptPct` (50) % of the host's pairs and of hers; kept down to `kIdtabKeepPct` (25) % once adopted (no flapping on a few
+  host-only spawns). `[enemy] idtab: the host's print NOT adopted: too few pairs bound (bound n of host n / hers n; ...)`.
+* **His world moved on without hers.** His SEH1 beacon carries his world load counter (bytes 16..19, `Beacon::world`: 0 before,
+  and while his world is not ready; an older decoder reads and ignores it). At adoption she pins {his print, his counter, her
+  counter}. `erules::IdtabHostMoved`: with both counters known his counter alone decides (a reload of the same save moves it; a
+  private-room visit does not); from an older host, any table or beacon print other than the pinned one. Moved is latched: the
+  adoption is dropped (`the host's print dropped (the host's world moved on without hers)`) and refused until her own world
+  counter changes (her follow load: `her world changed (world a -> b): the pinned host print .. cleared`). Kept over a link drop.
+* **Proof.** `20261206-024901-two-games-enemy-demens` PASS (123 steps): adopted with `bound 150 of host 150 / hers 150; pinned to
+  his world 1, hers 1`; G87 G `enemy_sync 10 3 1` (a test: his counter read as moved): `moved on without hers`, dropped, `sync
+  off: the host's per-GUID id table is not here yet`; `10 3 0` (the pin cleared as her follow load does): adopted again, 13 frozen
+  mirrors `every one the same GUID`; the HIT 0x47, rounds and ownership legs as before. `20261206-025116-two-games-bt-kill` PASS:
+  the KILL both ways with `world 55AD7620 / here 55AD7620` from each game's own print, armed on both. Saves unchanged, 0
+  game-server writes, the Steam stats guard on in both runs. Unit: `st_enemy_rules_tests` 1465 checks (TestIdtab: the share, the
+  keep threshold, 0 bound, the moved rule with and without counters).
+* **Not proven by a run:** the real paths (his real reload while her follow is late; her real world change clearing the pin) ran
+  only through the test fake; in both runs her own print equalled his, so the two keys carried the same value. With the world
+  key back to her own print, a BT kill / VOID2 / Odradek scan between worlds whose enemy prints differ (a host-only mission enemy)
+  is refused as "another world" again, as before G87.
+
+## 35. Round 45 (M11 G90 + G89): corpses and lethal rounds
+
+### 35.1 The host decides every death (G90, P5)
+
+Before round 45 the host's kill hid her mirror: the OUTCOME said dead, and at the next lease release (his frames on a corpse go
+silent, his SEN1 reads the corpse asleep as "hidden", or she walks out of range) DeadRelease gave her copy back hidden and asleep
+for good. Her owned-camp kill left a corpse in her world and a fainted MULE on his. A host carrying a corpse showed nothing.
+
+Now, when both games carry the scene CAPS bit `kCap2EnemyCorpse` (16384; caps2 `0x7FFF`):
+
+* **CORPSE on the wire.** SCB1 type 14 (`ewire::EncodeCorpses` / `DecodeCorpses`; reliable combat channel 6; 24 B an entry, at
+  most 32 a message: u32 key, u16 version, u8 state, u8 flags (hidden 1, asleep 2, realized 4, a test state 8), i32 position
+  mm x3, u16 yaw, u8 epoch, u8 0). The host's 2 Hz walk (`HostCorpseTick`) reads each dead enemy of his (entity dead, his
+  OUTCOME dead, or a known corpse now unrealized) and gives it a state (`erules::HostCorpseState`): `lying`, `carried` (its
+  entity's parent chain +0x70 reaches his Sam), `hidden` (actor +0x88 bit 0 only: a corpse may be put to sleep and still lie
+  there), `unloaded`, `gone` (missing from his walk: incinerated, voided or removed), `none` (alive again). A change is sent at
+  once; the whole set within 500 m of her every 5 s; a `gone` / `none` record is kept 10 s, then forgotten. A world or link change
+  bumps the epoch. `[enemy] corpse id=XXXXX on the host: <was> -> <state> at (x y z), n m from her (ver ..)`.
+* **Her mirror stays a corpse.** She keeps the newest SEP1 frame of a dead id as its lying pose (`its lying frame is kept here`),
+  merges CORPSE by epoch and version (`erules::CorpseNewer`), and her lease asks `erules::CorpseLease` each tick for a frozen
+  mirror whose host copy is dead: `keep` (frozen, shown, placed where his lies, posed with his live frames or the kept one),
+  `hide` (carried by his Sam, or no lying frame yet: never a standing corpse; her +0x88 bit 0 only, restored when shown),
+  `release` (his is hidden, unloaded or gone: DeadRelease as before), `usual` (the switch off, not dead, or a verdict the corpse
+  never changes: a cutscene hold, taken by a game sequence, off, unrealized here, a vehicle, seated, range). The releases a
+  corpse overrides: silence, his copy "hidden" (asleep), his copy far. With no record yet (an older host) it is kept only while
+  the usual rules keep it. `[enemy] corpse id=XXXXX: kept lying|hidden here (kept frozen)|released hidden (the host's <state>;
+  lease ..; his live frames|its kept lying frame|no lying frame yet)`.
+* **Frozen again lying.** A corpse released by range (hidden and asleep here) is mirrored again when she comes back while his
+  record says lying (`erules::CorpseEntry`: her copy not dead, every +0x88 bit one this game set; her sleep bit is woken before
+  the freeze and restored when the freeze fails). `[enemy] corpse id=XXXXX frozen again lying: the host's corpse still lies
+  there (...) (corpse entry #n)`. Each corpse entry is numbered (n counts every corpse entry of the session), its act is logged
+  again for it, and the first act line after that entry ends ` (corpse entry #n)` (round 45 review fix: before, a re-entry's
+  `kept lying` line was the same as the one before she left, so a test could not tell them apart).
+* **Necrosis and incineration.** His corpse's necrosis voidout already reaches her as the blast only (bt_void's VB; craters are
+  dropped, section 24): never a crater on the guest. Incineration (and a voidout's or the game's removal) reaches her as the
+  state `gone`: her mirror is released hidden. No separate incineration event is sent.
+* **Her own kills.** While lethal rounds are refused (`enemy_hits_lethal=0`: the default in round 45, an opt-out since 2026-12-06), her lethal rounds on the enemies SHE
+  owns are dropped at OnHit and the MULE handler before the game applies them (`enemy_owned_lethal_guard=1`, default;
+  `erules::OwnedLethalDrop`; the same detours, no new hook), so her world never makes a corpse of its own. The dropped count is in
+  `enemy_sync 0` (`her owned ones dropped n`) and the first drop posts the G89 line below.
+* **Lethal on (the default since 2026-12-06; run in round 47, section 35.4).** With `enemy_hits_lethal=1` the outcome carry for a dead
+  verdict on her copy uses the outcome setter's k 3 (`erules::CarryOutcome(.., lethal)`; on a realized MULE the damage component's
+  own state 5, else FUN_142ACEDB0(actor, 3), state dead) instead of the faint.
+* session.ini `enemy_corpses=0|1` (default 1; `[config] enemy_corpses=N enemy_hits_lethal_stagger=N enemy_owned_lethal_guard=N`).
+  An older peer gets no CORPSE (`[enemy] corpses: the partner does not take them ...: nothing sent`) and her dead mirror is hidden
+  at its release as before. Debug op `enemy_sync 11` ([debug-actions.md](debug-actions.md)).
+
+### 35.2 Her lethal rounds (G89)
+
+Round 45: `enemy_hits_lethal` stayed 0 (since 2026-12-06 it is 1, the user's decision: what follows is the opt-out with
+`enemy_hits_lethal=0`). Her lethal round is refused as before and the FIRST refusal of a session posts
+ONE native info-log line: "Co-op: lethal rounds have no effect on enemies here (non-lethal weapons work)" (`nativeui::Post`; log
+`[enemy] hits: lethal notice "..." (to the info log)`). Opt-in `enemy_hits_lethal_stagger=1` (default 0; it acts only with
+`enemy_hits_lethal=0`): her lethal round goes as the Non-Lethal Assault Rifle's 0x47 with no damage amount (`erules::LethalPolicy`), so his
+MULE staggers as from her non-lethal rifle and nothing lethal reaches his world; its line is "Co-op: lethal rounds only stagger
+enemies here". The counts: `[enemy] hits: lethal rounds (lethal n, stagger n): staggered n, her owned ones dropped n (guard
+on|off), notice posted|not yet` in `enemy_sync 0`.
+
+### 35.3 Proof
+
+`two-games-enemy-corpse` ([hidden-testing.md](hidden-testing.md)), run `20261205-235925-two-games-enemy-corpse` PASS (90 steps,
+97 s; the launcher's Local test files, complete-100 host, profile-only guest):
+
+* Both games said `kCap2EnemyCorpse`. Her non-lethal test HIT 0x47 on Demens 02066 applied on the host. Her lethal test HIT
+  (0x01) refused and the native line posted once (`(to the info log)`); her second lethal HIT posted nothing.
+* The host's lethal test hits (`enemy_hit 0x01 12 0`, about 192 damage each on 1500) killed 02066: `on the host: new -> lying at
+  (-1686.2 1075.4 219.6), 8 m from her`. Hers: OUTCOME dead, `kept lying (... his live frames)`, `its lying frame is kept here`,
+  `the host's is lying at (-1686.2 1075.4 219.6)` (the same place).
+* She went 398 m away (the mirror released by range, hidden and asleep) and back: `frozen again lying ... (her copy's a88 0x3,
+  this game's bits 0x3, woken)`, then `kept lying (the host's lying; ...; its kept lying frame)`.
+* The host's test states: carried -> hers `hidden here (kept frozen)` (a88 0x0 -> 0x1); lying -> `kept lying`, `shown here`
+  (0x1 -> 0x0); gone -> `released hidden`, `lease released id=02066: a corpse gone on the host`. His `dev_enemies 1`: hers `the
+  host's is alive again`, records 0.
+* Her status: shown lying 1, hides 2, released hidden 1, frozen again lying 1. Saves unchanged, 0 game-server writes, the Steam
+  stats guard on in both games, no enemy FAULT, no byte check failed.
+* Runs before it: `235054` (the 0x0D test hit did no damage on a Demens; her camp knocked her down: the probe shield added),
+  `235321` (eight 0x01 hits left 153.8 health), `235454` (the lease line was logged before the record came: the regex),
+  `235634` (her re-entry came in the goto's own step: `waitlog`).
+* Review fix (round 45): the re-entry checks were whole-log `waitlog`s, and the `kept lying` one matched the line of the first
+  kill, before she left (run `235925`: the 51.672 s line, the re-entry at 69.547 s). Now the scenario first checks no corpse
+  entry happened yet (`nolog`), then waits for `frozen again lying: ... (corpse entry #1)` and `kept lying (the host's ...)
+  (corpse entry #1)`, lines only a corpse entry makes. Run `20261206-030400-two-games-enemy-corpse` PASS (92 steps): `frozen
+  again lying ... (corpse entry #1)` at 66.735 s, `kept lying (the host's lying; lease keep; its kept lying frame) (corpse entry
+  #1)` at 66.750 s, after the goto back; saves unchanged, 0 game-server writes, the Steam stats guard on.
+
+**Not proven / not built:**
+
+* The screenshots do not show the corpse clearly (her camera faces her Sam; his is against a wall): the proof is the logs.
+* `carried` from a real carry (the parent chain read) was not run: the test state stood in. Her mirror is hidden while he carries
+  it; drawing the carried body on his partner body (G51's bag path, bag_model) is not built.
+* A real incineration or necrosis voidout of a host corpse was not run (`gone` by the test state only).
+* Her owned-camp lethal drop (`enemy_owned_lethal_guard`) and the stagger opt-in were not run (unit-tested only). Round 47: the
+  drop ran (section 35.4, `two-games-enemy-own-lethal-off`); the stagger is still unit-tested only.
+* The lethal-on carry (k 3) and a guest-owned kill showing dead on the host needed `enemy_hits_lethal=1`. Round 47: done and run
+  (section 35.4).
+
+### 35.4 Round 47 (M13 D1): she kills every enemy (the user's decision, 2026-12-06)
+
+`enemy_hits_lethal=1` and `boss_hits_lethal=1` are the defaults (config.hpp); her kills count as the host's, in his save. The
+G89 refusal, its native line, the stagger (`enemy_hits_lethal_stagger`) and the owned drop (`enemy_owned_lethal_guard`) are
+opt-outs that act only with `enemy_hits_lethal=0` (`erules::LethalAllowed` at every site; st_enemy_rules_tests checks the
+defaults and the opt-outs together).
+
+* **A host-owned enemy.** Her lethal HIT is applied on the host until his OUTCOME dead (`two-games-enemy-corpse`, run
+  `20261206-085122` PASS); his corpse lies on her mirror (35.1).
+* **An enemy SHE owns.** Her world kills it (her copy runs it). Her SEN1 says dead; the host keeps that until its return
+  (`erules::HerDeadSticky`, the host's `g_her_dead`: dead sets it, an unrealized frame keeps it, only a realized standing frame of
+  hers clears it; a take, the return, any own reset and a world change end it). `[enemy] OWN id=X dead on her side (her kill #n of
+  one she owns): carried as dead (k 3)|a faint (enemy_hits_lethal=0) at its return`. At the return (her OWNACK, the ack timeout,
+  any forced back, a reset, the save rule) `CarryOutcomeTo` sets k 3 on his copy, read back 1 s later; when her newest frame lost
+  the kill: `[enemy] OWN id=X her kill kept: her newest frame no longer says dead (state 0x..): carried as her kill` (run
+  `20261206-100320`: her copy unloaded before the range back, state 0x12). His OUTCOME walk then says dead (cause host) and his
+  corpse walk sends it lying (35.1). SetOutcome never sets an outcome twice (a down copy: `not carried: down here already`).
+* **Her corpse is his corpse.** Her copy dead here (the entity's dead bit, or the MULE state 3 / 5: a MULE corpse need not carry
+  the entity bit) is never a mirror of a live host copy (`erules::HerCorpseRefused`; `[enemy] mirror refused id=X: her own corpse
+  here (MULE state n) and the host's copy is not dead: never a mirror of a live one`). Run `20261206-100745` mirrored her corpse
+  60 ms before his OUTCOME dead (the entity bit was clear): fixed. Once his is dead too it is mirrored as his corpse (`[enemy]
+  mirror entry id=X: her own corpse here (...) and the host's is dead too: mirrored as his corpse`): kept lying where his lies,
+  released hidden by range, frozen again lying on her return (CorpseEntry's `her_dead` is HerCorpseRefused's answer).
+* **The guest's test hits.** `enemy_hit <attack> [count] [id | 0 the newest enemy_look]` on the guest applies on an enemy she owns
+  only (her world's own hits; hidden runs); every test hit stops at a dead target (`[enemy] hit test: X is dead here (state n): k
+  hit(s) left not applied[ (an enemy she owns: her kill)]`). The camp table line (`enemy_camp 0`) ends `her kills seen n, kept n,
+  pending n`.
+
+Proof:
+
+* `two-games-enemy-own-lethal`, run `20261206-101234-two-games-enemy-own-lethal` PASS (95 steps; the launcher's Local test
+  files plus `enemy_owner=1`, complete-100 host, profile-only guest; MULE Camp Southwest of Lake Knot City): the host's forced take
+  (`enemy_own 0 2`, camp cp 04004, 10 members); her six 0x01 test hits (owner her Sam) took 02029 from 1000 to 0 health, `dead
+  here (state 3): 34 hit(s) left not applied (an enemy she owns: her kill)`; the host: `dead on her side (her kill #1 ...)`; the
+  forced back (`enemy_own -5 1`): hers `given back here (... dead here: left lying, not frozen; ...)`, his `outcome carried: her
+  dead -> dead here (k 3)`, `readback: k 3 -> now dead`, `OUTCOME id=02029 none -> dead (state 3, ...; cause host)`, `corpse
+  id=02029 on the host: new -> lying at (1579.4 1013.0 174.2), 9 m from her`; hers refused once, then `mirror entry ... mirrored
+  as his corpse`, `kept lying (the host's lying; ...)`; 463 m away and back: `frozen again lying ... (corpse entry #1)`. No HIT of
+  hers applied on the host, no second kill or carry, no revive, camp table `carried 1, carry failed 0, ... her kills seen 1`;
+  saves unchanged, 0 game-server writes, the Steam stats guard on in both games. (The game itself also played Die-Hardman's corpse
+  necrosis warning on the host in run `100320`, after the carried kill.)
+* `two-games-enemy-own-lethal-off`, run `20261206-101527-two-games-enemy-own-lethal-off` PASS (73 steps; `enemy_hits_lethal=0`
+  on both): her ten 0x01 test hits on her owned 02029 all dropped (`her lethal round on 02029 (an enemy she owns) dropped here`,
+  health 1000.0 -> 1000.0), the native line posted once, `her owned ones dropped 10 (guard on)`; the forced back carried nothing,
+  no corpse on the host.
+* Runs before them: `20261206-100320` (the range back: the carry and readback dead worked through the kept kill, but her game
+  thread stopped for good in the 464 m teleport's load while she still owned the camp, so her OWNACK never came; not seen again in
+  `101234`, whose trip came after the back), `20261206-100745` (her corpse mirrored before his OUTCOME dead: the fix above).
+
+Not proven / not built:
+
+* A real weapon kill: no hidden-run op equips a lethal weapon on her, and her pad rifle in the complete-100 seed is the
+  Non-Lethal Assault Rifle (0x47). Her lethal rounds take the same capture path (`ReadHit`'s attack entry, damage +0x24 > 0) as
+  the test HITs, which are proven.
+* The guest's stall in `100320` (one thread spinning after the load, no log): not reproduced, cause unknown.
+* The stagger opt-in in a run (unit-tested).
+
+## 36. Round 45 (M11 G91 + G100 + G96): tie-ups that hold, the bola's fallback, carried down MULEs
+
+### 36.1 Why a tied MULE got up after about 22 s (G91, RE)
+
+The tie-up is the game's restraint gauge on the MULE's damage component (`DSMuleDamageComponent`, vtable 0x143DB9D28; on the
+realized actor at +0xE90 when actor+0x24 == 2): +0x1F8 the gauge, +0x1E8 its maximum. The strand's own fill at 0x142B26584
+(`8B 86 E8 01 00 00 89 86 F8 01 00 00`) sets the gauge to the maximum. The decay at 0x142B25E94: a full gauge decays only when
+the byte +0x6D4 (the type's params +0x60) is non-zero; a gauge under the maximum always decays, at [+0x20C] x factor (id 0x5D)
+(0x142B25ED6, `C5 FA 59 83 0C 02 00 00`); an empty gauge unties. The controller keeps a twin at actor +0x33C (its tick
+0x142AD68A0). The camp's MULEs have the flag set (rate 16.000): in the runs the gauge lost about 24 every half second, so a full
+gauge lasts about 21 s. That is the round-23 untie at about 22 s: the game's own decay, not a sync fault. A native tie by the
+host's own strand decays the same way.
+
+### 36.2 The tie keep (G91)
+
+The owner (the host for his mirrors) keeps the tie his game applied for the partner:
+
+* When the readback 1 s after the setter k 2 says `restrained` (section 26), the tie keep opens (`[enemy] tie keep id=X on`): the
+  gauge is filled to the maximum once (the strand's own fill; a raise-only, SEH-guarded write) and, while `enemy_tie_keep` s last
+  (session.ini, default 60, 0 off, max 600), topped up every 500 ms when the type's gauge decays. Then the keep is over and the
+  game's own decay runs (it unties about 21 s later).
+* Ends early (logged): the game untied it anyway (outcome no longer restrained), the MULE changed or is no longer ours (lost).
+  The outcome itself stays the host's: her mirror follows his OUTCOME as before.
+* Pure part: `erules::TieKeep` (wait / fill / top_up / over / untied / lost), `ClampTieKeep`, `TieGaugeOk`
+  (st_enemy_rules_tests TestTieKeep). Byte checks: the three sites above (`tie keep: byte checks 3/3 ok`); any mismatch: the
+  keep is off with a log line, the tie behaves as before.
+* Lines: the fill (`gauge a -> b of max (filled: the strand's own fill|full already); its type's full gauge decays...|never
+  decays... (decay flag, rate)`), `t=N s: still restrained` every 10 s, the end (`the keep is over after N s` / `untied in the
+  game` / `lost`), the status line `[enemy] tie keep (round 45): ...` in `enemy_sync 0`.
+
+### 36.3 The bola's fallback (G91)
+
+A frozen copy never gets the native restrained bit, and the bola's damage message is attack 0x102 (no restraint as damage). Her
+restrain watch now also takes a bola HIT as its fallback evidence: attack 0x102 within 60 m of her Sam (`erules::BolaFallback`,
+`kBolaRangeM`), sent as kind 5 k 2 like the strand's (the line names `bola (fallback)`). `enemy_restrain <id> 3` sends a synthetic
+bola HIT through the capture path (hidden runs). Whether a real bola shot produces a HIT at all is still not seen (36.6).
+
+### 36.4 Carried down MULEs (G100)
+
+* The host's 2 Hz walk also tracks each knocked-out, asleep or tied MULE (`erules::HostDownCarryState`: none / lying / carried
+  (its entity's parent chain reaches his Sam, as for corpses) / unloaded / gone) and sends the changes as CORPSE entries flagged
+  `kCorpseDown` (16) when the partner takes them: scene CAPS `kCap2EnemyCarry` = 32768 (caps2 `0xFFFF`). An older guest: not sent,
+  logged once.
+* Her side: a down record `carried` hides her mirror (kept frozen; the corpse hide path, `a88 0x0 -> 0x1`); lying again shows it
+  at the drop, where his frames place it (`erules::DownCarryLease`: only for a mirror she does not own, never while seated /
+  released / out of range).
+* Her pick-up of a host-owned frozen mirror (the parent chain of her mirror reaches her Sam) is refused: the mirror is hidden
+  again and ONE native info-log line is posted per session ("Co-op: this MULE is the host's; it can't be carried here";
+  `erules::HerPickUpGuard`, `kHerPickUpText`). Her mirror's own state is never down, so her game is not expected to offer the
+  pick-up; the guard is a safety net and has not been seen.
+* session.ini `enemy_carry` (default 1; needs `enemy_corpses`). Debug: `enemy_sync 12` (status), `enemy_sync 12 <1..5> [id|0]`
+  (host, hidden runs: a TEST state for a down MULE; 0 = the tie keep's newest), `enemy_sync 12 -1` (clear).
+* Pure part: `HostDownCarryState`, `HostDownTrack`, `DownCarryLease`, `HerPickUpGuard` (st_enemy_rules_tests TestDownCarry);
+  enemy_wire `kCorpseDown`, `kCorpseFlagsKnown` 0x1F (st_enemy_wire_tests).
+
+### 36.5 G96 (single-MULE walk-aways): RE only
+
+`DSMuleCPPositionHolder` is in the type table (entry near 0x144C16420, next to DSMuleCPIndoorLightAreaSetting); its two code
+entries (0x142B311E0, 0x1419208E0) are not functions in the Ghidra database and its use by the take path is not found. Nothing
+was built: no goal copy on a take. The walk-aways stay on debug-forced single takes only (whole-camp takes fight correctly).
+
+### 36.6 Proof
+
+`two-games-enemy-restrain-real` (complete-100, the launcher's Local test files, `enemy_owner=0`: every camp MULE a host-owned
+mirror on her side), MULE Camp Southwest of Lake Knot City:
+
+* Run `20261206-003427` **PASS** (104 steps, 138 s): both games `tie keep: byte checks 3/3 ok`; her `enemy_restrain 0 3` on
+  02029 1.5 m away: the watch opened on the bola HIT (`attack 0x102 ...; the fallback's evidence`), HIT sent k 2 `bola (test)`;
+  his setter k 2 called, read back restrained, `tie keep id=02029 on`, `gauge 972.4 -> 1000.0 of 1000.0 (filled ...); its type's
+  full gauge decays: the game would untie it ... (decay flag 1, rate 16.000)`; `t=60 s: still restrained (gauge 976.0 of 1000.0,
+  decays 1, top-ups 118)`, her OUTCOME table still `restrained ver 1` after 60 s, `the keep is over after 60.5 s (outcome now
+  restrained)`; status `started 1, fills 1, top-ups 118, over 1, untied in the game 0, lost 0, faults 0`. The carried test state
+  (`enemy_sync 12 2 0`): his `new -> carried by the host's Sam` (TEST), her record, `hidden here while the host's Sam carries it
+  (restrained there; kept frozen)`, `corpse id=02029 hidden here`; `enemy_sync 12 1 0`: `shown again at the drop`; her status
+  `hides 1, shown again 1`. `dev_give` Bola Gun (Lv. 2): 1/1 arrived. Saves unchanged, 0 game-server writes, the Steam stats guard
+  on in both games, no enemy FAULT, no byte check failed.
+* Run `20261206-003015` FAIL only on its optional real-input steps (the required ones passed the same way, tied 60.4 s): the host
+  Sam 1.2 m from the tied MULE gets the game's "Kick" (X) prompt, not a pick-up, so Y did nothing; her equipment wheel (d-pad
+  right + stick) showed page 1/2 (the repair spray), the given Bola Gun never came to her hands, so no real bola shot. Those steps
+  are stills-only / dropped in the scenario now.
+
+**Not proven / not built:**
+
+* A real strand tie on a mirror (the virtual pad cannot drive the strand, round 23) and a real bola shot (the wheel page); the
+  synthetic bola HIT through the capture path stands in.
+* A real carry of a down MULE by the host (no pick-up prompt next to a tied MULE in the run: the game may offer it only for
+  knocked-out ones); the test states stand in. Her pick-up refusal was never triggered.
+* Whether the 60 s keep beyond the game's own ~21 s decay should be the default is the user's choice (`enemy_tie_keep`; 0 = the
+  game's own decay).
+* G96: no goal copy (36.5).
+
+## 37. Round 45 (M11 G92 + G93 + G97): melee, rams, thrown cargo, MULE melee and hit feedback
+
+### 37.1 Her melee, rams and thrown cargo on mirrors (G92)
+
+Her hits on a frozen mirror go through the same capture as her rounds (the OnHit and MULE-handler detours, `HitBody`,
+`GuestCapture`, SCB1 HIT type 4; the host applies, HITRES, OUTCOME). Round 45 adds, in `enemy_combat.cpp` and the pure
+`erules` rules (`enemy_rules.hpp`, `st_enemy_rules_tests`):
+
+* **What kind of hit** (`HitSource`, `HitSourceOf`): a round (inside a bullet's damage), melee (`MeleeAttack`: 0x10B
+  PlayerTackle, 0x117..0x119 pad X combo, 0x11D..0x11F, 0x124..0x129), a vehicle ram (`RamAttack` 0x157 / 0x158, or the
+  attacker is the vehicle she drives), cargo (`CargoAttack` 0x104..0x106, a swung or thrown case), other. Her pad X at a frozen
+  mirror lands as PlayerComboA 0x117 with a new context serial per punch, about 230 ms after the press (run `20261206-010032`:
+  10 of 20 presses 1.5 s apart, serials 0x245, 0x247 .. 0x284; every other press fell in the previous punch's recovery). Logged
+  in her `her hit on mirror X (OnHit, depth n; <source>)` line and the `HIT sent ... kind ... (<source>)` line; counted in the
+  status line `[enemy] hits by source (round 45): melee n, vehicle rams n, cargo n (thrown or swung by the cargo rule n), rounds
+  n, other n; rams deduped n; her pushes 0x15E: body contact dropped n; hit feedback ...`.
+* **Her body against a mirror is not a hit** (review fixes, `PushAttack`): 0x15E Push
+  with her Sam the attacker is body contact, not her punch. It carries one long-lived context (serial 0x5 in every run), fires
+  the frame `enemy_look` puts her 0.8 m into a mirror (before any press: runs `010032`, `010508`, `010709`) and every frame
+  while she stands against it. Round 45 had called it her pad X and sent it (16 such HITs in `010709`, 222 captured in
+  `030559`), so brushing a mirror shoved the host's MULE. Now the detour drops it (never a HIT, the mirror's hit never applied
+  here either), also the one in her punch's frame (review 2: run `032042` sent that one as HIT #5 within a 250 ms punch window
+  and the host applied it, but it is the same long-lived contact context, serial 0x5, not a lunge shove; her punch's own
+  `MeleeAttack` HIT carries the strike). The first 3 are logged: `[enemy] her body contact on mirror X (push 0x15E serial 0x5
+  part n): dropped here, not a HIT (brushing a mirror never hurts the host's MULE)`. Before, the 4-line `her hit on mirror` log was spent on these pushes at the snap, so a real punch was never logged.
+* **A thrown case is hers** (`ThrownOurs`, `kThrownOursM` 40 m): a cargo attack whose context names no attacker of hers (the
+  attacker is the case itself, its class a baggage by `shotw::ClassifyHit`) counts as hers while her Sam is within 40 m.
+  Before, those hits were dropped as not hers. The first 6 dropped non-her hits are now logged (`[enemy] a hit on mirror X not
+  hers (dropped, not sent): ...`).
+* **One HIT per ram** (`RamDedupe`, `kRamDedupeMs` 800 ms, 16 slots): a ram touches a body many times in a few frames; after the
+  existing serial dedupe a ram sends ONE HIT per mirror per 800 ms (`[enemy] HIT not sent id=X attack 0x157: the same ram (one HIT
+  per ram per 800 ms)`).
+* **Lethal**: the attack entry's damage (+0x24) decides as for rounds. 0x117 (pad X) and 0x106 (thrown case) are non-lethal and
+  go; 0x157 / 0x158 (vehicle rams) are lethal (100 / 400 damage) and are refused by the default `enemy_hits_lethal=0` (the one
+  native info-log line of G89). Round 47: `enemy_hits_lethal=1` is the default since 2026-12-06 (the user's decision), so a ram
+  goes through like any lethal round; 0 refuses it as above.
+
+### 37.2 The MULE melee relay's gaps (G93)
+
+The PHIT relay (section 20) now also carries a MULE's push 0x15E, the ElectricZone 0x17B and grabs (`enemy_phit_rules.hpp`:
+`PhitAttackMore`, `PhitAttackOkEx`, `PhitCandidateEx`, `PhitMoreGate`, `PhitValidEx`, `PhitDealt`; `enemy_wire`: PHIT kind 4
+`kPhitGrab`, attack 0x170; `st_enemy_phit_rules_tests`, `st_enemy_wire_tests`):
+
+* **The capability**: the scene CAPS bit `kCap2EnemyMelee` = 0x10000 (caps2 known `0x1FFFF`; `scene_rules.hpp`,
+  `st_scene_rules_tests`), set while `enemy_melee_more=1` and the relay is on. The host sends the new strikes only to a guest
+  that says it; an older guest gets the old set and the host logs `[phit] PHIT not sent ... (logged once)`. The hello's flags
+  stay strict (kPhitCapKnown 0x01).
+* **A grab is a held escape**: the host's grab start detour (0x1424BAA70, byte-checked; in on the host with
+  `enemy_melee_more=1` or the MULE theft) sees a MULE grab her partner body. The host sends a PHIT kind 4 and her game applies
+  the MulePush 0x170 on her real Sam (`[phit] grab relayed #n id=X: the host's MULE grabbed her body there; here a held escape
+  (MulePush 0x170 on her Sam)`). The MULE theft hand-over (round 43) still runs on the same detour.
+* **The mode 1 reading**: `FinishPending` now logs what the strike did from her health before and after (`dealt %.1f`), and
+  says when the damage message's amount was -1 (resolved by the game, read 0): `[phit] PHIT applied #n id=X attack 0x16D
+  MultiRodSwing: health 1000.0 -> 988.1 (hurt), dealt 11.9, damage messages 1 (message amount 0.0: -1 resolved by the game, read
+  0); her state: on her feet`. The "logs 0 but hurts" of round 28 was the message's -1, not a lost strike.
+* **The tackle 0x171** was already in the set; now proven (below). **Spears** go with M12 G101.
+* **Forced strikes (hidden runs)**: `enemy_tgt 14 9 <attack | 0>` on the host queues a strike of the `enemy_look` MULE (else the
+  MULE nearest her body) at her partner body through the relay's own send path (0 a grab); the sent line ends `(forced)`.
+* session.ini `enemy_melee_more=0|1` (default 1; both games). The relay status adds `more on (the guest takes them) (push / zone
+  sent n, not sent n; grabs sent n, not n; forced n)` on the host and `more taken (kCap2EnemyMelee) (grabs n)` on the guest.
+
+### 37.3 Hit feedback on mirrors (G97)
+
+On a HITRES applied, her game logs `[enemy] hit feedback played id=X (HIT #n applied there): the host's MULE's own hit reaction
+on its frames, this mirror posed here | NOT posed here yet` (`FeedbackDue`, at most one per mirror per `kFeedbackGapMs` 1 s).
+The feedback is the host's own MULE: its native hit reaction plays on his game and reaches her mirror through the SEP1 pose
+frames. A mirror she has hit within `kHitPoseMs` 5 s gets a 500 m lead in the pose ranking (`HitPoseBoost`, `PoseCand.hit`,
+`kPoseHitRankM`), so the mirror she hits is posed first even when 6 others are nearer. The posed count stays 6 (bandwidth
+unchanged). session.ini `enemy_hit_feedback=0|1` (default 1; the log line and the counter; the boost is on the host).
+
+Not built: a local zero-damage stagger on her copy and the native HUD hit marker. The game's stagger on her frozen copy would
+fight the posed frames, and no native marker call has been found yet. No custom marker either (native UI only).
+
+### 37.4 Proof
+
+`two-games-enemy-melee` (complete-100, the launcher's Local test files, `enemy_owner=0`), MULE Camp Southwest of Lake Knot City:
+
+* Run `20261206-010709` **PASS** (119 steps, 107 s). Both games `enemy_melee_more=1 enemy_hit_feedback=1`. Her attack entries:
+  0x117 and 0x106 non-lethal, 0x157 / 0x158 lethal. G97: her test HIT 0x47 applied, `hit feedback played ... this mirror posed
+  here`. G92 capture rules: 0x117 `as melee: hers`, sent `(melee)`; 0x106 `as cargo: hers`, sent `(cargo)`; 0x157 sent twice:
+  the first refused as lethal (the native line), the second `the same ram`. (Not a pad X proof, see the review fixes below: the
+  `her hit on mirror 02029 (OnHit, depth 0; melee): attack 0x15E` line it took was her body's push at the snap, no X was
+  pressed.) Her copy's health and stamina stayed 1000. G93 forced strikes of 0202B at her real Sam (unshielded, not invulnerable):
+  0x16D 1000 -> 988.1 (hurt, dealt 11.9), 0x15E (no drop), 0x17B (no drop), a grab `grab relayed`, MulePush 0x170 1000 -> 994.0
+  (hurt), 0x171 (no drop); her state on her feet each time. Status: the host `push / zone sent 2, not sent 0; grabs sent 1, not
+  0; forced 5`; hers `PHIT rx 5, applied 5 ... faults 0, bad 0; more taken (kCap2EnemyMelee) (grabs 1)`, `hits by source: melee
+  16, ... rams deduped 1; hit feedback (enemy_hit_feedback=1): played 4 (posed here 4)`; his `hits: rx 4 applied 4`. Saves
+  unchanged, 0 game-server writes, the Steam stats guard on in both games, no enemy or phit FAULT, no byte check failed.
+* Run `20261206-010032` FAIL at the pad X step (its `until` waited for an OnHit melee line, and the 4 OnHit lines of the session
+  were already spent on the 0x15E pushes of the snap). Round 45 read this as "her pad X is the Push" and made 0x15E melee; that
+  was wrong: the same run sent a real 0x117 punch with a new serial ~230 ms after 10 of its 20 presses (the review fix below).
+  Run `20261206-010508` FAIL: a `waitnew` opened after the grab line had already arrived (now `waitlog`).
+* `two-games-enemy-attacks` run `20261206-011034` **PASS** (109 steps, 101 s) with the grab detour in on the host by default.
+  Its guest relay-key check now accepts the guest's sphere / capsule detours being in for the puppet Higgs (on by default since
+  round 35; run `20261206-010917` failed on that stale regex).
+* Review fix (round 45): in `010709` the pad X step was a whole-log `until`, which ended at once on the capture test's `HIT sent
+  #2 ... 0x117 ... (melee)` (`after 0 x 'pad X 120'`): no X was pressed, and the OnHit line it then checked was the Push 0x15E
+  her Sam made when she was put 0.8 m from the mirror. The step is an `untilnew` now (only lines since it started). Run
+  `20261206-030559-two-games-enemy-melee` **PASS** (119 steps): `after 1 x 'pad X 120': HIT sent #4 id=02029 attack 0x117 kind
+  sphere/job (melee) part 2 ... serial 0x243`, and `her hit on mirror 02029 (OnHit, depth 0; melee): attack 0x117 serial
+  0x243` from that punch; her copy still 1000 / 1000. (The OnHit line stays a `waitlog`: only the first 4 of a session are
+  logged.) In `two-games-enemy-attacks` the `tgt melee face 64` check is a `waitnew` right after `enemy_tgt 8` (its own arm-end
+  summary logs it); the old `waitlog` matched the periodic line from 11.5 s. But `030559` still sent her body's pushes as HITs
+  (`HIT sent #5..#16 ... attack 0x15E ... (melee)`, all serial 0x5, applied on the host), and its `until` regex still took 0x15E.
+* Review fix 2 (round 45, the push): 0x15E is body contact, always dropped (37.1; review 2 removed the 250 ms punch window). The scenario now checks,
+  before the press: no `her body contact` line and no pad X line before the snap, then 2 s after it no `HIT sent ... 0x15E`
+  (guest), no `HIT applied ... 0x15E` (host) and no OnHit melee line. The press: `untilnew 30 1200 ... HIT sent ... attack
+  0x(11[7-9]|11[D-F]|12[4-9]|10B) kind sphere/job (melee) part [0-9]+ amount => pad X 120` (part >= 0: never the capture
+  test's part -1; a push is not melee now), then a `waitnew` on the detour's own `her hit on mirror ... melee): attack 0x117`
+  line, the pad X line (`waitlog`, none before), the host's `HIT applied ... attack 0x117 kind 2 part [0-9]+`, her `body
+  contact` line, and the status `her pushes 0x15E: body contact dropped [1-9]..`. Run
+  `20261206-032042-two-games-enemy-melee` **PASS** (127 steps, 127 s): the snap logged `her body contact on mirror 02029 (push
+  0x15E serial 0x5 part 9 ...): dropped here` 3 times and nothing was sent; `after 1 x 'pad X 120'` (press at 59.02 s): `her
+  hit on mirror 02029 (OnHit, depth 0; melee): attack 0x117 serial 0x243 part 2` at 59.23 s, `HIT sent #4 ... 0x117 ... (melee)
+  part 2`, one push with it (`HIT sent #5 ... 0x15E ... (other)`, the same frame), the host `HIT applied #4 ... attack 0x117 kind
+  2 part 2` and `#5 ... 0x15E`, nothing more; status `melee 1, ... other 235; her pushes 0x15E: body contact dropped 220, with a
+  punch 15` (15 captured within 250 ms, 14 of them deduped by serial: one HIT). Her copy 1000 / 1000; G93 unchanged; saves
+  unchanged, 0 game-server writes, the Steam stats guard on in both games.
+
+**Not proven / not built:**
+
+* A real vehicle ram and a real thrown case on a mirror (only the capture's rules on synthetic captures; rams are lethal and
+  refused by default). Whether rams should knock MULEs out is the user's choice (enemy_hits_lethal).
+* A real MULE grab, a real push 0x15E and a real ElectricZone 0x17B in the field (forced strikes stand in). The forced 0x17B came
+  from a MULE with an attacker id; a zone with no MULE attacker is not relayed.
+* A local zero-damage stagger and the native HUD hit marker (37.3); the posed count is unchanged (a hit boost instead).
+
+## 38. Round 45 (M11 G94 + G95 + G98): the co-op pause policy, her camp alerts, the replay noise
+
+### 38.1 The stop state (G94)
+
+Each game reads its own game state (`game::ReadGameState`, EDSGameStateForScript) every tick in a co-op session. PauseMenu (bit
+2), HandcuffDevice (bit 5: the cuff map, pad START) or SystemPause (bit 28, current or requested) is "stopped"
+(`wire::StopState`, `kStopStateMask`). A stopped game sets `kPoseStopped` (0x40, pose_wire.hpp) on its live poses. When its Sam
+sleeps in a menu (no live pose), it sends a 2 Hz keepalive: `kPoseStopped` alone, with the last good transform and no
+`kPoseValid`, so an older receiver drops it. The receiver holds the stop "fresh" for `kStopFreshMs` 1.5 s after its newest
+stopped pose (`wire::StopFresh`; `sync::PartnerStopped`). While it is fresh, her body is not removed for pose silence
+("partner silent for 10 s" is skipped). Logs: `[sync] this game stopped (game state ...; Sam awake|asleep): the stop state
+(kPoseStopped 0x40) to the partner (#n)`, `[sync] this game runs again after N s`, and on the receiver `[sync] partner stopped
+(its pause menu, map or system pause; on its live poses | its keepalive)` / `[sync] partner runs again after N s stopped`.
+A load or a teleport also sets SystemPause, so short stops of 1-3 s show up around every load (harmless: no member is hers
+then, or the keep holds her camp through her load).
+
+### 38.2 Her camps kept while her game is stopped (G94)
+
+The cause of the old hand-back: during her map or menu the mod tick runs and her SEN1 continues, but her Sam sleeps, so no pose
+went out. The host removed her body after 10 s, her place went unknown 3 s later, and a range back followed. Now, on the host,
+while the partner's stop is fresh and has lasted at most `enemy_pause_keep_s` (session.ini, default 120, 0..600; 0 is the old
+rules; `erules::PauseKeeps`):
+
+* `CampIn::paused`: no take of a camp (`CampTakeBlock` "the guest is stopped ..."; `CampTakeFirst` false). A camp of hers
+  stays hers: no silence, range, unrealized or proximity back. Only her refusal, a forced back and an OWNACK timeout still
+  end it. The 10 s line says `kept by the guest ...: her game is stopped (the pause keep)` (`CampStaysWhy`).
+* Her place is held past `kGuestPlaceHoldMs` (`HoldGuestPlace`), and the follower guard does not hide the host's followers
+  (`PauseGuardHide`).
+* Logs: `[enemy] pause keep on: the guest's game is stopped (...): her camps stay hers (n=N members; ...)` and `[enemy] pause
+  keep over after N s: her game runs again | the cap (enemy_pause_keep_s): the ordinary rules again`.
+* The game that waits gets ONE native info-log line per stop run, 3 s into it, at most once a minute (`PauseNoticeDue`,
+  `nativeui::Post`): on the host, while she owns members, "Co-op: your partner paused: the fight near her waits"; on the guest,
+  while the host's enemies are frozen mirrors on her screen, "Co-op: the host paused: the enemies near you wait". No banner
+  (the native-UI rule).
+* The host's own pause needs nothing new: his mirrors freeze on her screen (his frames stop).
+
+Not built:
+
+* Ownership across a host save. The reset stays: `HostOwnReset "the host's game saves"`, which needs a really frozen copy.
+  The game refuses saves near camps, so no run can reach it, and keeping it would need an unfreeze / re-freeze with two
+  thinking copies.
+* 'Pause both' (the host's pause pausing her game): needs the user's choice. Not built and no ini key.
+* Two camps at once, and a link loss mid-fight: not run.
+
+### 38.3 Her camp alert relayed (G95)
+
+A camp the host owns is frozen mirrors in her world, but its CP (DSMuleCPGameActor) and her world's sensor poles still run there.
+When her world alerts that camp, the host's own camp never knew. The guest's 2 Hz walk (`AlertGuestTick`, CP camps only)
+looks for a camp whose CP phase (+0x210) is Caution (3) or above and whose members are all her frozen mirrors of the host's.
+Her Sam must be within `kAlertNearM` 150 m, and one ALERT goes per camp per `kAlertGapMs` 10 s (`erules::AlertBlock`). It sends
+SCB1 type 15 ALERT (`ewire::Alert`: u32 key | u8 phase 3..5 | u8 flags (`kAlertTest`) | u16 0; up to 16 entries; strict decode),
+and only to a host whose scene CAPS carry `kCap2EnemyAlert` (0x20000, caps2 `0x3FFFF`). An older host gets nothing, logged once:
+`camp alert ... not sent: the host does not take camp alerts`. The host raises each member that is his, not in flight,
+realized and calmer to Caution, never higher (`AlertRaiseTo`, `AlertRaises`; RisePhase 0x142ACE9D0 via `CallPhase`: escalation
+only, the game's own decay brings it down). Logs: `[enemy] camp alert cp X -> host: ...` (guest), `[enemy] camp alert from the
+guest (cp X, her camp's phase P): n=N members, raised R to caution, skipped S` and `[enemy] camp alert: id=X phase a -> b`
+(host). session.ini `enemy_camp_alert` (default 1). Debug: `enemy_sync 13` (status), `enemy_sync 13 1 [phase]` (hidden runs,
+guest: a TEST ALERT for her nearest camp of frozen mirrors).
+
+The pole itself is not reverse engineered. The strings `SensorPole`, `HackingTargetResource_SensorPole` and `BaggageSensor*`
+have no code xrefs. Her CP's phase is the signal, so any sensing of her Sam by that camp's machinery is relayed, not only the
+poles. Not built: R1's proof (it needs a BEHIND run), the stealth levers' defaults (unchanged: needs the user's choice), aural
+stimuli for her shots and steps (no perception lever found; section 12's stimulus on her agent was ignored), smoke (M12 G101).
+
+### 38.4 The replay noise dropped (G98)
+
+The bullet's post-hit update 0x1429440B0 (a vtable entry of the bullet classes 0x144441278 / 0x1444412B8, and one direct call
+0x1429435AA) ends with the impact's AI noise at 0x142944424: `cmp byte [rdi+0x460], 0; jz; ...; mov cl, 3; call 0x14298B170`
+(a type-3 noise event that this world's MULEs hear). With `shots_replay_noise=0` (the default) and the drop at the bullet in,
+a MinHook detour clears +0x460 on our replays' bullets only (the hit flag +0x16C set; `ReplaysLive`, `OwnerDummy` on the owner
+at +0x20, `ReplayRef` on the ref at +0x38), SEH-guarded, before the original runs. Two byte checks (the prologue and the noise
+site) gate it. Logs: `[shots] replay noise: dropped (shots_replay_noise=0; byte checks 2/2 ok): a partner's replayed rounds alert
+no MULE here`, up to 4 `[shots] a replay's impact noise dropped`, and the status line's `; replay noise dropped|kept: dropped N,
+faults N`. `shots_replay_noise=1` keeps the noise.
+
+Not built: excluding mirrors from the bullet ray (it needs the ray filter's RE), and a new muzzle effect (the replay already
+counts `muzzle n`; only its visual is unproven). The BT-drop (`shots_bt_drop=0`) and cargo steps were not run (they need a
+gazer and a cargo setup).
+
+### 38.5 Proof
+
+`two-games-enemy-pause` (complete-100, the launcher's Local test files), MULE Camp Southwest of Lake Knot City, cp 04004:
+
+* Run `20261206-015208` **PASS** (87 steps, 100 s). A forced take of cp 04004 (n=10). Her START opened the cuff map:
+  `this game stopped (game state HandcuffDevice|bit35; Sam awake)` (her Sam stayed awake in the map: the stop rode her live
+  poses; the keepalive path did not run). On the host: `pause keep on ... (n=10 members ...)`; the native line "Co-op: your
+  partner paused: the fight near her waits" 3 s later (on screen in still 01-host-waits); `camp cp 04004 kept by the guest ...:
+  her game is stopped (the pause keep)` twice; guest-owned n=10 after 10 s; `pause keep over after 19.3 s: her game runs again
+  (n=10 members hers)` (her map 17.9 s); still hers 2 s later. Then a forced back and her TEST ALERT (phase 3): `camp alert from
+  the guest (a TEST) (cp 04004, her camp's phase 3): n=10 members, raised 10 to caution, skipped 0`, `id=02029 phase 0 -> 3`.
+  No silence / range / unrealized back, no "partner silent for 10 s", no enemy FAULT, no byte check failed. Both games:
+  `[shots] replay noise: dropped (... byte checks 2/2 ok)`. Saves unchanged, 0 game-server writes, the Steam stats guard on in
+  both games.
+* Runs `20261206-014253`, `-014714` and `-015010` FAIL on scenario timing only: a `waitnew` opened after its line had
+  arrived (the keep line comes in the same millisecond as "partner stopped"; the alert and the status lines cross the two
+  games). Now `waitlog` with an n>0 match. Run `20261206-014500` FAIL: her map opened with a "new ranked event" notice, and B
+  alone left the map open (now A, B, B as in two-games-partner-map). The keep itself held in all four: guest-owned n=10 for
+  26 s of map in `-014500`.
+
+**Not proven / not built:**
+
+* The keepalive (her Sam asleep in a pause menu), the host-side notice on her screen (his pause), the cap (120 s), a real
+  (non-test) camp alert from her world, a real sensor pole.
+* The replay noise drop's count in a run: `two-games-shots` step E now checks the install line and, optionally, `replay noise
+  dropped: dropped [1-9]`. It was not run this round.
+
+## 39. Round 45 (M11 G99): MULE trucks: rams on the guest, MULE exits, her drive of a MULE truck
+
+### 39.1 The host's MULE truck rams her (the vehicle hits' direct path)
+
+On the guest's screen a truck the host's MULE drives is her V3 follower (14.21: vehicle_drive's NPC controller, driver
+0x1FFFFF), so her game's VehicleTackleEmit never lets it hit anything (no driver, ride state 2), as with the partner's
+vehicles. `partner_tackle.cpp` now runs the same direct path (real-partner-body.md 25) for it: `vdrive::NpcFollowed` lists her
+attached followers whose newest DRIVE frame carries kDrvNpc (nearest first, at most 4 a tick), and `RamTick` puts each through
+the vehicle hits' gate (`trules::Gate`) with `partner_drives` = `trules::NpcTruckDrives` (her follower attached, the newest
+kDrvNpc frame at most 1 s old, no game actor in its driver seat) and `friendly_fire` = true (partner_vehicle_damage does not
+apply: it is not the partner's vehicle). The path is `trules::PathForRam`: the direct path with the truck's MULE attack slot
++0x9E0 only (VehicleTackle 0x157, 100 damage, reaction Blow), never the bracket. Amount 100 (D4-2: no instant kill; the
+game's own MULE truck passes 10000 above 30 km/h). The game's attack sphere query with our callback keeps only hits within
+1.5 m of her Sam. No new game address: the vehicle hits' byte checks cover it.
+
+* Her game: `[vhit] MULE truck 0x...... (the host's MULE drives it) hit Sam (#n, ram #k): attack 0x157 speed .. km/h health
+  .. -> .. (direct; .. call(s) this pass, .. damage message(s) ...; seen by ...)`. Log only (the knock-down is the game's own
+  feedback); no info-log line. Gate changes: `[vhit] MULE truck 0x......: <why>` (one per change, at most one a second).
+* The report: STH1 with `crash` = 2 (`trules::kHitRam`; the guest, a truck, the direct path and 0x157 only), sent only to a
+  host whose scene CAPS say `kCap2TruckRam` (0x40000; caps2 `0x7FFFF`; a round-44 decoder refuses crash 2). An older host:
+  nothing sent, `[vhit] MULE truck rams: the host does not take the ram reports ...: not sent` once. The host logs `[vhit] the
+  partner's game reports (#n, ram #k) our MULE truck 0x...... (a MULE of ours drives it) hit their Sam: ...`; his screen shows
+  her knock-down through the pose stream. Nothing changes in his world.
+* session.ini `enemy_truck_rams` (default 1; the launcher writes none). It works with partner_vehicle_damage=0 too.
+  Start-up: `[vhit] MULE truck rams (G99) ON (guest): ...` or `OFF: <why>` (the key, the host, the direct path's checks,
+  vehicle_mule_v3=0).
+* Debug (hidden runs): `vehicle_hit 3` one ram on her Sam now from the nearest followed MULE truck (the crash sphere);
+  `vehicle_hit 13 [m] [right]` her Sam m (default 25) in front of it, facing it; `vehicle_hit 0` adds a `[vhit] rams:` line.
+* Pure part: `NpcTruckDrives`, `PathForRam`, STH1's crash 2 (st_tackle_rules_tests 221 checks), `kCap2TruckRam`
+  (st_scene_rules_tests).
+
+### 39.2 The MULE's exit as a seat verdict
+
+Run `20261206-021328` showed what a MULE getting out of a V3 truck does: the host's MULEs got off one by one when the truck
+stopped for her, and his in-vehicle test kept saying "in a vehicle" for 10 s and more (the ride fields +0xE20 still named
+0x2000F with seat 3) while each stood 5 m off and shot at her. Her mirrors stayed hidden (the occupant record no longer named
+them), and once her follower stopped following, one was given back alive to her game "in a vehicle" and refused re-entry.
+Three rules now (enemy_rules.hpp, enemy_sync.cpp):
+
+* **Got out (`V3GotOut`)**: a mirror seated here (hidden, or shown at its seat) whose host place has stood clear of her truck's
+  box (`truckv3::SeatClearOf`) and that no fresh occupant record (STO1) has named for 1 s counts as out of the vehicle, though
+  his ride fields still name the truck. Sticky (`V3GotOutKeep`) until his own test says out or a fresh record names it again.
+  `[enemy] mirror id=..... got out of V3 truck 0x...... on the host (G99): its host place clear of her truck and no occupant
+  record for 1.0 s, though his ride fields still name the truck: out of the vehicle here`.
+* **The exit (`SeatExitV3`, `LeaseVerdict::seat_exit`)**: once its host copy is out while the mirror is seated here, it stays
+  frozen, hidden and asleep (as seated) until the host place stands clear of her truck's box, at most 3 s; then the usual
+  verdict: moved out of her truck (round 29's SeatMoveOut), shown and woken, placed and posed at his frames. `[enemy] mirror
+  id=.....: its host copy got out of V3 truck 0x......: <it stands clear already | kept hidden until clear (at most 3 s)>`, then
+  `out of V3 truck 0x......: shown and woken again here (its host copy got out (clear of her truck after x s); ...)`.
+* **The follower's lag (`SeatLagKeeps`)**: a seated mirror whose host copy is more than 5 m from her truck stays seated while
+  her follower still holds the truck it sat in within 30 m (round 28's open risk: a lag over 5 m for 3 s released it "in a
+  vehicle", alive). `[enemy] mirror id=.....: her follower of V3 truck 0x...... lags x m behind its host copy: kept seated`.
+
+Pure part: st_enemy_rules_tests (1447 checks): the lag, the exit clock, the exit verdict, the got-out clock and its keep, the
+corpse / carry / down-hold rules leaving `seat_exit` to the seat rule.
+
+### 39.3 Her drive of a MULE truck (a shared vehicle again)
+
+Nothing new was needed: a player in the driver seat ends round 23 D's hold at once (`trucks::Hold`), her game claims the
+truck (VOWN, owner guest), the host's game follows it with its own unit, and when she gets out it stays shared until a
+non-player drives it (`trucks::PlayerLast`). It had never run (14.13, 14.16); the new gate `two-games-truck-board` proves it.
+
+### 39.4 Proof
+
+* `20261206-022239-two-games-truck-ram` **PASS** (66 steps, 129 s; complete-100, the launcher's Local test files, MULE Camp
+  Southwest of Lake Knot City). The patrol's MULE 0x0202E drove truck 0x02000F; her Sam put 6 m, then 7 m in front of it.
+  Two REAL rams: `hit Sam (#1, ram #1): attack 0x157 speed 22.9 km/h health 1000.0 -> 881.0 (direct; 17 call(s) this pass, 2
+  damage message(s) ...; seen by Sam's damage handler)` and `(#2, ram #2) ... speed 29.4 km/h health 845.3 -> 726.3`; then the
+  forced `vehicle_hit 3` (#3). The host: `the partner's game reports (#1, ram #1) our MULE truck 0x02000F (a MULE of ours
+  drives it) hit their Sam: attack 0x157 (direct) speed 22.9 km/h health 1000.0 -> 881.0`, #2 and #3 likewise. Four MULEs
+  got off: each `got out of V3 truck 0x02000F on the host` after 1.0 s, `shown and woken again here (its host copy got out
+  (clear of her truck after 0.0 s); ...)`; 0 "in a vehicle" releases (02032's ElectricZone strikes on her were then relayed by
+  the PHIT relay). Saves unchanged, 0 game-server write requests (the gate failed one `otgc_set_mission_progress` of the
+  guest's locally, as in `20261206-015208`), the Steam stats guard on in both games.
+* Review fix (round 45): the forced ram's checks were whole-log `waitlog`s, so they matched ram #1's lines (the real one). The
+  guest check now needs the forced call's own `... seen by the test (one call))`, and the host's report is a `waitnew` from
+  there. Run `20261206-030758-two-games-truck-ram` **PASS** (66 steps): one real ram (#1), then the forced one `hit Sam (#2, ram
+  #2) ... seen by the test (one call)` and the host's `the partner's game reports (#2, ram #2)`; saves unchanged, 0 game-server
+  writes, the Steam stats guard on.
+* `20261206-021328-two-games-truck-ram` PASS on the build before 39.2's got-out rule: the truck braked from 22.8 to 4 km/h for
+  her partner body 9 m ahead (no real ram); the forced ram and its report passed; it showed the exit problem above.
+* `20261206-022105-two-games-truck-board` **PASS** (65 steps, 96 s): her Sam beside the parked 0x020010, X: `guest: our Sam
+  drives truck 0x020010 (owner host, epoch 0)`, `CLAIM`, `GRANT ... owner guest, epoch 1`; the host's `follower of truck
+  0x020010 attached`, his per-second `truck 0x020010 followed: placement error` lines up to 9.5 m/s (over the follow: mean
+  0.022 max 0.257 m, 0 driven teleports); her stop, X: `our Sam got off truck 0x020010 after 16.0 s`, his `follower ... detached #1 (the partner stopped driving it)`,
+  `MULE truck 0x020010: driver none owner guest (... got out; shared)`, `the player got out: kept shared (a player drove it
+  last) until a non-player drives it` on both, then the host's again (`GRANT ... owner host, epoch 2`). Saves unchanged, 0
+  game-server writes, the Steam stats guard on. (Run `20261206-021847` FAIL on scenario timing only: a `waitnew` for the
+  detach opened after the line.)
+
+**Not built / open:** the chase redirect (enemy_target_redirect bit 16, the host's MULE trucks chasing her partner body) stays
+off by default: no gate run with it yet; a ram while she drives or rides (the gate wants her on foot); a lethal ram (the
+game's 10000 above 30 km/h) is not offered (needs the user's choice); her own world's MULE trucks never drive while V3 holds
+them.

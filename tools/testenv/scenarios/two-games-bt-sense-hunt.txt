@@ -1,0 +1,116 @@
+# Round 47 (M13 D3, the user's decision (b) of 2026-12-06; docs/coop-session.md "A real hunt from her body"; module bt_sense):
+# a gazer in the HOST's world that senses the guest's body starts a REAL hunt in his world through the game's own hunt start
+# FUN_1429B8D60 (the one the gazer's FOUND calls) at her body. Round 47 found the game ending that hunt after 0.3 s (its crowd targets
+# the LOCAL player, his Sam, and a crowd whose target is outside its radius with no members is ended). Round 48 (the carry-over): the
+# HOLD (bt_sense_hunt_hold=1, the default) writes the crowd's own "no actor" id 0x1FFFFF over the player id at comp+0x140 while her
+# body is within the crowd's reach, so the hunt LASTS round her body; the player id goes back when she leaves and the game ends it by
+# its own rules. The info-log lines (his "BTs found <guest>", her "BTs in <host>'s world found you") only once it lasted 3 s.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-bt-sense-hunt -SeedSaves complete-100 -GuestSeed profile-only -Id m13-d3
+# The launcher's Local test ini (host_save=1: a sandboxed guest) plus @guest bt_gazer_mirror=0 (as two-games-bt-sense): her game sends
+# no GZST2, so whatever the host's gazer does comes from HIS game's own sensing of her body. dev_god 2 on both (no Game Over).
+# A. control: the host 48 m from gazer 40AB1A93 (bt211_01, realized in rain), the guest far west: no episode, no hunt start.
+# B. bt-field-mknot-s: she stands 9.3 m from 40AB1A93, the host stays 47 m away (beyond its trigger + 5 m): the rise, the sensing
+#    episode, 5 s later the hunt start at her body, the HOLD at once, the hunt still up 5 s later (his "+5 s up" line), his info-log
+#    line after 3 s; her side: kHfHunt (after 3 s), the partner hunt UP, bt_tar's record in, still in 6 s later, no CLEAR.
+# C. she leaves: the HOLD lets go (she left the crowd's reach), the game ends the hunt by its own rules (his Sam 47 m away), the
+#    fall, the episode's end 10 s later; still one hunt start.
+# D. the host 16 m from her body, 30 m from the gazer: episode #2, the 60 s gap holds it, then HUNT START #2, held, lasts.
+# Pass: every step; no FAULTED / FAILED lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: bt-sense bt-mirror bt-tar
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini bt_sync=2
+@guest ini bt_gazer_mirror=0
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] bt_sense=1 bt_sense_marker=1 bt_sense_hunt=1
+waitlog 5 \[bt\] sense: host: hunt from her body on \(bt_sense_hunt=1\)
+waitlog 5 \[bt\] sense: host: hunt hold on \(bt_sense_hunt_hold=1\)
+waitlog 60 \[bt\] sync: partner hello: bt_sync 2, role guest
+@guest waitlog 60 \[bt\] sync: partner hello: bt_sync 2, role host
+# kCap2BtHunt 0x2000000 in both games' CAPS (lesson 9: that one bit, whatever the others)
+waitlog 30 \[scene\] caps sent \(caps2 0x[0-9A-F]*[2367ABEF][0-9A-F]{6}\)
+@guest waitlog 30 \[scene\] caps sent \(caps2 0x[0-9A-F]*[2367ABEF][0-9A-F]{6}\)
+@both action dev_god 2
+@both action dev_weather 1
+wait 3000
+# ---- A. control: the host 48 m from 40AB1A93, the guest far west of the field
+goto -1026 40 0
+@guest goto -1090 40 0
+wait 8000
+nolog \[bt\] sense: host: sensing episode #
+nolog \[bt\] sense: host: HUNT START
+nolog \[bt\] hunt: HUNT sent: UP
+@guest nolog \[bt\] hunt: partner hunt UP
+@guest nolog \[bt\] tar: record in
+@guest nolog \[bt\] sense: guest: the host's world hunts at your body
+# ---- B. the guest 9.3 m from 40AB1A93, alone there (the host stays 46 m from it, about 50 m from her)
+log GUEST: 9.3 M FROM GAZER 40AB1A93, HOST FAR
+@guest goto -978 58 0
+waitnew 30 \[bt\] sense: host: rise #[0-9]+: this game's gazer loc 40AB1A93 \(field [0-9A-F]{8} [^)]*\) senses the partner's body [0-9.]+ m from it .*its realized copy reacts here
+# logged in the rise's own tick (waitnew would miss it); the control's nolog says none came before
+waitlog 10 \[bt\] sense: host: sensing episode #1: a gazer of this world senses her body
+waitnew 20 \[bt\] sense: host: HUNT START #1 from her body \(episode #1\): gazer loc 40AB1A93 .*hm\+0x140 0x0 -> 0x[1-9A-F][0-9A-F]*: the hunt runs in this world
+# the hold comes in the start's own tick or the next ones (waitlog: the control's nolog says no hunt came before #1)
+waitlog 5 \[bt\] sense: host: hunt #1 from her body: its crowd listed at \+[0-9.]+ s: kind [012], target actor 0x[0-9A-F]+ \(type 0: the player\)
+waitlog 5 \[bt\] sense: host: hunt #1 from her body: HOLD on at \+[0-9.]+ s: its crowd \(kind [012]\) targets 0x[0-9A-F]+ \(the player\) -> 0x1FFFFF
+nolog \[bt\] sense: host: hunt #1 from her body: started and ended by the game
+# 3 s up: his info-log line, then kHfHunt reaches her (her own line)
+waitnew 10 \[bt\] sense: host: hunt #1 from her body: it has lasted [3-9]\.[0-9] s \(held round her body\)
+waitnew 5 \[bt\] sense: host: notice: "BTs found
+@guest waitlog 10 \[bt\] sense: guest: the host's world hunts at your body \(#1:
+@guest waitlog 5 \[bt\] sense: guest: notice: "BTs in .*'s world found you"
+@guest waitlog 5 \[bt\] hunt: partner hunt UP at
+@guest waitlog 5 \[bt\] tar: record in \(hm\+0xD0 [0-9]+/10\) at .*\(episode 1\)
+# 5 s and more: his watch line while it is still up (held), her tar record still in at +6 s, no CLEAR on either side
+waitnew 10 \[bt\] sense: host: hunt #1 from her body: \+([5-9]|[1-9][0-9])\.[0-9] s up .*; hold on
+@guest waitnew 10 \[bt\] tar: \+([6-9]|[1-9][0-9])\.[0-9] s: Sam inside
+nolog \[bt\] sense: host: hunt #1 from her body: down after
+nolog \[bt\] hunt: HUNT sent: CLEAR \(episode 1,
+@guest nolog \[bt\] hunt: partner hunt CLEAR \(episode 1,
+screenshot 01-host-hunt-held
+@guest screenshot 01-guest-hunt-held
+action bt_sense 0
+waitnew 5 \[bt\] sense: hunt from her body: on; starts 1, .*lasted 3 s 1, short 0; hold on \(checks ok\): holds 1, let go 0, dropped 0, fail 0, held now
+# ---- C. she leaves the field: the hold lets go, the game ends the hunt (his Sam 47 m from it), the fall, the episode's end
+log GUEST: BACK WEST OF THE FIELD
+@guest goto -1090 40 0
+# waitlog: these come inside the goto step (her teleport); the hold's first let-go of the run
+waitlog 20 \[bt\] sense: host: hunt #1 from her body: HOLD off after [0-9.]+ s \((she left the crowd's reach|her pose is over 3 s old)\): its crowd's target 0x1FFFFF -> 0x[0-9A-F]+ \(the player id, as the game wrote it\)
+waitlog 90 \[bt\] sense: host: hunt #1 from her body: down after [0-9.]+ s \(hm\+0x140 none: the game ended it; after the hold let go\)
+@guest waitlog 30 \[bt\] hunt: partner hunt CLEAR \(episode 1,
+waitlog 30 \[bt\] sense: host: fall: gazer loc 40AB1A93
+waitlog 30 \[bt\] sense: host: sensing episode #1 ended
+# ---- D. the host near her: she 11 m east of 40AB1A93, the host 16 m beyond her (27 m from the gazer)
+log HOST NEAR HER, BOTH EAST OF THE GAZER
+goto -957 58 0
+@guest goto -973 58 0
+waitlog 30 \[bt\] sense: host: sensing episode #2: a gazer of this world senses her body
+waitnew 60 \[bt\] sense: host: HUNT START #2 from her body \(episode #2\): gazer loc [0-9A-F]{8} .*hm\+0x140 0x0 -> 0x[1-9A-F][0-9A-F]*: the hunt runs in this world
+waitlog 5 \[bt\] sense: host: hunt #2 from her body: HOLD on at
+waitnew 10 \[bt\] sense: host: hunt #2 from her body: it has lasted [3-9]\.[0-9] s \(held round her body\)
+screenshot 02-host-hunt-near
+@guest screenshot 02-guest-hunt-near
+waitnew 10 \[bt\] sense: host: hunt #2 from her body: \+([5-9]|[1-9][0-9])\.[0-9] s up .*; hold on
+screenshot 03-host-hunt-near-5s
+@guest screenshot 03-guest-hunt-near-5s
+@guest waitlog 10 \[bt\] sense: guest: the host's world hunts at your body \(#2:
+wait 5000
+action bt_sense 0
+waitnew 5 \[bt\] sense: hunt from her body: on; starts 2, .*lasted 3 s 2, short 0; hold on \(checks ok\): holds 2
+@guest action bt_sense 0
+@guest waitnew 5 \[bt\] sense: status \(action\): .*his hunts at her 2
+nolog \[bt\] sense: host: HUNT START #3
+nolog \[bt\] sense: host: hunt start FAULTED
+nolog \[bt\] sense: host: byte check FAILED
+nolog \[bt\] sense: host: hunt #[0-9]+ from her body: the HOLD write failed
+nolog \[bt\] sense: host: hunt #[0-9]+ from her body: HOLD off after [0-9.]+ s \([^)]*\): .*NOT written back
+@guest nolog \[bt\] sense: host: HUNT START
+@guest nolog \[bt\] sense: guest: a bad HGZ
+@guest nolog \[bt\] tar: .*FAULTED
+@both action bt_sync 0
+@guest quit
+quit

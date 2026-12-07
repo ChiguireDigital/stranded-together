@@ -1,0 +1,103 @@
+# Round 42 M8 G64 (bb_state.cpp; bt_mirror_rules.hpp kAgitOnHost): the round 31 Stage-5 gate for kAgitOnHost, run the other
+# way round, and the partner's BB on the partner body's pod. The HOST mirrors the guest's gazer 40AB1A93 (bt211_01): his
+# realized copy 30-48 m away gets kind, the agitation pair (kAgitOnHost=true), the yaw. His own BB is watched (bb_state 2: one
+# line a second, a summary) for 20 s in two legs at the same spot: the control (the guest 113 m away: nothing mirrored) and the
+# mirror (the guest 9.3 m from the gazer: NEAR there, GZST2 to him). bb_state 5 gives the verdict (bb_rules.hpp GateVerdict: the
+# mirror leg's rise 3 points above the control's, danger only in the mirror leg, or 3 more rising samples). Shots 01-host-control-*
+# / 02-host-mirror-*: a "Lou's stress level" notice in 02 and not in 01 also means kAgitOnHost=false. Then the pod: the guest
+# beside him, her BB set to 90 % (her sandbox: the game's SetBBStressByRate) and back to 0; his copy of her pod takes the
+# stressed / calm light (read back), 04-* / 05-*.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-bt-gazer-bb -SeedSaves complete-100 -GuestSeed profile-only -Id round42-bb-gate
+# From the launcher-generated ini (launcherini local-test: host_save=1, a sandboxed guest) plus the keys under test.
+# covers: bb-state bt-mirror
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini bt_sync=2
+ini bt_gazer_mirror=1
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 60 \[bt\] sync: partner hello: bt_sync 2, role guest
+@guest waitlog 60 \[bt\] sync: partner hello: bt_sync 2, role host
+waitlog 10 \[bt\] mirror: partner hello: GZST2 offered
+@guest waitlog 10 \[bt\] mirror: partner hello: GZST2 offered
+waitlog 20 \[bb\] host: byte checks: the BB reads ok
+@guest waitlog 20 \[bb\] guest: byte checks: the BB reads ok
+waitlog 30 \[bb\] host: partner BB: stress [0-9]+ %
+@guest waitlog 30 \[bb\] guest: partner BB: stress [0-9]+ %
+nolog \[bb\] byte check FAILED
+@guest nolog \[bb\] byte check FAILED
+nolog \[bt\] mirror: byte check FAILED
+@guest nolog \[bt\] mirror: byte check FAILED
+# the "BB working" probe (read only): every field, the pod-black bit, the pods' shader variables
+action bb_state 1
+@guest action bb_state 1
+waitlog 10 \[bb\] probe: partner pod prop
+@guest waitlog 10 \[bb\] probe: partner pod prop
+# the guest stands next to the gazer: invulnerable there; the host never comes within its trigger radius (no god mode: his BB as it is)
+@guest action dev_god 2
+action dev_weather 1
+@guest action dev_weather 1
+wait 3000
+# ---- control leg: the guest 113 m from 40AB1A93 (it senses nothing of her), the host where the mirror leg has him (30 m, then 48 m)
+@guest goto -1090 40 0
+goto -1010 40 0
+wait 4000
+goto -1026 40 0
+?waitworld 20 goto
+wait 3000
+action bb_state 2 20 1
+screenshot 01-host-control-0s
+wait 5000
+screenshot 01-host-control-5s
+wait 5000
+screenshot 01-host-control-10s
+waitlog 20 \[bb\] watch control done: [0-9]+ samples
+nolog \[bt\] mirror: on: loc 40AB1A93
+# ---- mirror leg: the guest 9.3 m from 40AB1A93 (NEAR there); the host at 29.6 m (realized: the mirror starts), then 48 m
+@guest goto -978 58 0
+@guest waitlog 15 \[bt\] mirror: sending loc 40AB1A93
+goto -1010 40 0
+waitlog 30 \[bt\] mirror: on: loc 40AB1A93 kind [0-9]+ .*you (2[5-9]|[3-5][0-9])\.[0-9] m
+goto -1026 40 0
+?waitworld 20 goto
+wait 2000
+action bb_state 2 20 2
+screenshot 02-host-mirror-0s
+wait 5000
+screenshot 02-host-mirror-5s
+waitlog 15 \[bt\] mirror: \+[0-9]+ loc 40AB1A93: .*agit (0\.[5-9]|1\.0)
+screenshot 02-host-mirror-10s
+waitlog 25 \[bb\] watch mirror done: [0-9]+ samples
+action bb_state 5 1
+waitlog 5 \[bb\] gate verdict: .*: (the mirror stresses|no effect)
+# ---- the pod: the guest beside the host, her BB set to 90 %, then 0 (her sandbox only); the host 3 m in front of her body
+@guest goto -1030 40 0
+waitlog 30 \[bb\] host: partner pod look: [a-z ]+: applied .* read back yes
+@guest action bb_state 3 90
+@guest waitlog 5 \[bb\] guest: dev: stress set to 90 %
+@guest waitnew 10 \[bb\] guest: own BB: stress (8[5-9]|9[0-9]|100) % \(stressed\)
+waitnew 10 \[bb\] host: partner BB: stress (8[5-9]|9[0-9]|100) % \(stressed\)
+waitnew 10 \[bb\] host: partner pod look: stressed: applied .* read back yes
+action shots 3 3 0
+?waitworld 20 goto
+action shots 4 10 1
+waitnew 20 \[shots\] camera aimed #[0-9]+ at the partner body \(steered
+screenshot 04-host-sees-guest-pod-stressed
+@guest screenshot 04-guest-own-pod-stressed
+@guest action bb_state 3 0
+waitnew 15 \[bb\] host: partner pod look: calm: applied .* read back yes
+action shots 4 10 1
+waitnew 20 \[shots\] camera aimed #[0-9]+ at the partner body \(steered
+screenshot 05-host-sees-guest-pod-calm
+action bb_state 0
+@guest action bb_state 0
+# the host never sets his own BB (bb_rules DevSetGate refuses the host: tests/bb_rules_tests.cpp; a refused action would fail the run)
+nolog \[bb\] host: dev: stress set to
+nolog \[bb\] .*FAULTED
+@guest nolog \[bb\] .*FAULTED
+nolog \[bt\] mirror: back loc .*back NO
+@guest quit
+quit

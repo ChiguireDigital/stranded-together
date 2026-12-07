@@ -19,6 +19,7 @@
 
 #include "MinHook.h"
 #include "game_actions.hpp"
+#include "hey_relay.hpp"
 #include "log.hpp"
 #include "partner_source.hpp"
 #include "partner_sound.hpp"
@@ -1457,7 +1458,8 @@ bool SayAvailable() {
     g_say_checked = true;
     const std::uintptr_t b = g_base;
     g_say_ok = mem::CodeMatches(b + kToVoiceMgr, "48 81 C1 00 45 00 00 E9") && mem::RipTarget(b + kToVoiceMgr + 7, 1, 5) == b + 0x26A6330 &&
-               mem::CodeMatches(b + 0x26A6330, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 30 48 8D 99 C8 01 00 00") &&
+               // round 42: hey_relay's detour replaced its first bytes (it checked the same bytes first)
+               (hey::EnqueueHooked() || mem::CodeMatches(b + 0x26A6330, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 30 48 8D 99 C8 01 00 00")) &&
                mem::CodeMatches(b + kVoiceCheck, "48 81 C1 00 45 00 00 E9") && mem::RipTarget(b + kVoiceCheck + 7, 1, 5) == b + 0x26A0B70 &&
                mem::CodeMatches(b + 0x26A0B70, "48 8B 49 28 E9") &&
                mem::CodeMatches(b + kPlayerGetter, "48 83 EC 28 48 8B 0D ?? ?? ?? ?? 48 85 C9 74 15 33 D2 E8") &&

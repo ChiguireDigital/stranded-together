@@ -31,9 +31,14 @@ constexpr std::uintptr_t kEntityInit = 0x234F3E0, kModelFinder = 0x23760C0;
 // once restored the resource no longer names the baggage model: a lookup after Entity::Init through the entity's resource
 // sees the strand's own list, section 39.4).
 constexpr std::uintptr_t kCfgEntRes = 0x180, kCfgModels = 0x198, kCfgModelData = 0x1A0, kCfgHost = 0x300;
+// Round 40 (M6 G51): the body bag. The game's model chooser 0x142C5AD70 draws a case 6 (BodyBag) piece with the config's
+// DeadBodyBagModelResources[0] (+0x250 i32 count, +0x258 data): its branch at 0x142C5AE80 `mov rax,[r9+258h]; mov rax,[rax];
+// ret` (byte-checked on the first use of model 31; a mismatch refuses the body bag only). Model 31 (cargorules::kBodyBag).
+constexpr std::uintptr_t kCfgBodyBags = 0x250, kCfgBodyBagData = 0x258, kChooserBodyBag = 0x2C5AE80;
 constexpr std::uintptr_t kRefCount = 0x18, kResComps = 0x90, kResCompData = 0x98, kResEntTab = 0xA0, kResRepTab = 0xD0, kTabCount = 0x20;
 constexpr std::uintptr_t kEntModel = 0xB8, kEntRep = 0x60;
 constexpr unsigned kModels = 31;
+constexpr unsigned kBodyBag = 31, kDraw = 32;  // round 40 (G51): model 31 is the body bag (not one of the config's 31)
 // Round 15 (section 39.6): the representation side. Entity::Init binds each resource component's rep through 0x1423491D0(comp,
 // 1) (site 0x14234F833) -> 0x142370C40(entityRep, compRep, 1), which with flag 1 binds rep handlers ONLY from the resolved
 // resource's prebuilt rep table (+0xD0, keyed by component+0x30). The strand's table is keyed by its own 3 components, so our
@@ -58,17 +63,19 @@ struct Checks {
 
 struct Cfg {
     std::uintptr_t cfg = 0, host = 0;
-    std::uintptr_t model[kModels] = {};
+    std::uintptr_t model[kDraw] = {};  // [kBodyBag]: DeadBodyBagModelResources[0], 0 when it does not check out
     bool ok = false;
     std::int32_t host_comps = -1;
 } g_cfg;
 
 std::uintptr_t* g_lists = nullptr;  // one 4-entry component list per model (the model, up to 3 extras; VirtualAlloc, pinned)
-bool g_pinned[kModels] = {};
+bool g_pinned[kDraw] = {};
 bool g_host_pinned = false;
 bool g_off = false;
 char g_off_why[200] = {};
-std::uint32_t g_created = 0, g_refused = 0, g_faults = 0, g_per[kModels] = {};
+std::uint32_t g_created = 0, g_refused = 0, g_faults = 0, g_per[kDraw] = {};
+int g_bodybag_site = -1;  // round 40 (G51): the chooser's body bag branch checked (-1 not yet)
+char g_bodybag_why[120] = "not read";
 
 bool Check(const char* name, std::uintptr_t rva, const char* sig) {
     if (mem::CodeMatches(mem::Base() + rva, sig)) return true;
@@ -144,7 +151,7 @@ bool ReadCfg(char* why, std::size_t cap) {
     if (std::strcmp(TypeOf(cfg), "DSBaggage2Config") != 0) return std::snprintf(why, cap, "the baggage manager's config %p is a %s", reinterpret_cast<void*>(cfg), TypeOf(cfg)), false;
     std::int32_t n = 0;
     const std::uintptr_t data = Q(cfg + kCfgModelData);
-    if (!Rd(cfg + kCfgModels, n) || n != static_cast<std::int32_t>(kModels) || !data || !mem::Read(data, g_cfg.model, sizeof(g_cfg.model)))
+    if (!Rd(cfg + kCfgModels, n) || n != static_cast<std::int32_t>(kModels) || !data || !mem::Read(data, g_cfg.model, 8ull * kModels))
         return std::snprintf(why, cap, "the config's ModelResources are not 31 readable entries (%d)", n), false;
     for (unsigned i = 0; i < kModels; ++i)
         if (std::strcmp(TypeOf(g_cfg.model[i]), "SkinnedModelResource") != 0)
@@ -170,6 +177,18 @@ bool ReadCfg(char* why, std::size_t cap) {
     g_cfg.host = host;
     g_cfg.host_comps = hn;
     g_cfg.ok = true;
+    // round 40 (G51): the body bag's model, DeadBodyBagModelResources[0] (refused alone when it does not check out)
+    {
+        std::int32_t bn = 0;
+        const std::uintptr_t bd = Q(cfg + kCfgBodyBagData), bm = bd ? Q(bd) : 0;
+        if (!Rd(cfg + kCfgBodyBags, bn) || bn < 1 || bn > 64 || !bm)
+            std::snprintf(g_bodybag_why, sizeof(g_bodybag_why), "the config's DeadBodyBagModelResources are empty or unreadable (%d)", bn);
+        else if (std::strcmp(TypeOf(bm), "SkinnedModelResource") != 0)
+            std::snprintf(g_bodybag_why, sizeof(g_bodybag_why), "the config's DeadBodyBagModelResources[0] is a %s", TypeOf(bm));
+        else
+            g_cfg.model[kBodyBag] = bm, std::snprintf(g_bodybag_why, sizeof(g_bodybag_why), "ok (%d model(s), the first %p)", bn, reinterpret_cast<void*>(bm));
+        Log("[gear] baggage models: the body bag (DeadBodyBagModelResources[0], config +0x258): %s", g_bodybag_why);
+    }
     Log("[gear] baggage models: config %p checks out (31 models; host EntityResource %p with %d component(s), message tables %d / %d)",
         reinterpret_cast<void*>(cfg), reinterpret_cast<void*>(host), hn, t0, t1);
     return true;
@@ -180,8 +199,9 @@ bool ReadCfg(char* why, std::size_t cap) {
 bool CheckUse(unsigned model, char* why, std::size_t cap) {
     const std::uintptr_t b = mem::Base(), cfg = g_cfg.cfg, host = g_cfg.host, m = g_cfg.model[model];
     std::int32_t hn = -1;
-    const std::uintptr_t data = Q(cfg + kCfgModelData);
-    if (Q(cfg + kCfgHost) != host || !data || Q(data + 8ull * model) != m || std::strcmp(TypeOf(cfg), "DSBaggage2Config") != 0)
+    const std::uintptr_t data = model == kBodyBag ? Q(cfg + kCfgBodyBagData) : Q(cfg + kCfgModelData);
+    const std::uintptr_t at = model == kBodyBag ? 0 : 8ull * model;
+    if (!m || Q(cfg + kCfgHost) != host || !data || Q(data + at) != m || std::strcmp(TypeOf(cfg), "DSBaggage2Config") != 0)
         return std::snprintf(why, cap, "the baggage config %p no longer names its host / model %u", reinterpret_cast<void*>(cfg), model), false;
     if (Q(host) != b + kEntResVt || Q(host + 0x28) != b + kEntResVt2 || !Rd(host + kResComps, hn) || hn != g_cfg.host_comps)
         return std::snprintf(why, cap, "the cargo strand resource %p changed (%s, %d components, %d checked)", reinterpret_cast<void*>(host), TypeOf(host), hn,
@@ -351,11 +371,21 @@ bool Available(char* why, std::size_t cap) noexcept {
 bool Create(unsigned model, const std::uintptr_t* extra, unsigned n_extra, const game::WorldTransform& at, game::Entity** out, char* why, std::size_t cap) noexcept {
     *out = nullptr;
     if (!Available(why, cap)) return false;
-    if (model >= kModels) return std::snprintf(why, cap, "model %u out of range", model), false;
+    if (model >= kDraw) return std::snprintf(why, cap, "model %u out of range", model), false;
+    if (model == kBodyBag) {
+        // round 40 (G51): the chooser's body bag branch names config +0x258 (once)
+        if (g_bodybag_site < 0) {
+            g_bodybag_site = mem::CodeMatches(mem::Base() + kChooserBodyBag, "49 8B 81 58 02 00 00 48 8B 00 C3") ? 1 : 0;
+            Log("[gear] baggage models: the chooser's body bag branch (0x142C5AE80: config +0x258, its first entry) %s",
+                g_bodybag_site ? "verified" : "does NOT match this game build: no body bag is drawn");
+        }
+        if (!g_bodybag_site) return ++g_refused, std::snprintf(why, cap, "the chooser's body bag branch does not match this game build"), false;
+    }
     if (!ReadCfg(why, cap)) {
         ++g_refused;
         return false;
     }
+    if (model == kBodyBag && !g_cfg.model[kBodyBag]) return ++g_refused, std::snprintf(why, cap, "the body bag: %s", g_bodybag_why), false;
     if (!CheckUse(model, why, cap)) {
         g_cfg.ok = false;  // the next call reads and checks the config in full again
         ++g_refused;
@@ -488,11 +518,17 @@ bool RepState(game::Entity* e, int* bound, int* entries) noexcept {
 void Info(char* msg, std::size_t cap) noexcept {
     char why[200] = {};
     const bool ok = Available(why, sizeof(why));
+    // round 40 (M6 G54): every model made so far, by EDSBaggage2Model ("model:count")
+    char per[160] = {};
+    for (unsigned m = 0; m < kDraw; ++m) {
+        const std::size_t used = std::strlen(per);
+        if (g_per[m] && used + 12 < sizeof(per)) std::snprintf(per + used, sizeof(per) - used, "%s%u:%u", used ? " " : "", m, g_per[m]);
+    }
     std::snprintf(msg, cap,
-                  "baggage models %s (%s): %u created (weapon case S %u, M %u, L %u, ladder %u), %u refused, %u faults; reps bound %u, %u skipped (binding %s); "
-                  "%u undrawn (handlers, no meshes: removed)",
-                  ok ? "on" : "OFF", why, g_created, g_per[15], g_per[16], g_per[17], g_per[14], g_refused, g_faults, g_bound, g_bind_skipped, g_bind ? "on" : "off",
-                  g_undrawn);
+                  "baggage models %s (%s): %u created (weapon case S %u, M %u, L %u, ladder %u; by model %s), %u refused, %u faults; reps bound %u, %u skipped "
+                  "(binding %s); %u undrawn (handlers, no meshes: removed)",
+                  ok ? "on" : "OFF", why, g_created, g_per[15], g_per[16], g_per[17], g_per[14], per[0] ? per : "-", g_refused, g_faults, g_bound, g_bind_skipped,
+                  g_bind ? "on" : "off", g_undrawn);
 }
 
 }  // namespace st::bagmodel

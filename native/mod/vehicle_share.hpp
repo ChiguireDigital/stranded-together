@@ -23,7 +23,7 @@
 //                     guest mirrors it again.
 //   eviction (M2.5)   the guest's victim chooser 0x142F7DB10 returns 0 (it never evicts); the host's returns 0 for a
 //                     shared-active unit (the partner rides it, was within 150 m in the last 60 s, or drove it in the last
-//                     10 min). Online vehicles of other players (request flag 0x800) are dropped on both games (D2-3).
+//                     10 min). Online vehicles of other players (request flag 0x800): round 44 (G85) the host admits them while the guest mirrors them (vehicle_online_share), she drops her own (D2-3).
 //
 // Every game address is in a start-up byte-check table (kSites in vehicle_share.cpp); a mismatch turns the real sync off
 // with a one-line reason in the log and on the overlay. Game calls run on the game thread under SEH; the detours only
@@ -150,6 +150,20 @@ void NotePeerWorld(std::uint32_t w) noexcept;
 bool RealInEffect() noexcept;
 // The partner body's place this tick (vehicle_share's TickIn), false without one.
 bool PartnerPlace(double (&pos)[3]) noexcept;
+// Round 41 (M7 G61, far_apart.cpp; game thread): the host is back in range after being far (docs/coop-session.md "Far apart").
+// Guest: on the next settled tick the host's table is asked for at once (not at the next 30 s period), the re-place cooldowns
+// of his vehicles are cleared (one he moved while she was far is put on his spot by the next binding) and the binding after the
+// answer is logged ("[vshare] guest: regroup ..."). Host / off: no-op.
+void Regroup(const char* why) noexcept;
+struct BindView {
+    bool on = false, real = false;       // a guest with the shared vehicles on; the host answering
+    std::size_t table = 0, bound = 0;    // the host's vehicles known, bound to ours
+    std::uint64_t replaced = 0;          // re-placed onto the host's spot so far
+    double table_ms = -1e18;             // the newest complete table (tick clock)
+    std::uint32_t regroups = 0;
+    bool pending = false;                // a regroup's ask or its logged binding still to come
+};
+BindView GuestBinding() noexcept;
 // The unit is still that vehicle with that actor, read now: its entity is a vehicle of its kind whose unit is it, the unit's
 // entity reference is it, the unit in use with its id.
 bool UnitLive(const Unit& u) noexcept;
@@ -169,7 +183,10 @@ void ClearPlaceOverride(std::uint32_t id) noexcept;
 // into a full pool would evict one of the save's vehicles). With the shared vehicles on: on the host it is the host's own
 // spawn (announced to the guest by the next diff); on the guest the request goes to the host marked as a dev request
 // (vwire::ReqReason::dev), which the host serves only when its own saves are sandboxed.
-bool DevSpawn(int kind, int variant, double dist, char* msg, std::size_t cap) noexcept;
+// round 45 (G85 proof): with `online` (the host in a co-op session only; the caller checks dev tools and redirected saves) the
+// enqueue shapes the request like the game's online producers (garagerules::OnlineShapedFlags: 0x800, category 2) before its
+// gate, which admits it as another player's online vehicle (or drops it); logged '[vshare] host: dev online request: ...'.
+bool DevSpawn(int kind, int variant, double dist, char* msg, std::size_t cap, bool online = false) noexcept;
 // Removal (the game's removal bit 0x2000) of the live vehicle nearest to our Sam within `max_m`, nobody on it; with `last`
 // the newest vehicle DevSpawn made instead (wherever it is).
 bool DevRemove(double max_m, bool last, char* msg, std::size_t cap) noexcept;
@@ -225,5 +242,23 @@ bool TruckDriverOf(std::uint32_t actor_id) noexcept;
 bool TruckCensus(int tag, double radius_m, char* msg, std::size_t cap) noexcept;
 // session.ini vehicle_mule_log (read at Install, whether or not the shared vehicles are on).
 bool MuleLog() noexcept;
+
+// ---------------------------------------------------------------- round 44 (M10 G82 / G85; docs/coop-session.md "Garages and online vehicles")
+// Guest: she mirrors the host's online vehicles (other players' vehicles, request flag 0x800) by id: the shared vehicles on and
+// vehicle_online_share=1. scene_sync sends kCap2OnlineVehicles while this holds. Her own online requests stay dropped.
+bool TakesOnlineVehicles() noexcept;
+// Any thread: `local_id` is one of the shared vehicles (host: a live unit of ours; guest: bound to the host's id, written to
+// host_id). Refreshed after each 10 Hz poll; false with the shared vehicles off.
+bool BoundHostIdOfLocal(std::uint32_t local_id, std::uint32_t* host_id) noexcept;
+// Game thread: the newest poll's live units per pool kind (1 roadster, 2 truck, 3 trike) and how many of them carry the in-garage
+// bit (unit +0x19C & 0x10). False (all 0) with the shared vehicles off or no poll.
+bool UnitCounts(std::uint16_t (&alive)[4], std::uint16_t (&garaged)[4]) noexcept;
+struct OnlineStats {
+    bool admitting = false;           // host: the enqueue admits online requests now
+    unsigned dropped = 0, admitted = 0;  // online requests at the enqueue
+    unsigned announced = 0;           // host: ADDs that carried an online entry
+    unsigned mirrored = 0;            // guest: online ADDs taken from the host
+};
+OnlineStats OnlineVehicleStats() noexcept;
 
 }  // namespace st::vshare

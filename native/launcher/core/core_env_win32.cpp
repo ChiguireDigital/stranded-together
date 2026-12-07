@@ -275,6 +275,13 @@ public:
         if (path) CoTaskMemFree(path);
         return out;
     }
+    std::wstring DocumentsDir() override {
+        PWSTR path = nullptr;
+        std::wstring out;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &path)) && path) out = path;
+        if (path) CoTaskMemFree(path);
+        return out;
+    }
     std::wstring TempDir() override {
         wchar_t buffer[MAX_PATH + 2]{};
         const DWORD n = GetTempPathW(MAX_PATH + 1, buffer);

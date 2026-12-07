@@ -1111,6 +1111,9 @@ Steam persona name. Names are never logged in full: the log shows `[tags] our na
 `[tags] partner name: 9 B fnv ... (session #1, sent by the host)`. `[steam] ready` now also logs only
 the persona's length and hash. With `name_tags=0` nothing is sent.
 
+**Round 38 (G36), reverted.** Flag bits 1 and 2 carried the partner status block (section 10.7); reverted at the user's
+request, the frame is the v1 layout again (bit 0 only).
+
 ### 10.4 Evidence (hidden, `-SeedSaves complete-100`, all exit 0, real saves unchanged, 0 uploads)
 
 | Run (`build-testenv\runs\`) | What it shows |
@@ -1132,11 +1135,15 @@ stick [V, by eye]. A one-frame lead or lag at full speed was not measured.
 - **The system pause menu.** Its flag (SystemPause, bit 28) is in the mask, and the tags were hidden
   under `Loading|SystemPause` while loading. But no run opened that menu: Esc posted to the window did
   nothing, and BACK opened nothing visible.
-- **Photo mode.** Its flag is unknown.
-- **The weapon selector.** It is not in the mask, so tags stay up.
+- **Photo mode.** Round 48 (M14 G122): its flag is [0x147BFCFC0]+0x10 (byte-checked); the tags hide in
+  photo mode (`[tags] hidden: photo mode`, run 20261206-152013-presence-echo). See coop-session.md
+  "Partner activity, the tag's gates, lifts and doubles".
+- **The weapon selector.** Round 48 (M14 G122): the tags hide on WeaponSelector (bit 7) by their own gate;
+  unit-tested only (no run opened the selector).
 - **Fonts.** Tags use the game's menu typeface (section 10.6), with Segoe UI merged in for the glyphs it
   lacks. Names in CJK, Hangul, Arabic or Thai, which neither covers, render as boxes. The game's own
-  per-language SST fonts are not merged yet.
+  per-language SST fonts are not merged yet. Round 48 (M14 G124): the game's Japanese, Chinese, Korean
+  and Arabic fonts are merged when the label needs them (run 20261206-152013-presence-echo: a CJK tag).
 - **HDR back buffers.** Colours are written as raw UNORM, the known overlay limitation.
 - **The anchor on other bodies.** 0.36 m over the head joint fits Sam; the gap over a head of
   another shape (hair, hats) was not measured per character. The hologram and the marker keep the
@@ -1207,6 +1214,22 @@ Not covered:
 - CJK, Hangul and Arabic names: the game's SST fonts could be merged the same way.
 - Kerning.
 - A game build whose font differs: the GUID check falls back to Segoe UI.
+
+### 10.7 Partner status (round 38, roadmap G36): reverted
+
+Reverted at the user's request (2026-12-04): native UI only; the nametag shows the name only. Round 38 sent each player's
+health, blood, stamina, battery, boots and down code in an 8-byte block on STN1 (flag bits 1 `kNameVitalsOk` and 2
+`kNameVitals`) and drew a health bar and a status line under the partner's name, plus a "<partner> is down / in the Seam /
+back" banner. All of it was removed: the drawing (`overlay_tags.cpp` `Tag::sub` / `bar`), the banner (`nametags::StatusBanner`,
+`scene::View::status`, coop_session's `PartnerStatusBanner`), the wire block and its link plumbing (`SetLocalVitals`,
+`PeerVitals`, `PeerTakesVitals`), `vitals_rules.hpp`, its unit test (net_tests `TestVitals`) and the hidden-run ops
+`name_tags 4` / `name_tags 5`. The tag is the one of section 10.1 to 10.6 again (the name, "Host" / "Guest" without one).
+STN1 is the v1 frame (bit 0 only); a build of round 38 would send the block only to a peer that set bit 1, which this build
+never sets, and HELLO refuses mixed builds anyway. The byte-checked Sam fields it read (DSPlayerEntity +0x54E0 status:
+health +0xC0 / max +0xC4, blood +0xDC / max +0xE0, stamina +0x108 / max +0x104; +0x54C8 equipment: battery +0x4810 / max
++0x4814; the worn boots +0x368, durability +0x33C + +0x32C over +0x334 + +0x330) stay recorded here for a later native
+display. `dev_kill <h>` (a damage, he lives) stays as a dev tool. History: `20261204-022352-two-games-partner-status` PASS
+(protected), the scenario retired.
 
 ## 11. Player collision: you cannot walk through your partner
 
@@ -6506,6 +6529,10 @@ CreateEntity `0x1423806A0` is game_api's.
   (cutscene props, `two-games-weapons`). Not tried in a run: the bola gun, grenade launchers, sticky gun, maser gun, the
   strand, the left hand; they take the same path (any `ds/entities/weapons/` resource).
 - An item the receiver's own game does not have loaded (not in its inventory) is not drawn (`not in our own inventory`).
+  *Round 46 (M12 G102): it is now: the receiver streams the item's own DSWeaponEntityResource by its STR1 path + GUID through
+  the game's streaming manager (only the resource is loaded; no DSWeaponEntity is made, so 17.4's crash cannot happen) and
+  makes the held clone from it, else draws its class's cutscene prop ([coop-session.md](coop-session.md) "Held items the
+  receiver does not own"; runs `20261206-043748-two-games-held-stream`, `20261206-044552-two-games-maser-shots`).*
 - R's vtables and lists are changed for the length of one CreateEntity call on the game thread; a worker thread that read
   R's vtable in that window would see an EntityResource (not seen; the window is one call).
 - The tool's effects (the PCC's and the anchor's build holograms, the spray's mist, sounds) stay on the player's own screen.
@@ -7755,6 +7782,130 @@ her side): her backpack with the cases and the wooden crate at her hip, as on he
 no crate or case on her, B2 back; D1 (the reps unbound) no crate on her, D2 (bound) the crate back; C1 / C2 (her screen of the
 host's Sam): his backpack and hip pieces drawn, C1b without. C4 / C4b frame his back too closely to tell a difference.
 
+### 39.10 Round 40 (M6 G54): every carried piece with the game's own model (`session.ini cargo_exact`, default 1)
+
+Before, only the hip crates and the cases / ladders on the back were drawn with the baggage config's own model; every
+delivery was a cutscene case prop of about the same size, the models without a prop (7-9, 11-12, 23-26, 28) were not drawn,
+Delicate (case 13) was not drawn at all, and the arms and hands were never sent.
+
+**The game's chooser** [V: Ghidra]. A carried piece's model comes from `FUN_142C5AD70(config, list item, personal)`, called
+through the wrapper `0x142C5ACC0`. The wrapper first looks the NameCode up in a per-code override table of the baggage
+manager (`+0x46DFB0` count, `+0x46DFB8` data; entry `+0x28` count, `+0x30` hashes, `+0x38` the model resource) and returns
+that model when set. `personal` is the piece's own flags, DSBaggage2 `+0x204` bit 5 (the caller `0x142C4A20F`: `mov edi,
+[rdx+204h]` ... `shr edi,5` ... `and r8b,1`, call at `0x142C4A235`), not the list item's attribute. The chooser, in order:
+
+- NameCodes 0x093F5C71, 0x7B54DF72, 0x68042C86, 0x1A6FAF85, 0x4EA5CB6E, 0x3CCE486D: 18 MaterialSmall; 0x03E867FC, 0x7183E4FF,
+  0x62D3170B, 0x10B89408, 0x4472F0E3, 0x361973E0: 29 HalfLifeCube.
+- Case 18 (ToxicGas): 30 PoisonGas.
+- Volume 3: case 9 21 MaterialBarrel; else contents byte `+0x3C` 3 (a bomb) 22 BombBarrel; else 13 Barrel.
+- Case 1 13; case 2 15 / 16 / 17 by volume (0, 1, else); case 6 (BodyBag) the config's DeadBodyBagModelResources (`cfg
+  +0x258`, not one of the 31: G51); case 9 18 / 19 / 20 by volume 0..2; case 10 11 Cart; case 11 7 PostBuilder; case 12 14;
+  case 17 volume 0 27 SmallDelicate.
+- Anything else (Normal 0, **Delicate 13**, LivingThing 16, a Material or SmallDelicate of another volume): by volume 1 2 / 5,
+  2 3 / 6, else 1 / 4 (personal second); personal is forced off for NameCodes 0x1A8B69F4, 0x4E410D1F, 0x3C2A8E1C.
+
+`cargorules::GameModel` is that chooser branch for branch (the override table is not mirrored); `ModelName` now has the
+enum's 31 names (table `0x143DD0D50`). `ModelFromCase` (v0.7's approximation, still the value for an older partner) maps case
+13 like Normal.
+
+**The wire.** A new STC1 flag, `kGearCargoExactCap` (bit 6, no block): our frames carry it while we can draw every piece
+(`cargo_exact` on, `waist_cargo` on, `bagmodel::Available`). An older build masks it away (`kGearKnown`), so it is never
+sent the new values. To a partner whose newest frame carries it, the sender (`partner_gear.cpp` ReadItems,
+`cargorules::SendModelFor`) sends every piece of an `ExactCase` (the delivery cases, LivingThing 16, weapon cases 2, the
+construction machine 11, the ladder 12) on any carrier slot 1..7 as `kExact | GameModel`, reading the NameCode (`+0x34`),
+the contents byte and the piece's personal bit (byte-checked once: `[gear] the game's baggage model chooser verified
+(0x142C5AD70; personal: DSBaggage2 +0x204 bit 5)`; on a mismatch the attribute stands for it). A ladder in a hand (6 / 7)
+stays unsent (the `held_items` clone draws it); equipment (4), the cart (10) and the body bag (6) stay unsent. Without the
+flag the old `SendModel` values go out, unchanged (unit-tested for every slot, case and volume).
+
+**The receiver.** Each piece is a baggage model (`bag_model.cpp`, section 39.4 / 39.6). A model the set refused for the
+session (no mesh, collision, validation) or a `bag_model` that is not available falls back to the cutscene case prop of the
+same model (`cargorules::CutsceneFallback`; none for the hip crates 14-17, so never a white case at the hip).
+
+**Logs.** `[config] waist_cargo=1 cargo_cases_any_slot=1 cargo_exact=1`; `[gear] cargo_exact=1: every carried piece ...`;
+on a change, `[gear] our carried cargo: n piece(s) sent as the game's own baggage model to a partner that draws them all
+(kGearCargoExactCap): back a, arms b, hips c, hands d: 15 weapon case S (wsm0), ..., 30 PoisonGas` (or `(off: the partner's
+frames lack kGearCargoExactCap)`); `gear 0`'s piece lines end `sent 0x9E 'PoisonGas' (personal 0)`; the receiver's `baggage
+model ... of the config's model 30 ('PoisonGas')`; `gear 36 2` adds `cargo_exact 1 (our frames carry kGearCargoExactCap 1,
+the partner's 1): the partner's n cargo piece(s), n as their own model, 0 on the cutscene fallback: #23 NormalMiddle (own
+model) joint 0 shown; ...`. `gear 36 8 <0|1>` switches `cargo_exact` at run time. `bag_model`'s status counts every model
+(`by model 2:1 14:1 ...`).
+
+**Proof** (`two-games-cargo-exact`, run `20261204-135740-two-games-cargo-exact`, complete-100, guest profile-only, PASS, 77 steps,
+saves unchanged, 0 game-server writes, Steam stats guard ok). Both frames carried the flag; the chooser check passed on both.
+dev_cargo gave the host a Normal M case (list entry 1) and a ToxicGas case (entry 7, case 18 volume 3, 30 kg). The host sent
+`7 piece(s) ...: back 5, arms 0, hips 2, hands 0: 15 weapon case S (wsm0), 15 weapon case S (wsm0), 16 weapon case M (wmd0),
+2 NormalMiddle, 30 PoisonGas, 15 weapon case S (wsm0), 14 folding ladder (flad)`; the guest made `model 2 ('NormalMiddle')`
+and `model 30 ('PoisonGas')`, and her `gear 36 2` listed all 7 `(own model) ... shown`, 0 on the fallback. Then 12 Normal S
+cases more: all 19 of his pieces drawn as their own model. Stills: the guest's A1-A3 (his back and side, the yellow
+PoisonGas cylinder across his backpack) and B1-B3 (the stack of 12 small cases above it) match the host's own H0 / H1.
+
+**Not proven / left open.** The catalogue (`dev_cargo 5`, now by case and volume with the model each is drawn with, and the
+Personal items by case) has no Delicate (case 13) item outside Personal: case 13 is unit-tested only. No run has drawn cargo
+on the arms or hands: complete-100's arm slots (types 2 / 3) hold equipment (case 4, not sent), and every dev_cargo piece
+lands on the back (19 pieces on slot type 1 after the overload). The catalogue's SmallDelicate example (1727491467) given the
+same way lands in the world 1262 m from Sam (`+0x21 1`, no holder), so it is not on dev_cargo's list. The per-NameCode
+override table and the body bag (G51) are not mirrored.
+
+### 39.11 Round 40 (M6 G55): the cargo's condition (`session.ini cargo_cond`, default 1)
+
+**What the game keeps.** A baggage's contents life is the float at `+0x34` and its coating the float at `+0x30`; the maxima are
+the list item's u32 ContentsDurability (`+0x54`) and CaseDurability (`+0x58`). The script exports `DSBaggage2.GetContentsLifeRate`
+(`0x142CD1FE0`) and `GetCoatingLifeRate` (`0x142CD1F90`) return the ratio clamped to 0..1 (0 when the durability is 0). The
+reads copy them exactly; both are byte-checked (36 bytes each) before anything is read, else `[gear] the game's cargo condition
+getters do not match this game build: no cargo condition is read or sent`. Other contents fields seen there (not sent): the
+damage type `+0x3C`, case type `+0x3B`, volume `+0x3E` (list item).
+
+**The wire.** STC1 flag bit 7 `kGearCargoCondCap`: this build takes the trailer. To a partner whose frames carry it (or the
+debug body), the frame ends in `u8 version (1) | per cargo item, in item order: u8 life | u8 coat`, each 0..200 (half-percent)
+or 0xFF (unknown: no durability, or not read). Its presence is the frame's length (exactly the items, or the items plus the
+whole trailer with the flag); another version, a byte over 200 but 0xFF, or any other length is refused. Left out when the
+frame would not fit one link message (1144 bytes). Not in the layout hash (a worn piece is not a new layout). An older build
+masks bit 7 away and its decoder wants the exact size, so it is never sent the trailer.
+
+**Shown.** Log only, by the native-UI-only rule: no overlay mark. A damaged look on the drawn piece was not done: no damage
+shader or texture variant of the baggage models is known (open). `cargorules::CondWatch` logs a piece once its life or coating
+moves 5 % or more, reaches 0, or becomes (un)known; a new layout or count starts a new baseline (`n piece(s) in this layout,
+k worn`).
+
+**Logs.** `[gear] cargo_cond=1: ...`; `[gear] the game's cargo condition getters verified (...)`; `[gear] our carried cargo: the
+condition of n piece(s) read (k worn: contents life or coating under 100%)`; `[gear] the partner's frames carry|do not carry the
+cargo condition flag and carry|do not carry its cargo's condition (...)`; `[gear] partner cargo condition: piece #i (<model>):
+life a% -> b%, coating c% -> d%`. `gear 36 2` adds ` life L% coat C%` per partner piece; `gear 36 10 <0|1>` switches it.
+`dev_cargo 7 <percent>` (sandboxed saves) wears the newest given piece on Sam.
+
+**Proof** (`two-games-cargo-cond`, run `20261204-142624-two-games-cargo-cond`, complete-100, guest profile-only, PASS, 40 steps,
+saves unchanged, 0 game-server writes, Steam stats guard ok): the host's Normal M case (900 / 900) worn to 540 then 225; the
+guest's log `piece #23 (NormalMiddle): life 100.0% -> 60.0%, coating 100.0% -> 60.0%`, then `60.0% -> 25.0%`. Unit tests:
+`st_net_tests` (TestGearCond), `st_cargo_rules_tests` (TestCond).
+
+### 39.12 Round 40 (M6 G51-G53): the body bag, bombs and living cargo [V: catalogue + runs `20261204-145322-two-games-cargo-story`, `20261204-145740-two-games-cargo-story`; Ghidra for the chooser]
+
+* **Baggage, not entities.** All three are DSBaggage2 pieces with a `DSGameBaggageListItem`: the body bag is case 6
+  (`+0x3B`; 10 list items, volume 4+, 45-55 kg), living cargo case 16 (7 items, volume 2, contents byte `+0x3C` 6), a bomb the
+  contents byte 3 (2 items, case 1 volume 3, 80 kg). `cargorules::StoryOf` names them; `dev_cargo 5` lists them with their
+  model.
+* **The body bag's model.** The chooser `0x142C5AD70`'s case 6 branch (`0x142C5AE80`: `mov rax,[r9+258h]; mov rax,[rax];
+  ret`) returns the first entry of the baggage config's `DeadBodyBagModelResources` (`+0x250` i32 count, `+0x258` the array):
+  a `SkinnedModelResource` outside the 31 EDSBaggage2Model entries (`[cfg+0x1A0]`). bag_model.cpp reads it with the 31
+  (`[gear] baggage models: the body bag (DeadBodyBagModelResources[0], config +0x258): ok (1 model(s), ...)`, both games in
+  both runs), makes it as model 31 (`cargorules::kBodyBag`, `kDrawModels` 32; the chooser branch byte-checked on first use,
+  a mismatch refuses only the body bag), and partner_gear's bag keys run to 32. The wire value is `kExact | 31` (0x9F); an
+  older receiver refuses it (draws nothing). No cutscene-case fallback (a body is no case prop). Not yet seen drawn: no
+  give puts a body bag on Sam (below).
+* **The bomb** of volume 3 is 22 BombBarrel (G54's mirror of the chooser): run `20261204-145740-two-games-cargo-story` drew the host's 80 kg bomb
+  on his partner body on the guest's screen (`baggage model ... of the config's model 22 ('BombBarrel')`, collision off on the
+  copy, `partner hip prop 23 'BombBarrel': live, shown`; still C1). **Living cargo** is 3 NormalLarge (drawn on his back,
+  stills A1 / A2 of the same run). Mama (00430) and the artist (00240) are not verified to be case 16 pieces.
+* **The chooser's NameCode overrides** (wrapper `0x142C5ACC0`: manager `+0x46DFB0` count, `+0x46DFB8` entries with `+0x28`
+  code count, `+0x30` codes, `+0x38` model resource; byte-checked at `0x142C5ACC0`, `0x142C5AD00`, `0x142C5AD32`) are now
+  logged by the catalogue: 0 entries on complete-100, so `GameModel` not mirroring them changes nothing there; whether a story
+  point fills the table is not known.
+* **A given body bag does not reach Sam.** `CreateAndAddBaggageToPlayer(272622779, 1)` made the piece (`+0x21 1`) 1262 m
+  from Sam on no holder, the same spot as the SmallDelicate example in `20261204-135152`, with a 0.3 s `Loading|SystemPause`
+  on the host (his partner body torn down and respawned). `dev_cargo 3 1` (pick-up by id at any distance) is the next try;
+  the real case is the story's own pickup on the `ep1-order03-pickup` seed.
+
 ## 40. Her suit colour stuck, and Fragile in the colour menu (round 15)
 
 The user (guest, Fragile, v0.28.0, Local test): "i cant change fragiles color i changed it to pink a few runs ago and now
@@ -8190,6 +8341,16 @@ the host's cutscene plays, so the host's story never runs ahead of a guest who i
 - **Linked**: both games in the same scene (the same non-zero GUID within 5 s): nobody is held.
 - **Release**: the host's cutscene ends, the link is lost, no CUT for 3 s, a new link session, the 10 min cap, or a
   setting off.
+- **Keep playing** (round 38, M4 G33): also after `cutscene_hold_max_s` (default 60 s; 0: the 10 min cap only) of the host's
+  cutscene, or at once by the F9 menu's Keep playing (`scene 9` in hidden runs), for that cutscene only; the banner stays:
+  `<partner> is in a cutscene: you keep playing (N s)`, and while held it counts down (`... (12 s; you go on in 48 s)`).
+- **Round 40 (native UI):** the banner box is off for players (`overlay_banners=0`); the banner text stays the dev view
+  (the F9 menu header's `Notice: ...`). The player gets one line in the game's info log per situation, without the seconds:
+  `<partner> is in a cutscene`, held `<partner> is in a cutscene: you wait until it ends (at most N s)` (N the fixed
+  `cutscene_hold_max_s`), kept `...: you keep playing`; a held cutscene ends with `<partner>'s cutscene is over: you go on`.
+  The same goes for the sections, the host's Knot Space / Game Over, the faint and the regroup offer (its "(N s)" left out).
+  The rules: notice_rules.hpp; docs/coop-session.md "Notices as info-log lines". Built; the cutscene lines not run yet.
+  docs/coop-session.md "Section follow".
 
 ### 44.4 Log lines
 
@@ -8341,8 +8502,8 @@ host's newest pose: `sync::PartnerNewestPose` (player_sync.cpp); the story-follo
   fix: a try refused by the world gate's Sam step (`Sam is not free: ...`: on a vehicle, in a menu, asleep, a ground snap;
   `storyjump::FollowRefusedOnSam`, `FollowRefused(..., local)`) waits as `FollowStage::waiting_local`: a banner only, never
   held, since the hold's input block would keep the player from getting off the bike or out of the menu. The host in
-  another open region: a banner only ("<host> is in the East: you follow them there"). Knot Space, Game Over and the staff
-  roll hold as before.
+  another open region: a banner only ("<host> is in the East: you follow them there"). Knot Space and Game Over hold in a
+  linear section only (round 38, M4 G33: a banner only in the open world); the staff roll holds as before.
 
 ### 46.1 The host's area tracker
 
@@ -8383,7 +8544,9 @@ AREA for 10 s lets its section hold go. scene_rules.hpp is a wire file (a new bu
 | in a section | in the same area (by the host's save) | free | free |
 | back in the open world | still in a linear area | held: "<host> is back in the open world: you follow at their next save" | free |
 | the section ended, this game was held through it (no save inside) | open world | held 10 s: "<host> is back in the open world: you go on in N s", then free (the host's exit save follows) | free |
-| Game Over / Knot Space / the staff roll | any | held: "<host>'s game is over: you wait for the retry", "<host> is in Knot Space: you wait until they are back", "<host> watches the staff roll: you wait until it ends" | banner |
+| Game Over / Knot Space, the host in a section or this game in a linear area | any | held: "<host>'s game is over: you wait for the retry", "<host> is in Knot Space: you wait until they are back" | banner |
+| Game Over / Knot Space, both in the open world (round 38, M4 G33) | open world | banner only: "<host>'s game is over", "<host> is in Knot Space" (the input stays free; a countdown or region row above still wins) | banner |
+| the staff roll | any | held: "<host> watches the staff roll: you wait until it ends" | banner |
 | Subspace (StaySubspace) / a boss battle | any | banner "<host> is in Subspace" / "<host> is in a boss battle" (round 35: none while the guest is in the same synced boss fight, shared or puppet), only when no row above holds or shows (a boss inside WW1 keeps the section's hold and text) | banner (the same) |
 
 Names: WW1, WW2, Vietnam ("a flashback (...)"), the Beach, Frange ("Frange (the firing range)"), nightmare 1 / 2 / 4 ("a

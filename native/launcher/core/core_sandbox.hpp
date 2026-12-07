@@ -119,8 +119,51 @@ struct HostBackupReport {
 };
 std::wstring HostBackupsDir(const InstancePaths& paths);   // <M>\backups
 // stamp: FormatStamp of the local time (yyyyMMdd-HHmmss; digits and '-' only).
+// Round 49 (M15 G133 = M2 G23): `reason` goes into backup.json ("co-op": before a game you host; "restore": made by
+// RestoreHostBackup before it replaces your saves, so a restore can be undone) and `restored_from` (the backup being
+// restored) is written next to it and never pruned by this call.
 bool BackupHostSaves(const InstancePaths& paths, const std::wstring& real_root, std::uint32_t account, const std::string& stamp, int keep,
-                     HostBackupReport& report, std::string& error);
+                     HostBackupReport& report, std::string& error, const char* reason = "co-op",
+                     const std::wstring& restored_from = std::wstring());
+
+// ---- Round 49 (M15 G133 = M2 G23): Tools > Save backups (docs/coop-session.md "Undo a session") ----
+struct HostBackupInfo {
+    std::wstring name;                      // the folder below backups\ (yyyyMMdd-HHmmss[-N]): RestoreHostBackup's argument
+    std::wstring dir;
+    std::uint64_t seq = 0;
+    std::string reason = "co-op";           // "co-op" (also a backup.json from before round 49) / "restore"
+    std::wstring restored_from;             // reason "restore": the backup that was restored then ("" otherwise)
+    std::vector<std::uint32_t> accounts;    // the account folders in it (DeathStrandingDC\<digits>)
+    int slots = 0;                          // save slot folders holding checkpoint.dat
+    int files = 0;
+    std::uint64_t bytes = 0;
+};
+// Our complete backups (backup.json with our product, a stamp name, no link), newest first (by seq, then name).
+std::vector<HostBackupInfo> ListHostBackups(const InstancePaths& paths);
+// "2026-12-06 18:02:03" (the local time in a backup's name; " (2)" for a -2 in the same second); the name itself otherwise.
+std::string BackupWhen(const std::wstring& name);
+
+// Puts a backup back: <real_root>\DeathStrandingDC\<account>\ becomes exactly the backup's
+// DeathStrandingDC\<account>\ (every slot, profile\, the settings files: what was not in the backup is gone, what was is
+// back), with Steam's own steam_autocloud.vdf of the current folder kept as it is. Nothing else of the real tree is touched
+// (other accounts, DeathStranding\, Steam's own folders and remotecache.vdf are never read or written).
+// In order: refused (nothing changed) for a name that is not one of our backups, a backup without THIS account's folder
+// (another Steam account's saves), a link (junction, symbolic link) anywhere in the backup's account folder or the current
+// one, overlapping folders; then the current account folder is backed up first (BackupHostSaves reason "restore", the
+// restored backup never pruned): when that fails nothing is changed; then the backup is copied next to it
+// (<account>.st-restore), the current folder renamed aside (<account>.st-old) and the copy renamed in (a failed rename puts
+// the old folder back); the result is compared file by file with the backup (SHA-256); the old folder is deleted.
+// The CALLER refuses while the game runs (the model: AnyGameRunningIn, a session, the local test, an update).
+struct HostRestoreReport {
+    std::wstring undo_dir;      // the backup of your saves made first ("" when there was no account folder to back up)
+    int slots = 0;              // slots restored
+    int files = 0;              // files restored
+    bool kept_autocloud = false;   // steam_autocloud.vdf of the current folder kept
+    bool verified = false;      // the restored folder matches the backup (SHA-256 of every file)
+    bool old_left = false;      // the replaced folder (<account>.st-old*) could not be deleted (the undo backup holds it)
+};
+bool RestoreHostBackup(const InstancePaths& paths, const std::wstring& real_root, std::uint32_t account, const std::wstring& name,
+                       const std::string& stamp, int keep, HostRestoreReport& report, std::string& error);
 
 // SaveTreeManifest's lines without the save slots (any path with a slot folder in it): the host's files the game does
 // not write as saves (profile, settings). Pure. M1.8: hashed before and after a host's game.

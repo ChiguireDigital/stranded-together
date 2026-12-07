@@ -30,7 +30,7 @@ waitnew 3 \[world\] check: type 22 within 60 m: 0
 action dev_build 22 1 12
 waitnew 5 \[world\] dev build: id [0-9]+ type 22 \(zipline\) anim 1 .* offline 1
 waitlog 5 \[world\] host: new structure hid [0-9]+ type 22 \(zipline\) origin host anim 1 printer 1 offline 1 -> ADD
-@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 22 \(zipline\) anim 1 printer 1 \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 22 \(zipline\) anim 0 printer 0 mode loaded \(the host's build\)
 @guest action world_sync 15 10166
 ?@guest until 20 150 \[world\] camera aimed #1 => pad none 200 rx=32767
 wait 1500
@@ -47,7 +47,7 @@ screenshot H2-host-builds-6s
 @guest action dev_build 22 1 16
 @guest waitnew 5 \[world\] dev build: type 22 \(zipline\) .*held for the host
 @guest waitlog 10 \[world\] guest: local build type 22 \(zipline\) held, request #1 sent
-waitlog 10 \[world\] host: the guest's build #1: created hid [0-9]+ type 22 \(zipline\) offline 1 anim 1 printer 1 \(dev\)
+waitlog 10 \[world\] host: the guest's build #1: created hid [0-9]+ type 22 \(zipline\) offline 1 anim 1 printer [01] \(dev\)
 waitlog 10 \[world\] host: new structure hid [0-9]+ type 22 \(zipline\) origin guest anim 1 printer 1 offline 1 -> ADD
 @guest waitlog 10 \[world\] guest: build #1 confirmed as hid [0-9]+
 action world_sync 15 10167

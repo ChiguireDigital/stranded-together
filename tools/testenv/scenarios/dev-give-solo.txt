@@ -47,7 +47,7 @@ action dev_status 0
 waitlog 5 \[dev\] status: world tools: refused: this game plays on its real save
 action dev_status 1 0
 action dev_status 0
-waitlog 5 \[dev\] status: world tools: allowed
+waitnew 5 \[dev\] status: world tools: allowed
 # ---- the Dev tools page with the Give buttons
 menu open
 action dev_status 2

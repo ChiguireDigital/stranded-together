@@ -282,7 +282,44 @@ void TestView() {
     CHECK(T::FeelGate(in, true).why == T::Why::cleared);
 }
 
+// Round 47 (M13 G109): the boss tar's episodes (boss_puppet's tar mirror) count up from 0xE000 and wrap below the test's.
+void TestBossEpisode() {
+    CHECK(T::NextBossEpisode(T::kBossEpisode0 - 1) == T::kBossEpisode0);
+    CHECK(T::NextBossEpisode(T::kBossEpisode0) == T::kBossEpisode0 + 1);
+    CHECK(T::NextBossEpisode(T::kTestEpisode0 - 1) == T::kBossEpisode0);
+    CHECK(T::NextBossEpisode(0) == T::kBossEpisode0 && T::NextBossEpisode(0xFFFF) == T::kBossEpisode0);
+    static_assert(T::kBossEpisode0 < T::kTestEpisode0, "the boss episodes stay below the test's");
+    // a boss HUNT goes through the codec as a partner's (no test flag)
+    R::BtsHunt u;
+    u.kind = R::kHuntUp, u.episode = T::kBossEpisode0, u.center[0] = -693.1f, u.center[1] = 148.1f, u.center[2] = 103.0f, u.radius = 30.0f;
+    std::uint8_t buf[R::kBtsHuntSize];
+    const std::size_t n = R::EncodeHunt(0, u, buf, sizeof(buf));
+    R::BtsHunt d;
+    CHECK(n == R::kBtsHuntSize && R::DecodeHunt(buf, n, d) && d.episode == T::kBossEpisode0 && d.flags == 0 && d.radius == 30.0f);
+}
+
+// Round 47 F0 (review lesson 11): the boss tar holds the view only while the view is still its own and up. Its feed stopped without
+// a CLEAR (the view expired after 3 s), the view replaced or a load's reset: down, a partner's HUNT is taken again.
+void TestBossTarHolds() {
+    CHECK(T::BossTarHolds(true, true, true));
+    CHECK(!T::BossTarHolds(true, true, false));   // expired: no feed for 3 s
+    CHECK(!T::BossTarHolds(true, false, true));   // the view is another source's now
+    CHECK(!T::BossTarHolds(false, true, true));   // never up
+    // the expiry the check relies on: a boss feed that stops is down kMarkLifeMs after its last feed
+    R::HuntView v;
+    R::BtsHunt u;
+    u.kind = R::kHuntUp, u.episode = T::kBossEpisode0, u.center[0] = 10.0f, u.radius = 30.0f;
+    v.Take(u, 1000);
+    CHECK(v.up && T::BossTarHolds(true, true, v.up));
+    v.Expire(1000 + R::kMarkLifeMs);
+    CHECK(v.up);
+    v.Expire(1000 + R::kMarkLifeMs + 1);
+    CHECK(!v.up && !T::BossTarHolds(true, true, v.up));
+}
+
 int main() {
+    TestBossEpisode();
+    TestBossTarHolds();
     TestHello();
     TestGate();
     TestInside();

@@ -13,6 +13,7 @@
 #include "coop_session.hpp"
 #include "link.hpp"
 #include "log.hpp"
+#include "native_ui.hpp"
 #include "suit_defaults.hpp"
 #include "tex_blob.hpp"
 #include "tex_hash.hpp"
@@ -99,6 +100,7 @@ unsigned g_made_for_pending = 0;       // made here for the pending look
 std::uint64_t g_recipes_rx = 0, g_made_here = 0, g_made_fail = 0;
 std::string g_no_make_logged;
 bool g_extract_told = false;           // the host player was told once to press Extract textures
+double g_budget_rx_post_ms = -1e300;   // round 40: the host's info-log line for the guest's budget pause (once per budget window)
 
 std::string Hex8(const std::uint8_t* id) { return tx::Hex(id, 4); }
 
@@ -288,7 +290,10 @@ void TellExtract(const char* why) {
                       : "quit the game and press Extract textures in the launcher on this PC, then they are made here in about a second");
     coop::SetVehicleNotice(not_extracted ? "Fragile's colours arrive slowly until your textures are extracted: the launcher does it when the game is closed"
                                          : "Fragile's colours arrive slowly: quit and press Extract textures in the launcher to fix it",
-                           false, static_cast<double>(link::NowMs()) + 10000.0);
+                           false, static_cast<double>(link::NowMs()) + 10000.0);   // the developer banner box (overlay_banners=1)
+    // Round 40 (native UI): the player's line (once a session, g_extract_told).
+    nativeui::Post(not_extracted ? "Co-op: Fragile's colours arrive slowly until your textures are extracted (the launcher does it when the game is closed)"
+                                 : "Co-op: Fragile's colours arrive slowly: quit and press Extract textures in the launcher");
 }
 
 void OnLook(const twire::Look& m) {
@@ -595,6 +600,10 @@ void HostTick(double now_ms) {
                 Log("[tex] the guest paused sending its textures (%s, %s): the previous look stays until it resumes (within 10 min)", Hex8(r.id).c_str(),
                     twire::CodeName(r.code));
                 coop::SetVehicleNotice("Fragile's textures: your partner's newest edits arrive in a few minutes (texture budget)", false, now_ms + 8000.0);
+                if (now_ms - g_budget_rx_post_ms >= kBudgetWindowMs) {   // one RESULT per paused texture: one line a window
+                    g_budget_rx_post_ms = now_ms;
+                    nativeui::Post("Co-op: your partner's newest Fragile texture edits arrive in a few minutes");
+                }
             }
             break;
         }
@@ -767,6 +776,7 @@ void GuestTick(double now_ms, bool in_world) {
                 Send(buf, twire::EncodeResult(r, buf, sizeof(buf)));
             }
             coop::SetVehicleNotice("Fragile's textures: your newest edits reach your partner in a few minutes (texture budget)", false, now_ms + 8000.0);
+            nativeui::Post("Co-op: your newest Fragile texture edits reach your partner in a few minutes");   // once a window (g_budget_told)
         }
         return;
     }

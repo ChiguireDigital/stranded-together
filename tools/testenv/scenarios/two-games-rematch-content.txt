@@ -1,0 +1,72 @@
+# Round 47 (M13 G113, docs/coop-session.md "Story content and rematches"): a DC rematch in the host's orders is seen on both games
+# with its co-op path, and the guest gets one line in her game's own info log (the user's native-UI rule: no banner). Two games,
+# hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-rematch-content -SeedSaves story-pack -GuestSeed profile-only -Id g113-rematch
+# The launcher's Local test files (section_content=1 the default; the puppet Higgs is the default path). The host's route is
+# two-games-boss-puppet-higgs's: story point 14 (post-game, no order in progress), the Beach at b01 (the guest stays where she is:
+# section_follow=0, so she is not in his synced fight, where the game's HUD hides its info log; run 20261206-092310 saw her line
+# held there and dropped), the rematch 20615 started on the host (no scene: the order in progress is all the watch needs). Both games' catalogue
+# row for 20615 (section_content 1), then the host's "your rematch started" and the guest's "the host's rematch started" with the
+# path "puppet", her notice #1 queued and posted into her game's info log ("[nativeui] post: ..."). Never a notice for a baseline,
+# never a second notice; no game-server write; the real saves unchanged.
+# covers: section-content enemies story section-follow
+role host
+graphics low
+timeout 300
+launcherini local-test
+@guest ini section_intro_link=0
+@guest ini section_follow=0
+start story 14 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitplayer 60
+waitlog 10 \[content\] host: story content and rematch watch on \(6 story items, 12 rematches catalogued; log only\)
+@guest waitlog 10 \[content\] guest: story content and rematch watch on \(6 story items, 12 rematches catalogued; the host's starts are one line in your info log\)
+wait 3000
+action dev_god 2
+?@guest action dev_god 2
+# ---- the catalogue row and the path on both games
+action section_content 1 20615
+waitlog 5 \[content\] section_content 1: id 20615 \(Order 65, no episode, area 600\): the Higgs rematch \(20615\), Higgs, base 615; co-op path here: puppet
+@guest action section_content 1 20615
+@guest waitlog 5 \[content\] section_content 1: id 20615 \(Order 65, no episode, area 600\): the Higgs rematch \(20615\), Higgs, base 615; co-op path here: puppet
+@guest action section_content 1 60
+@guest waitlog 5 \[content\] section_content 1: mission id 60 is not catalogued
+action story_order_id 0 20615
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] order id 20615:
+# ---- the host to the Beach at b01; the guest stays (section_follow=0)
+log HOST: AREA JUMP TO 600 AT b01
+action story_area 600 b01
+waitlog 10 \[story\] area jump: arrival set to ch_area_locator_b01_from_04_m00610
+waitlog 90 \[story\] area jump: in area 600 after
+wait 5000
+@guest action section_content 0
+@guest waitlog 5 \[content\] section_content: guest on; in progress: none \(0 starts, 0 ends\); notices 0 \(0 queued\)
+# ---- the rematch on the host only
+log HOST: ORDER ID 20615 START
+untilnew 60 5000 \[story\] order id 20615: .*; start gate free => action story_order_id 0 20615
+action story_order_id 1 20615
+waitlog 40 \[story\] order id 20615 started: attempt 4 after
+waitlog 10 \[content\] host: your rematch started: id 20615 \(Order 65, no episode, area 600\): the Higgs rematch \(20615\), Higgs, base 615; co-op path here: puppet \(her puppet Higgs
+@guest waitlog 15 \[content\] guest: the host's rematch started: id 20615 \(Order 65, no episode, area 600\): the Higgs rematch \(20615\), Higgs, base 615; co-op path here: puppet
+@guest waitlog 15 \[content\] guest: notice #1: ".* started the Higgs rematch \(20615\): you see the boss there and your hits count" \(queued for the info log\)
+@guest waitlog 15 \[nativeui\] post: .*started the Higgs rematch \(20615\): you see the boss there and your hits count
+@guest screenshot 01-guest-notice
+wait 3000
+@guest action section_content 0
+@guest waitlog 5 \[content\] section_content: guest on; in progress: 20615 \(1 starts, 0 ends\); notices 1 \(1 queued\)
+@guest nolog \[content\] guest: notice #2
+@guest nolog \[content\] guest: notice #1: .*not posted
+@guest nolog \[story\] area jump: in area 600
+@guest nolog \[content\] guest: .*in progress \(at the first read\)
+nolog \[content\] host: .*in progress \(at the first read\)
+nolog \[story\] byte check FAILED
+@guest nolog \[story\] byte check FAILED
+nolog \[story\].*FAULT
+@guest quit
+wait 2000
+quit

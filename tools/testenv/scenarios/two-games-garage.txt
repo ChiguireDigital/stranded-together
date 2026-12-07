@@ -1,0 +1,94 @@
+# Round 44 (M10 G82 + G85, docs/coop-session.md "Garages and online vehicles"): the garages and the online vehicles in a
+# host_save=1 session, hidden, on the launcher's own Local test files (both games sandboxed; dev tools on):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-garage -SeedSaves complete-100 -GuestSeed profile-only
+# Both Sams start at the complete-100 save's place, beside the Mountain Knot garage lift (vehicle-garage-scout).
+# A. Both games: the garage module on (6 byte checks: StoreVehicleToParking 0x142D6EEA0, its mode / lift sites, the lift
+#    getter, the slot commit's facility and store test), the partner's scene CAPS (kCap2Garage, kCap2OnlineVehicles); the
+#    host's online-vehicle admission line logged once her CAPS arrived ('admitted (the guest mirrors them)'; round 45: the
+#    start-up line '(no partner known yet)' no longer satisfies it); the host's first PARK; the guest's census vs the host's: EQUAL (the live units per
+#    kind, the units with the in-garage bit, and the 9 parking slots when both managers serve the same facility).
+# B. The guest summons a trike through her game's own request path (her gate drops it, REQ, the host's game spawns it, ADD,
+#    her exact-id mirror): the counts move in both worlds and the census is EQUAL again.
+# C. The store guard's decision (hidden runs cannot drive the garage menu): 'garage 3' takes the nearest shared vehicle as if
+#    it stood on the lift: the guest refuses it with the native info-log line, the host passes (his own garage).
+# D. (round 45, G85) a runtime online request at the host's enqueue: no hidden run gets one from the game (the online producers
+#    0x1434B3C20 / 0x1434B4660 place other players' vehicles from server data), so 'garage 4' (host; dev tools, redirected saves)
+#    asks the game's own spawn for a truck and the enqueue shapes its request like those producers' (flags 0xC0A: 0x800, category
+#    2): the host's gate ADMITS it (counter admitted >= 1), his diff sends ADD ... ONLINE (another player's), the guest mirrors it
+#    as LOCAL in her sandbox (mirrored >= 1).
+# Pass: every step; no [garage] FAULT / FAILED line; no OTGC write; the run's own checks (host saves unchanged, 0 game-server
+# writes, steam stats guard).
+# covers: garage vehicle-share
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] garage_sync=1 garage_guard=1 vehicle_online_share=1
+waitlog 5 \[garage\] host: garages in co-op: census on .*\(6/6 byte checks ok\)
+@guest waitlog 5 \[garage\] guest: garages in co-op: census on .*store guard on .*\(6/6 byte checks ok\)
+waitlog 30 \[scene\] partner caps
+@guest waitlog 30 \[scene\] partner caps
+waitlog 30 \[vshare\] host: other players' online vehicles admitted \(the guest mirrors them\)
+@guest waitlog 60 \[vshare\] guest: binding:
+# ---- A. the first census
+log A: CENSUS
+@guest log A: CENSUS
+waitlog 40 \[garage\] host: PARK sent
+@guest waitlog 40 \[garage\] guest: census vs the host:
+wait 5000
+@both action garage 1
+@guest action garage 2
+@guest waitnew 5 \[garage\] guest: census vs the host: EQUAL
+@both action vehicle_dump 1
+# ---- B. her summon: both worlds count it
+log B: GUEST SUMMONS A TRIKE
+@guest log B: GUEST SUMMONS A TRIKE
+@guest action vehicle_summon 3 8
+@guest waitlog 20 \[vshare\] guest: our game asked for a trike
+waitlog 20 \[vshare\] host: ADD trike
+@guest waitlog 30 \[vshare\] guest: mirror 0x[0-9A-F]+ \(trike\)
+wait 6000
+@guest action garage 2
+@guest waitnew 5 \[garage\] guest: census vs the host: EQUAL
+@both action vehicle_dump 2
+# ---- C. the store guard's decision
+log C: STORE TEST
+@guest log C: STORE TEST
+@guest action garage 3 30
+@guest waitnew 5 \[garage\] guest: store test: .* REFUSED \(a shared vehicle
+@guest waitlog 5 \[garage\] guest: native info log: "Garage storing is on hold in co-op
+action garage 3 30
+waitnew 5 \[garage\] host: store test: .* passes \(the host's own garage\)
+@guest screenshot C-guest-line
+# ---- D. a runtime online request admitted by the host's enqueue, announced ONLINE, mirrored as LOCAL
+log D: ONLINE REQUEST
+@guest log D: ONLINE REQUEST
+action garage 4 2 12
+waitnew 5 \[vshare\] host: dev online request: flags 0x[0-9A-F]+ -> 0x[0-9A-F]*[89A-F][0-9A-F]{2} \(the online producers' shape\)
+waitlog 5 \[vshare\] host: dev online request: ADMITTED at the enqueue \(online admitted [1-9]
+waitnew 20 \[vshare\] host: ADD truck 0x[0-9A-F]+ \(our spawn, entry, ONLINE \(another player's\)\)
+# (her mirror lands within ~50 ms of her ADD line: waitnew on the mirror first, from the host ADD step's start; the ADD's text
+# 'its spawn ... ONLINE' only this request can write)
+@guest waitnew 30 \[vshare\] guest: mirror 0x[0-9A-F]+ \(truck.*(path OK|in the world|re-placed)
+@guest waitlog 5 \[vshare\] guest: ADD from the host: truck 0x[0-9A-F]+ \(its spawn, with its entry, ONLINE \(another player's; mirrored as LOCAL in our sandbox\)\)
+wait 3000
+action garage 0
+waitnew 5 \[garage\] host: status: .*online vehicles: admitting, dropped [0-9]+ admitted [1-9][0-9]* announced [1-9]
+@guest action garage 0
+@guest waitnew 5 \[garage\] guest: status: .*online vehicles: dropping, dropped [0-9]+ admitted 0 announced 0 mirrored [1-9]
+@both action vehicle_dump 3
+@both action garage 0
+nolog \[garage\].*FAULT
+nolog \[garage\].*FAILED
+@guest nolog \[garage\].*FAULT
+@guest nolog \[garage\].*FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+nolog \[vshare\] host: dev online request: .*FAULTED
+@guest nolog \[vshare\] guest: mirror 0x[0-9A-F]+ \(truck\) FAILED
+@guest quit
+wait 3000
+quit

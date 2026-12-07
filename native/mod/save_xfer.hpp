@@ -47,8 +47,11 @@ inline constexpr std::uint8_t kMagic = 0x53;   // 'S'
 inline constexpr std::uint8_t kVersion = 1;
 inline constexpr unsigned kChannel = 4;        // the link's reliable channel "save handoff" (link_protocol.hpp)
 inline constexpr std::size_t kHeaderSize = 8;
-inline constexpr std::size_t kMaxChunk = 1000;
+// Round 48 (M14 G24): 984 (was 1000), so a CHUNK (8 + 6 + 984 = 998 bytes) still fits the reliable channel's 1024 once
+// the UDP link seals it (+24 bytes, stcoop/link_seal.hpp kSealOverhead).
+inline constexpr std::size_t kMaxChunk = 984;
 inline constexpr std::size_t kMaxMessage = 1024;           // stcoop::link::kMaxReliableMessage
+inline constexpr std::size_t kSealRoom = 24;               // stcoop::link::kSealOverhead (round 48, M14 G24)
 inline constexpr std::uint32_t kMaxSaveBytes = 8u << 20;   // real 100% saves are 1,762,768..1,778,586 bytes
 inline constexpr std::size_t kBuildChars = 24;
 inline constexpr std::size_t kSlotNameChars = 24;
@@ -57,6 +60,7 @@ inline constexpr std::uint32_t kCheckpointMagic = 0xC0391E1Du;
 
 inline constexpr std::size_t kStateBody = 74, kGStateBody = 43, kOfferBody = 100, kWantBody = 36, kChunkHead = 6, kEndBody = 36,
                              kResultBody = 3, kAbortBody = 2, kStoryBody = 17;
+static_assert(kHeaderSize + kChunkHead + kMaxChunk + kSealRoom <= kMaxMessage, "a sealed CHUNK fits the reliable channel");
 
 enum class Kind : std::uint8_t { state = 1, gstate = 2, offer = 3, want = 4, chunk = 5, end = 6, result = 7, abort = 8, story = 9 };
 enum class HostPhase : std::uint8_t { title = 0, loading = 1, world = 2, quitting = 3 };

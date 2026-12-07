@@ -27,6 +27,10 @@
 #include "game_api.hpp"
 #include "pose_wire.hpp"
 
+namespace st::holo {
+struct Spawn;
+}  // namespace st::holo
+
 namespace st::gear {
 
 void Init(const Config& config) noexcept;
@@ -81,7 +85,16 @@ void EmergencyStop() noexcept;
 // only, the model from its list item; kGearNone: not drawn), fault-free reads; and the cutscene case prop drawn for a
 // model (false: none).
 std::uint8_t CargoModelOf(std::uintptr_t bag) noexcept;
+// Round 43 (M9 G68, world_cargo.cpp; game thread): a baggage-model prop of EDSBaggage2Model `model` made exactly as the partner's
+// carried cargo is (bag_model with the gear's extra components), at `at`; its visibility, collision and removal are the caller's.
+bool MakeBagProp(unsigned model, const game::WorldTransform& at, game::Entity** out, char* why, std::size_t cap) noexcept;
 bool CargoProp(std::uint8_t model, const char** key, const char** path, const char** guid) noexcept;
+// Round 46 (M12 G101, throw_sync.cpp; game thread): a cinematic prop of the gear's table by its key ("w_grenade", "w_blood_grenade",
+// "w_electric_grenade", "w_smoke_grenade", "w_multi_rod", ...) started loading at `at` by path + GUID as the gear's props are; the
+// caller polls it (holo::SpawnPoll), owns it and ends it with holo::SpawnTeardown. AdoptLooseProp: a realized one checked as the
+// gear checks its props (no Humanoid / player / AI / controller / capsule), made invisible and awake, its collision turned off.
+bool BeginPropByKey(const char* key, const game::WorldTransform& at, std::uint32_t tag, holo::Spawn* out, char* why, std::size_t cap) noexcept;
+bool AdoptLooseProp(game::Entity* e, const char* label, char* why, std::size_t cap) noexcept;
 
 // Debug (docs/debug-actions.md "Gear"): 0 log (our gear in full, the props), 1 <0/1> partner props
 // off/on, 2 <0/1> self-view props off/on, 3 <n> hidden tests only: n synthetic delivery cases on our
@@ -96,5 +109,13 @@ bool CargoProp(std::uint8_t model, const char** key, const char** path, const ch
 // 12.10): 40 5 the Odradek pose streams' status (to the log, with the counts since the last 40 5), 40 6 <0/1> odradek_pose off /
 // on, 40 7 <0/1> the partner's body prop may follow its arm prop's tip.
 bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
+
+// Round 42 (M8 G64, bb_state.cpp; game thread): the partner body's pod: the live prop of the partner's BB pod item (the
+// cinematic pod, GearKind::bb_pod; with gear 8 1 a copy of the game's pod entity), 0 while there is none. Read only here: the
+// caller sets its light (shader variables) through gear_look; partner_gear never sets a look on the pod prop.
+std::uintptr_t PartnerPodProp() noexcept;
+// Round 48 (M14 G128, partner_look.cpp; game thread): the partner slot's exo carrier entity while it is live and its spawn alive
+// (the porter suit's tree checked), else 0.
+std::uintptr_t PartnerExoCarrier() noexcept;
 
 }  // namespace st::gear

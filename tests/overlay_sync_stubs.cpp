@@ -11,6 +11,7 @@
 
 #include "debug_actions.hpp"
 #include "dev_tools.hpp"
+#include "actor_census.hpp"
 #include "enemy_census.hpp"
 #include "enemy_combat.hpp"
 #include "enemy_sync.hpp"
@@ -485,6 +486,48 @@ bool Replay(const double (&)[3], char* msg, std::size_t cap) noexcept { return s
 namespace st::scene {  // round 32 B (scene_sync.cpp)
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "scene (stub)"), true; }
 }  // namespace st::scene
+namespace st::missionwatch {  // round 39 G45 (mission_watch.cpp)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "mission (stub)"), true; }
+}  // namespace st::missionwatch
+namespace st::cargostrip {  // round 40 G50 (cargo_strip.cpp)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "order cargo (stub)"), true; }
+}  // namespace st::cargostrip
+namespace st::guestkit {  // round 42 G62 (guest_kit.cpp)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "guest kit (stub)"), true; }
+}  // namespace st::guestkit
+namespace st::ledger {  // round 42 G63 (res_ledger.cpp)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "resource ledger (stub)"), true; }
+}  // namespace st::ledger
+namespace st::bbstate {  // round 42 G64 (bb_state.cpp)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "bb state (stub)"), true; }
+}  // namespace st::bbstate
+namespace st::hey {  // round 42 (hey_relay.cpp: the Hey relay's debug action)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "hey (stub)"), true; }
+}  // namespace st::hey
+namespace st::likes {  // round 48 M14 G123 (like_relay.cpp: the like relay's debug action)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "like relay (stub)"), true; }
+}  // namespace st::likes
+namespace st::plook {  // round 48 M14 G120 / G128 (partner_look.cpp: the look sync's debug action)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "look sync (stub)"), true; }
+}  // namespace st::plook
+namespace st::setmatch {  // round 48 M14 G126 (settings_match.cpp: the difficulty compare's debug action)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "settings match (stub)"), true; }
+}  // namespace st::setmatch
+namespace st::npcdouble {  // round 48 M14 G129 (npc_double.cpp: the NPC double guard's debug action)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "npc double (stub)"), true; }
+}  // namespace st::npcdouble
+namespace st::nativeui {  // round 40 (native_ui.cpp)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "dev infolog (stub)"), true; }
+}  // namespace st::nativeui
+namespace st::orders {  // round 40 (order_relay.cpp: the order list's show / hide)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "order track (stub)"), true; }
+}  // namespace st::orders
+namespace st::subrelay {  // round 39 G48 (sub_relay.cpp)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "sub relay (stub)"), true; }
+}  // namespace st::subrelay
+namespace st::ordertimers {  // round 39 G46 (order_timers.cpp)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "timers (stub)"), true; }
+}  // namespace st::ordertimers
 namespace st::coop {  // round 32 D (coop_session.cpp: story follow)
 bool StoryFollowCommand(int, const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "story follow (stub)"), true; }
 }  // namespace st::coop
@@ -502,3 +545,70 @@ bool Census(int tag, double, int, char* msg, std::size_t cap) noexcept {
     return std::snprintf(msg, cap, "enemy census tag %d (stub)", tag), true;
 }
 }  // namespace st::enemy
+namespace st::actorcensus {  // round 37 G28 (actor_census.cpp)
+bool Census(int tag, double, double, char* msg, std::size_t cap) noexcept {
+    return std::snprintf(msg, cap, "actor census tag %d (stub)", tag), true;
+}
+}  // namespace st::actorcensus
+namespace st::pmap {  // round 41 (M7 G59): the partner map marker's debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "partner map (stub)"), true; }
+}  // namespace st::pmap
+namespace st::ping {  // round 41 (M7 G60): the ping relay's debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "ping (stub)"), true; }
+}  // namespace st::ping
+namespace st::farapart {  // round 41 (M7 G61): the far-apart status action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "far apart (stub)"), true; }
+}  // namespace st::farapart
+namespace st::wcargo {  // round 43 (M9 G68): the world cargo's debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "world cargo (stub)"), true; }
+}  // namespace st::wcargo
+namespace st::handover {  // round 43 (M9 G69): the hand-over's debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "handover (stub)"), true; }
+}  // namespace st::handover
+namespace st::delivery {  // round 43 (M9 G67 + G74): the delivery's debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "delivery (stub)"), true; }
+}  // namespace st::delivery
+namespace st::storeguard {  // round 43 (M9 G70 + G72): the store guard's debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "store_guard (stub)"), true; }
+}  // namespace st::storeguard
+namespace st::vcargo {  // round 43 (M9 G71): the vehicle cargo's debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "vehicle_cargo (stub)"), true; }
+}  // namespace st::vcargo
+namespace st::mtheft {  // round 43 (M9 G73): the MULE theft's debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "mule_theft (stub)"), true; }
+}  // namespace st::mtheft
+namespace st::botshare {  // round 44 (M10 G75): the bots' debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "bots (stub)"), true; }
+}  // namespace st::botshare
+namespace st::carshare {  // round 44 (M10 G76): the floating carriers' debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "carriers (stub)"), true; }
+}  // namespace st::carshare
+namespace st::vbattery {  // round 44 (M10 G83): the vehicle battery's debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "vehicle_battery (stub)"), true; }
+}  // namespace st::vbattery
+namespace st::garage {  // round 44 (M10 G82 + G85): the garage's debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "garage (stub)"), true; }
+}  // namespace st::garage
+namespace st::throws {  // round 46 (M12 G101): the throws' debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "throw_sync (stub)"), true; }
+}  // namespace st::throws
+namespace st::war {  // round 47 (M13 G111): the war gimmicks' debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "war_gimmicks (stub)"), true; }
+}  // namespace st::war
+namespace st::content {  // round 47 (M13 G112 + G113): the story content's debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "section_content (stub)"), true; }
+}  // namespace st::content
+namespace st::bt::sense {  // round 46 (M12 G103 + G104): the BT sensing's debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "bt_sense (stub)"), true; }
+}  // namespace st::bt::sense
+namespace st::bt::catlink {  // round 46 (M12 G105): the catcher link's debug action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "catcher_link (stub)"), true; }
+}  // namespace st::bt::catlink
+
+// Round 49 (M15 G132): the Crash test op (dllmain.cpp in the mod)
+namespace st::crash {
+bool Command(int, char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "crash test (stub)"), true; }
+}  // namespace st::crash
+namespace st::steamtest {  // round 49 (M15 G131, steam_selftest.cpp)
+bool Command(int, char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "steam selftest (stub)"), true; }
+}  // namespace st::steamtest

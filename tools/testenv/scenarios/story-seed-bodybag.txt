@@ -1,0 +1,31 @@
+# Round 37 G26 (docs/playthrough-plan.md "Seeds to capture"): the body-bag seed loads with the body on Sam. Run it once
+# the seed is captured from Local-test play and packed as library entry 05 (manualsave15):
+#   pwsh -File tools\testenv\Story-Library.ps1 -Add -FromSandbox test -Label ep1-order03-pickup
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios story-seed-bodybag -SeedSaves story-pack -Id g26-seed
+#   pwsh -File tools\testenv\Story-Library.ps1 -Probe build-testenv\runs\<that run>
+# Pass: the load reads Episode 1 with Order 3 (main, id 30) in progress (the body bag is Order 3 "[TOP SECRET] Cremation:
+# President's Body", not Order 2 "Morphine Delivery: Isolation Ward"); Sam's carrier holds at least one piece and the
+# world-cargo census lists a piece Sam holds that belongs to an order. 'gear 0' logs its list item, attribute, case and
+# model (probe R1's questions on the post-pickup seed). Read only: nothing is changed in the world.
+# covers: story
+# select: probe
+role solo
+timeout 300
+ini dev_tools=1
+start
+log G26 SEED CHECK: manualsave15 (ep1-order03-pickup)
+action story_load 15
+waitlog 150 \[story\] load of manualsave15: in the world after
+waitlog 20 \[story\] after the load of manualsave15: Episode 1 .*in progress: [^|]*Order 3 \(main, id 30\)
+wait 6000
+action story 0
+action story_order 0 3
+waitlog 10 \[story\] order 3: id 30 main .*attempt 0x2C=4
+action gear 0
+waitlog 10 \[gear\] carrier [0-9A-F]+: [0-9]+ slots, [1-9][0-9]* pieces read
+action actor_census 1 4 5
+waitlog 10 \[census\] tag=1 cargo [0-9]+ idx .* held 1 .* order
+screenshot s00-seed
+nolog \[story\].*FAULTED
+quit

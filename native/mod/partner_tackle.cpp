@@ -14,9 +14,11 @@
 #include "game_actions.hpp"
 #include "link.hpp"
 #include "log.hpp"
+#include "native_ui.hpp"
 #include "partner_source.hpp"
 #include "ride_camera.hpp"
 #include "ride_together.hpp"
+#include "scene_sync.hpp"
 #include "sam_damage.hpp"
 #include "tackle_rules.hpp"
 #include "vehicle_drive.hpp"
@@ -123,6 +125,13 @@ using FnHitQuery = std::uint64_t (*)(std::uintptr_t ctx, const double* centre, f
 unsigned g_groups = 0;                 // the groups whose checks passed
 bool g_cfg_damage = true;
 std::atomic<bool> g_on{false};
+// round 45 (M11 G99): the guest's MULE truck rams (a truck the host's MULE drives: her V3 follower) and the STH1 handler
+bool g_cfg_rams = true;
+std::atomic<bool> g_rams{false};
+std::atomic<bool> g_takes_rams{false};
+char g_rams_off[160] = "not installed";
+unsigned g_ram_calls = 0, g_ram_hits = 0, g_ram_sent = 0, g_ram_unsent = 0, g_ram_rx = 0;
+bool g_ram_old_logged = false;
 std::atomic<bool> g_stopped{false};
 char g_off[200] = "not installed";
 int g_role = 0;
@@ -162,6 +171,11 @@ struct Veh {
     const char* log_how = "";
     vwire::VKey log_key;
     bool no_ctx_logged = false;        // "no attack context" said once until a call is made again
+    // round 45 (M11 G99): a truck the host's MULE drives (her V3 follower): its own gate log and the hit line's kind
+    bool log_ram = false;
+    trules::Block ram_block = trules::Block::count;
+    double ram_block_ms = -1e18;
+    bool ram_kind_logged = false;
 };
 std::map<std::uint32_t, Veh> g_veh;
 
@@ -433,12 +447,12 @@ std::uint16_t OurWorld16() noexcept {
     return static_cast<std::uint16_t>(c & 0xFFFF);
 }
 
-void SendHit(const vwire::VKey& key, trules::Path path, std::uint16_t attack, bool crash, float speed, float before, float after) {
+void SendHit(const vwire::VKey& key, trules::Path path, std::uint16_t attack, std::uint8_t crash, float speed, float before, float after) {
     trules::HitMsg m;
     m.from = g_role == 1 ? 0 : 1;
     m.kind = key.kind;
     m.path = static_cast<std::uint8_t>(path);
-    m.crash = crash ? 1 : 0;
+    m.crash = crash;
     m.vehicle_id = key.id;
     m.attack = attack;
     m.world = OurWorld16();
@@ -448,7 +462,10 @@ void SendHit(const vwire::VKey& key, trules::Path path, std::uint16_t attack, bo
     m.health_after = std::isfinite(after) ? after : -1.0f;
     std::uint8_t buf[trules::kMessageSize];
     const std::size_t n = trules::EncodeHit(m, buf, sizeof(buf));
-    if (n && vshare::SendEvent(buf, n)) ++g_sent;
+    if (n && vshare::SendEvent(buf, n)) {
+        ++g_sent;
+        if (crash == trules::kHitRam) ++g_ram_sent;
+    }
 }
 
 void OnMsg(std::uint8_t /*type*/, const std::uint8_t* msg, std::size_t size, std::uint32_t /*generation*/, double now) {
@@ -456,6 +473,13 @@ void OnMsg(std::uint8_t /*type*/, const std::uint8_t* msg, std::size_t size, std
     trules::HitMsg m;
     if (!trules::DecodeHit(msg, size, m) || m.from == (g_role == 1 ? 0 : 1)) return;
     ++g_rx;
+    if (m.crash == trules::kHitRam) {  // round 45 (M11 G99): her report of a truck our MULE drives
+        ++g_ram_rx;
+        Log("[vhit] the partner's game reports (#%u, ram #%u) our MULE truck 0x%06X (a MULE of ours drives it) hit their Sam: attack 0x%X (%s) speed %.1f km/h "
+            "health %.1f -> %.1f; she goes down on our screen through the pose stream",
+            g_rx, g_ram_rx, m.vehicle_id, m.attack, trules::PathName(static_cast<trules::Path>(m.path)), m.speed_kmh, m.health_before, m.health_after);
+        return;
+    }
     vdrive::DrivenView v;
     const bool ours = vdrive::LocalDriving(&v) && v.key.id == m.vehicle_id;
     Log("[vhit] the partner's game reports (#%u) %s %s 0x%06X hit their Sam%s: attack 0x%X (%s) speed %.1f km/h health %.1f -> %.1f%s", g_rx, ours ? "our" : "the",
@@ -464,6 +488,11 @@ void OnMsg(std::uint8_t /*type*/, const std::uint8_t* msg, std::size_t size, std
 }
 
 void Notice(const char* text, bool warn, double ms) { coop::SetVehicleNotice(text, warn, g_now + ms); }
+// Round 40 (native UI): a notice the player needs: one line in the game's info log too (the banner box is the developer view).
+void Say(const char* text, bool warn, double ms) {
+    Notice(text, warn, ms);
+    if (text && text[0]) nativeui::Post(text);
+}
 
 // ---------------------------------------------------------------- the vehicle boxes (M4.4)
 // Once per poll of the drive module (its places change only then, every 100 ms): each vehicle's speed from its place at
@@ -510,8 +539,9 @@ void HealthTick() {
     g_health = Health();
 }
 
-void StartLog(Veh& r, const vwire::VKey& key, trules::Path path, std::uint16_t attack, float speed, bool crash, const char* how) {
+void StartLog(Veh& r, const vwire::VKey& key, trules::Path path, std::uint16_t attack, float speed, bool crash, const char* how, bool ram = false) {
     r.pending_log = true;
+    r.log_ram = ram;
     r.log_at = g_now + 400;  // the health drop lands within a few frames
     r.log_speed = speed;
     r.log_attack = attack;
@@ -531,14 +561,34 @@ void FinishLogs() {
         const std::uint32_t ours = g_msgs_ours.load() - r.msgs_at_pass, prelim = g_msgs_prelim.load() - r.prelim_at_pass,
                             capped = g_msgs_capped.load() - r.capped_at_pass;
         ++g_hits;
+        if (r.log_ram) {
+            // round 45 (M11 G99): a truck the host's MULE drives hit her Sam: log only here (the knock-down is the game's own
+            // feedback), reported to a host that takes it
+            ++g_ram_hits;
+            Log("[vhit] MULE truck 0x%06X (the host's MULE drives it) hit Sam (#%u, ram #%u): attack 0x%X speed %.1f km/h health %.1f -> %.1f (%s; %u call(s) "
+                "this pass, %u damage message(s) of the attack, %u capped, %u preliminary; seen by %s)",
+                key.id, g_hits, g_ram_hits, r.log_attack, r.log_speed, r.health_pass0, after, trules::PathName(r.log_path), r.log_calls, ours, capped, prelim,
+                r.log_how);
+            if (scene::PeerTakesTruckRams()) {
+                SendHit(key, r.log_path, r.log_attack, trules::kHitRam, r.log_speed, r.health_pass0, after);
+            } else {
+                ++g_ram_unsent;
+                if (!g_ram_old_logged) {
+                    g_ram_old_logged = true;
+                    Log("[vhit] MULE truck rams: the host does not take the ram reports (its build or the vehicle hits off there: no kCap2TruckRam): not sent");
+                }
+            }
+            r.log_ram = false;
+            continue;
+        }
         Log("[vhit] partner vehicle %s 0x%06X hit Sam (#%u): attack 0x%X speed %.1f km/h health %.1f -> %.1f (%s%s; %u call(s) this pass, %u damage "
             "message(s) of the attack, %u capped, %u preliminary; seen by %s)",
             vwire::KindName(key.kind), key.id, g_hits, r.log_attack, r.log_speed, r.health_pass0, after, trules::PathName(r.log_path),
             r.log_crash ? ", thrown off in a crash" : "", r.log_calls, ours, capped, prelim, r.log_how);
-        if (key.kind) SendHit(key, r.log_path, r.log_attack, r.log_crash, r.log_speed, r.health_pass0, after);
+        if (key.kind) SendHit(key, r.log_path, r.log_attack, r.log_crash ? 1 : 0, r.log_speed, r.health_pass0, after);
         char text[160];
         std::snprintf(text, sizeof(text), "%s", r.log_crash ? "Hurt jumping off the moving vehicle." :"Hit by your partner's vehicle.");
-        Notice(text, true, 2500);
+        Say(text, true, 2500);
     }
 }
 
@@ -573,27 +623,37 @@ void LogBlock(trules::Block b, const vwire::VKey& key, double speed, double dist
     else Log("[vhit] partner vehicle %s 0x%06X: %s (%.1f km/h, %.1f m)", vwire::KindName(key.kind), key.id, trules::BlockName(b), speed, dist);
 }
 
-void TackleTick() {
-    vdrive::DrivenView view;
+// Round 45 (M11 G99): a truck the host's MULE drives, her V3 follower: its gate's answer, one line per change (at most one a
+// second unless ok), per truck.
+void RamBlockLog(Veh& r, trules::Block b, const vwire::VKey& key, double speed, double dist, std::uint32_t drv, double frame_age) {
+    if (b == r.ram_block) return;
+    if (b != trules::Block::ok && g_now - r.ram_block_ms < 1000) return;
+    r.ram_block = b;
+    r.ram_block_ms = g_now;
+    if (b == trules::Block::ok)
+        Log("[vhit] MULE truck 0x%06X (the host's MULE drives it): in reach of our Sam: calling its attack (%.1f km/h, %.1f m)", key.id, speed, dist);
+    else if (b == trules::Block::not_driven)
+        Log("[vhit] MULE truck 0x%06X: not the host's MULE driving it now (driver seat 0x%06X, the newest kDrvNpc frame %.0f ms old) (%.1f km/h, %.1f m)", key.id,
+            drv, frame_age, speed, dist);
+    else
+        Log("[vhit] MULE truck 0x%06X (the host's MULE drives it): %s (%.1f km/h, %.1f m)", key.id, trules::BlockName(b), speed, dist);
+}
+
+// One vehicle's attack on our Sam when the gate passes: the partner's vehicle (M4.2), or (round 45, M11 G99, `ram`) a truck the
+// host's MULE drives, followed here (the direct path with its MULE attack only).
+void TryHit(const vdrive::DrivenView& view, bool ram) {
     trules::GateIn g;
-    g.feature_on = g_on.load();
-    g.friendly_fire = g_cfg_damage;
-    g.have_vehicle = vdrive::PartnerDriving(&view);
-    const std::uintptr_t v = g.have_vehicle ? view.entity : 0;
+    g.feature_on = ram ? g_rams.load() : g_on.load();
+    g.friendly_fire = ram ? true : g_cfg_damage;
+    g.have_vehicle = true;
+    const std::uintptr_t v = view.entity;
     const std::uintptr_t sam = reinterpret_cast<std::uintptr_t>(g_in.local);
-    g_sam.store(sam, std::memory_order_relaxed);
-    if (!g.have_vehicle) {
-        LogBlock(trules::Block::no_vehicle, view.key, 0, 0);
-        return;
-    }
     Veh& r = g_veh[view.key.id];
-    // a pass without a call for a second is over (a later hit or health drop is not its)
-    for (auto& kv : g_veh) kv.second.lim.Expire(g_now);
     // a hit seen since the last tick ends the pass
     const char* how = nullptr;
     if (r.lim.InPass() && HitSeen(r, &how)) {
         r.lim.HitSeen(g_now);
-        StartLog(r, view.key, r.log_path, r.log_attack, r.log_speed, false, how);
+        StartLog(r, view.key, r.log_path, r.log_attack, r.log_speed, false, how, ram);
         r.log_calls = r.lim.CallsThisPass();
     } else if (!r.lim.InPass()) {
         r.seen_seq = g_hit_seq.load(std::memory_order_acquire);
@@ -601,7 +661,8 @@ void TackleTick() {
     std::uint32_t drv = 0;
     std::int32_t rs = 0;
     mem::Rd(v + kVDriver, drv), mem::Rd(v + kVRideState, rs);
-    g.partner_drives = view.have_frame && view.frame_seated && drv == kNoActor && rs == 2;
+    g.partner_drives = ram ? trules::NpcTruckDrives(true, view.have_frame && view.frame_npc, view.frame_rx_age_ms, drv)
+                           : view.have_frame && view.frame_seated && drv == kNoActor && rs == 2;
     g.local_ok = sam && g_in.local_ok;
     g.local_awake = g_in.local_active;
     g.local_on_foot = sam && mem::Q(sam + kEParent) == 0;
@@ -639,10 +700,15 @@ void TackleTick() {
     const std::uintptr_t mule_ctx = SlotCtx(v, kVSlotMule);
     const bool has_mule = mule_ctx != 0;
     const std::uint8_t kind = view.key.kind;
-    g.path = trules::PathFor(kind, has_mule, (g_groups & kGDirect) && !g_direct_broken, (g_groups & kGBracket) && !g_bracket_broken,
-                             kind <= 3 ? g_forced[kind] : 0);
+    const bool direct_ok = (g_groups & kGDirect) && !g_direct_broken;
+    g.path = ram ? trules::PathForRam(has_mule, direct_ok)
+                 : trules::PathFor(kind, has_mule, direct_ok, (g_groups & kGBracket) && !g_bracket_broken, kind <= 3 ? g_forced[kind] : 0);
     const trules::Block b = trules::Gate(g);
     if (b != trules::Block::ok) {
+        if (ram) {
+            RamBlockLog(r, b, view.key, speed, g.dist_m, drv, view.frame_rx_age_ms);
+            return;
+        }
         if (b == trules::Block::not_near && g_last_block != b && g_now - g_block_log_ms >= 1000)
             Log("[vhit] partner vehicle %s 0x%06X: our Sam's centre %.2f m from its attack sphere's centre (radius %.2f m)", vwire::KindName(view.key.kind),
                 view.key.id, g.sam_to_sphere_m, g.sphere_radius_m);
@@ -662,7 +728,8 @@ void TackleTick() {
         return;
     }
     r.no_ctx_logged = false;
-    LogBlock(b, view.key, speed, g.dist_m);
+    if (ram) RamBlockLog(r, b, view.key, speed, g.dist_m, drv, view.frame_rx_age_ms);
+    else LogBlock(b, view.key, speed, g.dist_m);
     const std::uint16_t attack = trules::AttackOf(g.path, has_mule);
     if (!r.lim.InPass()) {
         r.health_pass0 = g_health;
@@ -673,12 +740,22 @@ void TackleTick() {
     r.lim.Called(g_now);
     ++g_calls;
     const int pi = static_cast<int>(g.path);
-    if (kind <= 3) ++g_kind_calls[kind][pi];
-    if (kind <= 3 && !g_kind_logged[kind][pi]) {
-        g_kind_logged[kind][pi] = true;
-        Log("[vhit] the partner's %s uses the %s path: attack 0x%X (%s), sphere radius %.2f m at local (%.2f, %.2f, %.2f)", vwire::KindName(kind),
-            trules::PathName(g.path), attack, attack == trules::kAttackMule ? "VehicleTackle, the MULE truck attack" : "VehicleTacklePlayer", radius, local[0],
-            local[1], local[2]);
+    if (ram) {
+        ++g_ram_calls;
+        if (!r.ram_kind_logged) {
+            r.ram_kind_logged = true;
+            Log("[vhit] MULE truck 0x%06X (the host's MULE drives it, followed here): the direct path, attack 0x%X (VehicleTackle, the MULE truck attack), "
+                "sphere radius %.2f m at local (%.2f, %.2f, %.2f), amount %.0f",
+                view.key.id, attack, radius, local[0], local[1], local[2], static_cast<double>(trules::kHitAmount));
+        }
+    } else {
+        if (kind <= 3) ++g_kind_calls[kind][pi];
+        if (kind <= 3 && !g_kind_logged[kind][pi]) {
+            g_kind_logged[kind][pi] = true;
+            Log("[vhit] the partner's %s uses the %s path: attack 0x%X (%s), sphere radius %.2f m at local (%.2f, %.2f, %.2f)", vwire::KindName(kind),
+                trules::PathName(g.path), attack, attack == trules::kAttackMule ? "VehicleTackle, the MULE truck attack" : "VehicleTacklePlayer", radius, local[0],
+                local[1], local[2]);
+        }
     }
     if (g.path == trules::Path::direct) {
         g_want_ctx.store(ctx, std::memory_order_relaxed);
@@ -697,8 +774,8 @@ void TackleTick() {
         } else if (cv.seen && (cv.kept || cv.dropped)) {
             static unsigned logged = 0;
             if (logged++ < 12)
-                Log("[vhit] direct call: %u hit(s) in the sphere, %u on our Sam kept, %u dropped%s (first dropped at %.2f m from his centre)", cv.seen, cv.kept,
-                    cv.dropped, cv.dropped ? " (D4-3: not ours)" : "",
+                Log("[vhit] direct call%s: %u hit(s) in the sphere, %u on our Sam kept, %u dropped%s (first dropped at %.2f m from his centre)", ram ? " (MULE truck)" : "",
+                    cv.seen, cv.kept, cv.dropped, cv.dropped ? " (D4-3: not ours)" : "",
                     cv.dropped ? std::sqrt((cv.first_drop[0] - sc[0]) * (cv.first_drop[0] - sc[0]) + (cv.first_drop[1] - sc[1]) * (cv.first_drop[1] - sc[1]) +
                                            (cv.first_drop[2] - sc[2]) * (cv.first_drop[2] - sc[2]))
                                : 0.0);
@@ -716,6 +793,33 @@ void TackleTick() {
             Log("[vhit] FAULT in the state-4 bracket (%s 0x%06X): the bracket is off for this session", vwire::KindName(kind), view.key.id);
         }
     }
+}
+
+void TackleTick() {
+    vdrive::DrivenView view;
+    const std::uintptr_t sam = reinterpret_cast<std::uintptr_t>(g_in.local);
+    g_sam.store(sam, std::memory_order_relaxed);
+    if (!vdrive::PartnerDriving(&view)) {
+        if (!g_on.load()) return;
+        LogBlock(trules::Block::no_vehicle, view.key, 0, 0);
+        return;
+    }
+    if (!g_on.load()) return;
+    TryHit(view, false);
+}
+
+// Round 45 (M11 G99): the trucks the host's MULEs drive, followed here (the guest), nearest first (at most 4 a tick).
+void RamTick() {
+    if (!g_rams.load()) return;
+    const std::uintptr_t sam = reinterpret_cast<std::uintptr_t>(g_in.local);
+    g_sam.store(sam, std::memory_order_relaxed);
+    WorldTransform sx{};
+    if (!sam || !ReadXf(sam, sx)) return;
+    double sp[3];
+    PosOf(sx, sp);
+    vdrive::DrivenView views[4];
+    const std::size_t n = vdrive::NpcFollowed(sp, views, 4);
+    for (std::size_t i = 0; i < n; ++i) TryHit(views[i], true);
 }
 
 // ---------------------------------------------------------------- the crash hit (D3-3)
@@ -838,10 +942,13 @@ void TickBody(const TickIn& in, double now) {
     g_in = in;
     g_now = now;
     BoxesTick();
-    if (!g_on.load()) return;
+    if (!g_on.load() && !g_rams.load()) return;
     HealthTick();
+    // a pass without a call for a second is over (a later hit or health drop is not its)
+    for (auto& kv : g_veh) kv.second.lim.Expire(g_now);
     TackleTick();
-    CrashTick();
+    RamTick();  // round 45 (M11 G99)
+    if (g_on.load()) CrashTick();
     FinishLogs();
 }
 bool TickGuarded(const TickIn& in, double now) noexcept {
@@ -858,6 +965,7 @@ bool TickGuarded(const TickIn& in, double now) noexcept {
 // ---------------------------------------------------------------- public
 void Install(const Config& config) noexcept {
     g_cfg_damage = config.partner_vehicle_damage;
+    g_cfg_rams = config.enemy_truck_rams;
     unsigned bad_groups = 0;
     const char* first_bad = nullptr;
     for (const Site& s : kSites) {
@@ -901,11 +1009,23 @@ void Install(const Config& config) noexcept {
     }
     g_role = vshare::Role();
     vshare::RegisterHandler(trules::kSvmType, &OnMsg);  // the partner's reports (logged whatever our own setting)
+    g_takes_rams.store(true);                           // round 45 (M11 G99): STH1 crash 2 taken (scene CAPS kCap2TruckRam)
+    // round 45 (M11 G99): the guest's MULE truck rams: the direct path, the key, V3 (the host's MULE trucks followed here)
+    const bool rams_want = g_cfg_rams && g_role == 2 && (groups & kGDirect) && config.vehicle_mule_v3;
+    std::snprintf(g_rams_off, sizeof(g_rams_off), "%s",
+                  !g_cfg_rams                ? "session.ini enemy_truck_rams=0"
+                  : g_role != 2              ? "the host (his MULE trucks hit his Sam in his own game)"
+                  : !(groups & kGDirect)     ? "the direct path's byte checks failed"
+                  : !config.vehicle_mule_v3  ? "vehicle_mule_v3=0 (the host's MULE trucks are not followed here)"
+                                             : "");
     if (!g_cfg_damage) {
         std::snprintf(g_off, sizeof(g_off), "session.ini partner_vehicle_damage=0");
         Log("[vhit] vehicle hits OFF on this game: %s (the partner's vehicles never hurt our Sam; %u checks ok)", g_off, n);
         ride::SetCrashHitHandler(&CrashThunk);  // logs "no hit" on a crash exit
-        return;
+        if (!rams_want) {
+            Log("[vhit] MULE truck rams (G99) OFF: %s", g_rams_off);
+            return;
+        }
     }
     // Sam's damage handler: counts, caps the messages of our attack (start-up only: enabling a hook suspends every thread)
     if (groups & kGHook) {
@@ -918,12 +1038,22 @@ void Install(const Config& config) noexcept {
         }
     }
     ride::SetCrashHitHandler(&CrashThunk);
-    g_off[0] = 0;
-    g_on.store(true);
-    Log("[vhit] vehicle hits ON (%s): %u checks; direct path %s (trucks: VehicleTackle 0x157, trike / roadster: VehicleTacklePlayer 0x158; only our "
-        "Sam), state-4 bracket %s (the fallback without the direct path), damage handler %s; no instant kill (amount capped at 100)",
-        g_role == 1 ? "host" : "guest", n, (groups & kGDirect) ? "ok" : "OFF (checks)", (groups & kGBracket) ? "ok" : "OFF (checks)",
-        g_hooked ? "hooked" : "not hooked");
+    if (g_cfg_damage) {
+        g_off[0] = 0;
+        g_on.store(true);
+        Log("[vhit] vehicle hits ON (%s): %u checks; direct path %s (trucks: VehicleTackle 0x157, trike / roadster: VehicleTacklePlayer 0x158; only our "
+            "Sam), state-4 bracket %s (the fallback without the direct path), damage handler %s; no instant kill (amount capped at 100)",
+            g_role == 1 ? "host" : "guest", n, (groups & kGDirect) ? "ok" : "OFF (checks)", (groups & kGBracket) ? "ok" : "OFF (checks)",
+            g_hooked ? "hooked" : "not hooked");
+    }
+    if (rams_want) {
+        g_rams.store(true);
+        Log("[vhit] MULE truck rams (G99) ON (guest): a truck the host's MULE drives (followed here) hits our Sam like the partner's vehicle (VehicleTackle 0x157, "
+            "the direct path, amount 100, only our Sam; damage handler %s); each hit reported to a host that takes it (kCap2TruckRam)",
+            g_hooked ? "hooked" : "not hooked");
+    } else {
+        Log("[vhit] MULE truck rams (G99) OFF: %s", g_rams_off);
+    }
 }
 
 int QueryHit(std::uintptr_t filter_entity, std::uintptr_t ctx, const double* centre, float radius, float amount, QueryCb cb, std::uintptr_t user) noexcept {
@@ -947,6 +1077,7 @@ int QueryHit(std::uintptr_t filter_entity, std::uintptr_t ctx, const double* cen
 }
 
 bool Active() noexcept { return g_on.load(); }
+bool TakesRams() noexcept { return g_takes_rams.load(); }
 const char* OffReason() noexcept { return g_on.load() ? "" : g_off; }
 
 void Tick(const TickIn& in, double now) noexcept {
@@ -991,8 +1122,63 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
                           g_msgs_all.load(), g_msgs_ours.load(), g_msgs_capped.load(), g_msgs_prelim.load(), g_msgs_other.load(), g_sent, g_rx, g_forced[1],
                           g_forced[2], g_forced[3], g_nboxes, static_cast<double>(Health()));
             Log("[vhit] state: %s", full);
+            Log("[vhit] rams: MULE truck rams %s%s; calls %u, hits %u; STH1 ram reports sent %u, not sent %u (the host does not take them), received %u",
+                g_rams.load() ? "ON" : "OFF: ", g_rams.load() ? "" : g_rams_off, g_ram_calls, g_ram_hits, g_ram_sent, g_ram_unsent, g_ram_rx);
             std::snprintf(msg, cap, "%s", full);
             return true;
+        }
+        case 3: {
+            // round 45 (M11 G99), hidden tests: one ram on our Sam now from the nearest truck the host's MULE drives (followed here;
+            // the crash sphere at our Sam, the direct path with its MULE attack 0x157), its line and STH1 as a real one's
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden tests only"), false;
+            if (!g_rams.load()) return std::snprintf(msg, cap, "MULE truck rams are off: %s", g_rams_off), false;
+            if (!(g_groups & kGDirect) || g_direct_broken) return std::snprintf(msg, cap, "the direct path is off"), false;
+            const std::uintptr_t sam = reinterpret_cast<std::uintptr_t>(g_in.local);
+            WorldTransform sx{};
+            if (!sam || !ReadXf(sam, sx)) return std::snprintf(msg, cap, "no local Sam"), false;
+            double sp[3];
+            PosOf(sx, sp);
+            vdrive::DrivenView d;
+            if (vdrive::NpcFollowed(sp, &d, 1) == 0) return std::snprintf(msg, cap, "no truck the host's MULE drives is followed here"), false;
+            if (!SlotCtx(d.entity, kVSlotMule)) return std::snprintf(msg, cap, "truck 0x%06X: no MULE attack slot (+0x9E0)", d.key.id), false;
+            Veh& r = g_veh[d.key.id];
+            r.health_pass0 = Health();
+            r.msgs_at_pass = g_msgs_ours.load(), r.prelim_at_pass = g_msgs_prelim.load(), r.capped_at_pass = g_msgs_capped.load();
+            std::uint16_t attack = 0;
+            CbView cv;
+            ++g_ram_calls;
+            const int res = HitSamNow(d.entity, sam, &attack, &cv);
+            if (res > 0) {
+                r.log_calls = 1;
+                StartLog(r, d.key, trules::Path::direct, attack, SpeedField(d.entity), false, "the test (one call)", true);
+            }
+            Log("[vhit] test: one ram call from MULE truck 0x%06X (attack 0x%X): %s, %u hit(s) in the sphere, %u on our Sam", d.key.id, attack,
+                res > 0 ? "called" : res == 0 ? "not possible" : "FAULT", cv.seen, cv.kept);
+            return std::snprintf(msg, cap, "one ram call from truck 0x%06X (attack 0x%X): %s, %u hit(s) in the sphere, %u on our Sam", d.key.id, attack,
+                                 res > 0 ? "called" : res == 0 ? "not possible" : "FAULT", cv.seen, cv.kept),
+                   res > 0;
+        }
+        case 13: {
+            // round 45 (M11 G99), hidden tests: our Sam v[1] m (default 25) in front of the nearest truck the host's MULE drives
+            // (followed here), v[2] m to its right, facing it
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden tests only"), false;
+            const std::uintptr_t sam = reinterpret_cast<std::uintptr_t>(g_in.local);
+            WorldTransform sx{}, xf{};
+            if (!sam || !ReadXf(sam, sx)) return std::snprintf(msg, cap, "no local Sam"), false;
+            double sp[3];
+            PosOf(sx, sp);
+            vdrive::DrivenView d;
+            if (vdrive::NpcFollowed(sp, &d, 1) == 0) return std::snprintf(msg, cap, "no truck the host's MULE drives is followed here"), false;
+            if (!ReadXf(d.entity, xf)) return std::snprintf(msg, cap, "unreadable"), false;
+            const double ahead = v[1] > 0 ? v[1] : 25.0, right = v[2];
+            const double x = xf.pos.x + xf.rot.m[1][0] * ahead + xf.rot.m[0][0] * right;
+            const double y = xf.pos.y + xf.rot.m[1][1] * ahead + xf.rot.m[0][1] * right;
+            const double z = xf.pos.z + xf.rot.m[1][2] * ahead + xf.rot.m[0][2] * right + 0.5;
+            char why[160] = {};
+            const bool ok = game::TeleportLocalPlayerFacing(x, y, z, -xf.rot.m[1][0], -xf.rot.m[1][1], game::TeleportMode::place, why, sizeof(why));
+            Log("[vhit] test: our Sam %.1f m in front of MULE truck 0x%06X (%.1f m right; %.1f km/h): %s", ahead, d.key.id, right,
+                static_cast<double>(SpeedField(d.entity)), why);
+            return std::snprintf(msg, cap, "%.1f m in front of MULE truck 0x%06X: %s", ahead, d.key.id, why), ok;
         }
         case 1: {
             const int k = static_cast<int>(v[1]), p = static_cast<int>(v[2]);

@@ -55,6 +55,7 @@ LinkView FromStatusView(const core::StatusView& v) {
     l.remote = v.remote;
     l.headline = v.headline;
     l.detail = v.detail;
+    l.quality = v.quality;
     switch (v.tone) {
     case core::StatusView::Tone::good: l.tone = LinkView::Tone::good; break;
     case core::StatusView::Tone::warn: l.tone = LinkView::Tone::warn; break;
@@ -166,7 +167,9 @@ void MockModel::set_scenario(MockScenario scenario) {
     }
 }
 
-std::string MockModel::PartnerCode() { return FormatJoinCode("7QK2MX9RT4PB8WZ3HCNA", kPartnerSteamId); }
+// Round 49 (M15 G130): with this build's version, as every partner of the same version sends it (a code without one is
+// refused as an older version).
+std::string MockModel::PartnerCode() { return FormatJoinCode("7QK2MX9RT4PB8WZ3HCNA", kPartnerSteamId, JoinCodeVersion(ST_VERSION_STRING)); }
 
 double MockModel::now() const {
     if (manual_clock_) return manual_now_;
@@ -261,17 +264,28 @@ bool MockModel::host(std::string& code_out, std::string& error_out) {
         error_out = "Start Steam and log in first. Your join code carries your Steam account.";
         return false;
     }
-    std::random_device rd;
-    std::string secret;
-    for (int i = 0; i < 20; ++i) secret.push_back(core::kAlphabet[rd() & 31u]);
-    const std::string code = FormatJoinCode(secret, kOwnSteamId);
+    if (saved_secret_.empty()) {   // round 49 (G09): kept across Host presses, like the real model
+        std::random_device rd;
+        for (int i = 0; i < 20; ++i) saved_secret_.push_back(core::kAlphabet[rd() & 31u]);
+    }
+    const std::string code = FormatJoinCode(saved_secret_, kOwnSteamId, JoinCodeVersion(ST_VERSION_STRING));
     if (!StartSession(Role::host, error_out)) return false;
     session_.code = code;
     code_out = code;
     return true;
 }
 
-CodeCheck MockModel::check_code(const std::string& code) const { return CheckJoinCode(code, kOwnSteamId); }
+CodeCheck MockModel::check_code(const std::string& code) const { return CheckJoinCode(code, kOwnSteamId, JoinCodeVersion(ST_VERSION_STRING)); }
+
+bool MockModel::new_code(std::string& error_out) {
+    error_out.clear();
+    if (phase_ == Phase::launching || phase_ == Phase::in_game) {
+        error_out = "End the session first: the running game uses the current code.";
+        return false;
+    }
+    saved_secret_.clear();
+    return true;
+}
 
 bool MockModel::join(const std::string& code, std::string& error_out) {
     const CodeCheck check = check_code(code);
@@ -366,13 +380,16 @@ LinkView MockModel::link() const {
 std::string MockModel::mod_dir() const { return std::string(kSteamDir) + "\\stranded_together"; }
 std::string MockModel::mod_log_path() const { return mod_dir() + "\\stranded_together.log"; }
 
-bool MockModel::collect_logs(std::string& path_out, std::string& error_out) {
+bool MockModel::collect_logs(bool include_dumps, std::string& path_out, std::string& error_out) {
+    (void)include_dumps;
     path_out.clear();
     if (phase_ == Phase::not_in_game_folder) {
         error_out = "Start Stranded Together from your game folder first.";
         return false;
     }
-    path_out = DesktopFile("stranded-together-logs-" + Stamp(manual_clock_) + ".zip");
+    path_out = DesktopFile("stranded-together-logs-" + std::string(session_role() == Role::host ? "host" : session_role() == Role::join ? "guest" : "none") + "-" +
+                           Stamp(manual_clock_) + ".zip");
+    crash_notice_.clear();
     return true;
 }
 
@@ -642,7 +659,7 @@ void MockModel::jump_to_session(Role role, Transport transport, Phase phase, dou
     if (phase == Phase::in_game) offset += kLaunch;
     if (phase == Phase::after_game) offset += kLaunch + kGameLength;
     session_ = Session{role, transport, now() - offset, std::string()};
-    if (role == Role::host) session_.code = FormatJoinCode("K7RD3WQ9MP2XVB6TZHN4", kOwnSteamId);
+    if (role == Role::host) session_.code = FormatJoinCode("K7RD3WQ9MP2XVB6TZHN4", kOwnSteamId, JoinCodeVersion(ST_VERSION_STRING));
     last_error_.clear();
     phase_ = Phase::launching;
     tick();

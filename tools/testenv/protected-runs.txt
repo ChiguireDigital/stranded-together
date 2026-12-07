@@ -1,0 +1,311 @@
+# Hidden-test run folders (build-testenv\runs\<name>) that Prune-TestRuns.ps1 never deletes: runs that docs cite as
+# evidence. One run folder name per line; '#' starts a comment. A run can also be protected by a protect.txt in its folder.
+# Add a run here (and a protect.txt naming the doc) when a doc cites it; remove it when the doc no longer does.
+
+# M1 guest account safety (docs/coop-roadmap.md M1 "Status (round 36)", Runs: line)
+20261203-214000-two-games-gate-writes
+20261203-214250-two-games-gate-writes-nosync
+20261203-221005-two-games-gate-writes          # the last round-36 run: PASS, guest urn:otgc_create_road failed locally
+
+# M3 round 37 evidence (docs/coop-roadmap.md G27, G28, G29 "Status (round 37)" lines)
+20261203-222930-story-order-pick
+20261203-225142-dev-cargo-solo
+20261203-231138-two-games-actor-census
+20261203-231551-two-games-actor-census
+
+# Probe runs cited as evidence (docs/coop-roadmap.md G29 Evidence; G109 Evidence: FAIL runs)
+20261203-204052-probe-cargo-solo
+20261203-204541-probe-cargo-order
+20261203-184329-two-games-boss-puppet-intro
+20261203-184550-two-games-boss-puppet-intro
+
+# G26 probe (docs/coop-roadmap.md G26 "Status (round 37)"; docs/playthrough-plan.md "Seeds to capture")
+20261203-233152-probe-body-bag
+# round 37 review fix: the census walk stops at the baggage array end (7832 slots)
+20261203-234807-two-games-actor-census
+
+# M4 round 38 G33 evidence (docs/coop-roadmap.md G33 "Status (round 38)" line)
+20261204-000411-two-games-host-down-banner
+# M4 round 38 G31 evidence (docs/coop-roadmap.md G31 "Status (round 38)" line)
+20261204-003528-two-games-guest-down-open
+20261204-003245-two-games-guest-down-open
+# M4 round 38 G32 evidence (docs/coop-roadmap.md G32 "Status (round 38)" line)
+20261204-011014-two-games-guest-gameover
+# M4 round 38 G35 evidence (docs/coop-roadmap.md G35 "Status (round 38)" line)
+20261204-015347-two-games-host-faint
+# M4 round 38 G36 evidence (docs/coop-roadmap.md G36 "Status (round 38)" line)
+20261204-022352-two-games-partner-status
+# M4 round 38 G34 / G37 evidence (docs/coop-roadmap.md G34 / G37 "Status (round 38)" lines; a FAIL run kept for its measurement)
+20261204-025829-two-games-enemy-camp-host-death
+# M4 round 38 G33 / G34 / G37 proof: a real host death at the camp (banner only, hold, his repatriation's regroup), her death
+# while she owns the camp (docs/coop-roadmap.md G33 / G34 / G37 "Status (round 38)" lines)
+20261204-035230-two-games-enemy-camp-host-death
+# round 38 (G34): the host Retry, guest repatriation teleport after he is back in the world
+20261204-040424-two-games-host-retry
+# M5 round 39 G40 phase 1 proof: the host's orders on the guest's screen (docs/coop-roadmap.md G40 "Status (round 39)" line)
+20261204-043243-two-games-host-orders
+20261204-042915-two-games-host-orders          # the first build (FAIL: a scenario regex; the list unsorted)
+20261204-043103-two-games-host-orders          # PASS before the world-ready gate and the panel's wrap fix
+# M5 round 39 G41 proof: the guest lock (docs/coop-roadmap.md G41 "Status (round 39)" line)
+20261204-045759-two-games-guest-lock
+# M5 round 39 G42 proof: the host's follow save after an order start (docs/coop-roadmap.md G42 "Status (round 39)" line)
+20261204-053009-two-games-follow-save
+20261204-052531-two-games-follow-save          # FAIL: a scenario regex (armed already)
+20261204-052752-two-games-follow-save          # FAIL: the status line kept a finished request (fixed)
+# M5 round 39 G43 proof: the story-follow cap never cuts into a menu, 10 s countdown (docs/coop-roadmap.md G43 "Status (round 39)" line)
+20261204-054907-two-games-story-cap
+20261204-054820-two-games-story-cap            # REFUSED: launcherini does not take story_follow_wait_s (plain ini now)
+# M5 round 39 G44 proof: the world progress arms a low-priority story follow, levels match after it (docs/coop-roadmap.md G44 "Status (round 39)" line)
+20261204-061841-two-games-world-progress
+20261204-061648-two-games-world-progress     # FAIL: the feature bits were missing from the initial set (fixed)
+# M5 round 39 G45: mission steps and the guest's hold (docs/coop-roadmap.md G45 "Status (round 39)" line); each FAIL only on the
+# optional node / REFUSED / banner steps (0 handler runs seen: the finding), kept as the evidence
+20261204-070104-two-games-mission-hold      # FAIL (optional steps only): hook, feed, settle; her arrival at DC West, 0 runs
+20261204-070715-two-games-mission-hold      # FAIL (optional steps only): + the service line, cargo give/drop/pick-up, 0 runs
+20261204-071319-two-games-mission-hold      # FAIL (optional steps only): + the host's Order 39 start, 0 runs
+# 2026-12-04 the user's native-UI-only revert (no partner vitals on the tag, no "Host's orders" panel; ORD1 kept): the guest's
+# screenshots show the name tag only and the game's own order HUD (docs/hidden-testing.md "Round 39 G40 revert")
+20261204-080256-two-games-host-orders
+# Round 40 native UI: the mod's notices through the game's own info log (docs/coop-session.md "Native UI",
+# docs/hidden-testing.md "Round 40: the native info log")
+20261204-083614-native-infolog-solo         # PASS (final code): held under the episode title, then posted; lines on screen
+20261204-083347-native-infolog-solo         # PASS (before the hold logic): the lines on screen, the repeat dropped
+20261204-082856-native-infolog-solo         # steps pass but nothing on screen: the finding (the HUD's suppression 0x2)
+# Round 40 task 2: the co-op banners as events in the game's own info log, no banner box (overlay_banners=0;
+# docs/coop-session.md "Notices as info-log lines")
+20261204-090934-two-games-guest-lock        # PASS: the lock refusal one native line (02 typing, 03 full), no box; repeat within 30 s not posted
+20261204-091121-two-games-host-down-banner  # PASS: Knot Space / Game Over one native line each (01, 03), no box; 03a too early (wait added)
+# Round 40 task 3: the host's order show / hide mirrored into her native order list, her native order notices
+# (docs/hidden-testing.md "Round 40: orders in her native order list", docs/coop-roadmap.md G40 "Status (round 40)")
+20261204-093939-two-games-host-orders       # PASS: Order 6 hidden / shown on both, the diamond marker gone / back (03, 04); 02a too early
+20261204-094441-two-games-host-orders       # PASS: 02a/02b her info log "Order undertaken: "Escape the Battlefield.""; 03 / 04 again
+# Round 40 review: the mirror / order notices only on a host_save=1 guest; the info log's lock checked before each post
+20261204-100654-two-games-host-orders       # PASS: host_save=1 gate on / on, Order 39 notice posted, Order 6 hidden / shown mirrored
+20261204-100840-two-games-features-off      # PASS: host_save=0 guest: the mirror and her order lines off (one Install line)
+20261204-101937-native-infolog-solo        # PASS: final native_ui (lock spans byte-checked, unwind-based lock recovery), posts ok
+# Round 39 G46: order timers (ORD1 timers, her timer sync and hold)
+20261204-103147-order-timers-probe         # PASS: solo census at points 11/12/13: no running timer; Order 5 id 60 #2 60 s in stand-by
+20261204-104151-two-games-host-orders     # PASS: her timer set to his and matched within 1 s; held until his ended
+20261204-104533-two-games-host-orders     # PASS (final): set #1 diff -3.44 s, match +0.00 s; ends 33 ms apart; HELD #1 44 s
+# Round 39 G48: the host's subtitles in the guest's own native subtitles (SUB1)
+20261204-110259-sub-relay-probe            # PASS: solo; cs02_s00850's 4 lines go through the subtitle request 0x14361A6C0
+20261204-113438-two-games-sub-relay        # PASS: her test line + 4 of his cutscene lines in her native subtitles (held), 4 removals; screenshots
+# Round 39 G47: the guest's diff around a followed cutscene and the wide guest lock after it
+20261204-115808-two-games-cutscene-follow-mission  # PASS: before / end / +30 s diff unchanged (done crc, progress, baggage); sub Order 6 refused in the window
+# Round 39 G49: build orders: the host keeps 645, the guest's mirrors 'loaded' and her build messages dropped
+20261204-122833-two-games-world-build-orders  # PASS: 'structure created' 2 on the host, 0 on the guest; her 4 level messages dropped; 0 writes
+20261204-124920-two-games-world-build-orders # PASS: G49 after the review fix (boss gauge byte checks 14/14 on both games)
+# Round 40 M6 G50: her copy of the host's order cargo stripped after the load (point 11, Order 2's morphine 0x2A49BC9E)
+20261204-131359-two-games-order-cargo  # PASS: morphine stripped through DeleteBaggage, gone 1/1, boots kept 1/1; her Order 2 state 4 -> 4 at +3 s and +15 s; cargo menu: nothing on her back; 0 writes
+20261204-131920-two-games-order-cargo-off  # PASS: control strip_order_cargo=0: the morphine LEFT on her Sam (census 10 s later: 2 pieces, 1 order cargo)
+# Round 40 M6 G54: every carried piece with the game's own model (STC1 kGearCargoExactCap)
+20261204-135740-two-games-cargo-exact  # PASS: host's dev_cargo Normal M + ToxicGas drawn on the guest as models 2 NormalMiddle / 30 PoisonGas; 19/19 own model, 0 fallback; 0 writes
+# Round 40 M6 G55: the cargo condition (STC1 kGearCargoCondCap trailer)
+20261204-142624-two-games-cargo-cond  # PASS: host's dev case worn by dev_cargo 7 60 / 25; guest log life 100.0% -> 60.0% -> 25.0%; saves unchanged, 0 writes, stats guard ok
+20261204-151900-two-games-cargo-story # FAIL only on the pre-pick-up body-bag check (removed after): bomb + body bag carried, drawn (model 31), disposed; guest native "disposed of" lines
+# Round 41 M7 G57: fast travel follow (SCN1 FAST, kCapFast)
+20261204-155036-two-games-fasttravel-follow  # FAIL: dev_fasttravel from the open world stays black in PrivateRoom|FastTravel|Setup (point without a room); FAST start relayed; 0 writes
+20261204-160842-two-games-fasttravel-follow  # FAIL: same with a room (Evo-devo Biologist, 140 s); FAST start relayed in 0.1 s; saves unchanged, 0 writes
+# Round 41 M7 G58: arrival points (the facility nearest the host, beside his vehicle, the arrival snap)
+20261204-162244-probe-region-places  # PASS: dev_places in Central, the West and the East (story_area 400 / 100): the delivery points behind storyrules::kFacilities
+20261204-164141-two-games-region-follow-ft  # FAIL part B only (a waitlog matched part A's line, goto mid-load); part A: Capital Knot City, 4.0 m from the host
+20261204-164442-two-games-region-follow-ft  # PASS: facility (Capital Knot City, 8.6 s, 3.9 m) and beside his truck (8.3 s, 10.4 m), no hold; saves unchanged, 0 writes
+# Round 41 M7 G59: the host on her map (one of the game's own user markers, guest only)
+20261204-171238-two-games-partner-map  # FAIL on an optional negative step only; screenshots: the E marker at Heartman's Lab and at the Doctor
+20261204-171541-two-games-partner-map  # PASS: placed 0.9 s / moved 1.0 s after the host's teleports, 1.6 m; never stacked (pool 7+1); off and near removals; host pool 7 -> 7; saves unchanged, 0 writes
+# Round 41 M7 G60: pings (the game's own user marker on the guest for 15 s; the host's info log only)
+20261204-174349-two-games-ping  # FAIL part B only (her map open behind the ranked-event popup); part A: E marker 0.00 m, removed 15.2 s after
+20261204-174554-two-games-ping  # PASS: placed 0.00 m from the host's marker, on her map, removed 15.2 s after; her ping on his info log; saves unchanged, 0 writes
+# Round 41 M7 G61: far apart (the guest's info-log lines; the vehicles' regroup on the return)
+20261204-180505-two-games-far-apart  # PASS: far at 439 m (her info log), back 1.9 s after Teleport to partner; 10 mirrors on in 0.6 s, the host's vehicle table in 2.1 s; saves unchanged, 0 writes
+# Round 42 M8 G62: her own kit across loads of the host's save (CreateAndAddBaggageToPlayer adds, DeleteBaggage removes)
+20261204-184827-two-games-guest-kit  # PASS: sticky gun + 2 hematic grenades back after the story-follow load #2, 2 surplus blood bags deleted, kit ok at +3.0 s, 0 order cargo on her; saves unchanged, 0 writes
+# Round 42 M8 G63: the host pays for what the guest spends (LDG1; AddChiralCrystalCount debit once per spend id)
+20261204-192259-two-games-host-pays  # PASS: she paid 32 crystals through the upgrade UI; his 18753 -> 18721 once; a resend answered seen before (still 18721); after her follow load hers 18721 = his; saves unchanged, 0 writes
+# Round 42 M8 G64: the partner's BB on the pod (BBS1) and the kAgitOnHost gate (no effect: stays true)
+20261204-200306-two-games-bt-gazer-bb  # PASS: BBS1 both ways, her 90 % -> his stressed pod look read back; gate verdict no effect
+# Round 42 M8 G65: the private room and the partner (kPoseRoom hidden poses, one native info-log line)
+20261204-204535-two-games-room-hide  # PASS: guest in the room ~100 s, host shows no partner body, "Your partner is in the private room" queued once; no scripted exit; saves unchanged, 0 writes
+20261204-203446-two-games-room-hide  # evidence (FAIL on optional exit waits only): the room camera sweep shots, no exit prompt
+# Round 42 M8 G66: the F9 Player tab's Heal and time rows in a host_save session (player_tab_rules.hpp)
+20261204-210627-two-games-player-rows  # PASS: host real-save override: Heal refused with the reason, time refused, teleport to partner ok; guest: Heal ok, time / freeze refused under bt_weather=2; saves unchanged, 0 writes
+20261204-212204-two-games-bt-gazer-bb  # PASS (review fix): the stressed and calm steps match new lines only (waitnew); calm look back after her 0 %
+# Round 42 M7 G60 follow-up: the Hey relay (hey_rules.hpp, hey_relay.cpp)
+20261204-220410-two-games-hey  # PASS: host shout heard once on the guest via STS1 (voice_sync=1, HEY1 not replayed); guest shout (as Sam, test) played from her body on the host 35 ms after; Fragile not played; saves unchanged, 0 writes
+20261205-212538-two-games-hey  # PASS round 45 (user decision d): a Fragile-suit guest's Hey plays Fragile's line "Hey Sam." from her body on the host (loaded on demand in 0.05 s, PlaySentence = 1, 73 ms after her shout; second call from the held ref; released after 15 s); her Sam call muted; host -> guest unchanged; saves unchanged, 0 writes
+# Round 43 M9 G68: world cargo (world_cargo_rules.hpp, world_cargo.cpp)
+20261204-224851-two-games-world-cargo  # PASS: the host's dropped case drawn on the guest 0.000 m from his piece, hers on the host 0.000 m; refusal + her info-log line; race: granted (test) then revoked by his pick-up, one owner; saves unchanged, 0 writes
+20261204-225129-two-games-world-cargo  # PASS: the same plus the camera-turn stills (guest A1-A4, host B1-B4); final owners 1 the host / 0 the guest; saves unchanged, 0 writes, stats guard on
+# Round 43 M9 G69: hand-over (handover_rules.hpp, handover.cpp)
+20261204-233043-two-games-handover  # PASS: his morphine granted, her proxy on her Sam (his condition), drawn on her body; link drop: proxy deleted, returned exactly once; his save after: 1 piece; saves unchanged, 0 writes, stats guard on
+20261204-233708-two-games-world-cargo  # PASS (G69 regression): caps2 0x7, the Normal M case without an order refused (the hand-over does not carry it), race one owner; saves unchanged, 0 writes, stats guard on
+# Round 43 M9 G67 + G74: deliveries (delivery_rules.hpp, delivery.cpp)
+20261205-010608-two-games-delivery  # PASS: her dev DLV1 for his rare metal, his game delivers it through its own terminal path and ends it (success, list resets, leave), order 60 completed, quick save + autosave written, resend answered from the ledger, G74 line in both games; loaded: completed, 0 pieces; saves unchanged, 0 writes, stats guard on
+20261205-010822-probe-delivery-orders  # PASS: story points 13/10/11: running orders, kinds and delivery points (Order 5 point 105, Order 1 point 101); saves unchanged, 0 writes
+# Round 43 M9 G70 + G72 phase 1: lockers, posts and recycling refused for the guest (store_guard_rules.hpp, store_guard.cpp)
+20261205-014847-two-games-store-guard  # PASS: her private locker take / store, recycle, postbox take, MULE take (a MULE's own pack) through the game's menu move 0x142D1A590: each refused (3), nothing moved, 5 info-log lines; saves unchanged, 0 writes, stats guard on
+20261205-015355-two-games-store-guard  # PASS: the same; the host's census (Sam and private locker) unchanged since his first; saves unchanged, 0 writes, stats guard on
+20261205-015608-two-games-store-guard  # PASS: the same with a MULE post's own piece (carrier 9) at the camp SW of Lake Knot City; every piece and slot real; host unchanged, refused 0; saves unchanged, 0 writes, stats guard on
+# Round 43 M9 G71: cargo in shared vehicles (vehicle_cargo_rules.hpp, vehicle_cargo.cpp)
+20261205-024802-two-games-vehicle-cargo  # PASS: caps2 0x1F, VCAR both ways, the shared truck's carrier read in both games (hers bound, 0 pieces), her proxy's load into his truck refused (3, nothing moved, one info-log line); saves unchanged, 0 writes, stats guard on
+# Round 43 M9 review fixes (G68 / G69 / G71: per-session answers, one clock, the live "where" read)
+20261205-040245-two-games-handover  # PASS (review fix): request #1347813377 (nonce id) processed once, granted from the live read (on the ground); link drop: answers cleared, returned once; his save after: 1 piece; saves unchanged, 0 writes, stats guard on
+20261205-042007-two-games-delivery  # PASS (G67 review fix, strict): her proxy made his order 60's cargo in her sandbox, her own terminal path (delivery 2) lists it, her detour takes the entry out and asks; his order 60 COMPLETED, answered completed, 1 completed 0 delivered; hers not completed until his save loads, state 4 in both after; saves unchanged, 0 writes, stats guard on
+20261205-040452-two-games-world-cargo  # PASS (review fix): requests #1749549057 / #1749549058 each processed once, one info-log line each (no duplicate answers); race: the live read said on his Sam, one owner; saves unchanged, 0 writes, stats guard on
+20261205-043657-two-games-mule-theft  # PASS (G73 review fix: opt-in, 'ini mule_theft=1'): her suppression check refused (3, did not move); his morphine #34 moved into MULE post #540 (303 m) after 15 ms, hold ended once (stolen), THEFT, her proxy deleted, one info-log line each; E: his 1 (elsewhere), hers 0, second grab her own pack (log only); F: his save after the theft reloaded: still 1, elsewhere (the post); saves unchanged, 0 writes, stats guard on
+# Round 44 M10 G75 (bots: the hold, the dispatch refusal, the mirrors)
+20261205-052729-two-games-bot-follow  # PASS (full proof): her dev dispatch REFUSED (held a88 0x3, one native info-log line); his dev call launched his bot (Follow); he walked 51 m; her copy mirrored by GUID; place error p50 0.06 p95 0.48 max 1.00 m; wrong_sam after hold 0; saves unchanged, 0 writes, the stats guard on
+20261205-052411-two-games-bot-follow  # PASS (hangar-launch path): his bot launched and followed 47.7 m; her hangar copy launched and mirrored; p95 0.65 m; saves unchanged, 0 writes, the stats guard on
+# Round 44 M10 G76 (floating carriers: identity, the claim / grant, the owner's frames, the posed copy)
+20261205-061726-two-games-carrier-pull  # PASS: her dev deploy + the game's cart attach (her Sam the puller); CLAIM granted (epoch 1); his copy matched by id + home, mirrored; she walked 47.8 m, it moved 46.5 m in both worlds (dev tow steps; the game's pull 0.0 m); place error p50 0.00 / p95 2.29 / max 3.22 m; saves unchanged, 0 writes, stats guard on
+20261205-192138-two-games-carrier-pull  # PASS (round 45 review fix): A-C as before (46.6 m in both worlds) + D: the host's stale-view cases by 'carriers 6': his reload reset -> BACK again / his epoch-0 frame taken, re-granted; his link-drop take-back -> BACK the next tick, re-granted; her RELEASE answered
+# Round 44 M10 G83 (a shared vehicle's battery)
+20261205-061927-two-games-vehicle-battery  # PASS: his dev op drained truck 0x020005 to 20.0 %; his 1 Hz VBT1 took her copy to 20.0 %; she got on, his grant (epoch 1) sent the handoff; she read 20.1 % as the owner; saves unchanged, 0 writes, stats guard on
+20261205-195623-two-games-vehicle-battery  # PASS (round 45, G83 her charge, the user's decision 2026-12-05): A-C as 061927; D her dev charge 20.1 % -> 60.0 % in her sandbox while she owned the truck; his world applied it once ('(her charge, once)'); both read 60.0 %; his status 'her charge applied 1 (refused 0)'; saves unchanged, 0 writes, stats guard on
+# Round 44 M10 G80 + G81 (roads: the host's road watch arms the story follow; the road and sign censuses in both games)
+20261205-065601-two-games-road-follow  # PASS (final build): his dev road took paver 2051 level 1 -> 2; road completed -> story follow armed + follow save (autosave0); she verified, her census 52 / 1 complete crc 0x3DE2214A = his; sign census crc 0x512B9440 both; saves unchanged, 0 writes, stats guard on
+20261205-064939-two-games-road-follow  # PASS (same steps; the sign kind 0 still named "placed")
+# Round 44 M10 G82 + G85 (garages: the parking census and her store guard; other players' online vehicles)
+20261205-073817-two-games-garage  # PASS: 6/6 byte checks; census EQUAL at 22 units and again at 23 after her trike summon (23 bound both); her store test refused with the native line, his passed; saves unchanged, 0 writes, stats guard on. NOT a G85 proof (round 45 review): its admission wait matched the start-up line; admitted 0 (Gate::admit_online never ran)
+20261205-073315-two-games-garage  # FAIL at a waitnew (fixed); the host announced the save's 9 online trucks (ONLINE) and she mirrored all 9: census DIFFER truck 10 -> EQUAL truck 16. These came through the save load and the exact-id mirror that existed before round 44, not the enqueue admission
+# Round 45 G85 review fix (the admission line after her CAPS; step D: garage 4, a dev request shaped like the online producers')
+20261205-193424-two-games-garage  # PASS 64 steps: 'admitted (the guest mirrors them)' after her CAPS; D: flags 0x0004 -> 0x0C0E, ADMITTED (online admitted 1), host ADD truck 0x020000 (our spawn, entry, ONLINE), her ADD ... mirrored as LOCAL + exact-id mirror OK (complete truck, 0.01 m); 24/24 bound both; saves unchanged, 0 writes, stats guard on
+20261205-193212-two-games-garage  # FAIL at D's mirror waitnew (her mirror was written before that step started; reordered); same D evidence: admitted 1, ADD ONLINE, her exact-id mirror
+# Round 44 M10 G77 + G78 + G79 (structures: the six never-run types, the printer, refusal, decay, pods)
+20261205-185411-two-games-world-structures  # PASS: catapult / jump ramp / chiral bridge / bridge 30 / 45 m / safe house ADD + mirror (loaded) + level 1 + DUR (596 s in hers) + REM manual; her shelter via the printer to level 1 in 26 s; world_sync 30 REJ + her refund step once; decay via the removal bits -> REM decay in hers; dev pod not sent; saves unchanged, 0 writes, stats guard on
+20261205-185138-world-pod-probe-solo  # PASS (finding): an empty dev-built cargo pod (type 37) gets the removal bits at once and is gone in 2 s: never ADDed
+20261205-081623-two-games-world-structures  # FAIL (evidence): world_partner_printer=0: her shelter's build-up starts (0x0EF9630C) but stays at level 0 in his world; the default is now 1
+20261205-184246-two-games-world-structures  # FAIL (evidence): durability 0: only 0x02A2C700 (arg 0), no removal within 40 s; decay now via dev_build_remove 0 2
+20261205-184751-two-games-world-structures  # FAIL (evidence): the dev pod was never ADDed (removed by the game at once)
+# Round 45 G77 review fix (her pods are hers only with positive evidence: her enqueue, or new after the first snapshot and absent at load)
+20261205-194726-two-games-world-structures  # PASS 173 steps: the round-44 steps again + her world-load pod count (complete-100: 0 Player pods in the census; the net census's 2 pods are other players' online ones) and 'hers kept local 0' at the end; saves unchanged, 0 writes, stats guard on
+# Round 45 G80 phase B (the user's decision (b): her road devote applied to his paver and paid by him under HOST PAYS)
+20261205-202251-two-games-road-devote  # PASS 93 steps: her 200 metals at auto-paver 2051 -> his paver invested 0/0/0 -> 0/0/200 (AddOthers); he paid metals 200 (1 piece deleted, exact; gone from his Sam); resend seen before; spend #2 refused (world_sync 21) with her native line; after his save + her follow load her paver = his; saves unchanged, 0 writes, stats guard on
+20261205-202101-two-games-road-devote  # FAIL (evidence): the road answer (108 B) did not fit the host's old 76-byte answer buffer; the apply and the payment happened once, resends answered seen before
+
+# M10 G84 the long trip (docs/coop-roadmap.md G84 "Status (round 45, M11 carry-over)"; docs/coop-session.md "Long trips")
+20261205-215809-long-trip-survey              # the ground route 1 (vehicle_drive.cpp kTripRoute1) comes from
+20261205-224132-two-games-long-trip           # PASS: 2.1 km trip, forced save, reload, her follow, per-id EQUAL in both worlds
+
+# M11 G87 + G88 the per-GUID id table and Demens (docs/coop-roadmap.md G87 / G88 "Status (round 45)"; docs/enemy-sync.md 34)
+20261205-231448-two-games-enemy-demens        # PASS: idtab bound 150, the fake GUID released and refused, Demens HIT / rounds / ownership
+20261205-231931-two-games-enemy-demens        # PASS on the final build (30 s census, QPC timing, the dev check off the real counters)
+
+# M11 G90 + G89 corpses and lethal rounds (docs/coop-roadmap.md G90 / G89 "Status (round 45)"; docs/enemy-sync.md 35)
+20261205-235925-two-games-enemy-corpse        # PASS: the host's kill lies on her mirror, frozen again lying, carried / gone test states, revive; the G89 native line
+# M11 round 45 G91 + G100 evidence (docs/coop-roadmap.md G91 / G100 "Status (round 45)" lines; docs/enemy-sync.md 36)
+20261206-003015-two-games-enemy-restrain-real          # FAIL only on the optional real carry / real bola tries (Kick prompt; wheel page)
+20261206-003427-two-games-enemy-restrain-real          # PASS: tied 60.5 s, the carried-MULE hide / show
+# M11 round 45 G92 + G93 + G97 evidence (docs/coop-roadmap.md G92 / G93 / G97 "Status (round 45)" lines; docs/enemy-sync.md 37)
+20261206-010709-two-games-enemy-melee          # PASS: the capture rules, forced MULE strikes incl. a grab, hit feedback (NOT a pad X proof: no X pressed; its 0x15E was her body's push)
+20261206-011034-two-games-enemy-attacks        # PASS: the PHIT relay with the grab detour on by default
+# M11 round 45 G94 + G95 + G98 evidence (docs/coop-roadmap.md G94 / G95 / G98 "Status (round 45)" lines; docs/enemy-sync.md 38)
+20261206-015208-two-games-enemy-pause          # PASS: her camp kept through 17.9 s of her map, the native pause line, her TEST ALERT raised 10 to caution
+# M11 round 45 G99 evidence (docs/coop-roadmap.md G99 "Status (round 45)" line; docs/enemy-sync.md 39)
+20261206-022239-two-games-truck-ram            # PASS: 2 real host MULE truck rams on her Sam relayed (crash 2) + a forced one; 4 MULEs got out, 0 in-vehicle releases
+20261206-022105-two-games-truck-board          # PASS: she drives a parked MULE truck, VOWN owner guest, the host follows it, kept shared
+20261206-021328-two-games-truck-ram            # PASS (forced ram only): showed the stale MULE exit that the got-out rule fixed
+# M11 round 45 G87 review fix (Gate().guids = her own print again; key_guids for enemy sync; adoption share + host-moved pin)
+20261206-024901-two-games-enemy-demens         # PASS: adopted 150/150 pinned to his world 1; 10 3 1: moved on, dropped, sync off; 10 3 0: adopted again, 13 mirrors same GUID
+20261206-025116-two-games-bt-kill              # PASS: KILL both ways, world 55AD7620 / here 55AD7620 from her own print (Gate().guids), armed on both
+# M11 round 45 review fix: waitlog / until steps a line from before their cause could satisfy (corpse entry #n tag; waitnew / untilnew)
+20261206-030400-two-games-enemy-corpse         # PASS: re-entry "frozen again lying ... (corpse entry #1)" + "kept lying ... (corpse entry #1)" after the goto back
+20261206-030559-two-games-enemy-melee          # PASS: untilnew: a real pad X punch (1 press) sent 0x117 as melee through OnHit (still sent her body's pushes 0x15E as HITs)
+# M11 round 45 review fix 2 (G92): her push 0x15E is body contact, never a HIT unless a punch of hers on that mirror came in 250 ms
+20261206-032042-two-games-enemy-melee          # PASS: snap contact dropped (3 lines, nothing sent); 1 press -> OnHit 0x117 applied on the host; contact dropped 220
+20261206-030758-two-games-truck-ram            # PASS: the forced ram's own line ("seen by the test (one call)", #2) and the host's report of it
+20261206-031024-two-games-enemy-demens         # PASS: shots / ownership checks as waitnew after their cause; G87 legs still pass
+20261206-033341-two-games-enemy-melee          # PASS (round 45 review 2): every push 0x15E of hers dropped (248), none sent or applied; one real punch 0x117
+20261206-033531-two-games-enemy-demens         # PASS (round 45 review 2): adoption also refused on a world-counter mismatch (IdtabWorldsDiffer) in the G87 G leg
+20261206-040844-two-games-grenades             # PASS (round 46 M12 G101): her electric test throw drawn on the host as w_electric_grenade (109 places, 3.17 m apex, burst), his grenade on hers; her blast 0x11 named hers by the throw rule (control: NOT hers before any throw), HIT applied on the host (stamina 1000 -> 423.1, state 1 -> 2)
+20261206-041413-two-games-grenades             # PASS (round 46 M12 G101, final build): as 040844, plus a real MULE DSJavelin seen by the detour on the host, sent and drawn on the guest as w_multi_rod
+20261206-043748-two-games-held-stream          # PASS (round 46 M12 G102): story point 11, the host owns neither: her sticky gun and maser gun streamed by GUID on the host, held clones drawn (still 14-host-sees-guest-down)
+20261206-044209-two-games-maser-shots          # PASS (round 46 M12 G102): her maser gun fired, 0 records through the bullet Enqueue; the rifle's control 6 captured, 6 sent; host clones streamed (gear 26 4 1)
+20261206-044552-two-games-maser-shots          # PASS (round 46 M12 G102): as 044209, plus the class fallback w_hand_gun on held_stream=2, then the streamed clone after gear 26 5 1
+20261206-051114-two-games-bt-sense             # PASS (round 46 M12 G103 + G104, an earlier build): the host's gazer 40AB1A93 sensed her body (her GZST2 off), its copy mirrored; the test host-only entry: her episode and marker D0
+20261206-051339-two-games-bt-sense             # PASS (round 46 M12 G103 + G104, final build): rise at 9.1 m, mirror on (source: this game's own gazer), turn + pair, his info-log line, HGZ live in her world too; leg D marker D0 placed, removed 15.1 s after, episode ended
+20261206-052553-boss-probe-catcher             # PASS (round 46 M12 G105 P-C1): 3 Quads, record type 1, life 100/100, QuadDamage + Base components, records 0 by +21 s, 0 writes
+20261206-054245-two-games-catcher-link         # PASS (round 46 M12 G105): 3 Quads paired by place, 3 relayed test hits 100->85 on the host's 0E001, her follow to 85, single-target retreat dismiss 1, GONE, 0 writes
+20261206-060247-two-games-grenades             # PASS (round 46 M12 review fixes): props dropped before hide when the game destroys them; the smoke step now needs w_smoke_grenade shown
+20261206-060419-two-games-catcher-link         # PASS (round 46 M12 review fixes): test paths gated to hidden runs / redirected saves; retreated list keyed by key + component
+20261206-062813-two-games-catcher-puppet       # PASS (round 47 M13 G106): census in BST1, link mode host_only -> puppet, demo_ctq_main_def body shown 177 m off, test hits 100->90 one-sided, pair removes the puppet, automatic retreat, 0 writes
+20261206-063103-boss-probe-catcher             # PASS (round 47 M13 G106 S3-0): census lists 3 Quad records (base +0x13C, 100/100) after the bring, 0 writes
+20261206-065750-two-games-titan-link           # PASS (round 47 M13 G108): Titan link on both games, kCap2TitanLink in caps2 both ways, the changed host apply takes her 2 test hits on his Quad 100->90, puppet, 0 writes
+20261206-072913-two-games-boss-puppet-story  # PASS (round 47 M13 G109): boss_puppet 5 phases 3/2/3/fistfight/own: puppet never hidden, boss tar record in + Sam in it, out on the fistfight, hits disarmed; saves unchanged, 0 writes
+20261206-072132-two-games-boss-puppet-story  # FAIL (round 47 M13 G109, evidence): boss tar held out (hm +0x138 not set); host test hits take Higgs to life 0 with phase 0, no HiggsFight
+20261206-080545-two-games-boss-defeat-ww2    # PASS (round 47 M13 G110 + G114): opt-in boss_hits_lethal=1, her hit #495 takes WW2 Cliff 21000 -> 0 (state 2), her defeat hold (gauge 0, own life 1), hidden then released at the section's end; saves unchanged, 0 writes
+20261206-080135-two-games-boss-defeat-ww2    # FAIL (round 47 M13 G110, evidence): every required step passed; 3 optional steps failed and fail the run
+20261206-075804-two-games-boss-defeat-ww2    # FAIL (round 47 M13 G110, evidence): the boss watch's B2 on the held copy forced the pair local
+20261206-075143-two-games-boss-defeat-ww2    # FAIL (round 47 M13 G110, evidence): a story_area section has no mission: no end cutscene, BeatBoss or section end in 170 s
+20261206-074722-two-games-boss-defeat-ww2    # FAIL (round 47 M13 G110, evidence): the defeat hold logged her copy's life before writing it
+20261206-085122-two-games-enemy-corpse         # PASS (lethal default on, the user's decision 2026-12-06): her 8 lethal test HITs applied on the host, Demens 02066 dead (cause guest HIT #9), the corpse of her kill lies on her mirror
+20261206-084847-two-games-war-gimmicks-ww1    # PASS (round 47 M13 G111): her launchers frozen in WW1 (fires 0, held 13 incl. her test burst), the host's 17 launcher fires and his DSMortarShells sent as THR1 war shells and drawn on her screen, released on leaving
+20261206-084211-two-games-war-gimmicks-ww1    # FAIL (round 47 M13 G111, evidence): the host left WW1 first and her launchers were released while she was still there (fixed: Freeze::held)
+20261206-083925-two-games-war-gimmicks-ww1    # FAIL (round 47 M13 G111, evidence): a host waitnew after a guest action missed the previous tick's status line (steps reordered)
+20261206-083619-two-games-war-gimmicks-ww1    # FAIL (round 47 M13 G111, evidence): a prop preload step waited for a ready line already logged (removed)
+20261206-092817-two-games-rematch-content    # PASS (round 47 M13 G113): the host's Higgs rematch 20615 seen on both games with its co-op path (puppet); her notice #1 posted into her info log 4 s later (she stayed away: section_follow=0); saves unchanged
+20261206-092310-two-games-rematch-content    # FAIL (round 47 M13 G113, evidence): she followed him into the Higgs fight and the game's HUD held her line (suppression reason 6) and dropped it after 15 s (fixed: the line waits 4 s and is kept out in his synced fight)
+20261206-092009-two-games-postgame-follow    # PASS (round 47 M13 G112): the stand-in staff roll, the post-game return 5.0 s after its end, his follow save autosave0 and her story follow verified and teleported; saves unchanged
+20261206-091831-two-games-postgame-follow    # FAIL (round 47 M13 G112, evidence): the offer regex expected the wrong slot words (the flow worked: request 1, autosave0, offer #2)
+20261206-091637-two-games-postgame-follow    # FAIL (round 47 M13 G112, evidence): the status line was cut by the 160-char action reply (the full line is now logged)
+20261206-094818-two-games-catcher-puppet     # PASS (round 47 M13 F0): the area gate on the catcher pass (pairs / puppets / link mode only in the same area): census, puppet shown and removed, test hits, pair, retreat as before; no area-mismatch removal; saves unchanged, 0 game-server writes
+20261206-094951-two-games-boss-puppet-story  # PASS (round 47 M13 F0): the boss tar expiry / load clear / boss_puppet CLEAR on stop: the tar mirror UP / CLEAR as before, no spurious expiry; saves unchanged, 0 game-server writes
+20261206-101234-two-games-enemy-own-lethal      # PASS (round 47 M13 D1): her kill of a MULE she owns carried to the host as dead (k 3, read back dead), his OUTCOME dead and corpse lying, her corpse mirrored as his only once his is dead, frozen again lying on her return; saves unchanged, 0 game-server writes
+20261206-101527-two-games-enemy-own-lethal-off  # PASS (round 47 M13 D1): enemy_hits_lethal=0 opt-out: her lethal test hits on her owned MULE dropped by enemy_owned_lethal_guard, native line once, nothing carried; saves unchanged
+20261206-100320-two-games-enemy-own-lethal      # FAIL (round 47 M13 D1, evidence): range back carried k 3 through the kept kill (her newest frame lost it), but her game thread stopped in the 464 m teleport load (no OWNACK)
+20261206-100745-two-games-enemy-own-lethal      # FAIL (round 47 M13 D1, evidence): her corpse (MULE state 3, entity dead bit clear) mirrored before his OUTCOME dead; fixed by erules::HerCorpseRefused
+20261206-104925-two-games-catcher-finish     # PASS (round 47 M13 D2): the defaults catcher_link=1 / boss_hits_lethal=1 from the launcher ini; her real game hits (0x168, no owner) measured 4.17 and applied as kind 3; her hit to 0.01, the host's game hit, FINISHED by the game's own apply in 34 ms, the game's DEFEAT 0x4C8F5A9D 10.6 s later, her partner DEFEAT; saves unchanged, 0 game-server writes
+20261206-104248-boss-catcher-finish          # FAIL (round 47 M13 D2, evidence): solo finish steps all passed (25 -> 0.0, the game hit, FINISHED in 67 ms, finishes done 1); failed only on the optional solo-absent DEFEAT notify step (dropped since)
+20261206-104549-two-games-catcher-finish     # FAIL (round 47 M13 D2, evidence): her real hits reached the detour but did no damage (owner her Sam 177 m away: blast falloff FUN_14298C7E0); fixed with no owner
+# M13 D3 a real hunt from her body (docs/coop-session.md "A real hunt from her body", docs/hidden-testing.md "Round 47 M13 D3", docs/coop-roadmap.md G103)
+20261206-112456-two-games-bt-sense-hunt      # PASS (round 47 M13 D3): byte checks 5/5, HUNT START #1 / #2 through FUN_1429B8D60 at her body (hm+0x140 0x0 -> an area), one per episode, the 60 s gap; the game ended each hunt after 0.3 s (its crowd targets his Sam)
+20261206-111604-two-games-bt-sense-hunt      # FAIL (round 47 M13 D3, evidence): a waitnew missed the episode line; her side logged the host's hunt at her body (HGZ kHfHunt) and its info-log line, down 0.2 s later
+# M13d review fix: catcher_link 6 / ecombat::TestHitEntity hidden runs only
+20261206-114756-two-games-catcher-finish     # PASS (review M13d): the finish proof after the catcher_link 6 gate change
+20261206-114918-two-games-bt-sense           # PASS (review M13d): two-games-bt-sense with ini bt_sense_hunt=0, rerun after M13 D3
+20261206-120809-two-games-bt-sense-hunt      # PASS (round 48, the M13 D3 carry-over): the HOLD (comp+0x140 -> 0x1FFFFF) kept hunt #1 up 13.3 s (his Sam 47-55 m away), her HUNT UP + tar record in at her body (+0x844 0.985), lines at 3 s; she left: HOLD off, the game ended it; hunt #2 held
+20261206-121135-two-games-bt-sense           # PASS (round 48): two-games-bt-sense (bt_sense_hunt=0) rerun with the hold build
+# Round 48 M14 G115: the host's clock of day
+20261206-124739-two-games-time-sync          # PASS (round 48 M14 G115): her step back / back / forward within 0.000 h, 1.6-1.7 s after each host set; her day and cycle follow his; in step with both clocks running
+# Round 48 M14 G123: the guest's likes shown on the host
+20261206-131847-two-games-like-relay         # PASS (round 48 M14 G123): her test like -> his rx 1 in 23 ms, the native like counter pop (476762 + 1, seen in screenshot 02), Sam's ReceivedLike, one info-log line; his likes counter unchanged 3 s after both pops; 0 writes
+# Round 48 M14 G24: the UDP link seals the save transfer (channel 4)
+20261206-135440-two-games-link-seal          # PASS (round 48 M14 G24): every channel 4 message sealed (AES-256-GCM, CNG, keys per session) and opened; her 1762768 B save in 4.9 s, sha256 equal; the redaction sample masked in both logs; 0 writes
+# Round 48 M14 G121 + G122 + G124 + G129: the partner's activity, the tag's gates, the lift, the name in her subtitles, doubles
+20261206-152013-presence-echo                # PASS (round 48 M14 G122/G124): the Japanese font merged into the tag (shot 01); photo mode ON -> activity photo mode (6), tag hidden (shot 03); START -> activity map (3); 'Tag <Japanese>: ...got it tough!?' in the game's subtitles (shot 05); saves unchanged, 0 writes
+20261206-151738-two-games-presence           # PASS (round 48 M14 G121/G122/G124/G129): his map / cargo menu / keepalive -> her partner activity lines; her subtitle 'Host: ...'; test double 10 m -> guard on, porter body, off after 9.1 s, Fragile back; his South Knot lift ride down: her game took his body away (shots g10-g14); 0 writes
+# Round 48 M14 G120 + G128 + G86: the partner's look (the skeleton's light, the battery gauge, the wear), the host's scan on her screen
+20261206-154536-look-probe-echo              # PASS (round 48 M14 G120 probe): solo echo in rain (dev_weather 2); the look probe (paint object, every shader variable of Sam, the partner body); wetness global (both wet on the shot); battery write 0 / full
+20261206-161536-two-games-look               # PASS (round 48 M14 G120/G128/G86): LOOK both ways (caps2 kCap2Look); her lights on his exo carrier read back yes; look_sync 4 0 -> DARK read back yes (shot 02 vs 01/02b: the hip / knee glow off); battery 0 -> rx 0 %; his odra 2 -> her 'partner scan shown mode=full steps=0x7F' (shots 10-12)
+# Round 48 M14 G126: the difficulty between the two games (SETS, kCap2Settings, one info-log line on a mismatch)
+20261206-164534-two-games-settings           # PASS (round 48 M14 G126): guest to Hard -> MISMATCH on both, ONE info-log line each (shots 01: 'Difficulty differs: you play on ...'); back to Easy -> the same, no line; opt-in follow #1/#2 read back yes, her own Easy back; info-log lines 1 queued each; saves unchanged, 0 writes
+# Round 48 M14 review fixes (SteamID redaction range, invite emergency stop, per-key like growth)
+20261206-172156-two-games-like-relay         # PASS (round 48 M14 review): the like relay after the per-key growth fix; byte checks ok, sent #1/#2 (1 + 2 test likes) shown on the host; saves unchanged, 0 writes
+20261206-172308-two-games-link-seal          # PASS (round 48 M14 review): the sealed save transfer after the redaction fix; the sample masked on both, no full SteamID64 in either mod log
+# Round 49 M15 G132 + M2 G13 (log rotation, session header, minidumps, Collect logs)
+20261206-180202-two-games-crash-test         # PASS (round 49 M15 G132): both session headers, the host's previous log kept as .prev; the guest's test minidump; the forced tick fault on the guest -> EXCEPTION, session STOPPED (guest), absorbed, no dump; both alive 30 s later, exit 0; saves unchanged, 0 writes
+# Round 49 M15 G131 transport (M2 G07 / G09 / G10 / G11 / G15): link stats, send config, the one-PC Steam proofs
+20261206-185010-two-games-link-stats        # PASS (round 49 M15 G131): both games' 10 s [link] stats lines over UDP (rtt, jitter, loss, retransmits, KB/s per channel), the send config keys; the host's Steam selftest: SetConfigValue ok, the in-process socket pair (500/500 frames, 64/64 reliable), SendMessageToUser(self) delivered, our messages-leg transports through our own SteamID (300/300, 32/32, quick status read); link-status.json net object; saves unchanged, 0 writes, stats guard ok
+# Round 49 M15 G131 impairment part (M2 G08): the -net profile (each game's sends +100 ms, jitter 0..60 ms, 3 % loss in bursts of 2)
+20261206-190300-two-games-launcher-local-test-net   # PASS (round 49 G08): join, the 1.76 MB save received in 25.2 s (68 KB/s; RESULT 35.4 s after the offer incl. her 9.3 s load), roadster, summons, the ride ACCEPTED; rtt 227-257 ms; saves unchanged, 0 writes, stats guard on
+20261206-191042-two-games-enemy-camp-net            # FAIL (scenario): the dwell put her 18 m from a MULE, her camp alerted (stayed hers, correctly) and fainted her; B's goto refused. A / H held: 1 change, no silence back
+20261206-191350-two-games-enemy-camp-net            # PASS (round 49 G08): proximity take (change #1), a 60 s dwell hers (test HIT relayed and applied, no camp back, no silence back, no-owner>1s 0, two-thinking 0), the calm back (change #2, 1 in the last minute); camp flip-flops 0; saves unchanged, 0 writes, stats guard on
+20261206-191728-two-games-follow-save-net           # PASS (round 49 G08): the host's order start -> the guest verified on Order 39 in 20.2 s (17.9 s unimpaired in 20261204-053009); the follow save received in 2.5 s (138 KB); saves unchanged, 0 writes, stats guard on
+20261206-191902-two-games-hostsave-linkloss-net     # PASS (round 49 G08): save #1 received in 25.9 s; a 20 s outage: the link back 0.2 s after it ended; a 75 s outage: back to her title at 60 s, CONNECTED 0.4 s after it ended, the late-join save offered 0.3 s later, received in 28.0 s, in the world 37 s after the outage; saves unchanged, 0 writes, stats guard on
+20261206-192336-two-games-handover-net              # PASS (round 49 G08): his morphine granted to her, the link drop returned it exactly once, 1 piece in his world after his save; saves unchanged, 0 writes, stats guard on
+# Round 49 M15 G130: the release package (StrandedTogether-0.51.0.zip from tools/package.ps1, extracted) in the real game
+20261206-194359-two-games-package-local-test       # PASS (round 49 G130): Start-TestRun -PackageDir: the package's winhttp.dll (d9f50943...) deployed and its StrandedTogether.exe wrote the Local test inis; both games [session] mod 0.51.0+3f0a51-87 = package.json build_id, CONNECTED, peer build the same, save #1 to the guest, both in the world, partner bodies real; saves unchanged, 0 writes, stats guard on
+# Round 49 M15 G134: the final lean regression (Run-Batch -Id m15-g134-regression, every scenario once, unchanged; launcherini local-test in each; build 0.51.0+3f0a51-87)
+20261206-200931-two-games-launcher-local-test      # PASS (round 49 G134 regression, M10/M14): join, the save transfer, the shared vehicles, riding together (100 steps, 150 s); saves unchanged, 0 writes, stats guard on
+20261206-201200-two-games-gate-writes              # PASS (round 49 G134 regression, M1): the guest's create-road failed locally by the gate, 0 write requests built (43 steps)
+20261206-201457-two-games-enemy-camp               # PASS (round 49 G134 regression, M11): camp ownership take / dwell / give-back (219 steps, 190 s), no FLIP-FLOP
+20261206-201808-two-games-catcher-finish           # PASS (round 49 G134 regression, M12/M13): her hit finishes his catcher, the game's DEFEAT (66 steps)
+20261206-201928-two-games-host-pays                # PASS (round 49 G134 regression, M8): her structure spend taken from his stock (79 steps)
+20261206-202139-two-games-guest-gameover           # PASS (round 49 G134 regression, M4): her Game Over, the reload of his save and the teleport (41 steps, 193 s)
+20261206-202453-two-games-follow-save              # PASS (round 49 G134 regression, M5): his order start -> her verified story follow (56 steps)
+20261206-202608-two-games-delivery                 # PASS (round 49 G134 regression, M9): her delivery of his order cargo through his game's own path (158 steps)
+20261206-202745-two-games-boss-puppet-story        # PASS (round 49 G134 regression, M13): the puppet Higgs story fight, tar mirror up / clear (134 steps, 149 s)
+20261206-204432-two-games-readme-shot              # PASS (round 49 G135): the README screenshots, both players at the river SW of Lake Knot City, both views (64 steps)
+20261206-203616-two-games-readme-shot              # PASS (round 49 G135): the exploration pass, 4 places x camera steps (103 steps); place A chosen
+20261206-213020-two-games-hostsave-continue        # PASS (round 49 M15 review): the account line logs only its last 4 digits, the host save path (86 steps)
+20261206-213232-two-games-link-stats               # PASS (round 49 M15 review): Steam acquisition with the fault latch via the selftest, link stats (30 steps)

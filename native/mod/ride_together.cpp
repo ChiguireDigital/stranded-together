@@ -21,6 +21,8 @@
 #include "link.hpp"
 #include "MinHook.h"
 #include "log.hpp"
+#include "native_ui.hpp"
+#include "notice_rules.hpp"
 #include "overlay/overlay_input.hpp"
 #include "partner_source.hpp"
 #include "pose_wire.hpp"
@@ -167,6 +169,7 @@ double g_np_last_press_ms = -1e18;     // the game's TryStart repeats while the 
 unsigned g_np_seen_presses = 0;
 double g_cooldown_until = 0;
 double g_prompt_ms = 0;
+st::notice::rules::PromptLine g_prompt_line;  // round 40 review: the ride prompt's info-log line (once per approach)
 // Boarding waits while our Sam was just hurt (a vehicle hit, a fall: he lies on the ground and gets up): no ride prompt
 // beside the partner's vehicle that just knocked him down (seen in run 20261119-164745, H1b).
 constexpr double kHurtBoardBlockMs = 5000.0;
@@ -1171,6 +1174,11 @@ void Send(rwire::MsgType type, std::uint32_t ride_id, std::uint32_t vehicle_id, 
 }
 
 void Notice(const char* text, bool warn, double ms) { coop::SetVehicleNotice(text, warn, g_now + ms); }
+// Round 40 (native UI): a notice the player needs: one line in the game's info log too (the banner box is the developer view).
+void Say(const char* text, bool warn, double ms) {
+    Notice(text, warn, ms);
+    if (text && text[0]) nativeui::Post(text);
+}
 void PeerLabel(char* out, std::size_t cap) {
     char name[96] = {};
     std::uint32_t gen = 0;
@@ -1412,10 +1420,10 @@ void EndCarry(rwire::End reason, bool place, bool tell_driver) {
     }
     char text[160];
     if (resume) {
-        Notice("The game saves: back on the seat in a moment.", false, 3000);
+        Say("The game saves: back on the seat in a moment.", false, 3000);
     } else if (forced && reason != rwire::End::stopped) {
         std::snprintf(text, sizeof(text), "Off the %s: %s.", vwire::KindName(g_p.kind), rwire::EndName(static_cast<std::uint8_t>(reason)));
-        Notice(text, true, 4000);
+        Say(text, true, 4000);
     } else {
         Notice("", false, 0);
     }
@@ -1778,7 +1786,7 @@ void CarryTick() {
         if (speed >= rwire::kExitMaxSpeed) {
             Log("[ride] get off: the %s moves at %.1f m/s; off as soon as it is under %.0f m/s (3 s), or at a second %s", vwire::KindName(g_p.kind), speed,
                 rwire::kExitMaxSpeed, NativeOn() ? "press" : "hold");
-            Notice(NativeOn() ? "Too fast to get off: slow down, or press again to jump off." : "Too fast to get off: slow down, or hold again to jump off.", true,
+            Say(NativeOn() ? "Too fast to get off: slow down, or press again to jump off." : "Too fast to get off: slow down, or hold again to jump off.", true,
                    3000);
         }
     }
@@ -2191,7 +2199,7 @@ void PassengerTick() {
 
         if (g_now - g_p.req_ms > rwire::kRequestTimeoutMs) {
             Log("[ride] ride #%08X: no answer in %.0f s", g_p.ride_id, rwire::kRequestTimeoutMs / 1000);
-            Notice("No answer from the driver.", true, 3000);
+            Say("No answer from the driver.", true, 3000);
             g_p = Pass{};
             g_cooldown_until = g_now + 1500;
         }
@@ -2249,6 +2257,17 @@ void PassengerTick() {
                 "pad sources %s",
                 vwire::KindName(b.v.key.kind), b.dist, pads, ages[0], ages[1], ages[2], ages[3], gp ? 1 : 0, dev, g_pad_ok ? "ok" : "off",
                 overlay::input::RideKeyDown() ? 1 : 0, PadSourcesAllowed() ? "on" : "off (Local test host: keyboard only)");
+            // round 40 (native UI): one info-log line when the ride becomes possible (no progress text; the banner box's
+            // "... 63%" is the developer view): for a new vehicle / partner, else once per approach (closed > 30 s, not
+            // within 60 s of the last: notice_rules.hpp PromptPost)
+            const double away = g_prompt_ms == 0 ? 1e12 : g_now - g_prompt_ms;
+            const std::uint64_t key = ((static_cast<std::uint64_t>(b.v.key.kind) << 32) | b.v.key.id) ^ st::notice::rules::TextKey(label);
+            if (st::notice::rules::PromptPost(g_prompt_line, key ? key : 1, away, g_now)) {
+                char line[160];
+                std::snprintf(line, sizeof(line), "Hold X / F to ride with %s", label);
+                nativeui::Post(line);
+                Log("[ride] prompt line posted: \"%s\"", line);
+            }
         }
         Notice(text, false, 400);
         g_prompt_ms = g_now;
@@ -2596,7 +2615,7 @@ void OnMsg(std::uint8_t /*type*/, const std::uint8_t* msg, std::size_t size, std
             Log("[ride] the driver denied ride #%08X: %s", m.ride_id, rwire::DenyName(m.reason));
             char text[160];
             std::snprintf(text, sizeof(text), "Cannot ride: %s.", rwire::DenyName(m.reason));
-            Notice(text, true, 3000);
+            Say(text, true, 3000);
             g_p = Pass{};
             g_cooldown_until = g_now + 1500;
             break;

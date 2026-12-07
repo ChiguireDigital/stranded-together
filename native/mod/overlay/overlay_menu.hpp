@@ -21,6 +21,7 @@ struct Context {
     const char* close_reason = "";  // with close: "by Esc" / "by the menu's close button" (the log line)
     const CoopView* coop = nullptr;  // a host-held save session: its status line (and the teleport offer)
     bool coop_teleport = false;      // set by the menu: "Teleport to host" pressed
+    bool coop_keep = false;          // round 38: set by the menu: "Keep playing" pressed
 };
 
 // Loads <mod_dir>\positions.txt.

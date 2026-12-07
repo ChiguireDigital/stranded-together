@@ -304,7 +304,8 @@ inline bool ParseCommand(const std::string& raw, Command* out, std::string* erro
                 out->numbers.push_back(preset);
                 continue;
             }
-            if (!detail::Number(w[i], -1e9, 1e9, &v)) return *error = "action: argument '" + w[i] + "' is not a number", false;
+            // round 42 G62: up to a full u32 (a baggage NameCode such as the hematic grenade's 1354087217 for dev_give 0)
+            if (!detail::Number(w[i], -4294967295.0, 4294967295.0, &v)) return *error = "action: argument '" + w[i] + "' is not a number", false;
             out->numbers.push_back(v);
         }
         if (out->numbers.size() > (out->text == "bt_probe" ? 5u : 3u))

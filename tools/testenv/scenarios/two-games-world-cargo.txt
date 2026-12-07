@@ -1,0 +1,130 @@
+# Round 43 (M9 G68, docs/coop-session.md "World cargo"): cargo on the ground in both worlds and the host's cargo table
+# (world_cargo.cpp), hidden, on the launcher's own Local test files (host_save=1, dev_tools=1; both games sandboxed).
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-world-cargo -SeedSaves complete-100 -GuestSeed profile-only
+# Both builds say kCap2WorldCargo in their scene CAPS (caps2 0xF with the Hey relay, the hand-over and the delivery), so each sends its BAG1 census of the
+# pieces lying near its Sam and draws the partner's as collision-off props.
+# A. The host is given a Normal M case (dev_cargo 1 1) and drops it (dev_cargo 2): his census carries it, his table adds it;
+#    the guest makes a prop of it, reads it back within 1 m of where the host's game has the piece; she stands 3.5 m from it
+#    and takes four screenshots, the camera turned a quarter each time.
+# B. The guest is given another case (dev_cargo 1 2: another NameCode, never her twin of his) and drops it: the host makes a
+#    prop of it (within 1 m) and his table adds it from her world; his four screenshots.
+# C. The default: her pick-up request for his piece (world_cargo 2: the nearest prop) is refused ("not possible yet": no
+#    hand-over until G69) with one line in her own info log; nothing changes.
+# D. The race (the host's table-only test grant, world_cargo 3 1): her request and his own pick-up (dev_cargo 3) back to
+#    back. Whichever lands first, exactly one owner at the end: the host, who holds it (a grant to her first is revoked by
+#    his pick-up); her prop of it goes.
+# Pass: every step; no FAILED / NOT / "MORE than 1 m" / props-off lines; the run's own checks (host saves unchanged, 0
+# game-server writes, steam stats guard).
+# covers: world-cargo
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] world_cargo=1
+@guest waitlog 5 \[config\] world_cargo=1
+waitlog 5 \[wcargo\] host: world cargo on
+@guest waitlog 5 \[wcargo\] guest: world cargo on
+waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*F\)
+@guest waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*F\)
+waitlog 30 \[wcargo\] host: the guest takes BAG1
+@guest waitlog 30 \[wcargo\] guest: the host takes BAG1
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+goto -1153.4 338.0
+@guest goto -1149.4 338.0
+wait 5000
+@both action world_cargo 1
+@both action world_cargo 0
+# ---- A. the host drops a case; the guest draws it
+log A: HOST DROPS
+@guest log A: HOST DROPS
+action dev_cargo 1 1
+waitlog 15 \[dev\] cargo Order 1 cargo .*: 1/1 arrived
+wait 1000
+action dev_cargo 2
+waitlog 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+waitlog 10 \[wcargo\] host: table: piece sid [0-9]+ \(NameCode 0x[0-9A-F]+\) added from the host's world
+waitlog 10 \[wcargo\] host: census #[0-9]+ sent: [1-9][0-9]* piece
+@guest waitlog 15 \[wcargo\] guest: prop of the host's piece #[0-9]+ NameCode 0x[0-9A-F]+ sid [1-9][0-9]* made: 
+@guest waitlog 10 \[wcargo\] guest: prop of the host's piece #[0-9]+ .* read back at .* m from where the host's game has the piece \(within 1 m\)
+# her view: 3.5 m from his piece (the dev drop lands it about (-1152.0, 340.0)), the camera turned in steps (one shot has it)
+@guest goto -1152.0 343.5
+@guest wait 2000
+@guest screenshot A1-guest-sees-host-case
+@guest pad none 700 rx=32767
+@guest wait 500
+@guest screenshot A2-guest-sees-host-case
+@guest pad none 700 rx=32767
+@guest wait 500
+@guest screenshot A3-guest-sees-host-case
+@guest pad none 700 rx=32767
+@guest wait 500
+@guest screenshot A4-guest-sees-host-case
+screenshot A-host-own-case
+# ---- B. the guest drops a case; the host draws it
+log B: GUEST DROPS
+@guest log B: GUEST DROPS
+@guest action dev_cargo 1 2
+@guest waitlog 15 \[dev\] cargo Order 2 cargo .*: 1/1 arrived
+@guest wait 1000
+@guest action dev_cargo 2
+@guest waitlog 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 10 \[wcargo\] guest: census #[0-9]+ sent: [1-9][0-9]* piece
+waitlog 15 \[wcargo\] host: table: piece sid [0-9]+ \(NameCode 0x[0-9A-F]+\) added from the guest's world
+waitlog 15 \[wcargo\] host: prop of the guest's piece #[0-9]+ NameCode 0x[0-9A-F]+ sid 0 made: 
+waitlog 10 \[wcargo\] host: prop of the guest's piece #[0-9]+ .* read back at .* m from where the guest's game has the piece \(within 1 m\)
+wait 1000
+screenshot B1-host-sees-guest-case
+pad none 700 rx=32767
+wait 500
+screenshot B2-host-sees-guest-case
+pad none 700 rx=32767
+wait 500
+screenshot B3-host-sees-guest-case
+pad none 700 rx=32767
+wait 500
+screenshot B4-host-sees-guest-case
+@guest screenshot B-guest-own-case
+# ---- C. her request, the default: refused, one native info-log line
+log C: REFUSED
+@guest log C: REFUSED
+@guest action world_cargo 2
+@guest waitnew 10 \[wcargo\] guest: the host's answer for piece sid [1-9][0-9]* .*: refused: a grant is not possible \(the hand-over does not carry this piece now: G69\)
+@guest waitlog 3 \[wcargo\] guest: native info log: ".*'s cargo cannot be handed over yet"
+waitlog 5 \[wcargo\] host: the guest's pick-up request #[0-9]+ for piece sid [1-9][0-9]* .*: refused: a grant is not possible \(the hand-over does not carry this piece now: G69\); owner nobody
+@guest wait 1500
+@guest screenshot C-guest-refused
+# ---- D. the race: the table-only test grant on, her request and his pick-up back to back
+log D: RACE
+@guest log D: RACE
+action world_cargo 3 1
+waitnew 3 \[wcargo\] host: test: grants are decided in the table only
+@guest action world_cargo 2
+action dev_cargo 3
+@guest waitnew 10 \[wcargo\] guest: the host's answer for piece sid [1-9][0-9]* .*: (granted|refused: the host carries it)
+waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 10 \[wcargo\] host: table: piece sid [1-9][0-9]* \(NameCode 0x[0-9A-F]+\) picked up by the host: owner the host
+@guest waitlog 15 \[wcargo\] guest: prop of the host's piece #[0-9]+ .* removed: no longer on the ground
+wait 2000
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; partner takes BAG1: yes; .*owners 1 the host / 0 the guest
+@guest action world_cargo 0
+@guest waitnew 5 \[wcargo\] status \(guest: on; partner takes BAG1: yes
+action world_cargo 3 0
+nolog \[wcargo\].*FAILED
+nolog \[wcargo\].* NOT 
+nolog \[wcargo\].*MORE than 1 m
+nolog \[wcargo\].*off for this game run
+@guest nolog \[wcargo\].*FAILED
+@guest nolog \[wcargo\].* NOT 
+@guest nolog \[wcargo\].*MORE than 1 m
+@guest nolog \[wcargo\].*off for this game run
+# round 43 review fix: one clock: an unanswered request goes again only after 3 s (never every tick), and a second
+# answer to an answered request is ignored (no second info-log line)
+@guest nolog \[wcargo\] guest: the host's answer to request #[0-9]+ again
+@guest quit
+wait 3000
+quit

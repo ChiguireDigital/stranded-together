@@ -89,6 +89,29 @@ struct SessionIni {
     // Local test; with host_save the line is always written (world_sync=0 when off: the mod's default is on with
     // host_save=1); parsed strictly (0 / 1).
     bool world_sync = false;
+    // The guest lock (round 39, M5 G41; docs/coop-session.md "The guest lock"): on the guest of a host_save session her own copy
+    // never completes a main (bit 1) or sub (bit 2) order, nor starts a main order: the host's game leads the story. The Debug
+    // option "Orders complete only in the host's game" (default on: 3; off: 0) for Join and the Local test's guest; written as
+    // story_guest_lock=N for every host_save guest (the mod's default is 3 too, so the file says which); parsed strictly (0..3).
+    int story_guest_lock = 3;
+    // Her copy of the host's order cargo (round 40, M6 G50; docs/coop-session.md "Order cargo is the host's"): 1 stripped after
+    // each load (the mod's default), 0 left (the duplicate), 2 locked on her Sam. The Debug option "Remove your copy of the host's
+    // order cargo" (on: 1, off: 0) for Join and the Local test's guest; written for every host_save guest; parsed strictly (0..2).
+    int strip_order_cargo = 1;
+    // Her own kit across loads of the host's save (round 42, M8 G62; docs/coop-session.md "Her own kit across loads"): 1 restored
+    // after each load (the mod's default), 0 off, 2 logged only. The Debug option "Keep your own gear when the host's save loads"
+    // (on: 1, off: 0) for Join and the Local test's guest; written for every host_save guest; parsed strictly (0..2).
+    int guest_kit = 1;
+    // The host pays for what the guest spends (round 42, M8 G63; docs/coop-session.md "The host pays for what she spends"): 1 her
+    // terminal payments (crystals, materials) are debited once from the host's stock (the mod's default), 0 off (her spends
+    // refill at her next load). The Debug option "The host pays for what the guest spends" (on: 1, off: 0); written for every
+    // host_save host and guest (both games must say it); parsed strictly (0..1).
+    int resource_ledger = 1;
+    // The host's follow save (round 39, M5 G42; docs/coop-session.md "Order changes and the host's follow save"): after one of
+    // the host's orders starts, completes or fails, his game is asked for its own autosave at his next safe point so the guest
+    // follows. The Debug option "Save after an order changes so your partner follows" (default on) for Host and the Local
+    // test's host; written as story_follow_quicksave=0/1 for every host_save host (the mod's default is 1); parsed strictly.
+    bool story_follow_quicksave = true;
     // The real partner body (docs/real-partner-body.md). my_character: the character THIS player
     // appears as on the other player's screen, an offered native/mod/body_table.cpp key; the mod
     // sends it as STJ1 body_id. The host is always Sam: the writer puts my_character=sam for a host
@@ -106,6 +129,9 @@ struct SessionIni {
     // Partner voice (docs/audio-research.md section 15, Phase 2): voice_sync=1 is written when set; the mod's
     // default (no key) is off.
     bool voice_sync = false;
+    // Round 48 (M14 G124): voice_subtitles=1 is written when set (the partner's lines as subtitles with their name); the
+    // mod's default (no key) is off.
+    bool voice_subtitles = false;
     // Partner sounds (docs/audio-research.md section 16, Phase 3): sound_sync=1 is written when set; the mod's default (no
     // key) is off.
     bool sound_sync = false;
@@ -190,6 +216,11 @@ struct StatusView {
     int rtt_ms = 0;           // <= 0 unknown
     std::string transport, route, peer, remote, reason;
     std::string features_off; // the mod's "features_off" (co-op features off on that game, with the reason)
+    // Round 49 (M2 G15 / G11): the mod's "net" object: how long the guest has been connecting, the host's refusal reason
+    // (bad_code, build_mismatch, ...) and one plain line of link quality while connected ("" for an older mod).
+    int connecting_s = 0;
+    std::string reject;
+    std::string quality;      // "Loss 0.2 %, jitter 3 ms, up 12.0 KB/s, down 2.1 KB/s"
     std::string headline;     // one short line
     std::string detail;       // one or two plain sentences
     enum class Tone { neutral, good, warn, bad } tone = Tone::neutral;
@@ -203,11 +234,31 @@ std::string PeerDisplay(const std::string& peer);
 // The freshness rule on its own: time_utc parses and now - time <= kStatusStaleMs.
 bool StatusTimeFresh(const json::Value& status, std::int64_t now_ms);
 
+// ---- Steam Join Game (round 48, M14 G25) ----------------------------------------------
+// <mod>\join-request.txt, written by the mod when Steam's Join Game started the game with "+stranded_join <code>" (or a
+// running co-op game got a friend's join request; native/mod/steam_invite_rules.hpp):
+//   line 1: +stranded_join <code>
+//   line 2: utc_ms=<UTC ms when written>
+// The launcher takes it once (the caller deletes the file) and puts the code into the Join tab. `invite_out` = the
+// "+stranded_join <code>" line (the code is checked by CheckJoinCode). Never logged.
+inline constexpr char kJoinRequestFile[] = "join-request.txt";
+inline constexpr std::int64_t kJoinRequestMaxAgeMs = 5 * 60 * 1000;  // older (or more than a minute ahead): stale
+enum class JoinRequestStatus { ok, empty, bad_format, stale };
+const char* JoinRequestStatusName(JoinRequestStatus status);
+JoinRequestStatus ParseJoinRequestFile(const std::string& text, std::int64_t now_ms, std::string& invite_out);
+
 // ---- Redaction -------------------------------------------------------------------
 std::string MaskAddress(const std::string& address);   // a public IPv4's last two parts -> x.x
-std::string RedactSensitive(const std::string& text);   // SteamIDs, userdata accounts, user names
+std::string RedactSensitive(const std::string& text);   // SteamIDs, account numbers (userdata, DeathStrandingDC), user names
 std::string RedactNetwork(const std::string& text);     // join codes, invite strings, secrets, public peer addresses
-std::string Redact(const std::string& text);            // both
+// Both, plus (round 49, M15 G132) every public IPv4 address anywhere (redact_rules.hpp RedactLine: a.b.x.x; private,
+// loopback, CGNAT / Tailscale and Radmin addresses stay) and e-mail addresses ("<email>").
+std::string Redact(const std::string& text);
+// Round 49 (M15 G132): an e-mail address (local@domain.tld) becomes "<email>".
+std::string RedactEmails(const std::string& text);
+// Round 49 (M15 G132): every whole-word, case-insensitive occurrence of one of `words` (the Windows user name, the profile
+// folder's name; words under 3 characters are skipped) becomes "<user>". Collect logs runs it after Redact.
+std::string RedactWords(const std::string& text, const std::vector<std::string>& words);
 // For launcher.log: Redact plus every drive path replaced by "<path>".
 std::string RedactForLog(const std::string& text);
 

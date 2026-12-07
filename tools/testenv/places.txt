@@ -35,3 +35,7 @@ bt-field-mknot-n   200 -1120.00   800.00    0.00  # BT field bt209 north of Moun
 # ---- area 200: roads (vehicle tests)
 road-holo          200 -1448.20   403.10  334.70  # the road start of vehicle_drive.cpp's autopilot route (kRoute), on the highway
 mknot-road         200 -1217.21   291.45  361.61  # the road rebuilder next to Mountain Knot City
+# ---- area 100 (east): only with a save in area 100 (the story pack's points 11..13); dev_places in run
+# 20261203-233152-probe-body-bag (story point 11)
+ckc                100  1431.92   701.45  136.46  # Capital Knot City (delivery base; Order 2's order point)
+incinerator-ckc    100   525.71   329.02  237.49  # Incinerator West of Capital Knot City (Order 3's cremation, cs01_s00700)

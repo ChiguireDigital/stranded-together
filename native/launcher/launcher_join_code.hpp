@@ -14,11 +14,20 @@ namespace st {
 // Checks a pasted or typed code. Tolerant like the mod: blanks, case, dashes,
 // O->0 and I/L->1; a pasted Steam invite string ("+stranded_join <code>") is
 // accepted too. own_steam_id is the player's own SteamID64 (0 = unknown); the
-// player's own code is refused. An empty field gives {false, ""}.
-CodeCheck CheckJoinCode(const std::string& text, std::uint64_t own_steam_id);
+// player's own code is refused. An empty field gives {false, ""}. own_version
+// (JoinCodeVersion of this build, "" = no check): a code carrying another
+// Stranded Together version ("#x.y.z", round 49) is refused with both versions.
+CodeCheck CheckJoinCode(const std::string& text, std::uint64_t own_steam_id, const std::string& own_version = std::string());
 
 // The canonical code for a secret and host, "" when either is invalid.
 std::string FormatJoinCode(const std::string& secret20, std::uint64_t host_steam_id);
+// The same with the host's version appended ("...@<id>#0.52.0"; "" = none).
+// Old launchers and games do not parse such a code; both sides need the same
+// version anyway.
+std::string FormatJoinCode(const std::string& secret20, std::uint64_t host_steam_id, const std::string& version);
+
+// The numeric version of a build id ("0.52.0+git-abc" -> "0.52.0"; "" if none).
+std::string JoinCodeVersion(const std::string& build_id);
 
 // The same tolerant parse as CheckJoinCode: true with the canonical
 // 20-character secret and the host's SteamID64. Never logs anything.

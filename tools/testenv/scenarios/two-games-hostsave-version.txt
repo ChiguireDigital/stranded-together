@@ -4,7 +4,8 @@
 # differ: <host> vs <guest>. Update both games."; the host's Continue offer is refused by the guest (RESULT version) and
 # no file is written in the guest's folder (its scratch diff has no manualsave5/6, see summary.json guest_scratch_changes).
 # Check enlarged: 02-guest-refused (the guest's title label "Game versions differ: update both games"; no ImGui banner
-# at the title, both builds are in the guest's log), 03-host-world-refused (the host's banner).
+# at the title, both builds are in the guest's log), 03-host-world-refused (round 40: the host's info-log line "Game
+# versions differ: A vs B. Update both games.", no banner).
 # covers: host-save
 role host
 graphics low

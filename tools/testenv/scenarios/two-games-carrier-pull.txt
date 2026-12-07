@@ -1,0 +1,104 @@
+# Round 44 (M10 G76, docs/coop-session.md "Floating carriers"): a floating carrier as a shared vehicle in a host_save=1 session,
+# hidden, on the launcher's own Local test files (both games sandboxed; dev tools on):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-carrier-pull -SeedSaves complete-100 -GuestSeed profile-only
+# Both Sams stand on the road by Mountain Knot City (the guest at mknot-road, where two-games-bot-follow's host walks 50 m; the
+# host 4 m east of her; at the bot run's guest place her walk met the terminal's wall: run 20261205-061457).
+# A. Both games: carrier sync on (the byte checks: both classes, the root walk, the set-puller store, the actor vtable, the
+#    teleport, the sleep setter, the cart attach); the census of each world's carriers (id, home: identity = id + home).
+# B. The guest "deploys" a carrier (dev op 'carriers 2': her world's nearest carrier placed 3 m beside her Sam; a stand-in for a
+#    fresh deploy, which would have no copy in the host's world) and pulls it (dev op 'carriers 3 1': the game's cart attach with
+#    her Sam as the puller, plus the dev tow, counted apart): her world holds it, her CLAIM, his VOWN-style grant; her CAR1
+#    frames; the host's copy (matched by id + home) is mirrored: posed every tick, held asleep.
+# C. She walks about 50 m; pull off: it moved 40 m or more. The host: the mirror's move and the place error (p50 / p95 / max).
+# D. Round 45: the host's stale-view cases (his world reload's reset, a link drop's take-back) by his dev op 'carriers 6': she
+#    takes his BACK (a lower epoch too) and re-claims; her RELEASE after the pull is answered.
+# Pass: every step; no FAULTED / FAILED line; no OTGC write; the run's own checks (host saves unchanged, 0 game-server writes,
+# steam stats guard).
+# covers: carriers
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] carrier_sync=1
+waitlog 5 \[carriers\] host: carrier sync on \(
+@guest waitlog 5 \[carriers\] guest: carrier sync on \(
+waitlog 30 \[scene\] partner caps
+@guest waitlog 30 \[scene\] partner caps
+@guest goto mknot-road
+goto -1213.21 291.45 0
+wait 6000
+@guest waitlog 30 \[carriers\] guest: the partner takes CAR1 in our world
+@both action carriers 1 3000
+waitnew 10 \[carriers\] host: census: [1-9][0-9]* carrier
+@guest waitlog 10 \[carriers\] guest: census: [1-9][0-9]* carrier
+# ---- B. her deploy and pull; his grant and mirror
+log B: GUEST DEPLOYS AND PULLS
+@guest log B: GUEST DEPLOYS AND PULLS
+@guest action carriers 2 3000
+@guest waitnew 10 \[carriers\] guest: dev deploy: carrier 0x[0-9A-F]+ .*placed 3 m beside our Sam ok
+wait 3000
+@guest action carriers 3 1
+@guest waitnew 5 \[carriers\] guest: dev pull on: carrier 0x[0-9A-F]+
+@guest waitlog 15 \[carriers\] guest: CLAIM carrier 0x[0-9A-F]+
+waitlog 15 \[carriers\] host: the guest claims carrier 0x[0-9A-F]+ .*granted \(epoch [0-9]+\)
+@guest waitlog 10 \[carriers\] guest: carrier 0x[0-9A-F]+ granted: hers
+waitlog 15 \[carriers\] host: mirror of carrier 0x[0-9A-F]+ started
+@guest screenshot B-guest-pull-start
+screenshot B-host-mirror-start
+# ---- C. she walks about 50 m
+log C: GUEST WALKS
+@guest log C: GUEST WALKS
+@guest pad none 16500 ly=32767
+wait 1500
+@guest screenshot C-guest-pulled
+screenshot C-host-mirror
+@guest action carriers 3 0
+@guest waitnew 5 \[carriers\] guest: dev pull off: carrier 0x[0-9A-F]+ moved ([4-9][0-9]|[1-9][0-9][0-9])\.[0-9] m
+@guest action carriers 5 0
+@guest waitnew 5 \[carriers\] guest: carrier 0x[0-9A-F]+ at
+action carriers 5 0
+waitnew 5 \[carriers\] host: carrier 0x[0-9A-F]+ at .*moved ([3-9][0-9]|[1-9][0-9][0-9])\.[0-9] m while mirrored
+action carriers 4
+waitnew 5 \[carriers\] host: place error: p50 [0-9.]+ p95 [0-9.]+ max [0-9.]+ m over [1-9][0-9]* sample
+# ---- D. round 45 (review fix): the host's stale-view cases, by the host's dev op 'carriers 6' (a short link outage keeps the link
+#    session, so it shows neither): 6 0 his ownership records start over (host, epoch 0) as his world reload does: her next frame
+#    gets BACK again, she takes his lower epoch and re-claims; 6 1 he takes hers back as a link drop does: BACK the next tick, she
+#    re-claims; her pull off: RELEASE, BACK.
+log D: STALE VIEWS
+@guest log D: STALE VIEWS
+@guest waitlog 15 \[carriers\] guest: RELEASE carrier 0x[0-9A-F]+ .*sent
+waitlog 10 \[carriers\] host: the guest released carrier 0x[0-9A-F]+ .*the host's again
+@guest waitlog 10 \[carriers\] guest: carrier 0x[0-9A-F]+ is the host's again
+@guest action carriers 3 1
+@guest waitnew 5 \[carriers\] guest: dev pull on: carrier 0x[0-9A-F]+
+@guest waitnew 15 \[carriers\] guest: carrier 0x[0-9A-F]+ granted: hers \(epoch [1-9][0-9]*\)
+wait 1500
+action carriers 6 0
+waitnew 10 \[carriers\] host: the guest claims carrier 0x[0-9A-F]+ .*granted \(epoch 1\)
+waitlog 5 \[carriers\] host: dev: every carrier record's ownership starts over .*; 1 was the guest's
+waitlog 5 \[carriers\] host: the guest's frame of carrier 0x[0-9A-F]+ \(her epoch [1-9][0-9]*\) while it is his \(epoch 0\): BACK again sent
+@guest waitlog 5 \[carriers\] guest: (carrier 0x[0-9A-F]+ is the host's again \(epoch 0; her view was stale\)|the host's frame of carrier 0x[0-9A-F]+ \(epoch 0; hers was [1-9])
+wait 1500
+action carriers 6 1
+waitnew 10 \[carriers\] host: the guest claims carrier 0x[0-9A-F]+ .*granted \(epoch 3\)
+waitlog 5 \[carriers\] host: dev: carrier 0x[0-9A-F]+ back to the host as a link drop does \(epoch 2\)
+waitlog 5 \[carriers\] host: carrier 0x[0-9A-F]+: BACK to the guest after the take-back she did not hear \(epoch 2\) sent
+wait 1500
+@guest action carriers 3 0
+@guest waitnew 5 \[carriers\] guest: dev pull off: carrier 0x[0-9A-F]+
+@guest waitnew 15 \[carriers\] guest: RELEASE carrier 0x[0-9A-F]+ .*epoch 3; try 1\) sent
+@guest waitnew 10 \[carriers\] guest: carrier 0x[0-9A-F]+ is the host's again \(epoch 4\)
+@guest nolog \[carriers\] guest: RELEASE of carrier 0x[0-9A-F]+ unanswered
+@both action carriers 0
+nolog \[carriers\].*FAULTED
+nolog \[carriers\].*FAILED
+@guest nolog \[carriers\].*FAULTED
+@guest nolog \[carriers\].*FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

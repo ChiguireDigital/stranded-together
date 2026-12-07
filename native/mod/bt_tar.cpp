@@ -43,7 +43,7 @@ constexpr uptr kSamParam = 0x54C0, kParTarSm = 0x844, kParTar = 0x848;
 // ---- the baggage manager (shot_sync.cpp's `shots 6` reads): DSBaggage2 (0x240 B) at +0x20 + index * 0x240
 constexpr uptr kBagMgrGlobal = 0x147BF4968, kBagAddTemp = 0x142CD1380;
 constexpr uptr kBagArray = 0x20, kBagStride = 0x240, kBagInUse = 0x21, kBagLife = 0x34, kBagPos = 0x38, kBagHolder = 0x90, kBagEntityIdx = 0xD8;
-constexpr unsigned kBagMax = 8000, kBagChunk = 64;
+constexpr unsigned kBagMax = 7832, kBagChunk = 64;  // the array ends at +0x44D620 (the range query 0x142CA8850)
 
 // The byte checks: bt_probe_r31.cpp's tar group (kGTar) as it is. One failed site turns the tar feel off for the session.
 struct Site {
@@ -61,6 +61,14 @@ constexpr Site kTarSites[] = {
     {0x1429BE1F0, "40 55 48 83 EC 40 48 89 5C 24 58 48 8D A9 30 01 00 00 48 89 74 24 60 48", "the tar record reader FUN_1429BE1F0"},
     {0x1426EC610, "48 85 C9 0F 84 A0 00 00 00 57 48 83 EC 30 C5 F8 29 74 24 20 48 8B F9 48", "the in-tar call FUN_1426EC610"},
 };
+// Round 47 (M13 G109): the boss tar may go in while the manager's +0x138 is unset (area 600, the Beach: run
+// 20261206-072132-two-games-boss-puppet-story read hm set, +0x138 NOT set). The locomotion 0x1428097C0 reads list 0 through
+// FUN_1429BE1F0 whenever [0x147BECBD0] is not null (its only test before the read) and the reader takes the lock and the list
+// alone; these two sites hold that. A failure keeps the boss tar on the +0x138 rule (the HUNT's).
+constexpr uptr kHmGlobal = 0x147BECBD0, kLocoHmLoad = 0x14280AEBB, kLocoTarRead = 0x14280AEDD;
+constexpr const char* kLocoHmLoadSig = "48 8B 0D 0E 1D 3E 05 32 DB";
+constexpr const char* kLocoTarReadSig =
+    "48 85 C9 0F 84 01 01 00 00 48 8D 94 24 48 0A 00 00 48 C7 84 24 48 0A 00 00 00 00 00 00 4C 89 A4 24 50 0A 00 00 E8 E9 32 1B 00";
 // shot_sync.cpp's AddBaggageToTemporaryList check and its RIP load of the baggage manager global (the cargo read only).
 constexpr const char* kBagAddSig =
     "40 53 48 83 EC 20 48 8B 1D DB 35 F2 04 81 E1 FF FF 1F 00 8B C1 81 F9 FF FF 1F 00 74 30 25 FF 1F 00 00 48 8D 04 C0 48 C1 E0 06 "
@@ -85,6 +93,12 @@ bool g_dead = false;                 // a list edit faulted: the feel off for th
 
 R::HuntView g_view;           // the partner's HUNT (or the test's), as bt_hunt's view takes it
 bool g_view_test = false;     // the last HUNT taken was bt_sync 12's
+bool g_view_boss = false;     // round 47 (M13 G109): the last HUNT taken was boss_puppet's tar mirror (BossTar)
+bool g_boss_up = false;       // ... and it is up (a partner's HUNT is not taken meanwhile)
+std::uint16_t g_boss_episode = T::kBossEpisode0 - 1;
+unsigned g_boss_feeds = 0, g_boss_refused = 0, g_boss_eps = 0;
+T::Why g_boss_hold_logged = T::Why::none;  // the boss tar's last logged refusal
+int g_boss_hm = 0;                          // the locomotion's sites (kLocoHmLoad / kLocoTarRead): 0 not run, 1 ok, -1 failed
 bool g_sim_real = false;      // bt_sync 12 0 1: this game counts as a real-save guest for the gate
 bool g_me_ok = false;
 double g_me[3] = {0, 0, 0};
@@ -99,7 +113,7 @@ struct Test {
 // The record's episode: what the record-out line reports (the gate's evidence).
 struct Episode {
     std::uint16_t episode = 0;
-    bool test = false;
+    bool test = false, boss = false;
     double in_ms = 0, sample_ms = 0, check_ms = 0, line_ms = 0;
     bool inside = false, logged_in = false;
     float max_in = -1, max_out = -1;
@@ -166,6 +180,17 @@ bool Checks(double now_ms) {
     if (g_checks > 0) Line(g_lim_misc, now_ms, "byte checks %d/%d ok (list 0 hm+0xC0 / +0xD0 under hm+0x130; cargo read %s)", ok, n, g_cargo_checks > 0 ? "ok" : "off");
     else Line(g_lim_misc, now_ms, "off: %d/%d byte checks ok (the tar feel stays off this session)", ok, n);
     return g_checks > 0;
+}
+
+// Round 47 (M13 G109): the boss tar's manager rule (game thread, once): the locomotion reads list 0 with only hm != 0.
+bool BossHmChecks(double now_ms) {
+    if (g_boss_hm) return g_boss_hm > 0;
+    const bool load = I::SiteOk(kLocoHmLoad, kLocoHmLoadSig) && I::RipOk(kLocoHmLoad, 3, 7, kHmGlobal);
+    const bool read = I::SiteOk(kLocoTarRead, kLocoTarReadSig);
+    g_boss_hm = load && read ? 1 : -1;
+    if (g_boss_hm > 0) Line(g_lim_misc, now_ms, "boss tar: the locomotion's tar read needs only the manager (2/2 byte checks ok): its +0x138 is not required");
+    else Line(g_lim_misc, now_ms, "boss tar: byte check FAILED: %s: the boss tar keeps the +0x138 rule", !load ? "the locomotion's hm load (0x14280AEBB)" : "the locomotion's tar read (0x14280AEDD)");
+    return g_boss_hm > 0;
 }
 
 // ---- guarded reads (any thread)
@@ -342,7 +367,7 @@ void RecordOut(T::Why why, double now_ms) {
          "health %.1f -> %.1f; game 0x%llX -> 0x%llX; %s (episode %u%s)%s; Sam moved %.1f m while it was in",
          T::WhyText(why), EditText(rc), n, (now_ms - g_ep.in_ms) / 1000.0, g_ep.max_in, g_ep.n_in, g_ep.max_out, g_ep.n_out, tar,
          H(HmArea(cur ? cur : hm)), g_ep.health0, Health(), static_cast<unsigned long long>(g_ep.game0),
-         static_cast<unsigned long long>(GameState()), cargo, g_ep.episode, g_ep.test ? ", test" : "", worn, g_ep.moved_m);
+         static_cast<unsigned long long>(GameState()), cargo, g_ep.episode, g_ep.test ? ", test" : g_ep.boss ? ", boss" : "", worn, g_ep.moved_m);
     if (rc == -1) {
         g_dead = true;
         Line(g_lim_misc, now_ms, "off: the list edit faulted (the tar feel stays off this session)");
@@ -375,7 +400,7 @@ bool RecordIn(uptr hm, const double (&pos)[3], float radius, double now_ms) {
     g_in.store(true);
     ++g_adds;
     g_ep = Episode{};
-    g_ep.episode = g_view.episode, g_ep.test = g_view_test;
+    g_ep.episode = g_view.episode, g_ep.test = g_view_test, g_ep.boss = g_view_boss;
     g_ep.in_ms = g_ep.sample_ms = now_ms, g_ep.check_ms = now_ms + T::kCheckMs, g_ep.line_ms = now_ms + T::kLineMs;
     g_ep.health0 = Health(), g_ep.game0 = GameState();
     g_ep.cargo0 = CargoRead(&g_ep.cargo_na);
@@ -385,7 +410,8 @@ bool RecordIn(uptr hm, const double (&pos)[3], float radius, double now_ms) {
     if (g_ep.cargo_na) std::snprintf(cargo, sizeof(cargo), "cargo n/a");
     else std::snprintf(cargo, sizeof(cargo), "cargo %d pieces", g_ep.cargo0.n);
     Line(g_lim_edge, now_ms, "record in (hm+0xD0 %d/10) at (%s) r %.1f m h %.1f, Sam %.1f m from its centre (episode %u%s%s); health %.1f, %s", n, p,
-         g_rec.radius, g_rec.height, g_me_ok ? R::Dist3(g_me, g_rec.pos) : -1.0, g_ep.episode, g_ep.test ? ", test" : "", rc == 2 ? ", already listed" : "",
+         g_rec.radius, g_rec.height, g_me_ok ? R::Dist3(g_me, g_rec.pos) : -1.0, g_ep.episode, g_ep.test ? ", test" : g_ep.boss ? ", boss: the host's Higgs tar" : "",
+         rc == 2 ? ", already listed" : "",
          g_ep.health0, cargo);
     return true;
 }
@@ -489,9 +515,10 @@ void RefusalEnd(T::Why why, double now_ms) {
 }
 
 // ---- the HUNT feed (game thread): the partner's (OnMsg) and bt_sync 12's test (through the codec, as the partner's would be)
-void Take(const R::BtsHunt& m, double now_ms, bool test) {
+void Take(const R::BtsHunt& m, double now_ms, bool test, bool boss = false) {
     g_view.Take(m, now_ms);
     g_view_test = test;
+    g_view_boss = boss;
 }
 bool FeedTest(std::uint8_t kind, double now_ms) {
     R::BtsHunt m;
@@ -526,6 +553,16 @@ bool PartnerSourceOk(const TickCtx& c) {
     return (c.role == 1 || c.role == 2) && !c.echo && c.sync_level >= 2 && c.peer && (c.partner.caps & R::kCapHunt) != 0;
 }
 
+// Round 47 F0 (review lesson 11): the boss tar's "up" ends with its view (expired: boss_puppet stopped feeding without its CLEAR;
+// replaced; reset by a load), so a partner's HUNT is taken again.
+void BossTarCheck(double now_ms) {
+    if (!g_boss_up || T::BossTarHolds(g_boss_up, g_view_boss, g_view.up)) return;
+    g_boss_up = false;
+    Line(g_lim_misc, now_ms, "boss tar: down (its view %s, episode %u): a partner's HUNT is taken again", !g_view_boss ? "replaced" : "expired without a CLEAR",
+         g_boss_episode);
+    g_view_boss = false;
+}
+
 void HoldLine(T::Why why, const char* not_playing, double now_ms) {
     if (g_in.load()) return;  // a hold keeps the record as it is: only a refused add is logged
     if (g_hold_episode == g_view.episode && g_hold_logged == why) return;
@@ -558,7 +595,8 @@ void OnHello(const PeerHello& peer) noexcept {
 void OnMsg(std::uint8_t type, const std::uint8_t* msg, std::size_t n, double now_ms) noexcept {
     if (type != R::kBtsHunt || g_key < 1 || g_stopped.load()) return;
     ++g_rx;
-    if (g_test.on) {  // bt_sync 12's test owns the view while it runs
+    BossTarCheck(now_ms);
+    if (g_test.on || g_boss_up) {  // bt_sync 12's test (or round 47's boss tar) owns the view while it runs
         ++g_rx_test_skip;
         return;
     }
@@ -580,11 +618,13 @@ void Tick(const TickCtx& c) noexcept {
         return;
     }
     TestTick(now);
+    BossTarCheck(now);
     const bool active = g_view.up || g_in.load() || g_ref.on;
     if (!active) return;
     if (g_dead || !Checks(now)) {
         if (g_in.load()) RecordOut(T::Why::off, now);
         g_view.Expire(now);
+        BossTarCheck(now);
         return;
     }
     const uptr hm = I::HunterMgr();
@@ -597,14 +637,14 @@ void Tick(const TickCtx& c) noexcept {
     in.carried = c.carried;
     in.real_save = c.real_save || g_sim_real;
     in.real_save_ok = T::kRealSaveOk;
-    in.hm_ready = HmReady(hm);
+    in.hm_ready = HmReady(hm) || (g_view_boss && HmSane(hm) && BossHmChecks(now));  // round 47: the boss tar without +0x138
     in.count = HmCount(hm);
     in.ours_in = g_in.load();
     double pos[3] = {0, 0, 0};
     float radius = 0;
     const bool have = T::RecordFrom(g_view.last, pos, radius);
     in.dist_m = have && c.me_ok ? R::Dist3(c.me, pos) : -1;
-    const T::FeelVerdict v = T::FeelGate(in, g_view_test || PartnerSourceOk(c));
+    const T::FeelVerdict v = T::FeelGate(in, g_view_test || g_view_boss || PartnerSourceOk(c));
     if (v.why == T::Why::real_save) {
         if (!g_ref.on || g_ref.episode != g_view.episode) {
             RefusalEnd(T::Why::cleared, now);
@@ -612,6 +652,14 @@ void Tick(const TickCtx& c) noexcept {
         }
     } else if (g_ref.on) {
         RefusalEnd(v.why == T::Why::none ? T::Why::cleared : v.why, now);
+    }
+    // round 47 (M13 G109): the boss tar's refusals are logged once per reason (a HUNT's outs stay silent, as before)
+    if (g_view_boss && g_view.up && v.call != R::TarCall::in && !g_in.load() && v.why != g_boss_hold_logged) {
+        g_boss_hold_logged = v.why;
+        Line(g_lim_edge, now, "boss tar held out (%s; hm 0x%llX, +0x138 %s, count %d; Sam %.1f m from it)",
+             v.why == T::Why::not_playing && v.not_playing ? v.not_playing : T::WhyText(v.why), H(hm), HmReady(hm) ? "set" : "NOT set", in.count, in.dist_m);
+    } else if (!g_view_boss || g_in.load()) {
+        g_boss_hold_logged = T::Why::none;
     }
     switch (v.call) {
         case R::TarCall::in:
@@ -628,6 +676,7 @@ void Tick(const TickCtx& c) noexcept {
     }
     if (g_in.load()) InTick(now);
     g_view.Expire(now);
+    BossTarCheck(now);
 }
 
 void OnWorldEvent(WorldEvent e, double now_ms) noexcept {
@@ -636,6 +685,11 @@ void OnWorldEvent(WorldEvent e, double now_ms) noexcept {
         case WorldEvent::load_start:
             RecordOut(T::Why::load, now_ms);
             RefusalEnd(T::Why::load, now_ms);
+            if (g_view_boss || g_boss_up) {  // round 47 F0: the boss tar's place is the old world's; boss_puppet feeds a new episode after the load
+                if (g_boss_up) Line(g_lim_misc, now_ms, "boss tar: down for the load (episode %u)", g_boss_episode);
+                g_view = R::HuntView{};
+                g_view_boss = false, g_boss_up = false;
+            }
             break;
         case WorldEvent::link_lost:
         case WorldEvent::partner_gone: {
@@ -644,6 +698,7 @@ void OnWorldEvent(WorldEvent e, double now_ms) noexcept {
                 RecordOut(why, now_ms);
                 RefusalEnd(why, now_ms);
                 g_view = R::HuntView{};
+                g_view_boss = false, g_boss_up = false;  // round 47: the boss tar comes over the link too
             }
             break;
         }
@@ -679,10 +734,48 @@ void Status(char* out, std::size_t cap) noexcept {
         std::snprintf(out, cap, "tar: off (bt_tar=%d)", g_key);
         return;
     }
-    std::snprintf(out, cap, "tar: bt_tar=%d%s, record %s, in %u out %u (game %u) moved %u, faults %u; hunt rx %u (bad %u, skipped %u), view %s ep %u%s; checks %s%s",
+    std::snprintf(out, cap, "tar: bt_tar=%d%s, record %s, in %u out %u (game %u) moved %u, faults %u; hunt rx %u (bad %u, skipped %u), view %s ep %u%s; checks %s%s; "
+                  "boss tar %s (%u episodes, %u feeds, %u refused)",
                   g_key, g_stopped.load() ? " (stopped)" : g_dead ? " (off: a fault)" : "", g_in.load() ? "IN" : "out", g_adds, g_outs, g_game_outs, g_refresh,
-                  g_faults, g_rx, g_rx_bad, g_rx_test_skip, g_view.up ? "UP" : "down", g_view.episode, g_view_test ? " test" : "",
-                  g_checks > 0 ? "ok" : g_checks < 0 ? "FAILED" : "not run", g_sim_real ? "; real-save test on" : "");
+                  g_faults, g_rx, g_rx_bad, g_rx_test_skip, g_view.up ? "UP" : "down", g_view.episode, g_view_test ? " test" : g_view_boss ? " boss" : "",
+                  g_checks > 0 ? "ok" : g_checks < 0 ? "FAILED" : "not run", g_sim_real ? "; real-save test on" : "", g_boss_up ? "UP" : "down", g_boss_eps,
+                  g_boss_feeds, g_boss_refused);
+}
+
+bool BossTar(bool up, const double (&pos)[3], float radius, double now_ms) noexcept {
+    if (g_key < 1 || g_stopped.load()) return false;
+    if (!up && !g_boss_up) return true;  // nothing up: nothing to clear
+    if (g_test.on || (g_view.up && !g_view_boss)) {  // a partner's HUNT or the test holds the view: never mixed
+        ++g_boss_refused;
+        return false;
+    }
+    R::BtsHunt m;
+    m.kind = up ? R::kHuntUp : R::kHuntClear;
+    if (up && !g_boss_up) g_boss_episode = T::NextBossEpisode(g_boss_episode), ++g_boss_eps;
+    m.episode = g_boss_episode;
+    // round 47 F0: a CLEAR carries the place the view has (always a valid one), so a caller's stale or empty place never keeps it up
+    const bool keep = !up && g_view_boss;
+    for (int i = 0; i < 3; ++i) m.center[i] = keep ? g_view.last.center[i] : static_cast<float>(pos[i]);
+    m.radius = keep ? g_view.last.radius : radius;
+    m.sender_ms = static_cast<std::uint32_t>(now_ms);
+    std::uint8_t b[R::kBtsHuntSize];
+    const std::size_t n = R::EncodeHunt(0, m, b, sizeof(b));
+    R::BtsHunt d;
+    if (!n || !R::DecodeHunt(b, n, d)) {  // the codec's checks (a place out of range, a bad radius)
+        ++g_boss_refused;
+        return false;
+    }
+    const bool was = g_boss_up;
+    Take(d, now_ms, false, true);
+    g_boss_up = up;
+    ++g_boss_feeds;
+    if (up != was) {
+        char p[64];
+        FmtPos(p, sizeof(p), pos);
+        Line(g_lim_misc, now_ms, "boss tar (the host's Higgs in his tar phase): %s at (%s) r %.1f m (episode %u), Sam %.1f m from it", up ? "UP" : "CLEAR", p,
+             static_cast<double>(radius), g_boss_episode, g_me_ok ? R::Dist3(g_me, pos) : -1.0);
+    }
+    return true;
 }
 
 bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept {

@@ -106,9 +106,13 @@ struct DrivenView {
     float frame_vel[3] = {};
     bool frame_seated = false, frame_broken = false;
     std::uint8_t frame_ride_state = 0;
+    bool frame_npc = false;         // round 45 (M11 G99): the newest DRIVE frame carries kDrvNpc (a host MULE drives it)
 };
 bool LocalDriving(DrivenView* out) noexcept;
 bool PartnerDriving(DrivenView* out) noexcept;
+// Round 45 (M11 G99; game thread): the guest's attached followers of the host's MULE-driven trucks (vehicle_mule_v3: the
+// newest DRIVE frame flagged kDrvNpc), at most `cap`, nearest to `from` first. 0 on the host, with V3 not live, or none.
+std::size_t NpcFollowed(const double (&from)[3], DrivenView* out, std::size_t cap) noexcept;
 // The partner's DRIVE frame at or before `play_ms` for that vehicle: its velocity (v0.21: the chassis body's, kDrvPhysVel),
 // key and the game's speed field (km/h; < 0 unknown).
 bool FrameAtPlay(std::uint32_t host_id, double play_ms, float (&vel)[3], double* key_ms, float* speed_kmh = nullptr) noexcept;
@@ -124,6 +128,10 @@ bool PartnerVehicleEntity(std::uintptr_t* entity) noexcept;
 // session.ini vehicle_real_native (default 0 until a hidden run proves the native ones): 1 = the real follower vehicle's
 // lamps and engine / road sounds are the game's own only (the v0.14 lamp writes and the STA1 vehicle-sound mirror off).
 bool NativeFx() noexcept;
+
+// Round 44 (M10 G83 / G76; game thread): this game's VOWN view of the shared vehicle `host_id` (owner vwire::kOwnerHost /
+// kOwnerGuest, its epoch). False when no state is kept for it (then the host owns it, epoch 0).
+bool OwnerOf(std::uint32_t host_id, std::uint8_t* owner, std::uint32_t* epoch) noexcept;
 
 // Debug action "Vehicle drive": 0 status, 1 the vehicles' ownership and followers, 2 <0/1> native correction off / on,
 // 3 <parked m> <driven m> the ignore bands (0 = 0.1 / 0.3), 4 <0/1> corrections off / on (hidden tests: the open-loop

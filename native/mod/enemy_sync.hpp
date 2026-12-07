@@ -85,10 +85,15 @@ bool NotHoldingShooter(std::uint32_t actor_id, double (&place)[3], std::uintptr_
 bool MirrorIdOf(std::uintptr_t entity, std::uint32_t* id) noexcept;
 // Game thread: the gate as the tick left it (role 1 host / 2 guest / 0, mirroring on, our guids fingerprint, the world's load
 // counter, the link session).
+// Round 45 review (G87 fix): two prints. `guids` is ALWAYS this game's own world print (0 before it is computed): the "same world"
+// key of every other module (bt_sync KILL, bt_void VOID2, odradek_sync scans), including the host-side gates on his real save.
+// `key_guids` is enemy sync's key: the same on the host; on the guest the host's print once she adopted his per-GUID id table
+// (erules::IdtabAdopt), else her own. ONLY enemy sync's own frames and enemy_combat / enemy_phit (HIT, RES, OUT, PLACE, PHIT) use it.
 struct GateView {
     int role = 0;
     bool mirroring = false;
     std::uint32_t guids = 0, world = 0, gen = 0;
+    std::uint32_t key_guids = 0;
 };
 GateView Gate() noexcept;
 // Game thread, the host: its 10 Hz class (the enemies realized within enemy_mirror_radius of the guest), up to cap.
@@ -97,6 +102,7 @@ unsigned NearEnemies(std::uint32_t* ids, std::uintptr_t* actors, unsigned cap) n
 bool MirrorOf(std::uint32_t actor_id, std::uintptr_t* actor, std::uintptr_t* entity) noexcept;
 std::uint32_t PickedId() noexcept;  // the probe's pick (0 none)
 std::uint32_t LookId() noexcept;    // the newest enemy_look's enemy (0 none)
+bool PosedHere(std::uint32_t id) noexcept;  // round 45 (M11 G97): the guest's frozen mirror of id holds a pose slot (the host's frames)
 // Round 27 M2 (enemy_target.cpp; game thread): the partner's player down here (its SEH1 beacon's erules::PlayerDown, or the
 // enemy_sync 9 fake), ours down (latched, as the beacon tells it), a cutscene in this game.
 bool PeerDownNow() noexcept;
@@ -142,8 +148,25 @@ bool PartnerPlace(double (&p)[3]) noexcept;
 // refusal, an outcome, enemy_own. Any reset (a world, the link, the gate, the switch, a fault, a host save) makes every enemy the
 // host's at once (a new generation). The host's copy comes back with her phase raised into it (RisePhase, capped at Caution);
 // health is not carried.
-// Game thread: ecombat hands it the SCB1 types 3 OWN, 9 OWNACK and 10 OWNRESET it drains (handled on the next tick).
+// Game thread: ecombat hands it the SCB1 types 3 OWN, 9 OWNACK and 10 OWNRESET it drains (handled on the next tick); round 45
+// (M11 G87): and type 13 IDMP, the host's per-GUID id table.
 void QueueOwnMessage(const std::uint8_t* bytes, std::size_t size) noexcept;
+// Round 45 (M11 G87, docs/enemy-sync.md "Round 45: the per-GUID id table"): this game keys the open world's enemies by the per-GUID
+// id table (enemy sync installed with enemy_idtab=1): its scene CAPS say kCap2EnemyIdtab. Any thread (read once at install).
+bool TakesIdtab() noexcept;
+// Round 45 (M11 G90, docs/enemy-sync.md "Round 45: corpses and lethal rounds"): this game takes / sends the host's corpses (enemy
+// sync installed with enemy_corpses=1): its scene CAPS say kCap2EnemyCorpse. Any thread (read once at install).
+bool TakesCorpses() noexcept;
+// Round 45 (M11 G100, docs/enemy-sync.md 36): this game takes / sends the carried down MULEs (the CORPSE entries flagged kCorpseDown;
+// enemy sync installed with enemy_corpses=1 and enemy_carry=1): its scene CAPS say kCap2EnemyCarry. Any thread (read once at install).
+bool TakesCarry() noexcept;
+// Round 45 (M11 G95, docs/enemy-sync.md 38.3): this game takes / sends her camp alerts (ALERT, SCB1 type 15; enemy sync installed with
+// enemy_camp_alert=1): its scene CAPS say kCap2EnemyAlert. Any thread (read once at install).
+bool TakesAlert() noexcept;
+// round 45 (M11 G90): the guest: is this entity one of the enemies she owns (the id), and does she own any now (hook-safe reads of the
+// published set)
+bool OwnedIdOf(std::uintptr_t entity, std::uint32_t* id) noexcept;
+bool AnyOwned() noexcept;
 // P1c (round 21): the host relays its hits on a frozen copy of hers (enemy_owner_hits); the guest applies them to the one she owns
 bool OwnRelay() noexcept;                    // ownership on and enemy_owner_hits (the host's capture of its followers' hits)
 bool OwnedHere(std::uint32_t id) noexcept;   // the guest owns it now

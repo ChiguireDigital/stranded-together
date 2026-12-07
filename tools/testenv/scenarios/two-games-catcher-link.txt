@@ -1,0 +1,91 @@
+# Round 46 (M12 G105, docs/coop-session.md "Catcher fights after a capture"; module bt_catlink): an open-world catcher fight
+# shared by LIFE. Both games at bt-field-mknot-s (complete-100), both bring the open-world catchers (catcher_link 3 0: the game's
+# catcher command 0 without a hook; three Quads each, ~177 m from Sam as in boss-probe-catcher, so nothing can grab either Sam).
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-catcher-link -SeedSaves complete-100 -GuestSeed profile-only -Id round46-catcher-link
+# A. the bring: both catcher_link records at 100 / 100 (the parameter radius in the dump); no relayed hit yet.
+# B. the pair: her Quads paired with his by class and place (never by key), the measure detour on her apply in.
+# C. her hits: three measured test hits (catcher_link 2 5 3, kind 4) relayed to the host's paired catcher: applied there once each,
+#    100 -> 95 -> 90 -> 85; the results back to her; her paired catcher's life follows his to 85.
+# D. the end: her paired catchers told to retreat (the single-target DsNotify 0x3DC0213F: their dismiss flag +0x271 set, which
+#    only that DsNotify sets), the host's catchers retreat by themselves (Sam beyond their radius), GONE, the pairs end.
+# Pass: every step; no FAULT / FAILED lines; no OTGC write; the run's own checks (host saves unchanged, 0 game-server writes, steam
+# stats guard).
+# covers: bt-catlink bt-catcher
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini bt_sync=2
+ini catcher_link=1
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] bt_sense=[01] bt_sense_marker=[01] bt_sense_hunt=[01] catcher_link=1
+waitlog 5 \[bt\] catlink: byte checks 8/8 ok; measure ok, retreat ok, command ok
+waitlog 5 \[bt\] catlink: host: on \(catcher_link=1, bt_sync 2
+@guest waitlog 5 \[bt\] catlink: byte checks 8/8 ok
+@guest waitlog 5 \[bt\] catlink: guest: on \(catcher_link=1, bt_sync 2
+waitlog 60 \[bt\] sync: partner hello: bt_sync 2, role guest
+@guest waitlog 60 \[bt\] sync: partner hello: bt_sync 2, role host
+waitlog 30 \[scene\] caps sent \(caps2 0x[0-9A-F]*[2367ABEF][0-9A-F]{5}\)
+@guest waitlog 30 \[bt\] catlink: guest: the host takes the catcher link
+@both action dev_god 2
+goto bt-field-mknot-s
+@guest goto bt-field-mknot-s
+wait 3000
+# ---- A. the bring in both worlds
+log BOTH: THE OPEN-WORLD CATCHER BRING
+action catcher_link 3 0
+waitnew 5 \[bt\] catlink: host: catcher command 0 called \(records 0
+@guest action catcher_link 3 0
+@guest waitnew 5 \[bt\] catlink: guest: catcher command 0 called \(records 0
+wait 2500
+action catcher_link 0
+waitnew 5 \[bt\] catlink: record [0-9A-F]{5} Quad \(type 1\) live .*life 100\.0 / 100\.0, parameter radius
+@guest action catcher_link 0
+@guest waitnew 5 \[bt\] catlink: record [0-9A-F]{5} Quad \(type 1\) live .*life 100\.0 / 100\.0, parameter radius
+nolog \[bt\] catlink: host: her hit #
+# ---- B. the pair (the first pair line of this run: nothing earlier can match)
+@guest waitlog 15 \[bt\] catlink: guest: pair Quad host [0-9A-F]{5} <-> hers [0-9A-F]{5} \([0-9.]+ m apart\)
+@guest waitlog 5 \[bt\] catlink: guest: measure detour on the catcher apply 0x142A68DA0 in
+screenshot 01-host-catchers
+@guest screenshot 01-guest-catchers
+# ---- C. her hits: three measured test hits on the host's paired catcher
+log GUEST: THREE MEASURED TEST HITS OF 5
+@guest action catcher_link 2 5 3
+waitlog 10 \[bt\] catlink: host: her hit #1 on quad [0-9A-F]{5} \(kind 4 test, 5\.0 measured\): applied \(life 100\.0 -> 95\.0\)
+waitlog 10 \[bt\] catlink: host: her hit #3 on quad [0-9A-F]{5} \(kind 4 test, 5\.0 measured\): applied \(life 90\.0 -> 85\.0\)
+@guest waitlog 10 \[bt\] catlink: guest: her hit #3 on the host's quad [0-9A-F]{5}: applied on the host \(life 90\.0 -> 85\.0\)
+@guest waitlog 10 \[bt\] catlink: guest: her Quad [0-9A-F]{5} follows the host's [0-9A-F]{5}: life [0-9.]+ -> 85\.0
+# (one dump logs the status and the records in one tick: the first check is a waitnew from the action, the next a waitlog of a line
+# no earlier dump can have)
+action catcher_link 0
+waitnew 5 \[bt\] catlink: record [0-9A-F]{5} Quad \(type 1\) live .*life 85\.0 / 100\.0
+waitlog 5 \[bt\] catlink: status \(action\): catlink: host, peer takes it; host: applied 3 refused 0 dup 0
+@guest action catcher_link 0
+@guest waitnew 5 \[bt\] catlink: record [0-9A-F]{5} Quad \(type 1\) live .*life 85\.0 / 100\.0
+@guest waitlog 5 \[bt\] catlink: pair Quad host [0-9A-F]{5} <-> hers [0-9A-F]{5} .*comp found, follows [1-9]
+@guest nolog \[bt\] catlink: guest: unpaired Quad
+# ---- D. her paired catchers retreat (the single-target DsNotify), then his go by themselves
+log GUEST: HER PAIRED CATCHERS RETREAT
+@guest action catcher_link 4
+@guest waitnew 5 \[bt\] catlink: guest: her catcher [0-9A-F]{5} told to retreat \(catcher_link 4 \(test\)\)
+wait 1500
+@guest action catcher_link 0
+@guest waitnew 5 \[bt\] catlink: record [0-9A-F]{5} Quad \(type 1\) live .* dismiss 1
+@guest screenshot 02-guest-retreat
+waitlog 40 \[bt\] catcher: GONE key [0-9A-F]{8} Quad
+@guest waitlog 40 \[bt\] partner catcher: Quad \(lion\) GONE
+action catcher_link 0
+waitnew 5 \[bt\] catlink: status \(action\)
+nolog \[bt\] catlink: .*FAULTED
+nolog \[bt\] catlink: byte check FAILED
+nolog \[bt\] catlink: host: .*refused
+@guest nolog \[bt\] catlink: .*FAULTED
+@guest nolog \[bt\] catlink: guest: .*refused on the host
+@guest nolog \[bt\] catlink: guest: her catcher [0-9A-F]{5} NOT retreated
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@both action bt_sync 0
+@guest quit
+quit

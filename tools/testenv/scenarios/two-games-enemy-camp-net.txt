@@ -1,0 +1,126 @@
+# Round 49 (M15 G131 / M2 G08): camp ownership over a simulated internet (the -net profile, docs/hidden-testing.md: each game's
+# sends +100 ms, uniform jitter 0..60 ms, 3 % loss in bursts of 2; a round trip of 200..320 ms), on the launcher's own Local test
+# files with the round-25 keys pinned off as two-games-enemy-camp pins them (its A / B were written for a calm camp: the take
+# levers enemy_take_know / enemy_take_camp alert a taken camp, and an alerted camp is never given back calm), hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-camp-net -SeedSaves complete-100 -GuestSeed profile-only
+# Both at the MULE Camp Southwest of Lake Knot City (as two-games-enemy-camp), every MULE resurrected, both Sams invulnerable.
+# A  the proximity take: the guest 15 m from her nearest frozen mirror -> `camp .. -> guest (proximity .. change #1`.
+# H  a 60 s dwell while the camp is hers (she moves 25 / 32 / 28 / 35 m from her nearest owned MULE, the host stays 45 m off): the
+#    host's test HIT at his follower of one she owns relayed to her and applied; her frames keep the host's followers fed (no
+#    silence back); the camp rows say 1 change, at most 1 in a minute; no "FLIP-FLOP" line (more than 2 changes of one camp in a
+#    minute: erules::CampChangeWindow, the M2 G08 gate).
+# B  the calm back: the guest west at 1350 1050 -> `-> host (far | host near | the host nearer .. change #2`.
+# E  the counters: `own changes 2, most in a minute [12]`, no-owner>1s 0, two-thinking 0 on both games.
+# Pass: every step; no FAULT; both "[link] TEST impairment" lines and the impaired round trip in a '[link] stats' line; the
+# run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: enemy-own enemy-hits link
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini test_net_latency_ms=100
+ini test_net_jitter_ms=60
+ini test_net_loss_permille=30
+ini test_net_burst=2
+ini enemy_m2_probes=0
+ini enemy_take_know=0
+ini enemy_take_camp=0
+ini enemy_ticket_return=0
+ini enemy_single_hold_vehicle=0
+ini enemy_single_rule=0
+ini enemy_take_role=0
+ini enemy_take_face=0
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 30 \[link\] TEST impairment on this game's sends: \+100 ms, jitter 0\.\.60 ms, loss 30 per mille \(bursts\)
+@guest waitlog 30 \[link\] TEST impairment on this game's sends: \+100 ms, jitter 0\.\.60 ms, loss 30 per mille \(bursts\)
+waitlog 5 \[enemy\] own byte checks: 6/6 ok
+@guest waitlog 5 \[enemy\] own byte checks: 6/6 ok
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+wait 4000
+?@both action dev_god 2
+@both action dev_enemies 1
+waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+@guest waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+waitlog 40 \[enemy\] sync on \(host\)
+@guest waitlog 40 \[enemy\] sync on \(guest\)
+waitlog 30 \[enemy\] own on \(
+@guest waitlog 30 \[enemy\] own on \(
+@guest waitlog 30 \[enemy\] mirror on id=
+waitlog 10 \[enemy\] camps: n=[1-9]
+wait 5000
+# ---- A, the proximity take
+log A: THE GUEST 15 M FROM HER NEAREST MIRROR
+@guest action enemy_look 0 15
+waitnew 25 \[enemy\] camp (cp|loose) [0-9A-F]+ -> guest \(proximity: n=[1-9].*; change #1, 1 in the last minute$
+@guest waitlog 10 \[enemy\] OWN id=[0-9A-F]+ taken here
+log A: TAKEN
+# ---- H, a 60 s dwell: hers the whole time; the host's test HIT relayed to her. She stays 25 m or more from her MULEs: run
+# 20261206-191042 put her 18 m from one, the camp noticed her at once (phase 0 -> 5), stayed hers as it should (alerted on her
+# side) and fainted her, so B's goto was refused
+@guest action enemy_look -7 25
+action enemy_look -7 45
+wait 3000
+action enemy_hit_send 0x47 1 0
+waitnew 8 \[enemy\] HIT sent #[0-9]+ id=
+@guest waitnew 12 \[enemy\] relayed HIT #[0-9]+ id=[0-9A-F]+ attack 0x47 from the host \(kind test\): applied to hers
+wait 12000
+@guest action enemy_look -7 32
+wait 15000
+@guest action enemy_look -7 28
+wait 15000
+@guest action enemy_look -7 35
+wait 12000
+log H: DWELL OVER
+action enemy_camp 0
+waitnew 5 \[enemy\] camp rows n=[0-9]+ .*; own changes 1, most in a minute 1\)
+action enemy_sync 0
+waitnew 5 \[enemy\] own: on .*no-owner>1s 0, two-thinking 0,
+@guest action enemy_sync 0
+@guest waitnew 5 \[enemy\] own: on .*owned here n=[1-9].*no-owner>1s 0, two-thinking 0,
+nolog \[enemy\] camp (cp|loose) [0-9A-F]+ -> host
+nolog \[enemy\] OWN id=[0-9A-F]+ -> host \(silence
+# ---- B, the calm back
+log B: THE GUEST WEST OF THE CAMP
+# (B's member lines name 02029, the look's member: run 20261206-191350 gave three members back one by one during H, each found
+# in a MULE truck there (`follower .. in a vehicle .. given back`: by design, not a camp change), and a bare id pattern matched
+# those older lines; nolog FLIP-FLOP and the camp rows' counts are the camp gate)
+@guest goto 1350 1050 0
+waitnew 40 \[enemy\] camp (cp|loose) [0-9A-F]+ -> host \((far|host near|the host nearer): n=[1-9].*; change #2, [12] in the last minute$
+waitlog 15 \[enemy\] OWN id=02029 back here
+@guest waitlog 15 \[enemy\] OWN id=02029 given back here
+@guest waitlog 15 \[enemy\] mirror on id=02029 \(given back
+log B: BACK
+wait 8000
+# ---- E, the counters
+action enemy_camp 0
+waitnew 5 \[enemy\] camp rows n=[0-9]+ .*; own changes 2, most in a minute [12]\)
+action enemy_sync 0
+waitnew 5 \[enemy\] own: on .*no-owner>1s 0, two-thinking 0,
+@guest action enemy_sync 0
+@guest waitnew 5 \[enemy\] own: on .*no-owner>1s 0, two-thinking 0,
+@both action log_status
+waitlog 30 \[link\] stats 10s: connected over udp, rtt ([2-9][0-9]{2}|1[5-9][0-9]) ms
+@guest waitlog 30 \[link\] stats 10s: connected over udp, rtt ([2-9][0-9]{2}|1[5-9][0-9]) ms
+# ---- the reset, off
+@both action enemy_sync 8 0
+waitlog 5 \[enemy\] own reset \(
+@guest waitlog 5 \[enemy\] own reset \(
+@both action enemy_sync 2
+waitlog 5 \[enemy\] sync off
+@guest waitlog 5 \[enemy\] sync off
+nolog FLIP-FLOP
+nolog \[enemy\] FAULT
+@guest nolog \[enemy\] FAULT
+nolog \[enemy\] hits FAULT
+@guest nolog \[enemy\] hits FAULT
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+?@both action dev_god 0
+@guest quit
+wait 3000
+quit

@@ -1,0 +1,35 @@
+# Round 39 G48 probe (docs/coop-session.md "The host's subtitles on the guest"), solo, hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios sub-relay-probe -SeedSaves story-pack -Id g48-probe
+# Do a demo cutscene's subtitles go through the subtitle request 0x14361A6C0 (the one partner_voice hooks)? Story point 13,
+# P-Cut's demo scene cs02_s00850 (row 16, as story-cut-play): the cutscene plays to its end with no skip while the subtitle
+# hook logs every request ("[pvoice] subtitle request: ... -> shown"). voice_sync=1 installs the hook.
+# covers: story cutscene
+# select: probe
+role solo
+graphics low
+timeout 360
+ini dev_tools=1
+ini voice_sync=1
+start story 13
+waitworld 120
+wait 3000
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+waitlog 5 \[pvoice\] subtitle hook installed
+action story_cut 5 16
+waitlog 5 \[story\] cut go cs02_s00850 \(row 16\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 10000
+action story_cut 4 16
+waitlog 5 \[story\] cut row 16: cs02_s00850, .*network 2a5c9947-c960-9948-bbfa-4797e798a102: [1-9][0-9]* of the
+log CUT PLAY
+action story_cut 1 16
+waitlog 5 \[story\] cut play cs02_s00850 \(row 16\): the play fact ldfn_00060_Cs02S00850_play \(Global, persistent 0, default 0\) set: 0 -> 1
+waitlog 25 \[story\] cut play row 16: the network left its wait node
+wait 12000
+screenshot p01-playing
+?waitlog 60 \[pvoice\] subtitle request
+wait 15000
+screenshot p02-playing
+?waitlog 120 \[story\] cut play cs02_s00850 \(row 16\): network started yes, ran yes
+wait 3000
+quit

@@ -315,10 +315,11 @@ void TestHideShow() {
     CHECK(HideWhy(x) != nullptr);
     x = h, x.state = 2;
     CHECK(HideWhy(x) != nullptr);
-    x = h, x.phase = 3;
-    CHECK(HideWhy(x) != nullptr);
-    x = h, x.phase = 2;
-    CHECK(HideWhy(x) == nullptr);
+    // round 47 (G109): no phase hides the puppet (3 is one update of his reset; 2 the tar phase; unknown is not a hide either)
+    for (int p : {0, 1, 2, 3, 0xFF}) {
+        x = h, x.phase = static_cast<std::uint8_t>(p);
+        CHECK(HideWhy(x) == nullptr);
+    }
     x = h, x.flags = bshare::kSbsPose;  // the pose flag is no hide
     CHECK(HideWhy(x) == nullptr);
     x = h, x.cutscene = true;
@@ -683,6 +684,103 @@ void TestPhase3() {
     CHECK(cfg.boss_puppet_hits);
 }
 
+// Round 47 (M13 G109): the story fight's phases, the tar mirror, the fistfight pair and boss_puppet 5.
+void TestStoryFight() {
+    // the phase names and the track
+    CHECK(std::strstr(PhaseName(2), "tar") != nullptr);
+    CHECK(std::strstr(PhaseName(3), "resets") != nullptr);
+    CHECK(std::strcmp(PhaseName(0xFF), "unknown") == 0 && std::strcmp(PhaseName(7), "unknown") == 0);
+    PhaseTrack pt;
+    CHECK(pt.Note(0) == 1 && pt.Note(0) == 0 && pt.Note(1) == 2 && pt.Note(2) == 2 && pt.Note(3) == 2 && pt.Note(3) == 0);
+    CHECK(pt.changes == 3 && pt.last == 3);
+    pt.Reset();
+    CHECK(!pt.have && pt.changes == 0 && pt.Note(2) == 1);
+    // the tar rule
+    TarIn t;
+    t.key = t.linked = t.place_ok = true;
+    t.sbs_age_ms = 100, t.phase = 2;
+    CHECK(TarWhy(t) == nullptr);
+    TarIn u = t;
+    for (int p : {0, 1, 0xFF}) {
+        u = t, u.phase = static_cast<std::uint8_t>(p);
+        CHECK(TarWhy(u) != nullptr);
+        u.was_up = true;
+        CHECK(TarWhy(u) != nullptr);  // only the reset frame keeps it
+    }
+    u = t, u.phase = 3;
+    CHECK(TarWhy(u) != nullptr);  // a reset frame never starts it
+    u.was_up = true;
+    CHECK(TarWhy(u) == nullptr);  // ... and keeps one that is up
+    u = t, u.key = false;
+    CHECK(TarWhy(u) != nullptr && std::strstr(TarWhy(u), "boss_puppet_tar=0"));
+    u = t, u.linked = false;
+    CHECK(TarWhy(u) != nullptr);
+    u = t, u.sbs_age_ms = 1000;
+    CHECK(TarWhy(u) != nullptr);
+    u = t, u.flags = bshare::kSbsDead;
+    CHECK(TarWhy(u) != nullptr);
+    u = t, u.state = 2;
+    CHECK(TarWhy(u) != nullptr);
+    u = t, u.fight = true, u.was_up = true;
+    CHECK(TarWhy(u) != nullptr && std::strstr(TarWhy(u), "fistfight"));
+    u = t, u.place_ok = false;
+    CHECK(TarWhy(u) != nullptr);
+    u = t, u.flags = bshare::kSbsHidden;  // he teleports by hiding: the tar stays
+    CHECK(TarWhy(u) == nullptr);
+    CHECK(TarRadius(30) == 30.0f && TarRadius(2) == kTarRadiusMinM && TarRadius(500) == kTarRadiusMaxM);
+    CHECK(TarRadius(std::nan("")) == kTarRadiusDefM && TarRadius(0) == kTarRadiusDefM && TarRadius(-5) == kTarRadiusDefM);
+    // the fistfight: his BST1 bit, only in puppet mode
+    CHECK(FightOn(true, true, boss::kGsHiggsFight));
+    CHECK(FightOn(true, true, boss::kGsHiggsFight | boss::kGsBossBattle));
+    CHECK(!FightOn(true, true, boss::kGsBossBattle));
+    CHECK(!FightOn(false, true, boss::kGsHiggsFight));
+    CHECK(!FightOn(true, false, boss::kGsHiggsFight));
+    // ... her hold behind his cutscene does not hide the pair; the rest of the gate stands
+    GateIn g;
+    g.not_held = false;
+    CHECK(GateWhy(g) != nullptr && std::strstr(GateWhy(g), "cutscene"));
+    g.fight = true;
+    CHECK(GateWhy(g) == nullptr);
+    g.same_area = false;
+    CHECK(GateWhy(g) != nullptr);
+    g = GateIn{}, g.fight = true, g.census_clear = false;
+    CHECK(GateWhy(g) != nullptr);
+    g = GateIn{}, g.fight = true, g.local_active = false;
+    CHECK(GateWhy(g) != nullptr);
+    // ... her hits: show only unless boss_puppet_fight_hits=1
+    ArmIn a;
+    a.key = a.hooks = a.puppet_mode = a.live = a.visible = a.sam_ok = true;
+    a.dist_m = 5;
+    a.fight = true;
+    CHECK(ArmWhy(a, false) != nullptr && std::strstr(ArmWhy(a, false), "fistfight"));
+    a.fight_hits = true;
+    CHECK(ArmWhy(a, false) == nullptr);
+    a.fight = false, a.fight_hits = false;
+    CHECK(ArmWhy(a, false) == nullptr);
+    // boss_puppet 5
+    TestOverride o;
+    CHECK(!o.On());
+    CHECK(OverrideArgs(2, 9, &o) && o.phase == 2 && o.fight == -1 && o.On());
+    CHECK(OverrideArgs(9, 1, &o) && o.phase == -1 && o.fight == 1 && o.On());
+    CHECK(OverrideArgs(3, 0, &o) && o.phase == 3 && o.fight == 0);
+    CHECK(OverrideArgs(9, 9, &o) && !o.On());
+    CHECK(!OverrideArgs(4, 9, &o) && !OverrideArgs(1.5, 9, &o) && !OverrideArgs(-1, 9, &o) && !OverrideArgs(0, 2, &o));
+    CHECK(!OverrideArgs(std::nan(""), 0, &o) && !OverrideArgs(0, 0, nullptr));
+    // the keys
+    bool tar = false, fh = true;
+    float tm = 0;
+    CHECK(!cfgval::SetBossPuppetStoryKey(tar, tm, fh, "boss_puppet_hits", "1", true));
+    CHECK(cfgval::SetBossPuppetStoryKey(tar, tm, fh, "boss_puppet_tar", "1", true) && tar);
+    CHECK(cfgval::SetBossPuppetStoryKey(tar, tm, fh, "boss_puppet_fight_hits", "0", false) && !fh);
+    CHECK(cfgval::SetBossPuppetStoryKey(tar, tm, fh, "boss_puppet_tar_m", "45", false) && tm == 45.0f);
+    CHECK(cfgval::SetBossPuppetStoryKey(tar, tm, fh, "boss_puppet_tar_m", "1", false) && tm == 5.0f);
+    CHECK(cfgval::SetBossPuppetStoryKey(tar, tm, fh, "boss_puppet_tar_m", "900", false) && tm == 100.0f);
+    CHECK(cfgval::SetBossPuppetStoryKey(tar, tm, fh, "boss_puppet_tar_m", "x", false) && tm == 30.0f);
+    CHECK(cfgval::SetBossPuppetStoryKey(tar, tm, fh, "boss_puppet_tar_m", "-3", false) && tm == 30.0f);
+    Config cfg;
+    CHECK(cfg.boss_puppet_tar && cfg.boss_puppet_tar_m == 30.0f && !cfg.boss_puppet_fight_hits);
+}
+
 int main() {
     TestRole();
     TestCompare();
@@ -700,6 +798,7 @@ int main() {
     TestOffsetAndStatus();
     TestPhase2();
     TestPhase3();
+    TestStoryFight();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

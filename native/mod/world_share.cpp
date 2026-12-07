@@ -18,16 +18,22 @@
 
 #include "MinHook.h"
 #include "automation.hpp"
+#include "cargo_strip.hpp"
 #include "coop_session.hpp"
 #include "dev_rules.hpp"
 #include "dev_tools.hpp"
 #include "game_actions.hpp"
+#include "guest_kit.hpp"
 #include "link.hpp"
 #include "log.hpp"
 #include "nametags.hpp"
+#include "native_ui.hpp"
 #include "net_census_rules.hpp"
 #include "online_gate.hpp"
 #include "partner_source.hpp"
+#include "res_ledger.hpp"
+#include "road_rules.hpp"
+#include "scene_sync.hpp"
 #include "world_rules.hpp"
 #include "world_wire.hpp"
 
@@ -58,6 +64,9 @@ constexpr std::uintptr_t kIdCopy = 0x1434AC430;        // (dst, src)
 constexpr std::uintptr_t kIdFree = 0x1434ABFF0;        // (h)
 constexpr std::uintptr_t kSetLastBuilt = 0x142CB5280;  // (mgr, const WorldTransform* pcc, id, type): the printer
 constexpr std::uintptr_t kRemoveManually = 0x142CA4060;// (cp): the dismantle
+constexpr std::uintptr_t kMsgPost = 0x1433BACF0;       // (bus [0x147C0AFD8], const message*, 0, 0): the game's message post (missions, UI, ...)
+constexpr std::uintptr_t kMsgCtor = 0x143396940;       // (message*, cp): a construction message (vtable kMsgVt; +0x18 id, +0x20 cp id, +0x24 type)
+constexpr std::uintptr_t kMsgVt = 0x143ECDBE8;
 constexpr std::uintptr_t kRemoveFn = 0x142CA3E00;        // (cp, bool keep_cargo): the removal bits and the stored cargo (collapse, placement re-check)
 constexpr std::uintptr_t kInitInfo = 0x142CD4EF0;      // (info, type, const WorldTransform*, id): memset, ctor, type, id, current area, yaw-only transform
 // W2: contributions, upgrades, repair (decompiled; world_rules.hpp "contributions")
@@ -88,7 +97,17 @@ constexpr std::uintptr_t kPlaceCheck = 0x142C38200, kReasonFree = 0x1418F9610;
 // The ladder's / rope's placement re-check (vt+0x60: the ground no longer holds it -> the removal bits) and the ladder's
 // ground re-attach (0x142D2E5B0, also called by the rope's): a removal they make is the game's own, not a pick-up.
 constexpr std::uintptr_t kLadderRecheck = 0x142D2E340, kLadderAttach = 0x142D2E5B0, kRopeRecheck = 0x142D24610;
+// M10 G80 roads: the auto-paver (DSRoadRebuilderConstructionPoint, type 36, category 14) is a Stage structure with levels; its
+// road id cp+0x520, the road's wear byte cp+0x5ED (0 unbuilt, 1 kept, 2 worn). The highway manager [0x147BFA148] (also through the
+// pointer 0x144C840C8; +8 SRWLock, +0xA0 count, +0xA8 0x1C-byte entries sorted by (road id << 32 | area): +4 area, +8 road
+// id, +0xC float percent, +0x15 set) holds each road's durability (0x142E66FA0: percent / 100). Read only.
+constexpr std::uintptr_t kRoadMgr = 0x147BFA148, kRoadMgrRef = 0x144C840C8, kCpRoadId = 0x520, kCpRoadState = 0x5ED;
+// M10 G81 signs: the online sign manager [0x147C12F10] (+0x28 count, +0x30 DSNetSignboard* array); a sign (vtable
+// 0x143EDCF50): +8 its WorldTransform (pos double[3] first), +0x74 its kind (0 own, 1 online, 2 others' from the save), +0x80
+// its type byte. Read only (no sign is created, removed or uploaded by the mod).
+constexpr std::uintptr_t kSignMgr = 0x147C12F10, kSignVt = 0x143EDCF50, kSignCount = 0x28, kSignArray = 0x30, kSignPos = 0x8, kSignKind = 0x74, kSignType = 0x80;
 // manager fields
+constexpr std::uintptr_t kMgrPrintId = 0x5720F8;  // round 44 (G79): SetLastBuilt's print slot id (-1 free; the placement check 0x142C38200 reads it)
 constexpr std::uintptr_t kMgrCfg = 0x70, kMgrPool = 0x80, kLiveCount = 0x56A258, kLiveData = 0x56A260, kQueueCount = 0x56A278, kMgrCs = 0x56A5B8,
                          kPlayerCounter = 0x572D34, kLevelUpCount = 0x56A2A8, kLevelUpData = 0x56A2B0;
 constexpr std::uintptr_t kSlot = 0x710;
@@ -100,7 +119,7 @@ constexpr std::uintptr_t kCpId = 0x30, kCpType = 0x34, kCpCat = 0x35, kCpState =
 // per-category config (DSConstructionPointConfig) fields
 constexpr std::uintptr_t kCfgLimitPlayer = 0x90, kCfgMaxLevel = 0x98, kCfgDurability = 0xA0 /* float[5] per level */, kCfgRepairW = 0x210 /* float[6] */;
 
-enum Group : unsigned { kCore = 1u, kBuild = 2u, kRemove = 4u, kContrib = 8u, kLadder = 16u, kZipline = 32u };
+enum Group : unsigned { kCore = 1u, kBuild = 2u, kRemove = 4u, kContrib = 8u, kLadder = 16u, kZipline = 32u, kMsg = 64u, kRoad = 128u, kSign = 256u };
 struct Site {
     std::uintptr_t va;
     const char* sig;
@@ -149,6 +168,12 @@ constexpr Site kSites[] = {
     {0x142CF9C5C,     "E8 ?? ?? ?? ??", "the terminal commit's QueueLevelUp call", kContrib},
     {0x142D32B92,     "E8 ?? ?? ?? ??", "the repair commit's AddRepair call", kContrib},
     {kRepairDurBase,  "48 83 EC 48 8B 81 84 00 00 00 BA 01 00 00 00 4C 8B 81 90 00 00 00", "the durability repair (vt+0x140)", kContrib},
+    // M10 G80 roads and G81 signs (read only; group road / sign: off -> only that census and its tools are off)
+    {0x142D3F230,     "80 78 35 0E 75 ?? 48 8B 0D ?? ?? ?? ?? 8B 90 20 05 00 00", "the road's category 14 and its road id +0x520", kRoad},
+    {0x142CEC0AE,     "0F B6 87 ED 05 00 00", "the auto-paver update: the road state byte +0x5ED", kRoad},
+    {0x142CEC0C1,     "48 8B 05 ?? ?? ?? ?? 8B 97 20 05 00 00 48 8B 08 E8", "the auto-paver update: the highway manager's road fraction", kRoad},
+    {0x14346A1CA,     "48 8B 0D ?? ?? ?? ?? 48 8B 59 30 48 63 41 28 48 8D 3C C3 48 3B DF 74 ?? 48 8B 13 83 7A 74 01", "the sign list (+0x28 count, +0x30 array, +0x74 kind)", kSign},
+    {0x143464A76,     "48 8D 05 ?? ?? ?? ?? 48 8B D9 48 89 01 48 83 C1 48", "the sign's vtable (DSNetSignboard ctor)", kSign},
     // W3 ladders and climbing ropes (group ladder: off -> only ladders and ropes are off)
     {kLadderExport,   "48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 E8", "the ladder's ExportInfo (vt+0x48)", kLadder},
     {kLadderInit,     "48 8B C4 53 48 81 EC A0 00 00 00 48 89 70 10 48 8B D9 48 89 78 18", "the ladder's InitFromInfo (vt+0x50)", kLadder},
@@ -166,6 +191,14 @@ constexpr Site kSites[] = {
     {kZipActivate,    "4C 8B DC 57 48 81 EC 80 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 58", "the zipline's activation (vt+0x10)", kZipline},
     {0x142CE5575,     "41 B1 09 4C 89 64 24 48 4C 89 64 24 50 C5 FA 10 80 AC 04 00 00", "the activation: category 9 within the config's range", kZipline},
     {0x142CE5590,     "E8 ?? ?? ?? ??", "the activation: the zipline collector call", kZipline},
+    // G49 build orders (group msg: off -> no message watch; the 'loaded' mirrors stay, they are the record's own byte)
+    {0x142C86909,     "80 BD 04 07 00 00 00 75 57", "ProcessCreationQueue: the loaded byte +0x644 skips 'structure created'", kMsg},
+    {0x142C86945,     "C7 85 D8 07 00 00 62 6E 13 62", "ProcessCreationQueue: 'structure created' 0x62136E62 at +0x18", kMsg},
+    {0x142C8692F,     "E8 ?? ?? ?? ??", "ProcessCreationQueue: the construction message's ctor call", kMsg},
+    {0x142C86958,     "E8 ?? ?? ?? ??", "ProcessCreationQueue: its post call", kMsg},
+    {0x143396955,     "48 8D 05 ?? ?? ?? ?? 48 89 07", "the construction message's vtable", kMsg},
+    {0x14339697C,     "8B 43 30 89 47 20 0F B6 43 34 48 8B 5C 24 30 88 47 24", "the construction message: id +0x20, type +0x24", kMsg},
+    {kMsgPost,        "48 89 5C 24 18 55 56 41 56 48 83 EC 40 48 8B 05 ?? ?? ?? ?? 41 0F B6 E9 45 8B F0 48 8B DA 48 8B F1", "the game message post", kMsg},
 };
 // clang-format on
 
@@ -190,6 +223,22 @@ bool g_checked = false, g_checks_ok = false, g_remove_ok = false;
 unsigned g_groups_ok = 0;
 bool g_stopped = false;
 int g_anim_mode = 0;  // Config::world_anim
+bool g_mirror_loaded = true;  // Config::world_mirror_loaded (G49): the guest's mirrors are created 'loaded' (+0x644)
+// G49: the construction messages of the structures this game created in the session (a bit per Player id), any thread.
+using FnPost = std::uint64_t (*)(std::uintptr_t, std::uintptr_t, std::uint32_t, std::uint8_t);
+FnPost o_post = nullptr;
+std::atomic<bool> g_msg_on{false};
+std::atomic<std::uint64_t> g_watch_ids[wrules::kWatchIds / 64];
+std::atomic<unsigned> c_msg_created{0}, c_msg_start{0}, c_msg_level{0}, c_msg_state{0}, c_msg_other{0}, c_msg_logged{0}, c_msg_dropped{0};
+std::atomic<unsigned> c_create_loaded{0}, c_create_645{0}, c_create_off{0};
+void WatchId(std::uint32_t id) noexcept {
+    const int s = wrules::WatchSlot(id);
+    if (s >= 0) g_watch_ids[s / 64].fetch_or(1ull << (s % 64), std::memory_order_relaxed);
+}
+bool Watched(std::uint32_t id) noexcept {
+    const int s = wrules::WatchSlot(id);
+    return s >= 0 && (g_watch_ids[s / 64].load(std::memory_order_relaxed) >> (s % 64)) & 1ull;
+}
 bool g_types_ok = false;
 
 using FnEnqueue = std::uint32_t (*)(std::uintptr_t, std::uintptr_t);
@@ -243,18 +292,47 @@ std::atomic<unsigned> c_pickups_sent{0}, c_pickups_applied{0}, c_ladders_unshare
 bool g_zip_ok = false;
 std::atomic<bool> g_zip_share{false};
 std::atomic<unsigned> c_zip_unshared{0};
-bool Tracked(int type) noexcept { return wrules::IsSynced(type, g_ladders_ok, g_zip_ok); }
-// ... and shares with the partner now (ladders / ropes, ziplines only when both games have that part).
+// Round 44 (M10 G77): the landed cargo pods (type 37): config world_pods (g_pods_ok); shared now = the partner's scene CAPS has
+// kCap2WorldPods (an older build: the host's pods stay in his world, logged once).
+bool g_pods_ok = false;
+bool g_pods_unshared_told = false;
+bool PodsShare() noexcept { return g_pods_ok && scene::PeerTakesWorldPods(); }
+bool Tracked(int type) noexcept { return wrules::IsSynced(type, g_ladders_ok, g_zip_ok, g_pods_ok); }
+// ... and shares with the partner now (ladders / ropes, ziplines only when both games have that part; pods by the scene CAPS).
 bool SharedType(int type) noexcept {
-    return wrules::IsSynced(type, g_ladders_ok && g_ladders_share.load(std::memory_order_acquire), g_zip_ok && g_zip_share.load(std::memory_order_acquire));
+    return wrules::IsSynced(type, g_ladders_ok && g_ladders_share.load(std::memory_order_acquire), g_zip_ok && g_zip_share.load(std::memory_order_acquire),
+                            PodsShare());
 }
+// Round 44 (M10 G79): world_partner_printer (the host creates her builds through the printer queue), world_refund (her refused
+// build's tool back in her sandbox), world_pickup_one (both at once: she gives back the piece her game gave).
+bool g_partner_printer = false, g_refund = true, g_pickup_one = true;
+int g_test_refuse = 0;  // hidden runs (world_sync 30 n): the host refuses her next n builds (REJ disabled)
+// G79 (guest): her build tools (PCC, ladder, anchor pieces) as of the last census and the one before (game thread; H_enqueue
+// copies g_tools under g_box). A held build keeps the snapshot from before its commit took the tool.
+std::vector<wrules::Piece> g_tools;
+std::deque<std::vector<wrules::Piece>> g_tools_ring;  // the census snapshots of the last ~4 s, oldest first (pick-up evidence)
+bool g_tools_ok = false;
+int g_guest_kit_mode = 1;  // config guest_kit (0: the host's ledger pays her PCCs)
+std::set<std::uint64_t> g_refunded;  // (nonce << 16 | n): the requests refunded (once per request id)
+unsigned c_refunds = 0, c_refund_none = 0, c_pick_gain = 0, c_pick_given_back = 0, c_pods_hers = 0;
+struct PickGain {           // her pick-up of a bound ladder / rope: the piece her game gave (evidence; G79 arbitration)
+    std::uint32_t hid = 0;
+    int type = -1;
+    std::deque<std::vector<wrules::Piece>> ring;  // her tools in the censuses up to the one that saw it gone (oldest first)
+    double t = 0;
+    wrules::Piece got;      // idx -1 until found
+    bool give_back = false; // the host's REM said both at once: give it back once found
+};
+std::vector<PickGain> g_pick_gain;
 // The contributable structures (W2) with W4's ziplines when that part is shared, and the durabilities DUR carries.
 bool ContribT(int type) noexcept { return wrules::Contributable(type, g_zip_ok && g_zip_share.load(std::memory_order_acquire)); }
 bool DurT(int type) noexcept {
     return wrules::DurShared(type, g_ladders_ok && g_ladders_share.load(std::memory_order_acquire), g_zip_ok && g_zip_share.load(std::memory_order_acquire));
 }
 // What a structure type's part is called (the "not shared" lines).
-const char* PartName(int type) noexcept { return wrules::Zipline(type) ? "ziplines" : wrules::LadderOrRope(type) ? "ladders and ropes" : "structures"; }
+const char* PartName(int type) noexcept {
+    return wrules::Zipline(type) ? "ziplines" : wrules::LadderOrRope(type) ? "ladders and ropes" : wrules::Pod(type) ? "cargo pods" : "structures";
+}
 
 thread_local bool t_dev_build = false;  // DevBuild on the guest: the held record goes as a dev GBUILD
 thread_local bool t_dev_remove = false; // round 5: DevRemove on the guest: its REMREQ goes with the dev flag (the host decides)
@@ -275,8 +353,12 @@ struct Hold {               // guest: a held local build
     double t = 0;           // game-thread time it was first seen (0 = new)
     bool sent = false;
     std::uint32_t sent_gen = 0;
+    std::vector<wrules::Piece> tools;  // G79: her build tools before the commit took one (the refund's evidence)
+    bool tools_ok = false;
 };
 std::vector<Hold> g_holds;
+void GuestRefund(const Hold& h);         // round 44 (G79), below
+void GiveBackGain(const PickGain& g);    // round 44 (G79), below
 struct HostNew {            // host: a structure created this session (its own commit, a dev build, a guest's build)
     std::uint32_t id = 0;
     wwire::Record rec;
@@ -290,6 +372,7 @@ struct HostNew {            // host: a structure created this session (its own c
 std::vector<HostNew> g_host_new;
 std::vector<std::uint32_t> g_manual_ids;  // RemoveManually seen (not the mod's): host classify / guest REMREQ
 std::vector<std::uint32_t> g_local_only;  // guest: structures built while the host's game was not known to share (kept)
+std::set<std::uint32_t> g_pods_launched;  // round 45 (G77 review fix): guest: pod ids her enqueue's pod branch saw (her launches; under g_box)
 std::atomic<unsigned> c_held{0}, c_passed{0}, c_setlast_held{0};
 struct MatsIn {             // guest: a local contribution / repair the detour saw (any thread -> game thread)
     std::uint32_t local = 0;
@@ -379,8 +462,19 @@ double g_snap_asked = -1e18;
 bool g_snap_waiting = false;
 wwire::DigestAssembler g_asm;
 std::map<std::uint32_t, std::uint32_t> g_h2g, g_g2h;  // mapped ids only (exact ones are equal)
-std::set<std::uint32_t> g_bound;           // host ids bound in this world
+std::set<std::uint32_t> g_bound;           // host ids bound in this world (NOT complete: a digest binds only the buckets that differed)
 std::map<std::uint32_t, double> g_mirror_pending;  // hid -> when MirrorCreate enqueued it
+// round 45 (G77 review fix): whose pod is it (wrules::GuestPodWho): evidence kept per world
+struct PodBook {
+    bool load_done = false;                // the world-load census is recorded (this world's first snapshot completed)
+    std::set<std::uint32_t> at_load;       // pod ids in a census before this world's first snapshot (the copied save)
+    std::set<std::uint32_t> host_hids;     // pod hids in the host's digests / ADDs / REMs in this world
+    std::set<std::uint32_t> his;           // pod ids judged the host's in this world (stay his)
+    std::set<std::uint32_t> told;          // pod ids judged hers and logged (once per pod)
+    bool sum_ok = false;                   // the host's last SUM buckets (this world)
+    std::uint64_t sum[wwire::kBuckets] = {};
+    double bind_cen_t = -1;                // the census time the last binding ran on (stale: wait for a newer census)
+} g_podbook;
 struct Verify {
     std::uint32_t hid = 0, local = 0;
     std::uint8_t type = 0;
@@ -675,6 +769,8 @@ bool NetCensusLog(netcensus::Why why, bool each, char* msg, std::size_t cap) {
     std::snprintf(msg, cap, "%zu net structures, crc 0x%08X", s.n, static_cast<unsigned>(s.crc));
     return true;
 }
+bool RoadCensusLog(netcensus::Why why, std::uint32_t one, bool each, char* msg, std::size_t cap);
+bool SignCensusLog(netcensus::Why why, bool each, char* msg, std::size_t cap);
 void NetCensusTickBody(double now) {
     std::uint32_t counter = 0;
     if (!coop::WorldReady(&counter)) {
@@ -694,7 +790,11 @@ void NetCensusTickBody(double now) {
     }
     netcensus::Why why = netcensus::Why::periodic;
     char msg[96];
-    if (g_nc_sched.Take(now, &why)) NetCensusLog(why, false, msg, sizeof(msg));
+    if (g_nc_sched.Take(now, &why)) {
+        NetCensusLog(why, false, msg, sizeof(msg));
+        if (g_groups_ok & kRoad) RoadCensusLog(why, 0, false, msg, sizeof(msg));  // round 44 (M10 G80)
+        if (g_groups_ok & kSign) SignCensusLog(why, false, msg, sizeof(msg));     // round 44 (M10 G81)
+    }
 }
 bool NetCensusTickGuarded(double now) noexcept {
     __try {
@@ -758,7 +858,10 @@ void RaiseCounter(std::uintptr_t mgr, std::uint32_t hid) {
 
 // Creates a structure through the game's own queue. Returns the id (0 on failure).
 //   want_id: the id to use (0 = NewId). offline: record +0x62E. anim: +0x645 (the build-up) and, with a pcc, the printer.
-std::uint32_t CreateStructure(const wwire::Record& rec, std::uint32_t want_id, bool offline, bool anim, const wwire::Xf* pcc) {
+//   guest_mirror (G49): the guest creates it for the host: 'loaded' (+0x644, wrules::CreateModeFor) with world_mirror_loaded.
+//   *mode_out: what it was created with.
+std::uint32_t CreateStructure(const wwire::Record& rec, std::uint32_t want_id, bool offline, bool anim, const wwire::Xf* pcc, bool guest_mirror = false,
+                              wrules::CreateMode* mode_out = nullptr) {
     const std::uintptr_t mgr = Mgr();
     if (!MgrValid(mgr)) return 0;
     InfoBuf info;
@@ -773,16 +876,20 @@ std::uint32_t CreateStructure(const wwire::Record& rec, std::uint32_t want_id, b
     reinterpret_cast<FnIdCopy>(A(kIdCopy))(info.p() + 0x50, &h);
     reinterpret_cast<FnIdFree>(A(kIdFree))(&h);
     info.b[0x62E] = offline ? 1 : 0;
-    const bool play = anim && g_anim_mode != 3 && g_anim_mode != 2;
-    info.b[0x644] = g_anim_mode == 2 ? 1 : 0;
+    const wrules::CreateMode mode = wrules::CreateModeFor(g_anim_mode, guest_mirror, g_mirror_loaded, anim, pcc && wrules::HasPrinter(rec.Type()));
+    const bool play = mode.build_up;
+    info.b[0x644] = mode.loaded ? 1 : 0;
     info.b[0x645] = play ? 1 : 0;
     if (play) std::memset(info.b + 0x78, 0, 4);  // no level-up timer copied into a fresh build
+    WatchId(id);  // G49: its construction messages are logged (the message watch)
+    (mode.loaded ? c_create_loaded : play ? c_create_645 : c_create_off).fetch_add(1, std::memory_order_relaxed);
     {
         gate::ScopeMirroring scope;
         reinterpret_cast<FnEnqueue>(A(kEnqueueInfo))(mgr, info.p());
-        if (play && pcc && wrules::HasPrinter(rec.Type())) reinterpret_cast<FnSetLast>(A(kSetLastBuilt))(mgr, pcc, id, rec.Type());
+        if (mode.printer) reinterpret_cast<FnSetLast>(A(kSetLastBuilt))(mgr, pcc, id, rec.Type());
     }
     info.Dtor();
+    if (mode_out) *mode_out = mode;
     return id;
 }
 
@@ -1008,6 +1115,11 @@ void HostDiff() {
         const bool known = HostNewTake(id, &hn);
         g_rem_sent.erase(id);
         const bool share = SharedType(c.type);
+        if (!share && wrules::Pod(c.type) && g_pods_ok && !g_pods_unshared_told && scene::PeerHelloKnown()) {
+            g_pods_unshared_told = true;
+            Log("[world] host: cargo pods are not shared: the partner's game does not take them (no kCap2WorldPods: an older build or world_pods=0); "
+                "our pods stay in our world");
+        }
         Log("[world] host: new structure hid %u type %u (%s) origin %s anim %d printer %d offline %d -> %s", id, c.type, wrules::TypeName(c.type),
             known ? (hn.origin == wwire::Origin::guest ? "guest" : "host") : "other", known && hn.anim ? 1 : 0, known && hn.has_pcc ? 1 : 0,
             (c.ab & 0x80) ? 1 : 0,
@@ -1084,6 +1196,10 @@ bool ContribOn() noexcept { return g_contrib_ok && (g_peer_parts & 2u) && Peer()
 const char* MatName(int i) noexcept {
     static const char* kNames[6] = {"crystals", "resins", "metals", "ceramics", "chemicals", "alloys"};
     return i >= 0 && i < 6 ? kNames[i] : "?";
+}
+// Round 45 (M10 G80 phase B): the materials text "a/b/c/d/e/f".
+void InvStr(const std::int32_t (&m)[6], char* out, std::size_t cap) {
+    std::snprintf(out, cap, "%d/%d/%d/%d/%d/%d", m[0], m[1], m[2], m[3], m[4], m[5]);
 }
 void MatsStr(const std::int32_t (&m)[6], char* out, std::size_t cap) {
     std::snprintf(out, cap, "%d/%d/%d/%d/%d/%d", m[0], m[1], m[2], m[3], m[4], m[5]);
@@ -1326,6 +1442,12 @@ void HostApplyMats(const wwire::Mats& b, std::uint16_t flags) {
             queued_now ? ": level-up queued" : "");
     else
         Log("[world] host: the guest's %s %s on hid %u (%s): applied %s, %s, level %u", kind, rq, c.id, wrules::TypeName(c.type), ms, es, lvl0);
+    {
+        char who[64] = {};
+        if (!link::PeerName(who, sizeof(who), nullptr, nullptr) || !who[0]) std::snprintf(who, sizeof(who), "the guest");
+        Log("[world] host: contributor: %s %s hid %u (%s): %s (log only, no UI row)", who, b.kind == wwire::MatsKind::build ? "contributed to" : "repaired", c.id,
+            wrules::TypeName(c.type), ms);
+    }
     SendState(c, wwire::StateWhy::applied, &b.req, excess);
 }
 
@@ -1389,7 +1511,13 @@ void HostApplyGBuild(const wwire::GBuild& gb, std::uint16_t flags) {
     }
     in.dev = (flags & wwire::kFlagDev) != 0;
     in.host_allows_dev = dev::DecideNow(devrules::Tool::structure).ok();
-    const wrules::GuestBuild v = wrules::ValidateGuestBuild(in);
+    wrules::GuestBuild v = wrules::ValidateGuestBuild(in);
+    if (v == wrules::GuestBuild::ok && g_test_refuse > 0 && automation::Enabled()) {
+        // round 44 (G79, hidden runs: world_sync 30 n): refused as if this part were off, to prove her refund
+        --g_test_refuse;
+        v = wrules::GuestBuild::disabled;
+        Log("[world] host: test: the guest's build %s is refused (world_sync 30; %d more)", rq, g_test_refuse);
+    }
     if (v != wrules::GuestBuild::ok) {
         static const wwire::RejReason kMap[] = {wwire::RejReason::invalid, wwire::RejReason::invalid, wwire::RejReason::type, wwire::RejReason::disabled,
                                                 wwire::RejReason::too_far, wwire::RejReason::not_ready, wwire::RejReason::host_real};
@@ -1404,7 +1532,11 @@ void HostApplyGBuild(const wwire::GBuild& gb, std::uint16_t flags) {
         return;
     }
     const bool anim = (flags & wwire::kFlagAnim) != 0;
-    const std::uint32_t hid = CreateStructure(gb.rec, 0, true, anim, gb.has_pcc ? &gb.pcc : nullptr);
+    // round 44 (G79): her structure goes through the printer queue (SetLastBuilt: the host's one print slot) with
+    // world_partner_printer=1 (the default). Run m10-g78 showed that without it the game starts the build-up (0x0EF9630C) but
+    // never reaches level 1 (no 0x61A2D4C3 in 30 s, level 0): the printer queue drives the build-up, so 0 is opt-in only.
+    const bool printer = wrules::PartnerPrinter(g_partner_printer ? 1 : 0) && gb.has_pcc;
+    const std::uint32_t hid = CreateStructure(gb.rec, 0, true, anim, printer ? &gb.pcc : nullptr);
     if (!hid) {
         Log("[world] host: the guest's build %s: the structure could not be created", rq);
         return;
@@ -1424,7 +1556,17 @@ void HostApplyGBuild(const wwire::GBuild& gb, std::uint16_t flags) {
     g_host_new.push_back(hn);
     ReleaseSRWLockExclusive(&g_box);
     Log("[world] host: the guest's build %s: created hid %u type %u (%s) offline 1 anim %d printer %d%s", rq, hid, in.type, wrules::TypeName(in.type), anim ? 1 : 0,
-        anim && gb.has_pcc && wrules::HasPrinter(in.type) ? 1 : 0, in.dev ? " (dev)" : "");
+        anim && printer && wrules::HasPrinter(in.type) ? 1 : 0, in.dev ? " (dev)" : "");
+    if (anim && gb.has_pcc && !printer && wrules::HasPrinter(in.type)) {
+        std::int32_t slot = -1;
+        const std::uintptr_t mgr = Mgr();
+        if (MgrValid(mgr)) mem::Rd(mgr + kMgrPrintId, slot);
+        Log("[world] host: the guest's build %s: no printer queue (world_partner_printer=0): our print slot holds %d (-1 = free for our own build); "
+            "its build-up may stay at level 0 without the queue", rq, slot);
+    }
+    char who[64] = {};
+    if (!link::PeerName(who, sizeof(who), nullptr, nullptr) || !who[0]) std::snprintf(who, sizeof(who), "the guest");
+    Log("[world] host: contributor: %s built hid %u (%s) (log only, no UI row)", who, hid, wrules::TypeName(in.type));
 }
 
 void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n) {
@@ -1527,6 +1669,30 @@ void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n)
                 if (c) SendAdd(b.hid, c->cp, nullptr);
                 break;
             }
+            if (c && b.reason == wwire::RemReason::pickup && wrules::LadderOrRope(c->type) && g_pickup_one) {
+                // round 44 (G79): our census has not seen it go yet, but the game's live list no longer has it (our own pick-up
+                // in the same moment): both picked it up at once. REM pickup now, so she gives back the piece her game gave
+                // (one item in all: ours); our census then sends nothing more for it.
+                const std::uintptr_t live = FindCp(g_cen.mgr, b.hid);
+                CEnt now;
+                if (live) ReadCEnt(live, now);
+                if (!live || live != c->cp || now.removing()) {
+                    g_rem_sent.insert(b.hid);
+                    g_host_picked.insert(b.hid);
+                    if (g_guest_in_world && Peer()) {
+                        wwire::Rem r;
+                        r.hid = b.hid;
+                        r.type = c->type;
+                        std::memcpy(r.pos, c->pos, sizeof(r.pos));
+                        r.reason = wwire::RemReason::pickup;
+                        std::uint8_t buf[wwire::kMaxMessage];
+                        Queue(buf, wwire::EncodeRem(Hdr(wwire::Msg::rem, 0), r, buf, sizeof(buf)), 10);
+                    }
+                    Log("[world] host: REMREQ pickup hid %u (%s): ours left the live list before our census saw it (both players did at once): REM pickup "
+                        "to her, nothing to remove here", b.hid, wrules::TypeName(c->type));
+                    break;
+                }
+            }
             if (!c && b.reason == wwire::RemReason::pickup && g_host_picked.count(b.hid)) {
                 // both players picked up the same ladder / rope before either heard of the other's: one item each. Our world and
                 // save are right (it was picked up once here); her extra item lives in her sandboxed copy of our save only.
@@ -1537,6 +1703,12 @@ void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n)
                 Log("[world] host: REMREQ hid %u (%s): %s: ADD again (anim 0)", b.hid, wwire::RemName(static_cast<std::uint8_t>(b.reason)),
                     c ? "the guard differs" : "we do not have it");
                 if (c) SendAdd(b.hid, c->cp, nullptr);
+                break;
+            }
+            if (wrules::Pod(c->type)) {
+                // round 44 (G77): a pod's cargo is ours: her copy is empty; her removal never removes ours
+                Log("[world] host: REMREQ hid %u (cargo pod): our pod and its cargo stay ours: REFUSED, ADD again (anim 0)", b.hid);
+                SendAdd(b.hid, c->cp, nullptr);
                 break;
             }
             if (wrules::LadderOrRope(c->type) || b.reason == wwire::RemReason::pickup) {
@@ -1604,7 +1776,11 @@ std::uint32_t GuestMirror(std::uint32_t hid, const wwire::Record& rec, bool anim
             g_bound.insert(hid);
             return local0;
         }
-        if (local0 == hid && !e.removing()) {
+        const bool hers = std::find(g_local_only.begin(), g_local_only.end(), local0) != g_local_only.end();
+        if (local0 == hid && !e.removing() && hers) {
+            // round 44 (G77): the id is one of her own (her pod, a build of hers kept local): it stays, the host's comes mapped
+            Log("[world] guest: id %u here is our own %s (kept local): the host's type %u comes under a mapped id", hid, wrules::TypeName(e.type), rec.Type());
+        } else if (local0 == hid && !e.removing()) {
             // the same id is something else here: it goes, the host's comes under a mapped id
             Log("[world] guest: id %u here is type %u at (%.1f, %.1f, %.1f), the host's is type %u: ours removed", hid, e.type, e.pos[0], e.pos[1], e.pos[2],
                 rec.Type());
@@ -1618,7 +1794,8 @@ std::uint32_t GuestMirror(std::uint32_t hid, const wwire::Record& rec, bool anim
         want = hid;
         exact = true;
     }
-    const std::uint32_t id = CreateStructure(rec, want, true, anim, pcc);
+    wrules::CreateMode mode;
+    const std::uint32_t id = CreateStructure(rec, want, true, anim, pcc, true, &mode);
     if (!id) return 0;
     if (exact) {
         RaiseCounter(mgr, hid);
@@ -1635,8 +1812,8 @@ std::uint32_t GuestMirror(std::uint32_t hid, const wwire::Record& rec, bool anim
     g_remreq_sent.erase(hid);  // round 5: the host kept it (a refused REMREQ): a later dismantle of it is sent again
     g_remreq_pend.erase(hid);
     g_verify.push_back({hid, id, rec.Type(), g_now});
-    Log("[world] guest: mirror hid %u -> gid %u (%s) type %u (%s) anim %d printer %d (%s)", hid, id, exact ? "exact" : "mapped", rec.Type(),
-        wrules::TypeName(rec.Type()), anim ? 1 : 0, anim && pcc && wrules::HasPrinter(rec.Type()) ? 1 : 0, why);
+    Log("[world] guest: mirror hid %u -> gid %u (%s) type %u (%s) anim %d printer %d mode %s (%s)", hid, id, exact ? "exact" : "mapped", rec.Type(),
+        wrules::TypeName(rec.Type()), mode.build_up ? 1 : 0, mode.printer ? 1 : 0, wrules::CreateModeName(mode), why);
     return id;
 }
 
@@ -1670,7 +1847,7 @@ void RaiseGuestLimits() {
     char note[200] = {};
     std::size_t k = 0;
     for (int cat = 0; cat < 18; ++cat) {
-        if (!wrules::SyncedCategory(cat, g_ladders_ok, g_zip_ok)) continue;
+        if (!wrules::SyncedCategory(cat, g_ladders_ok, g_zip_ok, g_pods_ok)) continue;
         const std::uintptr_t cfg = mem::Q(mcfg + 0x40 + static_cast<std::uintptr_t>(cat) * 8);
         const char* rn = cfg ? mem::RttiName(mem::RttiOf(cfg)) : nullptr;
         if (!rn || !std::strstr(rn, "ConstructionPointConfig")) continue;
@@ -1702,8 +1879,10 @@ void GuestBindDigest() {
     for (const wwire::Entry& e : g_asm.Entries()) host[e.hid] = &e;
     unsigned bound = 0, need = 0, removed = 0, replaced = 0, given_up = 0;
     std::vector<std::uint32_t> needs;
+    g_podbook.bind_cen_t = g_cen.t;  // round 45 (G77): this census predates the binding: her pods are judged on a newer one
     for (const auto& kv : host) {
         const wwire::Entry& e = *kv.second;
+        if (wrules::Pod(e.type)) g_podbook.host_hids.insert(e.hid);
         const std::uint32_t local = LocalOf(e.hid);
         const CEnt* c = CenById(local);
         if (c && g_role == 2 && HidOf(c->id) != e.hid) c = nullptr;
@@ -1924,7 +2103,10 @@ void GuestOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n
             std::uint64_t mask = 0;
             for (int i = 0; i < wwire::kBuckets; ++i)
                 if (mine[i] != b.buckets[i]) mask |= 1ull << i;
+            std::memcpy(g_podbook.sum, b.buckets, sizeof(g_podbook.sum));  // round 45 (G77): a pod in a bucket equal to his is his
+            g_podbook.sum_ok = true;
             if (!mask) {
+                g_podbook.bind_cen_t = g_cen.t;
                 // everything equal: every shared structure is bound
                 for (const auto& kv : g_cen.synced)
                     if (SharedType(g_cen.all[kv.second].type)) g_bound.insert(HidOf(kv.first));
@@ -1962,6 +2144,7 @@ void GuestOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n
                 Log("[world] guest: ADD hid %u type %u (%s) is not a shared type here: ignored", b.hid, b.rec.Type(), wrules::TypeName(b.rec.Type()));
                 break;
             }
+            if (wrules::Pod(b.rec.Type())) g_podbook.host_hids.insert(b.hid);  // round 45 (G77): his pod
             bool mine = false;
             Hold hold;
             if (b.origin == wwire::Origin::guest && b.req.nonce == g_nonce) {
@@ -1986,21 +2169,26 @@ void GuestOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n
             wwire::Rej b;
             if (!wwire::DecodeRej(m, n, &hh, &b)) return void(++c_bad);
             bool had = false;
+            Hold refused;
             AcquireSRWLockExclusive(&g_box);
             for (auto it = g_holds.begin(); it != g_holds.end(); ++it)
                 if (b.req.nonce == g_nonce && it->n == b.req.n) {
+                    refused = *it;
                     g_holds.erase(it);
                     had = true;
                     break;
                 }
             ReleaseSRWLockExclusive(&g_box);
             Log("[world] guest: build #%u REFUSED by the host: %s%s", b.req.n, wwire::RejName(static_cast<std::uint8_t>(b.reason)), had ? "" : " (not pending)");
+            if (had) GuestRefund(refused);  // round 44 (G79): her tool back in her sandbox (a pending request only: once)
             break;
         }
         case wwire::Msg::rem: {
             wwire::Header hh;
             wwire::Rem b;
             if (!wwire::DecodeRem(m, n, &hh, &b)) return void(++c_bad);
+            const bool was_bound = g_bound.count(b.hid) != 0;  // round 44 (G79): her own pick-up her census has not seen yet
+            if (wrules::Pod(b.type)) g_podbook.host_hids.insert(b.hid);  // round 45 (G77): his pod (its copy may linger unbound)
             g_rem_got.insert(b.hid);
             g_bound.erase(b.hid);
             g_mirror_pending.erase(b.hid);
@@ -2009,10 +2197,40 @@ void GuestOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n
             CEnt e;
             if (cp) ReadCEnt(cp, e);
             if (!cp || e.removing()) {
-                if (!cp && b.reason == wwire::RemReason::pickup && g_remreq_sent.count(b.hid))
+                if (!cp && b.reason == wwire::RemReason::pickup && g_remreq_sent.count(b.hid) && !g_pickup_one)
                     Log("[world] guest: REM pickup hid %u: the host picked it up while we did (both at once): one item each; the host's save counts its own "
-                        "pick-up only, our extra item lives in this sandboxed session", b.hid);
-                else
+                        "pick-up only, our extra item lives in this sandboxed session (world_pickup_one=0)", b.hid);
+                else if (wrules::BothPickedUp(b.reason == wwire::RemReason::pickup, g_remreq_sent.count(b.hid) != 0, !cp)) {
+                    // round 44 (G79): one item in all: she gives back the piece her game gave (her sandbox), once
+                    PickGain* g = nullptr;
+                    for (PickGain& x : g_pick_gain)
+                        if (x.hid == b.hid) g = &x;
+                    Log("[world] guest: REM pickup hid %u: the host picked it up while we did (both at once): %s", b.hid,
+                        !g ? "the piece her game gave is not known: two items in all" : g->got.idx >= 0 ? "her piece goes back" : "her piece goes back once found");
+                    if (g && g->got.idx >= 0) {
+                        GiveBackGain(*g);
+                        for (auto it = g_pick_gain.begin(); it != g_pick_gain.end(); ++it)
+                            if (it->hid == b.hid) {
+                                g_pick_gain.erase(it);
+                                break;
+                            }
+                    } else if (g) {
+                        g->give_back = true;
+                    }
+                } else if (!cp && g_pickup_one && b.reason == wwire::RemReason::pickup && was_bound && g_tools_ok && wrules::LadderOrRope(b.type) &&
+                           g_snap_ok && !g_cen.all.empty()) {
+                    // round 44 (G79): her copy left her live list before her census sent REMREQ: she picked it up in the same
+                    // moment as the host. The host's pick-up stands; the piece her game gave goes back once found.
+                    PickGain pg;
+                    pg.hid = b.hid;
+                    pg.type = b.type;
+                    pg.ring = g_tools_ring;
+                    pg.t = g_now;
+                    pg.give_back = true;
+                    g_pick_gain.push_back(std::move(pg));
+                    Log("[world] guest: REM pickup hid %u (%s): ours is gone too (picked up by us in the same moment): both at once, her piece goes back once "
+                        "found", b.hid, wrules::TypeName(b.type));
+                } else
                     Log("[world] guest: REM hid %u (%s): %s", b.hid, wwire::RemName(static_cast<std::uint8_t>(b.reason)), cp ? "already being removed" : "not here");
                 g_remreq_pend.erase(b.hid);
                 break;
@@ -2080,6 +2298,180 @@ void QueueRemReq(const wwire::Rem& r, std::uint16_t flags) {
     if (g_remreq_pend.size() > 128) g_remreq_pend.erase(g_remreq_pend.begin());
 }
 
+// ---------------------------------------------------------------- round 44 (M10 G77 / G79): her pods, refunds, pick-ups
+// Her build tools now (the PCC, ladder and climbing-anchor pieces Sam holds: cargostrip's read, byte-checked). false when
+// not read.
+bool ReadTools(std::vector<wrules::Piece>* out) {
+    out->clear();
+    static cargostrip::HeldPiece all[160];
+    int n = 0, total = 0;
+    if (!cargostrip::ReadSamPieces(all, 160, &n, &total)) return false;
+    for (int i = 0; i < n; ++i)
+        if (all[i].item_ok && wrules::BuildTool(all[i].code)) {
+            wrules::Piece p;
+            p.idx = static_cast<int>(all[i].idx);
+            p.code = all[i].code;
+            out->push_back(p);
+        }
+    return true;
+}
+// Guest, with each census: the snapshot a held build keeps (H_enqueue) and the ring her pick-ups look back into.
+void ToolsTick() {
+    if (!g_refund && !g_pickup_one) return;
+    std::vector<wrules::Piece> now;
+    const bool ok = ReadTools(&now);
+    AcquireSRWLockExclusive(&g_box);
+    if (ok) g_tools = now;
+    g_tools_ok = ok;
+    ReleaseSRWLockExclusive(&g_box);
+    if (!ok) return;
+    g_tools_ring.push_back(std::move(now));
+    while (g_tools_ring.size() > 8) g_tools_ring.pop_front();  // 8 censuses = 4 s
+}
+const char* PieceName(std::uint32_t code) noexcept { return wrules::ToolName(wrules::ToolOf(code)); }
+// G79 refund: the host refused her build #n: the tool her commit took goes back to HER Sam (her sandbox; the host's world
+// and save are never touched), once per request id. A dev build took nothing.
+void GuestRefund(const Hold& h) {
+    const int type = h.rec.Type();
+    if (h.dev) {
+        Log("[world] guest: build #%u refused: a dev build took no tool from her: nothing to give back", h.n);
+        return;
+    }
+    const std::uint64_t key = (static_cast<std::uint64_t>(g_nonce) << 16) | h.n;
+    std::vector<wrules::Piece> now;
+    std::uint32_t code = 0;
+    const bool read = h.tools_ok && ReadTools(&now);
+    if (read) code = wrules::FindGone(type, h.tools.data(), h.tools.size(), now.data(), now.size());
+    const bool already = g_refunded.count(key) != 0;
+    if (!wrules::RefundFor(g_refund, h.dev, code, already)) {
+        ++c_refund_none;
+        Log("[world] guest: build #%u refused: nothing given back (%s)", h.n,
+            !g_refund ? "world_refund=0" : already ? "given back before" : !read ? "her tools were not read around the build" : "no consumed tool found");
+        return;
+    }
+    g_refunded.insert(key);
+    const char* why = nullptr;
+    if (!guestkit::GiveToSam(code, &why)) {
+        Log("[world] guest: build #%u refused: her %s (NameCode %u) could NOT be given back: %s", h.n, PieceName(code), code, why ? why : "?");
+        return;
+    }
+    ++c_refunds;
+    Log("[world] guest: build #%u refused: her %s (NameCode %u) given back in her sandbox (refund, once for this request)%s", h.n, PieceName(code), code,
+        g_guest_kit_mode == 0 && wrules::ToolOf(code) == wrules::Tool::pcc
+            ? "; guest_kit=0: the host's ledger debit for this PCC is not credited back (needs the user's choice)"
+            : "");
+    char host[64] = {};
+    if (!link::PeerName(host, sizeof(host), nullptr, nullptr) || !host[0]) std::snprintf(host, sizeof(host), "the host");
+    char line[160];
+    std::snprintf(line, sizeof(line), "%s's world could not take this structure: your %s is back", host, PieceName(code));
+    nativeui::Post(line);
+}
+// G79 arbitration: give back the piece her pick-up gained (her sandbox), so a pick-up both players made at once yields one
+// item in all (the host's: his world and save keep his own pick-up).
+void GiveBackGain(const PickGain& g) {
+    const char* why = nullptr;
+    if (cargostrip::KitDelete(static_cast<std::uint32_t>(g.got.idx), g.got.code, &why)) {
+        ++c_pick_given_back;
+        Log("[world] guest: both picked up hid %u at once: her %s piece (idx %d) given back in her sandbox: one item in all (the host's)", g.hid,
+            PieceName(g.got.code), g.got.idx);
+    } else {
+        Log("[world] guest: both picked up hid %u at once: her %s piece (idx %d) could NOT be given back: %s (two items in all)", g.hid, PieceName(g.got.code),
+            g.got.idx, why ? why : "?");
+    }
+}
+// G79: her pick-ups' evidence: the ladder / anchor piece her game gave (the newest census snapshot it is missing from),
+// within 15 s; and the give-back once the host said both at once.
+void PickGainTick() {
+    for (auto it = g_pick_gain.begin(); it != g_pick_gain.end();) {
+        PickGain& g = *it;
+        if (g.got.idx < 0 && g_tools_ok) {
+            // newest first: the census that saw it gone may already hold the new piece; an older one does not
+            for (auto r = g.ring.rbegin(); r != g.ring.rend() && g.got.idx < 0; ++r)
+                g.got = wrules::FindNew(g.type, r->data(), r->size(), g_tools.data(), g_tools.size());
+            if (g.got.idx >= 0) {
+                ++c_pick_gain;
+                Log("[world] guest: pick-up hid %u (%s): her game gave her a %s piece (idx %d, NameCode %u): the pick-up's evidence", g.hid, wrules::TypeName(g.type),
+                    PieceName(g.got.code), g.got.idx, g.got.code);
+            }
+        }
+        if (g.got.idx >= 0 && g.give_back) {
+            GiveBackGain(g);
+            it = g_pick_gain.erase(it);
+            continue;
+        }
+        if (g_now - g.t > 15000) {
+            if (g.give_back) Log("[world] guest: both picked up hid %u at once, but the piece her game gave was not found: two items in all", g.hid);
+            else if (g.got.idx < 0) Log("[world] guest: pick-up hid %u (%s): no new piece found in her tools within 15 s (evidence missing)", g.hid, wrules::TypeName(g.type));
+            it = g_pick_gain.erase(it);
+            continue;
+        }
+        ++it;
+    }
+}
+// G77: her own landed pods (her launches) stay in her world only: kept from the digest's removal (local only), never sent;
+// one line in her own info log per pod. Round 45 (review fix): hers only with positive evidence (wrules::GuestPodWho): her
+// enqueue saw it, or it was first seen after this world's first snapshot and was not in the world-load census; never a pod
+// of the copied save, never one the host listed (digest / ADD / REM / an equal SUM bucket). Not on a census the binding
+// predates (the binding's tick).
+void GuestPodsTick() {
+    if (!g_pods_ok) return;
+    if (!g_podbook.load_done) {
+        // the world-load census: every pod before this world's first snapshot is the copied save's (the host's)
+        for (const auto& kv : g_cen.synced)
+            if (wrules::Pod(g_cen.all[kv.second].type)) g_podbook.at_load.insert(kv.first);
+        if (!g_snap_ok) return;
+        g_podbook.load_done = true;
+        Log("[world] guest: cargo pods at world load (the copied save, the host's): %zu; never taken as hers", g_podbook.at_load.size());
+        return;
+    }
+    if (!g_snap_ok || !PodsShare() || g_cen.t <= g_podbook.bind_cen_t) return;
+    std::uint64_t mine[wwire::kBuckets];
+    bool mine_ok = false;
+    for (const auto& kv : g_cen.synced) {
+        const CEnt& c = g_cen.all[kv.second];
+        if (!wrules::Pod(c.type)) continue;
+        if (g_podbook.told.count(c.id) || g_podbook.his.count(c.id)) continue;  // decided
+        const std::uint32_t hid = HidOf(c.id);
+        wrules::PodIn in;
+        in.type = c.type;
+        in.snap_ok = g_snap_ok;
+        in.bound = g_bound.count(hid) != 0;
+        in.mirror_pending = MirrorPending(hid);
+        in.host_listed = g_podbook.host_hids.count(hid) != 0 || g_rem_got.count(hid) != 0;
+        in.at_load = g_podbook.at_load.count(c.id) != 0;
+        AcquireSRWLockExclusive(&g_box);
+        in.launched = g_pods_launched.count(c.id) != 0;
+        ReleaseSRWLockExclusive(&g_box);
+        if (!in.launched && !in.host_listed && !in.at_load && !in.bound && !in.mirror_pending && g_podbook.sum_ok) {
+            // the last SUM: his bucket equal to ours with this pod in it = his world has it
+            if (!mine_ok) Buckets(mine, nullptr), mine_ok = true;
+            const int bk = wwire::BucketOf(hid);
+            in.host_listed = mine[bk] == g_podbook.sum[bk];
+        }
+        const wrules::PodWho who = wrules::GuestPodWho(in);
+        if (who == wrules::PodWho::his) {
+            g_podbook.his.insert(c.id);
+            if (!in.bound && !in.mirror_pending && !in.at_load)  // the world-load ones: the one count line above
+                Log("[world] guest: cargo pod id %u (hid %u, %s) is the host's (%s): not hers", c.id, hid, wrules::TypeName(c.type),
+                    in.host_listed ? "listed by the host" : "known as his");
+            continue;
+        }
+        if (who != wrules::PodWho::hers) continue;
+        g_podbook.told.insert(c.id);
+        AcquireSRWLockExclusive(&g_box);
+        if (std::find(g_local_only.begin(), g_local_only.end(), c.id) == g_local_only.end()) g_local_only.push_back(c.id);
+        ReleaseSRWLockExclusive(&g_box);
+        ++c_pods_hers;
+        Log("[world] guest: cargo pod id %u (%s) at (%.1f, %.1f, %.1f) is hers (%s): it stays in this world only, the host's world does not get it",
+            c.id, wrules::TypeName(c.type), c.pos[0], c.pos[1], c.pos[2], in.launched ? "her launch: her enqueue saw it" : "new since the first snapshot, unknown to the host");
+        char host[64] = {};
+        if (!link::PeerName(host, sizeof(host), nullptr, nullptr) || !host[0]) std::snprintf(host, sizeof(host), "the host");
+        char line[160];
+        std::snprintf(line, sizeof(line), "Catapult pods stay in your world in co-op: %s's world does not get this pod", host);
+        nativeui::Post(line);
+    }
+}
+
 void GuestTick() {
     // round 5: the REMREQs a dropped link session may have lost, again (before the SNAP_REQ: the host applies them first)
     if (Peer())
@@ -2092,6 +2484,7 @@ void GuestTick() {
     // join: HELLO, then the snapshot (reason 2 after a new link session in the same world)
     if (!g_snap_ok && !g_snap_waiting && Peer() && g_now - g_ready_since > kSettleMs && g_now - g_snap_asked > kSnapRetryMs) SendSnapReq(g_snap_reason);
     if (g_snap_waiting && g_now - g_snap_asked > kSnapRetryMs) g_snap_waiting = false;  // asked again next tick
+    GuestPodsTick();  // round 44 (G77): her own pods stay hers
     // the held builds
     std::vector<Hold> to_send;
     AcquireSRWLockExclusive(&g_box);
@@ -2214,6 +2607,14 @@ void GuestTick() {
                 g_remreq_sent.insert(hid);
                 QueueRemReq(r, 0);
                 c_pickups_sent.fetch_add(1);
+                if (g_pickup_one && g_tools_ok) {  // round 44 (G79): which piece her game gave (the arbitration's evidence)
+                    PickGain pg;
+                    pg.hid = hid;
+                    pg.type = r.type;
+                    pg.ring = g_tools_ring;
+                    pg.t = g_now;
+                    g_pick_gain.push_back(std::move(pg));
+                }
                 Log("[world] guest: we picked up hid %u (%s, durability %.0f s left%s) -> REMREQ pickup", hid, wrules::TypeName(r.type), static_cast<double>(ls->second.dur),
                     by ? ", the game's Remove was called" : "");
                 g_last_seen.erase(ls);
@@ -2237,6 +2638,7 @@ void GuestTick() {
             it = g_bound.erase(it);
         }
     GuestVerify();
+    if (!g_pick_gain.empty()) PickGainTick();  // round 44 (G79)
     // W2
     g_contrib_share.store(ContribOn() && g_snap_ok, std::memory_order_release);
     if (g_contrib_ok) {
@@ -2327,6 +2729,7 @@ void NewWorld(std::uint32_t counter, bool ready) {
     g_g2h.clear();
     g_bound.clear();
     g_mirror_pending.clear();
+    g_podbook = PodBook{};  // round 45 (G77): the world-load pods are recorded again
     g_verify.clear();
     g_rem_got.clear();
     g_remreq_sent.clear();
@@ -2359,7 +2762,12 @@ void NewWorld(std::uint32_t counter, bool ready) {
     g_manual_ids.clear();
     g_dev_manual.clear();
     g_local_only.clear();
+    g_pods_launched.clear();
+    g_tools.clear();  // G79: her tools are read again in the new world
+    g_tools_ok = false;
     ReleaseSRWLockExclusive(&g_box);
+    g_tools_ring.clear();
+    g_pick_gain.clear();
     g_hello_sent = false;  // tell the partner our new world
 }
 
@@ -2379,6 +2787,7 @@ void TickBody(const TickIn& in, double now) {
     if (g_ready && now - g_cen.t >= kCensusMs) {
         g_cen.t = now;
         RunCensus(g_cen);
+        if (g_cen.ok && g_role == 2) ToolsTick();  // round 44 (G79): her build tools with each census
         if (g_cen.ok && !g_watch.empty()) WatchTick();
         if (g_cen.ok && g_role == 1 && now - g_ready_since > kSettleMs) {
             HostDiff();
@@ -2448,7 +2857,18 @@ std::uint32_t H_enqueue(std::uintptr_t mgr, std::uintptr_t info) {
     if (!fresh || !Tracked(type)) return o_enqueue(mgr, info);
     std::uint8_t raw[wwire::kInfoSize];
     if (!mem::Read(info, raw, sizeof(raw))) return o_enqueue(mgr, info);
+    if (g_role == 2 && wrules::Pod(type)) {
+        // G77: a pod of hers (its cargo is hers): never held, never sent; it stays in her world (the census logs it once)
+        AcquireSRWLockExclusive(&g_box);
+        g_local_only.push_back(q);
+        g_pods_launched.insert(q);  // round 45: the positive evidence GuestPodsTick needs (a host mirror never passes here)
+        ReleaseSRWLockExclusive(&g_box);
+        ++c_passed;
+        Log("[world] guest: local cargo pod id %u type %u (%s): stays in this world only (never sent to the host)", q, type, wrules::TypeName(type));
+        return o_enqueue(mgr, info);
+    }
     if (g_role == 2) {
+        ledger::OnLocalBuild(type, t_dev_build);  // round 42 (M8 G63): a PCC she builds with (guest_kit=0: the host pays for it)
         if (g_peer_on && !SharedType(type)) {
             // W3 / W4: a ladder / rope or a zipline while the host's game does not share that part: hers stays hers
             AcquireSRWLockExclusive(&g_box);
@@ -2474,12 +2894,15 @@ std::uint32_t H_enqueue(std::uintptr_t mgr, std::uintptr_t info) {
         h.dev = t_dev_build;
         h.anim = !t_dev_build || t_dev_anim;
         AcquireSRWLockExclusive(&g_box);
+        h.tools = g_tools;  // G79: the last census's tools (the commit takes hers after this call)
+        h.tools_ok = g_tools_ok;
         h.n = ++g_req_n;
         g_holds.push_back(h);
         ReleaseSRWLockExclusive(&g_box);
         ++c_held;
         return q;  // the original returns info+0x48 [P]
     }
+    WatchId(q);  // G49: the host's own build: its construction messages are logged
     const std::uint32_t r = o_enqueue(mgr, info);
     HostNew hn;
     hn.id = q;
@@ -2580,9 +3003,29 @@ void H_rope_recheck(std::uintptr_t a, std::uintptr_t b, std::uintptr_t c, std::u
 // the story's SetConstructionLevel export (0x142CDB16E): the host's own copy of the script does that in its world.
 constexpr std::uintptr_t kTerminalAddOwnRet = 0x142CF996D;
 constexpr std::uintptr_t kRepairAddRepairRet = 0x142D32B97;
+// Round 45 (G80 phase B): an auto-paver's identity for the road spend (type 36: its Stage id, road id and place). Safe reads.
+bool ReadRoadRef(std::uintptr_t cp, ledgerrules::RoadRef* out) noexcept {
+    std::uint8_t type = 0;
+    double pos[3] = {};
+    if (!mem::Rd(cp + kCpType, type) || type != roadrules::kPaverType || !mem::Rd(cp + kCpId, out->paver) || !mem::Rd(cp + kCpRoadId, out->road) ||
+        !mem::Read(cp + kCpPos, pos, sizeof(pos)))
+        return false;
+    for (int i = 0; i < 3; ++i) out->pos[i] = static_cast<float>(pos[i]);
+    return true;
+}
 std::atomic<unsigned> c_mats_other_caller{0};
 void MatsDetour(std::uintptr_t cp, const std::int32_t* m, wwire::MatsKind kind, FnMats orig, std::uintptr_t ret) {
     orig(cp, m);
+    // Round 42 (M8 G63): the guest's own payment at a terminal (her inventory: crystals, material pieces) goes to the host's
+    // ledger, which pays it from his stock; res_ledger takes only the terminal's commits (the return address) and reads the
+    // request's consumed pieces before the game takes them off her Sam.
+    // Round 45 (M10 G80 phase B, the user's decision (b)): her devote at an auto-paver (type 36) goes as a road spend: the host
+    // applies it to his paver of the same id and pays it (or refuses it: nothing applied, nothing debited); her paver keeps it.
+    if (g_role == 2 && m && !gate::Mirroring()) {
+        ledgerrules::RoadRef road;
+        const bool paver = kind == wwire::MatsKind::build && cp && (g_groups_ok & kRoad) && ReadRoadRef(cp, &road);
+        ledger::OnCommit(kind == wwire::MatsKind::repair, m, ret - mem::Base() + kImage, t_dev_mats, paver ? &road : nullptr);
+    }
     if (g_role != 2 || !g_on.load(std::memory_order_acquire) || gate::Mirroring() || !cp || !m) return;
     std::uint8_t type = 0;
     std::uint32_t id = 0;
@@ -2644,6 +3087,50 @@ std::int32_t H_queue(std::uintptr_t mgr, std::uintptr_t cp) {
         }
     }
     return o_queue(mgr, cp);
+}
+
+// ---- G49: the construction message watch (docs/world-sync.md "Build orders"). The game's message post 0x1433BACF0 (any
+// thread): a construction message (vtable 0x143ECDBE8) for a structure this game created in the session is counted and
+// logged (at most 200 lines a session; LogLater, written by the Tick). The host posts it as always. The guest (with
+// world_mirror_loaded=1) drops 'structure created', 'level-up started' and 'level reached' of her mirrors
+// (wrules::GuestDropsBuildMsg: the post only queues a copy and its callers ignore what it returns); every other message
+// passes untouched.
+struct MsgSeen {
+    std::uint32_t msg = 0, id = 0, arg = 0;
+    std::uint8_t type = 0;
+};
+bool ReadMsg(std::uintptr_t m, MsgSeen* out) noexcept {
+    __try {
+        if (*reinterpret_cast<const std::uintptr_t*>(m) != A(kMsgVt)) return false;
+        out->id = *reinterpret_cast<const std::uint32_t*>(m + 0x20);
+        if (!Watched(out->id)) return false;
+        out->msg = *reinterpret_cast<const std::uint32_t*>(m + 0x18);
+        out->type = *reinterpret_cast<const std::uint8_t*>(m + 0x24);
+        out->arg = *reinterpret_cast<const std::uint32_t*>(m + 0x28);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+std::uint64_t H_post(std::uintptr_t bus, std::uintptr_t m, std::uint32_t a3, std::uint8_t a4) {
+    MsgSeen s;
+    if (m && g_msg_on.load(std::memory_order_relaxed) && ReadMsg(m, &s)) {
+        (s.msg == wrules::kMsgCreated      ? c_msg_created
+         : s.msg == wrules::kMsgLevelStart ? c_msg_start
+         : s.msg == wrules::kMsgLevel      ? c_msg_level
+         : s.msg == wrules::kMsgState      ? c_msg_state
+                                           : c_msg_other)
+            .fetch_add(1, std::memory_order_relaxed);
+        const bool drop = wrules::GuestDropsBuildMsg(g_role, g_mirror_loaded, s.msg);
+        if (drop) c_msg_dropped.fetch_add(1, std::memory_order_relaxed);
+        if (c_msg_logged.fetch_add(1, std::memory_order_relaxed) < 200)
+            LogLater("[world] %s: game message 0x%08X (%s) for id %u (%s), arg %u%s", g_role == 2 ? "guest" : "host", s.msg, wrules::BuildMsgName(s.msg), s.id,
+                wrules::TypeName(s.type), s.arg,
+                drop ? ": DROPPED (her mirror of the host's structure: kept out of her build orders)"
+                     : s.msg == wrules::kMsgCreated ? (g_role == 2 ? ": a build order's event in the guest's world" : ": the build orders' event") : "");
+        if (drop) return 0;  // as the post's immediate path returns; nothing queued
+    }
+    return o_post(bus, m, a3, a4);
 }
 
 bool HookOne(std::uintptr_t va, void* det, void** orig, const char* name) {
@@ -2720,12 +3207,20 @@ void RunChecks(const Config* cfg) {
     structural(mem::RipTarget(A(kZipExport) + 0x10, 1, 5) == A(kExportInfo) && mem::RipTarget(A(kZipInit) + 0x10, 1, 5) == A(kInitFromInfo) &&
                    mem::RipTarget(A(0x142CE5590), 1, 5) == A(kZipCollect),
                "the zipline record functions call the base ones, the activation the collector", kZipline);
-    g_groups_ok = ~bad & 63u;
+    structural(mem::RipTarget(A(0x142C86958), 1, 5) == A(kMsgPost) && mem::RipTarget(A(0x142C8692F), 1, 5) == A(kMsgCtor) &&
+                   mem::RipTarget(A(0x143396955), 3, 7) == A(kMsgVt),
+               "ProcessCreationQueue posts 'structure created' through the construction message", kMsg);
+    structural(mem::RipTarget(A(0x142CEC0C1), 3, 7) == A(kRoadMgrRef) && mem::RipTarget(A(0x142CEC00D), 3, 7) == A(kRoadMgr) &&
+                   mem::RipTarget(A(0x142D3F236), 3, 7) == A(kRoadMgrRef),
+               "the auto-paver update reads the highway manager", kRoad);
+    structural(mem::RipTarget(A(0x14346A1CA), 3, 7) == A(kSignMgr) && mem::RipTarget(A(0x143464A76), 3, 7) == A(kSignVt), "the sign manager and the sign's vtable", kSign);
+    g_groups_ok = ~bad & 511u;
     g_checks_ok = (g_groups_ok & (kCore | kBuild)) == (kCore | kBuild);
     g_remove_ok = (g_groups_ok & kRemove) != 0;
-    Log("[world] byte checks: %s%s%s (core %s, build %s, remove %s, contrib %s, ladder %s, zipline %s)", g_checks_ok ? "ok" : "FAILED", first ? ": first " : "",
+    Log("[world] byte checks: %s%s%s (core %s, build %s, remove %s, contrib %s, ladder %s, zipline %s, messages %s, roads %s, signs %s)", g_checks_ok ? "ok" : "FAILED", first ? ": first " : "",
         first ? first : "", (g_groups_ok & kCore) ? "ok" : "off", (g_groups_ok & kBuild) ? "ok" : "off", g_remove_ok ? "ok" : "off", (g_groups_ok & kContrib) ? "ok" : "off",
-        (g_groups_ok & kLadder) ? "ok" : "off", (g_groups_ok & kZipline) ? "ok" : "off");
+        (g_groups_ok & kLadder) ? "ok" : "off", (g_groups_ok & kZipline) ? "ok" : "off", (g_groups_ok & kMsg) ? "ok" : "off", (g_groups_ok & kRoad) ? "ok" : "off",
+        (g_groups_ok & kSign) ? "ok" : "off");
     if (!g_checks_ok) std::snprintf(g_off, sizeof(g_off), "this game build differs (%s)", first ? first : "byte check");
 }
 
@@ -2950,6 +3445,15 @@ void Counters() {
     Log("[world] counters W4: ziplines %s (%zu in the census); not shared %u; durabilities sent %u (ladders / ropes %u)", !g_zip_ok ? "OFF" : g_zip_share.load() ? "shared" : "on here only",
         static_cast<std::size_t>(std::count_if(g_cen.synced.begin(), g_cen.synced.end(), [](const auto& kv) { return wrules::Zipline(g_cen.all[kv.second].type); })),
         c_zip_unshared.load(), c_dur_sent, c_dur_sent_lr);
+    Log("[world] counters round 44: cargo pods %s (%zu in the census; at world load %zu, judged the host's %zu), hers kept local %u; refunds %u (none %u); "
+        "pick-up pieces seen %u, given back %u; partner printer %s",
+        !g_pods_ok ? "OFF" : PodsShare() ? "shared" : "on here only",
+        static_cast<std::size_t>(std::count_if(g_cen.synced.begin(), g_cen.synced.end(), [](const auto& kv) { return wrules::Pod(g_cen.all[kv.second].type); })),
+        g_podbook.at_load.size(), g_podbook.his.size(), c_pods_hers, c_refunds, c_refund_none, c_pick_gain, c_pick_given_back, g_partner_printer ? "on" : "off");
+    Log("[world] counters G49: created loaded %u, 645 %u, off %u; game messages for them (watch %s): structure created %u, level-up started %u, level reached %u, "
+        "state %u, other %u; dropped %u",
+        c_create_loaded.load(), c_create_645.load(), c_create_off.load(), g_msg_on.load() ? "on" : "OFF", c_msg_created.load(), c_msg_start.load(), c_msg_level.load(),
+        c_msg_state.load(), c_msg_other.load(), c_msg_dropped.load());
     gate::LogCounts("counts");
 }
 
@@ -3196,7 +3700,8 @@ bool DevRemove(const double (&v)[3], char* msg, std::size_t cap) {
     if (!RunCensus(c)) return Put(msg, cap, "no construction manager"), false;
     const CEnt* e = Nearest(c, static_cast<std::uint32_t>(v[0]), true);
     if (!e) return Put(msg, cap, "no such structure"), false;
-    const bool manual = v[1] != 0 || v[0] == 0;
+    // 0 = the nearest: a dismantle, unless <2> asks for the removal bits (round 44 G79: the decay stand-in on the host)
+    const bool manual = v[1] == 2 ? false : v[1] != 0 || v[0] == 0;
     if (manual) {
         // through our detour, as the player's dismantle (the guest then sends REMREQ); without the detour (solo) the game's own call
         if (Active() && o_remman) {
@@ -3307,6 +3812,380 @@ bool DevMats(const double (&v)[3], char* msg, std::size_t cap) {
     }
     Put(msg, cap, "id %u: %s %s", e.id, repair ? "repair" : "materials", ms);
     return true;
+}
+
+// ---------------------------------------------------------------- M10 G80 roads and G81 signs (read only; round 44)
+// The auto-pavers of the live list (type 36): their id, road id, level and last level, the road's wear byte. Light: the
+// live list's pointers and a few fields each (no contribution numbers). `cps` (optional) gets each one's address.
+bool ReadPavers(std::vector<roadrules::Paver>* out, std::vector<std::uintptr_t>* cps) {
+    out->clear();
+    if (cps) cps->clear();
+    const std::uintptr_t mgr = Mgr();
+    if (!MgrValid(mgr)) return false;
+    std::int32_t n = 0;
+    std::uintptr_t data = 0;
+    if (!mem::Rd(mgr + kLiveCount, n) || !mem::Rd(mgr + kLiveData, data) || n < 0 || n > static_cast<std::int32_t>(kSlots) || (n && !data)) return false;
+    std::vector<std::uintptr_t> ptrs(static_cast<std::size_t>(n));
+    if (n && !mem::Read(data, ptrs.data(), ptrs.size() * 8)) return false;
+    for (std::uintptr_t cp : ptrs) {
+        if (!InPool(mgr, cp) || At<std::uint8_t>(cp + kCpType) != roadrules::kPaverType) continue;
+        roadrules::Paver p;
+        p.id = At<std::uint32_t>(cp + kCpId);
+        p.level = At<std::uint32_t>(cp + kCpLevel);
+        const std::uint8_t state = At<std::uint8_t>(cp + kCpState), aa = At<std::uint8_t>(cp + kCpAA);
+        p.removing = (aa & 0x40) != 0 || state == 3;
+        mem::Rd(cp + kCpRoadId, p.road);
+        mem::Rd(cp + kCpRoadState, p.state);
+        const std::uintptr_t cfg = mem::Q(cp + kCpCfg);
+        if (cfg) mem::Rd(cfg + kCfgMaxLevel, p.max_level);
+        out->push_back(p);
+        if (cps) cps->push_back(cp);
+    }
+    return true;
+}
+// The highway manager's entry for a road (the log only; read without its lock: a copy of the table through the safe reads).
+struct HwEntry {
+    bool found = false;
+    float pct = 0;
+    std::uint8_t set = 0;
+    std::uint32_t area = 0;
+    int n = 0;   // entries of this road (one per area variant)
+};
+HwEntry HighwayOf(std::int32_t road) {
+    HwEntry h;
+    const std::uintptr_t m = mem::Q(A(kRoadMgr));
+    std::int32_t n = 0;
+    std::uintptr_t d = 0;
+    if (!m || !mem::Rd(m + 0xA0, n) || !mem::Rd(m + 0xA8, d) || n <= 0 || n > 65536 || !d) return h;
+    std::vector<std::uint8_t> t(static_cast<std::size_t>(n) * 0x1C);
+    if (!mem::Read(d, t.data(), t.size())) return h;
+    for (std::int32_t i = 0; i < n; ++i) {
+        const std::uint8_t* e = t.data() + static_cast<std::size_t>(i) * 0x1C;
+        std::int32_t rid = 0;
+        std::memcpy(&rid, e + 8, 4);
+        if (rid != road) continue;
+        if (!h.found) {
+            h.found = true;
+            std::memcpy(&h.area, e + 4, 4);
+            std::memcpy(&h.pct, e + 0xC, 4);
+            h.set = e[0x15];
+        }
+        ++h.n;
+    }
+    return h;
+}
+// `world_sync 18 [id | -1]` and the census moments: one line (roads: ...); with an id or `each` the pavers too.
+bool RoadCensusLog(netcensus::Why why, std::uint32_t one, bool each, char* msg, std::size_t cap) {
+    std::vector<roadrules::Paver> pv;
+    std::vector<std::uintptr_t> cps;
+    if (!ReadPavers(&pv, &cps)) return Put(msg, cap, "no construction manager (no world?)"), false;
+    const roadrules::Summary s = roadrules::Summarize(pv);
+    char line[200];
+    roadrules::FormatLine(s, line, sizeof(line));
+    Log("[world] %s; why %s, %s world %u", line, netcensus::WhyName(why), g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo", g_nc_world);
+    std::size_t shown = 0;
+    for (std::size_t i = 0; i < pv.size(); ++i) {
+        const roadrules::Paver& p = pv[i];
+        if (!(each || (one && p.id == one))) continue;
+        const HwEntry h = HighwayOf(p.road);
+        double pos[3] = {};
+        mem::Read(cps[i] + kCpPos, pos, sizeof(pos));
+        char hw[96];
+        if (h.found) std::snprintf(hw, sizeof(hw), "highway %.1f%% (set %u, area %u, %d entr%s)", static_cast<double>(h.pct), h.set, h.area, h.n, h.n == 1 ? "y" : "ies");
+        else std::snprintf(hw, sizeof(hw), "highway: no entry");
+        // round 45 (G80 phase B): its invested materials (the game's Invested: own + contributors + others) when contributions are on
+        char inv[80] = "";
+        if (g_groups_ok & kContrib) {
+            std::int32_t m[6] = {};
+            GameInvested(cps[i], m);
+            char ms[64];
+            InvStr(m, ms, sizeof(ms));
+            std::snprintf(inv, sizeof(inv), ", invested %s", ms);
+        }
+        Log("[world] road: auto-paver id %u road %d level %u/%u%s, road state %u (%s), %s at (%.1f, %.1f, %.1f)%s%s", p.id, p.road, p.level, p.max_level,
+            roadrules::Complete(p) ? " complete" : "", p.state, p.state == 0 ? "unbuilt" : p.state == 1 ? "kept" : p.state == 2 ? "worn" : "?", hw, pos[0], pos[1], pos[2], inv,
+            p.removing ? " REMOVING" : "");
+        ++shown;
+    }
+    if (one && !shown) return Put(msg, cap, "no auto-paver id %u", one), false;
+    Put(msg, cap, "%zu auto-pavers, %zu complete, crc 0x%08X", s.n, s.complete, static_cast<unsigned>(s.crc));
+    return true;
+}
+// The signs of the online sign manager. False without one. `foreign`: entries whose vtable is not a sign's (skipped).
+bool ReadSigns(std::vector<roadrules::Sign>* out, std::size_t* foreign) {
+    out->clear();
+    *foreign = 0;
+    const std::uintptr_t m = mem::Q(A(kSignMgr));
+    std::int32_t n = 0;
+    std::uintptr_t arr = 0;
+    if (!m || !mem::Rd(m + kSignCount, n) || !mem::Rd(m + kSignArray, arr) || n < 0 || n > 4096 || (n && !arr)) return false;
+    std::vector<std::uintptr_t> ps(static_cast<std::size_t>(n));
+    if (n && !mem::Read(arr, ps.data(), ps.size() * 8)) return false;
+    const std::uintptr_t vt = A(kSignVt);
+    for (std::uintptr_t p : ps) {
+        roadrules::Sign g;
+        if (!p || mem::Q(p) != vt || !mem::Read(p + kSignPos, g.pos, sizeof(g.pos)) || !mem::Rd(p + kSignKind, g.kind) || !mem::Rd(p + kSignType, g.type)) {
+            ++*foreign;
+            continue;
+        }
+        out->push_back(g);
+    }
+    return true;
+}
+// `world_sync 19 [1]` and the census moments: one line (sign census: ...); with `each` every sign (sorted by key).
+bool SignCensusLog(netcensus::Why why, bool each, char* msg, std::size_t cap) {
+    std::vector<roadrules::Sign> sg;
+    std::size_t foreign = 0;
+    if (!ReadSigns(&sg, &foreign)) {
+        Log("[world] sign census: no sign manager; why %s", netcensus::WhyName(why));
+        return Put(msg, cap, "no sign manager"), false;
+    }
+    const roadrules::SignSummary s = roadrules::SummarizeSigns(sg);
+    char line[200];
+    roadrules::FormatSignLine(s, line, sizeof(line));
+    Log("[world] %s; why %s, %s world %u, duplicate keys %zu, not a sign %zu", line, netcensus::WhyName(why), g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo",
+        g_nc_world, s.duplicate_keys, foreign);
+    if (each) {
+        std::vector<std::pair<std::string, const roadrules::Sign*>> all;
+        for (const roadrules::Sign& g : sg) all.emplace_back(roadrules::SignKey(g), &g);
+        std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        std::size_t k = 0;
+        for (const auto& it : all) {
+            if (++k > 400) break;
+            Log("[world] sign %zu: %s %s at (%.1f, %.1f, %.1f)", k, it.first.c_str(), roadrules::SignKindName(it.second->kind), it.second->pos[0], it.second->pos[1],
+                it.second->pos[2]);
+        }
+    }
+    Put(msg, cap, "%zu signs (own %zu, saved %zu), crc 0x%08X", s.n, s.own, s.saved, static_cast<unsigned>(s.crc));
+    return true;
+}
+// Round 45: the paver of `id`, or (id 0) the nearest unfinished one to our Sam. pv.size() when none.
+std::size_t PickPaver(const std::vector<roadrules::Paver>& pv, const std::vector<std::uintptr_t>& cps, std::uint32_t id) {
+    std::size_t at = pv.size();
+    if (id) {
+        for (std::size_t i = 0; i < pv.size(); ++i)
+            if (pv[i].id == id) at = i;
+        return at;
+    }
+    WorldTransform sam{};
+    if (!LocalSam(&sam)) return at;
+    double bd = 1e18;
+    for (std::size_t i = 0; i < pv.size(); ++i) {
+        if (roadrules::Complete(pv[i]) || pv[i].removing) continue;
+        double pos[3] = {};
+        mem::Read(cps[i] + kCpPos, pos, sizeof(pos));
+        const double dd = std::hypot(pos[0] - sam.pos.x, pos[1] - sam.pos.y);
+        if (dd < bd) bd = dd, at = i;
+    }
+    return at;
+}
+
+// Round 45 (M10 G80 phase B): `world_sync 20 <id | 0 the nearest unfinished> [material 1..5, default 2 metals]` on the guest
+// (sandboxed saves, hidden runs / dev tools only): her devote without the terminal UI: the material pieces of that kind her
+// Sam carries (never order cargo or a hazard) that fit in what the paver still needs are taken off her Sam (the game's own
+// DeleteBaggage, her sandbox), her paver gets them (AddOthers: no stats, nothing online; Status 0 -> the game's own
+// QueueLevelUp), and the devote goes to the host as a dev road spend with those pieces (res_ledger: he applies it to his
+// paver and pays it from his carried pieces, once per spend id; his saves must be sandboxed for a dev spend).
+bool DevRoadGuest(std::uint32_t id, int res, char* msg, std::size_t cap) {
+    if (!automation::SavesRedirected()) return Put(msg, cap, "her saves are not redirected (the guest's dev devote runs only on a sandboxed save)"), false;
+    if (!ledger::TakesRoads()) return Put(msg, cap, "the road devotes are off here (resource_ledger=1, host_save=1 and road_contrib=1 needed)"), false;
+    if (res < 1 || res > 5) return Put(msg, cap, "world_sync 20 <id | 0> [material 1 resins | 2 metals | 3 ceramics | 4 chemicals | 5 special alloys]"), false;
+    std::vector<roadrules::Paver> pv;
+    std::vector<std::uintptr_t> cps;
+    if (!ReadPavers(&pv, &cps)) return Put(msg, cap, "no construction manager"), false;
+    const std::size_t at = PickPaver(pv, cps, id);
+    if (at >= pv.size()) return Put(msg, cap, id ? "no auto-paver id %u" : "no unfinished auto-paver", id), false;
+    const roadrules::Paver p = pv[at];
+    const std::uintptr_t cp = cps[at];
+    if (p.removing) return Put(msg, cap, "auto-paver id %u is being removed", p.id), false;
+    std::int32_t need_rem[6] = {}, inv_rel[6] = {};
+    const std::uint8_t st0 = GameStatus(cp, need_rem, inv_rel);
+    if (st0 == 2 || st0 == 3 || st0 == 4)
+        return Put(msg, cap, "auto-paver id %u level %u/%u: %s", p.id, p.level, p.max_level, st0 == 2 ? "at its last level" : st0 == 3 ? "has no levels" : "a level-up runs"), false;
+    const std::int32_t want = need_rem[res] - inv_rel[res];
+    if (want <= 0) return Put(msg, cap, "auto-paver id %u needs no %s", p.id, ledgerrules::ResName(res)), false;
+    ledgerrules::Piece all[32], pick[ledgerrules::kMaxPieces];
+    const int n_all = ledger::SamMaterials(res, all, 32);
+    if (n_all < 0) return Put(msg, cap, "her Sam's pieces were not read"), false;
+    if (n_all == 0) return Put(msg, cap, "her Sam carries no %s pieces", ledgerrules::ResName(res)), false;
+    int n = 0;
+    double sum = 0;
+    for (int i = 0; i < n_all && n < ledgerrules::kMaxPieces; ++i)
+        if (sum + all[i].amount <= want + 0.5) sum += all[i].amount, pick[n++] = all[i];
+    if (!n) return Put(msg, cap, "her smallest %s piece (%.0f) is more than auto-paver id %u still needs (%d)", ledgerrules::ResName(res), static_cast<double>(all[n_all - 1].amount), p.id, want), false;
+    // her pieces off her Sam (her sandbox), then her paver
+    ledgerrules::Piece gone[ledgerrules::kMaxPieces];
+    int n_gone = 0;
+    double taken = 0;
+    for (int i = 0; i < n; ++i) {
+        const char* why = nullptr;
+        if (cargostrip::KitDelete(pick[i].idx, pick[i].code, &why)) gone[n_gone++] = pick[i], taken += pick[i].amount;
+        else Log("[world] guest: dev road devote: her piece %u (NameCode %u) not deleted: %s", pick[i].idx, pick[i].code, why ? why : "?");
+    }
+    if (!n_gone) return Put(msg, cap, "none of her %d piece(s) could be deleted", n), false;
+    std::int32_t m[6] = {}, before[6] = {}, after[6] = {};
+    m[res] = static_cast<std::int32_t>(std::lround(taken));
+    GameInvested(cp, before);
+    {
+        gate::ScopeMirroring scope;
+        reinterpret_cast<FnAddOthers>(A(kAddOthers))(cp, At<std::uint64_t>(cp + kCpStamp), m, 1, nullptr);
+    }
+    const std::uint8_t st = GameStatus(cp);
+    bool queued = false;
+    if (st == 0 && !(At<std::uint8_t>(cp + kCpA8) & 0x80) && !LevelUpQueued(Mgr(), p.id)) {
+        QueueLevelUpNow(Mgr(), cp);
+        queued = true;
+    }
+    GameInvested(cp, after);
+    ledgerrules::RoadRef ref;
+    ReadRoadRef(cp, &ref);
+    const char* why = nullptr;
+    const bool sent = ledger::PushRoadDev(ref, m, gone, n_gone, &why);
+    char bs[64], as[64];
+    InvStr(before, bs, sizeof(bs));
+    InvStr(after, as, sizeof(as));
+    Log("[world] guest: dev road devote: auto-paver id %u road %d level %u/%u: %s %d (%d piece(s) taken off her Sam); her paver invested %s -> %s, status %u%s; %s",
+        p.id, p.road, p.level, p.max_level, ledgerrules::ResName(res), m[res], n_gone, bs, as, st, queued ? ", level-up requested" : "",
+        sent ? "a road spend to the host (he applies it to his paver and pays it)" : why ? why : "not sent");
+    return Put(msg, cap, "auto-paver id %u: %s %d devoted%s", p.id, ledgerrules::ResName(res), m[res], sent ? ", sent to the host" : ", NOT sent"), sent;
+}
+
+// `world_sync 20 <id | 0 the nearest unfinished>`: a dev road completion (the host's or a solo game's; sandboxed saves only):
+// the terminal commit's steps for the auto-paver without the UI or the inventory: AddOwn of what the next level still needs,
+// then Status 0 -> QueueLevelUp (the game's own level-up builds the road). Round 45 (G80 phase B): on the guest it is her
+// devote of one material instead (DevRoadGuest: a road spend the host applies and pays).
+bool DevRoad(std::uint32_t id, int res, char* msg, std::size_t cap) {
+    const devrules::Verdict d = dev::DecideNow(devrules::Tool::structure);
+    if (!d.ok()) return Put(msg, cap, "%s", d.why), false;
+    if (automation::Enabled() && !gate::Ok()) return Put(msg, cap, "the online gate is not in (%s): world-changing tools are refused in hidden runs", gate::OffReason()), false;
+    if (!(g_groups_ok & kRoad) || !(g_groups_ok & kContrib)) return Put(msg, cap, "roads or contributions are off (byte check)"), false;
+    if (g_role == 2) return DevRoadGuest(id, res ? res : 2, msg, cap);
+    std::vector<roadrules::Paver> pv;
+    std::vector<std::uintptr_t> cps;
+    if (!ReadPavers(&pv, &cps)) return Put(msg, cap, "no construction manager"), false;
+    std::size_t at = pv.size();
+    if (id) {
+        for (std::size_t i = 0; i < pv.size(); ++i)
+            if (pv[i].id == id) at = i;
+    } else {
+        WorldTransform sam{};
+        if (!LocalSam(&sam)) return Put(msg, cap, "no Sam"), false;
+        double bd = 1e18;
+        for (std::size_t i = 0; i < pv.size(); ++i) {
+            if (roadrules::Complete(pv[i]) || pv[i].removing) continue;
+            double pos[3] = {};
+            mem::Read(cps[i] + kCpPos, pos, sizeof(pos));
+            const double dd = std::hypot(pos[0] - sam.pos.x, pos[1] - sam.pos.y);
+            if (dd < bd) bd = dd, at = i;
+        }
+    }
+    if (at >= pv.size()) {
+        if (id) return Put(msg, cap, "no auto-paver id %u", id), false;
+        return Put(msg, cap, "no unfinished auto-paver"), false;
+    }
+    const roadrules::Paver p = pv[at];
+    const std::uintptr_t cp = cps[at];
+    if (p.removing) return Put(msg, cap, "auto-paver id %u is being removed", p.id), false;
+    std::int32_t need_rem[6] = {}, inv_rel[6] = {}, m[6] = {};
+    const std::uint8_t st0 = GameStatus(cp, need_rem, inv_rel);
+    if (st0 == 2 || st0 == 3 || st0 == 4)
+        return Put(msg, cap, "auto-paver id %u level %u/%u: %s", p.id, p.level, p.max_level, st0 == 2 ? "at its last level" : st0 == 3 ? "has no levels" : "a level-up runs"), false;
+    bool any = false;
+    for (int i = 0; i < 6; ++i) {
+        m[i] = need_rem[i] > inv_rel[i] ? need_rem[i] - inv_rel[i] : 0;
+        if (m[i] > 0) any = true;
+    }
+    char ms[64];
+    MatsStr(m, ms, sizeof(ms));
+    if (any) (o_addown ? o_addown : reinterpret_cast<FnMats>(A(kAddOwn)))(cp, m);
+    const std::uint8_t st = GameStatus(cp);
+    bool queued = false;
+    if (st == 0) {
+        (o_queue ? o_queue : reinterpret_cast<FnQueue>(A(kQueueLevelUp)))(Mgr(), cp);
+        queued = true;
+    }
+    Log("[world] dev road: auto-paver id %u road %d level %u/%u: materials %s -> status %u%s", p.id, p.road, p.level, p.max_level, ms, st,
+        queued ? ", level-up requested (the terminal's QueueLevelUp)" : "");
+    Put(msg, cap, "auto-paver id %u: materials %s%s", p.id, ms, queued ? ", level-up requested" : "");
+    return true;
+}
+
+// Round 45 (M10 G80 phase B, the host, game thread; res_ledger's Apply): her road devote on HIS paver of the same id: the
+// guards (road_rules.hpp DecideDevote: the same road and place, not built, no level-up running), what it still needs
+// (ClampDevote: the excess is neither applied nor paid), the game's own AddOthers (the silent "others contributed" bucket: no
+// stats, likes or telemetry, nothing online; the same call as a W2 MATS), then the game's Status -> QueueLevelUp (the game's
+// own level-up builds the road; the road watch then arms the story follow). Nothing changes in his world when it refuses.
+unsigned c_road_applied = 0, c_road_refused = 0;
+int g_road_test_refuse = 0;  // world_sync 21 (hidden runs): the next n devotes refused as "his game does not take road contributions now"
+void HostRoadDevoteBody(const roadrules::DevoteIn& in, roadrules::DevoteOut* out) {
+    using roadrules::DevoteWhy;
+    *out = roadrules::DevoteOut{};
+    const bool on = g_role == 1 && (g_groups_ok & kCore) && (g_groups_ok & kRoad) && (g_groups_ok & kContrib);
+    std::vector<roadrules::Paver> pv;
+    std::vector<std::uintptr_t> cps;
+    roadrules::HisPaver h;
+    std::uintptr_t cp = 0;
+    const bool read = on && ReadPavers(&pv, &cps);
+    if (read)
+        for (std::size_t i = 0; i < pv.size(); ++i) {
+            if (pv[i].id != in.paver) continue;
+            cp = cps[i];
+            h.found = true;
+            h.road = pv[i].road, h.removing = pv[i].removing, h.level = pv[i].level, h.max_level = pv[i].max_level;
+            mem::Read(cp + kCpPos, h.pos, sizeof(h.pos));
+        }
+    if (cp) {
+        h.status = GameStatus(cp);
+        GameInvested(cp, out->inv_before);
+        std::memcpy(out->inv_after, out->inv_before, sizeof(out->inv_after));
+        out->level = h.level, out->max_level = h.max_level, out->status = h.status;
+    }
+    out->why = roadrules::DecideDevote(read, h, in.road, in.pos);
+    const bool test = g_road_test_refuse > 0 && out->why == DevoteWhy::ok;
+    if (test) --g_road_test_refuse, out->why = DevoteWhy::off;
+    char ms[64], bs[64];
+    InvStr(in.m, ms, sizeof(ms));
+    InvStr(out->inv_before, bs, sizeof(bs));
+    if (out->why == DevoteWhy::ok) {
+        std::int32_t need_total[6] = {};
+        GameNeed(cp, MaxLevel(cp), need_total);
+        const roadrules::DevoteClamp cl = roadrules::ClampDevote(in.m, need_total, out->inv_before);
+        std::memcpy(out->applied, cl.applied, sizeof(out->applied));
+        std::memcpy(out->excess, cl.excess, sizeof(out->excess));
+        if (!cl.any_applied) out->why = DevoteWhy::nothing_needed;
+    }
+    if (out->why != DevoteWhy::ok) {
+        ++c_road_refused;
+        Log("[world] host: the guest's road contribution (spend #%u, %s) on auto-paver id %u road %d REFUSED: %s%s%s; nothing applied (his paver %s%s)", in.seq, ms,
+            in.paver, in.road, roadrules::DevoteWhyName(out->why), test ? " (test: world_sync 21)" : "", h.found && h.road != in.road ? " (his road differs)" : "",
+            h.found ? "invested " : "not found", h.found ? bs : "");
+        return;
+    }
+    {
+        gate::ScopeMirroring scope;
+        reinterpret_cast<FnAddOthers>(A(kAddOthers))(cp, At<std::uint64_t>(cp + kCpStamp), out->applied, 1, nullptr);
+    }
+    GameInvested(cp, out->inv_after);
+    out->status = GameStatus(cp);
+    const bool running = (At<std::uint8_t>(cp + kCpA8) & 0x80) != 0;
+    const bool queued = LevelUpQueued(Mgr(), in.paver);
+    if (wrules::HostShouldQueueLevelUp(out->status, running, queued)) {
+        QueueLevelUpNow(Mgr(), cp);
+        out->queued = true;
+    }
+    out->level = At<std::uint32_t>(cp + kCpLevel);
+    ++c_road_applied;
+    char ap[64], ex[64], as[64];
+    InvStr(out->applied, ap, sizeof(ap));
+    InvStr(out->excess, ex, sizeof(ex));
+    InvStr(out->inv_after, as, sizeof(as));
+    Log("[world] host: the guest's road contribution (spend #%u) on auto-paver id %u road %d level %u/%u: applied %s, excess %s; his paver invested %s -> %s, status %u%s "
+        "(the game's AddOthers%s)",
+        in.seq, in.paver, in.road, out->level, out->max_level, ap, ex, bs, as, out->status, out->queued ? ": level-up queued" : "",
+        out->queued ? " and QueueLevelUp: the game's own level-up builds the road" : "");
+    char who[64] = {};
+    if (!link::PeerName(who, sizeof(who), nullptr, nullptr) || !who[0]) std::snprintf(who, sizeof(who), "the guest");
+    Log("[world] host: contributor: %s contributed to auto-paver id %u (road %d): %s (log only, no UI row)", who, in.paver, in.road, ap);
 }
 
 bool CommandBody(Tool tool, const double (&v)[3], char* msg, std::size_t cap) {
@@ -3428,12 +4307,42 @@ bool CommandBody(Tool tool, const double (&v)[3], char* msg, std::size_t cap) {
         }
         case 16: return ZipReport(static_cast<std::uint32_t>(v[1]), v[2] > 0 ? v[2] : 300, msg, cap);
         case 17: return NetCensusLog(netcensus::Why::asked, v[1] != 0, msg, cap);  // G04: the Net census now (1: every Net structure too)
+        case 18:  // round 44 (M10 G80): the auto-pavers now (an id: that one; -1: every one)
+            if (!(g_groups_ok & kRoad)) return Put(msg, cap, "roads are off (byte check)"), false;
+            return RoadCensusLog(netcensus::Why::asked, v[1] > 0 ? static_cast<std::uint32_t>(v[1]) : 0, v[1] < 0, msg, cap);
+        case 19:  // round 44 (M10 G81): the sign census now (1: every sign too)
+            if (!(g_groups_ok & kSign)) return Put(msg, cap, "signs are off (byte check)"), false;
+            return SignCensusLog(netcensus::Why::asked, v[1] != 0, msg, cap);
+        case 20: return DevRoad(static_cast<std::uint32_t>(v[1] > 0 ? v[1] : 0), static_cast<int>(v[2]), msg, cap);  // round 44 (M10 G80): a dev road completion (sandbox, host / solo); round 45: the guest's devote
+        case 21:  // round 45 (M10 G80 phase B, hidden runs, host): refuse the guest's next n road devotes (her native line's test)
+            if (!automation::Enabled()) return Put(msg, cap, "hidden runs only"), false;
+            if (g_role != 1) return Put(msg, cap, "host only"), false;
+            g_road_test_refuse = v[1] > 0 ? static_cast<int>(v[1]) : 0;
+            Log("[world] test: the guest's next %d road devote(s) are refused (as his game not taking them)", g_road_test_refuse);
+            return Put(msg, cap, "refuse %d road devote(s)", g_road_test_refuse), true;
+        case 30:  // round 44 (M10 G79, hidden runs, host): refuse the guest's next n builds (REJ disabled): her refund's test
+            if (!automation::Enabled()) return Put(msg, cap, "hidden runs only"), false;
+            if (g_role != 1) return Put(msg, cap, "host only"), false;
+            g_test_refuse = v[1] > 0 ? static_cast<int>(v[1]) : 0;
+            Log("[world] test: the guest's next %d build(s) are refused", g_test_refuse);
+            return Put(msg, cap, "refuse %d", g_test_refuse), true;
+        case 31: {  // round 44 (M10 G79): our build tools now (PCC / ladder / climbing anchor pieces), read only
+            std::vector<wrules::Piece> t;
+            if (!ReadTools(&t)) return Put(msg, cap, "Sam's pieces not read"), false;
+            int pcc = 0, lad = 0, anc = 0;
+            for (const wrules::Piece& p : t) {
+                const wrules::Tool k = wrules::ToolOf(p.code);
+                (k == wrules::Tool::pcc ? pcc : k == wrules::Tool::ladder ? lad : anc) += 1;
+            }
+            Log("[world] tools: PCC %d, ladders %d, climbing anchors %d (%zu pieces)", pcc, lad, anc, t.size());
+            return Put(msg, cap, "PCC %d ladders %d anchors %d", pcc, lad, anc), true;
+        }
         case 13:
             Log("[world] gate: %s; online service vtable 0x143EDECC8 slots +0x28 RegisterNew, +0x38 drain (one structure per call), +0xB8 telemetry",
                 gate::Ok() ? "ON" : gate::OffReason());
             gate::LogCounts("gate");
             return Put(msg, cap, "gate %s", gate::Ok() ? "on" : "off"), true;
-        default: return Put(msg, cap, "world_sync: 0 status, 1 snapshot, 2 binding, 3 counters, 4 id, 5 0/1 hold, 10 type m, 11 id, 12 id m: Sam to it, 13 gate, 14 id watch, 16 id: zipline links, 17 0/1: net census"), false;
+        default: return Put(msg, cap, "world_sync: 0 status, 1 snapshot, 2 binding, 3 counters, 4 id, 5 0/1 hold, 10 type m, 11 id, 12 id m: Sam to it, 13 gate, 14 id watch, 16 id: zipline links, 17 0/1: net census, 18 id|-1: roads, 19 0/1: signs, 20 id|0: dev road, 30 n: refuse her next n builds, 31: our build tools"), false;
     }
 }
 
@@ -3452,6 +4361,11 @@ bool CommandGuarded(Tool tool, const double (&v)[3], char* msg, std::size_t cap,
 void Install(const Config& config) noexcept {
     g_role = config.role == Role::host ? 1 : config.role == Role::guest ? 2 : 0;
     g_anim_mode = config.world_anim;
+    g_mirror_loaded = config.world_mirror_loaded;
+    g_partner_printer = config.world_partner_printer;  // round 44 (G79)
+    g_refund = config.world_refund;
+    g_pickup_one = config.world_pickup_one;
+    g_guest_kit_mode = config.guest_kit;
     if (g_anim_mode == 1) {
         Log("[world] world_anim=bits is not in this build: the game's own new-build path (645) instead");
         g_anim_mode = 0;
@@ -3511,6 +4425,33 @@ void Install(const Config& config) noexcept {
     } else if (hooks) {
         Log("[world] ziplines OFF: %s", !config.world_ziplines ? "world_ziplines=0" : "this game build differs (zipline byte check)");
     }
+    // round 44 (G77): the landed cargo pods need no detour of their own (the census, ADD, the creation queue: kCore / kBuild);
+    // shared with a partner whose scene CAPS says kCap2WorldPods
+    if (hooks && config.world_pods) {
+        g_pods_ok = true;
+        Log("[world] cargo pods: the host's landed pods (type 37) are mirrored to the guest empty (their cargo stays his); hers stay in her world");
+    } else if (hooks) {
+        Log("[world] cargo pods OFF: world_pods=0 (each world keeps its own)");
+    }
+    if (hooks)
+        Log("[world] round 44: partner printer %s (world_partner_printer=%d); refunds of her refused builds %s (world_refund=%d); both-at-once pick-ups %s "
+            "(world_pickup_one=%d)",
+            g_partner_printer ? "on (her builds use the host's print slot)" : "off (her builds skip the host's printer; their build-up may stay at level 0)", g_partner_printer ? 1 : 0,
+            g_refund ? "on (her sandbox)" : "off", g_refund ? 1 : 0, g_pickup_one ? "give one item in all" : "give one item each", g_pickup_one ? 1 : 0);
+    // G49: the construction message watch (log only; off = nothing is watched, the mirrors are 'loaded' all the same)
+    if (hooks && (g_groups_ok & kMsg)) {
+        if (HookOne(kMsgPost, reinterpret_cast<void*>(&H_post), reinterpret_cast<void**>(&o_post), "game message post"))
+            g_msg_on.store(true, std::memory_order_release);
+        else
+            Log("[world] build messages: watch OFF (the detour could not be installed)");
+    } else if (hooks) {
+        Log("[world] build messages: watch OFF: this game build differs (msg byte check)");
+    }
+    if (hooks && g_role == 2)
+        Log("[world] guest: mirrors are created %s (world_mirror_loaded=%d): %s", g_mirror_loaded ? "'loaded' (+0x644)" : "by world_anim", g_mirror_loaded ? 1 : 0,
+            g_mirror_loaded ? "no 'structure created' message for her copy of a build order, no build stats, no build-up on her screen; "
+                              "her mirrors' 'level-up started' / 'level reached' are dropped"
+                            : "her copy of a build order may see 'structure created' (the story lock refuses its success)");
     if (!hooks) {
         std::snprintf(g_off, sizeof(g_off), "a detour could not be installed");
         Log("[world] world sync OFF: %s (the detours that went in pass everything through)", g_off);
@@ -3528,10 +4469,12 @@ void Install(const Config& config) noexcept {
 
 bool Active() noexcept { return g_on.load(std::memory_order_acquire); }
 const char* OffReason() noexcept { return Active() ? "" : g_off; }
+bool TakesPods() noexcept { return Active() && g_pods_ok; }
 
 void Tick(const TickIn& in, double now) noexcept {
     // G04: the Net census, every host-held save session, world sync on or off (read only, its own fault guard)
     if (g_role != 0 && (g_groups_ok & kCore) && coop::Active()) NetCensusTick(now);
+    if (g_msg_on.load(std::memory_order_relaxed)) LogFlushLater();  // G49: the message watch's lines (any thread only formats them)
     if (g_role == 0 || !g_on.load(std::memory_order_acquire)) return;
     if (!coop::Active()) {
         EmergencyStop();
@@ -3548,6 +4491,7 @@ void Tick(const TickIn& in, double now) noexcept {
 void EmergencyStop() noexcept {
     if (!g_on.exchange(false)) return;
     g_stopped = true;
+    g_msg_on.store(false, std::memory_order_release);  // G49: the message watch logs nothing more
     // round 5: nothing is shared any more: the guest's detours pass her contributions and level-ups through again
     g_contrib_share.store(false, std::memory_order_release);
     g_ladders_share.store(false, std::memory_order_release);
@@ -3570,6 +4514,68 @@ bool Command(Tool tool, const double (&v)[3], char* msg, std::size_t cap) noexce
 }
 
 // The shots' aimed test (shot_sync.cpp, hidden runs): the structure nearest our Sam, its place and durability (cp +0xD8).
+namespace {
+bool RoadsGuarded(std::vector<roadrules::Paver>* out, bool* ok) noexcept {
+    __try {
+        *ok = ReadPavers(out, nullptr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool RoadDevoteGuarded(const roadrules::DevoteIn& in, roadrules::DevoteOut* out) noexcept {
+    __try {
+        HostRoadDevoteBody(in, out);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool PaverReadBody(std::uint32_t id, std::int32_t (&inv)[6], std::uint32_t* level, std::uint32_t* max_level) {
+    std::vector<roadrules::Paver> pv;
+    std::vector<std::uintptr_t> cps;
+    if (!ReadPavers(&pv, &cps)) return false;
+    for (std::size_t i = 0; i < pv.size(); ++i) {
+        if (pv[i].id != id) continue;
+        GameInvested(cps[i], inv);
+        *level = pv[i].level, *max_level = pv[i].max_level;
+        return true;
+    }
+    return false;
+}
+bool PaverReadGuarded(std::uint32_t id, std::int32_t (&inv)[6], std::uint32_t* level, std::uint32_t* max_level, bool* ok) noexcept {
+    __try {
+        *ok = PaverReadBody(id, inv, level, max_level);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+}  // namespace
+bool HostRoadDevote(const roadrules::DevoteIn& in, roadrules::DevoteOut* out) noexcept {
+    if (RoadDevoteGuarded(in, out)) return true;
+    *out = roadrules::DevoteOut{};
+    out->why = roadrules::DevoteWhy::fault;
+    Log("[world] FAULT in the guest's road contribution on auto-paver id %u (spend #%u): refused (nothing debited)", in.paver, in.seq);
+    return false;
+}
+bool PaverRead(std::uint32_t id, std::int32_t (&inv)[6], std::uint32_t* level, std::uint32_t* max_level) noexcept {
+    if (!g_checked || !(g_groups_ok & kCore) || !(g_groups_ok & kRoad) || !(g_groups_ok & kContrib)) return false;
+    bool ok = false;
+    if (PaverReadGuarded(id, inv, level, max_level, &ok)) return ok;
+    Log("[world] FAULT reading auto-paver id %u", id);
+    return false;
+}
+bool Roads(std::vector<roadrules::Paver>* out) noexcept {
+    static bool s_dead = false;
+    if (s_dead || !g_checked || !(g_groups_ok & kCore) || !(g_groups_ok & kRoad)) return false;
+    bool ok = false;
+    if (RoadsGuarded(out, &ok)) return ok;
+    s_dead = true;
+    Log("[world] FAULT in the road census: it stops (the road follow is off this run)");
+    return false;
+}
+
 bool NearestStructure(double max_m, int want_type, std::uint32_t* id, int* type, double (&pos)[3], float* durability) noexcept {
     Census c;
     WorldTransform sam{};

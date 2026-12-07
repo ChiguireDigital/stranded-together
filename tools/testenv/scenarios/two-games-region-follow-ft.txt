@@ -1,0 +1,100 @@
+# Round 41 (M7 G58, docs/coop-session.md "Arrival points"): the region follow when it cannot use a fresh on-foot host position:
+# the facility nearest the host's last position in that region, beside the host's vehicle when he drives; then the arrival
+# snap (20 m: to him, else to the ground). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-region-follow-ft -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files (host_save=1, dev_tools=1; both games sandboxed), the defaults section_follow=1,
+# section_follow_area=1, frange_follow=0. Both in Central (area 200) at Mountain Knot City.
+# (Fast travel is not used: G57's dev_fasttravel leaves the host black in a private room; story_area changes his area as
+# two-games-region-follow does.) scene 11 (hidden runs only) makes the guest's follow wait while the host gets ready; it holds
+# nothing (the stage stays settling).
+# A. The facility: the guest's next follow takes the host's pose as not fresh (scene 11 120 1). The host goes to the East
+#    (story_area 100; it lands him at the region's default spawn) and walks to Capital Knot City's arrival (goto). Released, she
+#    follows by the same area change to the facility nearest his position (Capital Knot City, the game's own arrival there),
+#    in area 100 within 30 s of the release; the snap then finds her within 20 m of him.
+# B. The vehicle: the host back to Central (she follows him back at his position). Her follow waits again (scene 11 180); the
+#    host goes to the East again, to Capital Knot City, a truck 10 m ahead (dev_vehicle), gets in and drives off. Released
+#    while he drives, she lands 3 m beside his vehicle (his seat's position at her request) in area 100 within 30 s; he
+#    stops; the snap places her beside him when he drove more than 20 m on (else she is already within 20 m), and its check
+#    line says she is within 20 m of him. No 10-minute hold anywhere ("section hold on" never seen on the guest).
+# Pass: every step; no FAULT lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: section-follow host-save
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[config\] frange_follow=0
+@guest waitlog 5 \[scene\] arrival points on: .*Frange follow off, the safe default
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+wait 3000
+@both action log_positions
+# ---- A. the facility nearest the host's last position
+@guest action scene 11 120 1
+@guest waitlog 5 \[scene\] test follow hold: on, the next follow takes the host's pose as not fresh
+log HOST: AREA JUMP TO 100 (EAST), THEN CAPITAL KNOT CITY
+action story_area 100
+waitlog 10 \[story\] area jump 200 -> 100 requested
+waitlog 90 \[story\] area jump: in area 100 after
+@guest waitlog 30 \[scene\] section follow: the area change to East \(area 100\) waits: a test hold \(scene 11, hidden runs\)
+goto 1443.41 699.63 136.48
+wait 3000
+action log_positions
+screenshot 01-host-ckc
+@guest action scene 11 0
+@guest waitlog 10 \[scene\] section follow: the host is in East \(area 100\): this game follows by the same area change \(area 200 -> 100, at the facility nearest the host: Capital Knot City
+@guest waitlog 30 \[scene\] section follow: in area 100 with the host after
+@guest waitlog 5 \[scene\] arrival: landed at the facility nearest the host in East \(area 100\), ([0-9]|[12][0-9])\.[0-9] s after her request
+@guest waitplayer 60
+@guest waitlog 60 \[scene\] arrival: done \(at the facility nearest the host\) .*she is ([0-9]|1[0-9])\.[0-9] m from the host
+?@guest waitlog 10 \[scene\] arrival check \(at the facility nearest the host\): she is ([0-9]|1[0-9])\.[0-9] m from the host
+@both action log_positions
+@guest screenshot 02-guest-at-ckc
+# ---- back to Central: she follows him back at his position
+log HOST: BACK TO CENTRAL
+action story_area -1
+waitlog 90 \[story\] area jump: in area 200 after
+@guest waitlog 40 \[scene\] section follow: the host is in Central \(area 200\): this game follows by the same area change \(area 100 -> 200
+@guest waitlog 90 \[scene\] section follow: in area 200 with the host after
+@guest waitplayer 60
+wait 3000
+# ---- B. beside the host's vehicle
+@guest action scene 11 180
+@guest waitnew 5 \[scene\] test follow hold: on
+log HOST: AREA JUMP TO 100 (EAST) AGAIN, A TRUCK, DRIVE OFF
+action story_area 100
+waitnew 90 \[story\] area jump: in area 100 after
+goto 1443.41 699.63 136.48
+wait 2000
+action dev_vehicle 2 0 10
+wait 4000
+action vehicle_sync 8 1.8 2
+wait 1500
+until 20 4000 \[vdrive\] host: our Sam drives truck => pad X 150
+wait 1500
+pad none 0 rt=160 keep
+wait 1500
+@guest action scene 11 0
+@guest waitlog 10 \[scene\] section follow: the host is in East \(area 100\): this game follows by the same area change \(area 200 -> 100, beside the host's vehicle
+wait 3000
+pad none 1500 lt=255 keep
+pad none 0
+action log_positions
+screenshot 03-host-stopped
+@guest waitlog 30 \[scene\] arrival: landed beside the host's vehicle in East \(area 100\), ([0-9]|[12][0-9])\.[0-9] s after her request
+@guest waitplayer 60
+@guest waitlog 60 \[scene\] arrival: done \(beside the host's vehicle\) .*she is ([0-9]|1[0-9])\.[0-9] m from the host
+?@guest waitlog 10 \[scene\] arrival check \(beside the host's vehicle\): she is ([0-9]|1[0-9])\.[0-9] m from the host
+@both action log_positions
+@guest screenshot 04-guest-beside-truck
+screenshot 04-host-truck
+@guest nolog \[scene\] section hold on
+@guest nolog \[scene\] host area .* guest held
+@guest nolog \[coop\] guest: story follow MISMATCH
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+@guest nolog \[scene\].*FAULT
+@guest quit
+wait 3000
+quit

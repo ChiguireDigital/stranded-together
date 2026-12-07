@@ -221,7 +221,50 @@ void TestActions() {
     CHECK(game::stub::times.load() == times1 && game::stub::cycles.load() == cycles1);
     CHECK(debug::ResultFor(st_real, &r) && !r.ok && std::strstr(r.text, "real save") != nullptr);
     CHECK(debug::ResultFor(sc_real, &r) && !r.ok && std::strstr(r.text, "real save") != nullptr);
+    // Round 42 G66: Heal still runs on a real save outside a host_save session (solo here); the snapshot carries the reasons.
+    const int heals1 = game::stub::heals.load();
+    const std::uint32_t sh_solo = debug::Queue(h);
+    CHECK(debug::Drain() == 1);
+    CHECK(game::stub::heals.load() == heals1 + 1 && debug::ResultFor(sh_solo, &r) && r.ok);
+    CHECK(debug::PlayerRowOff(debug::Action::heal) == nullptr);
+    CHECK(debug::PlayerRowOff(debug::Action::set_day_night_cycle) == devrules::kRealSaveReason);
+    CHECK(debug::PlayerRowOff(debug::Action::teleport_to_partner) == nullptr);
+    // the host on his real save in a host_save session: Heal refused, the game not called, the reason in the result
+    debug::SetPlayerTabSession(1, true, 2, 2);
+    const std::uint32_t sh_host = debug::Queue(h);
+    CHECK(debug::Drain() == 1);
+    CHECK(game::stub::heals.load() == heals1 + 1);
+    CHECK(debug::ResultFor(sh_host, &r) && !r.ok && std::strstr(r.text, "heal off on the host's real save") != nullptr);
+    CHECK(debug::PlayerRowOff(debug::Action::teleport_to_partner) == nullptr);
+    {
+        char diag[4096];
+        debug::Snapshot ds;
+        ds.heal_off = debug::PlayerRowOff(debug::Action::heal);
+        ds.time_off = debug::PlayerRowOff(debug::Action::set_time_of_day);
+        debug::FormatDiagnostics(ds, diag, sizeof(diag));
+        CHECK(std::strstr(diag, "health row (Heal): off on the host's real save") != nullptr);
+        CHECK(std::strstr(diag, "time rows (time of day, Freeze time): refused: this game plays on its real save") != nullptr);
+    }
     dev::stub_real_save_refusal = nullptr;
+    // the host on a sandboxed save (Local test): Heal and time again
+    CHECK(debug::PlayerRowOff(debug::Action::heal) == nullptr && debug::PlayerRowOff(debug::Action::set_time_of_day) == nullptr);
+    // the guest's sandbox: Heal yes; time off while weather sync applies the host's sky (bt_weather=2), the game not called
+    debug::SetPlayerTabSession(2, true, 2, 2);
+    const int times2 = game::stub::times.load(), cycles2 = game::stub::cycles.load();
+    const std::uint32_t sh_guest = debug::Queue(h);
+    const std::uint32_t st_guest = debug::Queue(tod);
+    const std::uint32_t sc_guest = debug::Queue(cyc);
+    CHECK(debug::Drain() == 3);
+    CHECK(game::stub::heals.load() == heals1 + 2 && debug::ResultFor(sh_guest, &r) && r.ok);
+    CHECK(game::stub::times.load() == times2 && game::stub::cycles.load() == cycles2);
+    CHECK(debug::ResultFor(st_guest, &r) && !r.ok && std::strstr(r.text, "bt_weather=2") != nullptr);
+    CHECK(debug::ResultFor(sc_guest, &r) && !r.ok && std::strstr(r.text, "weather sync") != nullptr);
+    // bt_weather=1 (compared only): her time rows work
+    debug::SetPlayerTabSession(2, true, 1, 2);
+    const std::uint32_t st_guest1 = debug::Queue(tod);
+    CHECK(debug::Drain() == 1);
+    CHECK(game::stub::times.load() == times2 + 1 && debug::ResultFor(st_guest1, &r) && r.ok);
+    debug::SetPlayerTabSession(0, false, 2, 2);
 
     sync::stub::have_partner = false;
     debug::Request ping;

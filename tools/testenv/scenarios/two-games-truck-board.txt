@@ -1,0 +1,80 @@
+# Round 45 (M11 G99) gate: the guest drives a parked MULE truck and the host sees it. A MULE truck no player drives is left to each
+# game (round 23 D: vehicle_mule_hold); a player in its driver seat ends the hold at once (trucks::Hold) and the truck is a shared
+# vehicle again: her game takes it (VOWN, owner guest) and sends its DRIVE frames, the host's game follows it with its own unit;
+# when she gets out it stays shared until a non-player drives it (trucks::PlayerLast). At the MULE Camp Southwest of Lake Knot City
+# (its MULE trucks 0x020010 and 0x02000F, both parked at the start; the calm patrol boards one about 50 s after the goto), on the
+# launcher's own Local test files.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-truck-board -SeedSaves complete-100 -GuestSeed profile-only -Id g99-board
+# Steps: the truck census (tag 1) on both; her Sam beside the parked truck 0x020010 (95 m north-east of the goto spot), X: she
+#   drives it (owner guest); the host's follower of it attaches; a straight drive and a stop; the host's follower meter; she gets
+#   off: the host's follower detaches, the truck stays shared; the census again (tag 2: the truck's place on both).
+# covers: vehicle-mule vehicle-share
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] vehicle_mule_log=1 vehicle_mule_hold=1
+@guest waitlog 5 \[config\] vehicle_mule_log=1 vehicle_mule_hold=1
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+waitlog 30 \[vshare\] the partner's game sends its truck facts
+@guest waitlog 30 \[vshare\] the partner's game sends its truck facts
+@both action vehicle_share 9 1 400
+waitlog 10 \[vshare\] trucks tag=1 done
+@guest waitlog 10 \[vshare\] trucks tag=1 done
+# ---- she walks up to the parked MULE truck 0x020010 and gets in
+@guest goto 1578.70 1052.00 0
+wait 3000
+@guest action vehicle_sync 8 1.8 2
+wait 1500
+@guest screenshot 01-guest-beside
+@guest until 20 4000 \[vdrive\] guest: our Sam drives truck 0x0200(10|0F) => pad X 150
+waitnew 20 \[vdrive\] follower of truck 0x0200(10|0F) attached #[0-9]+:
+wait 3000
+@guest screenshot 02-guest-in
+screenshot 02-host-sees-her-in
+# ---- a straight drive and a stop
+@guest pad none 2500 rt=150 keep
+screenshot 03a-host-drive
+wait 700
+screenshot 03b-host-drive
+@guest screenshot 03-guest-drive
+@guest pad none 1200 lt=255 keep
+@guest pad none 0
+wait 2500
+screenshot 04-host-stopped
+@guest screenshot 04-guest-stopped
+@both action vehicle_drive 1
+waitlog 10 \[vdrive\] truck 0x0200(10|0F) followed: placement error
+# ---- she gets off: the follower detaches, the truck stays shared (a player drove it last)
+@guest pad X 150
+@guest waitlog 20 \[vdrive\] guest: our Sam got off truck 0x0200(10|0F)
+waitlog 20 \[vdrive\] follower of truck 0x0200(10|0F) detached #1 \(the partner stopped driving it\)
+wait 4000
+screenshot 05-host-after
+@guest screenshot 05-guest-after
+waitlog 10 \[vdrive\] MULE truck 0x0200(10|0F): driver none owner guest \(0x[0-9A-F]+ got out; shared\)
+waitlog 10 \[vshare\] MULE truck 0x0200(10|0F): the player got out: kept shared
+@guest waitlog 10 \[vshare\] MULE truck 0x0200(10|0F): the player got out: kept shared
+@both action vehicle_share 9 2 400
+waitlog 10 \[vshare\] trucks tag=2 done
+@guest waitlog 10 \[vshare\] trucks tag=2 done
+@both action vehicle_drive 0
+@both action vehicle_share 0
+# ---- off
+nolog \[vshare\] FAULT
+@guest nolog \[vshare\] FAULT
+nolog \[vdrive\] FAULT
+@guest nolog \[vdrive\] FAULT
+nolog \[enemy\] FAULT
+@guest nolog \[enemy\] FAULT
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

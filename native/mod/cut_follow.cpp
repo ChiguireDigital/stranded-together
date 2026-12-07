@@ -9,6 +9,7 @@
 
 #include "MinHook.h"
 #include "coop_session.hpp"
+#include "cut_diff.hpp"
 #include "game_actions.hpp"
 #include "game_api.hpp"
 #include "link.hpp"
@@ -349,6 +350,7 @@ void GuestStartTick(double now) noexcept {
         case R::CutGo::start: break;
     }
     char how[96] = {}, msg[260] = {};
+    cutdiff::BeforeStart(now, g_guest.plan.cut_no);  // round 39 G47: her game before the scene (once per cut)
     const storyjump::CutStart r = storyjump::FollowCutscene(now, g_guest.plan.net, g_guest.plan.play, how, sizeof(how), msg, sizeof(msg));
     char nt[40];
     Guid(g_guest.plan.net, nt, sizeof(nt));
@@ -359,6 +361,8 @@ void GuestStartTick(double now) noexcept {
         g_guest.gate_counts = gate::Ok();
         g_guest.otgc_write0 = g_guest.gate_counts ? gate::GetCounts().otgc_write : 0;
         Log("[scene] cut follow: this game starts the same network %s (%s): %s", nt, how, msg);
+        const storycat::DemoRow* dr = storycat::Demo(storycat::FindDemoNet(g_guest.plan.net, g_guest.plan.play));
+        cutdiff::Started(now, g_guest.plan.cut_no, dr ? dr->name : nullptr);
         return;
     }
     if (r == storyjump::CutStart::refused) return Hold(msg);
@@ -376,11 +380,13 @@ void GuestPlayTick(double now) noexcept {
         Log("[scene] cut follow: the followed cutscene is over here (host cut #%u; at most %u frames behind the host; %s); this game stays where it ended",
             g_guest.plan.cut_no, g_guest.max_behind, w);
         g_guest.on = false;
+        cutdiff::Ended(now, g_guest.plan.cut_no);  // round 39 G47: the end diff, the wide lock, the 30 s diff
         return;
     }
     if (now - g_guest.started_ms > 600000) {  // a cutscene of ours never outlasts 10 min: stop watching
         Log("[scene] cut follow: no end within 10 min: the follow ends");
         g_guest.on = false;
+        cutdiff::Ended(now, g_guest.plan.cut_no);
         return;
     }
     if (!cs.kind || !cs.bound) return;
@@ -420,6 +426,7 @@ void Install(const Config& cfg) noexcept {
     }
     if (g_cfg.role == 2) {
         Log("[scene] cut follow on (guest: the host's CUTPLAN starts the same network here)");
+        cutdiff::Install(cfg);  // round 39 G47 (after storylock::Install: dllmain)
         return;
     }
     // story_jump checks these two prologues before it calls them: its checks run now, before the detours patch them
@@ -463,6 +470,7 @@ void Tick(double now_ms) noexcept {
     // the followed cutscene's watch (once a frame; scene_sync's section follow may run it too). Review fix: also while a run
     // goes on after its plan was replaced or held (its play fact back, its end), not only while a plan is followed
     if (g_guest.on || storyjump::FollowCutsceneRunning()) storyjump::FollowTick(now_ms);
+    cutdiff::Tick(now_ms);  // round 39 G47: the 30 s diff after a followed cutscene, the wide lock's end
     if (!g_guest.on) return;
     if (!g_guest.started) GuestStartTick(now_ms);
     else GuestPlayTick(now_ms);

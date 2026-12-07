@@ -18,6 +18,9 @@ release in one run.
   `gh` are on `PATH`.
 * Try it first: `.\tools\release.ps1 -DryRun`.
 
+For v1.0.0, the first full release, the checklist, the exact command and its dry run
+are in [release-1.0.md](release-1.0.md).
+
 ## Running it
 
 ```powershell
@@ -112,6 +115,11 @@ So, after a release:
   that is deleted or turned into a draft simply stops being offered.
 
 ## Testing the updater without GitHub
+
+Scripted (round 49, M15 G130): `.\tools\Test-Package.ps1 -Zip <new zip> -OldZip <previous release's zip>` installs the
+previous release in a scratch copy of the game folder's own files, serves the new zip from a loopback feed, lets the OLD
+launcher update itself (`--update-feed ... --update-now`, on a private desktop) and checks every step, the files and the
+uninstall (docs/packaging.md "Checking a package"). Run it on the release zip before publishing. By hand:
 
 ```powershell
 # A game folder with ds.exe (any file), the current StrandedTogether.exe and winhttp.dll.

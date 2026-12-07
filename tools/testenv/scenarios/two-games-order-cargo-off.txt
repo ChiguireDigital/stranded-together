@@ -1,0 +1,35 @@
+# Round 40 M6 G50, the control (docs/coop-session.md "Order cargo is the host's"): strip_order_cargo=0 leaves her copy of the
+# host's order cargo on her Sam (the duplicate), hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-order-cargo-off -SeedSaves story-pack -GuestSeed profile-only -Id g50-off
+# two-games-order-cargo with the guest's strip_order_cargo=0 (over the launcher's Local test file): her pass logs the morphine
+# (NameCode 0x2A49BC9E, Order 2 id 20) as LEFT, and her census 10 s later still lists it: the duplicate the strip removes.
+# covers: order-cargo
+role host
+graphics low
+timeout 300
+launcherini local-test
+@guest ini strip_order_cargo=0
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 30 \[config\] strip_order_cargo=0
+@guest waitlog 30 \[cargo\] guest: her copy of the host's order cargo after each load of his save: off \(logged only\) \(strip_order_cargo=0\)
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+log G50 CONTROL: HER AFTER-LOAD PASS LEAVES THE DUPLICATE
+@guest waitlog 30 \[cargo\] guest: load #[0-9]+ \(her world ready\): her Sam carries [1-9][0-9]* piece\(s\), [1-9][0-9]* of them order cargo; strip_order_cargo=0 \(off \(logged only\)\)
+@guest waitlog 5 \[cargo\] guest:   #[0-9]+: 0x2A49BC9E attr 0 case [0-9]+ vol [0-9]+ order 20 state [0-9]+: order cargo -> LEFT \(the duplicate\) \(strip_order_cargo=0\)
+@guest waitlog 5 \[cargo\] guest: load #[0-9]+: [1-9][0-9]* order piece\(s\) LEFT on her Sam
+wait 10000
+@guest action order_cargo 0
+@guest waitnew 10 \[cargo\] census   #[0-9]+: 0x2A49BC9E attr 0 case [0-9]+ vol [0-9]+ order 20 state [0-9]+: order cargo -> kept
+@guest waitlog 5 \[cargo\] census: Sam carries [1-9][0-9]* piece\(s\), [1-9][0-9]* of them order cargo
+@guest action story 0
+@guest waitnew 10 \[debug\] action #[0-9]+ Story: Episode 1 .*in progress: Order 2 \(main, id 20\)
+@guest screenshot 01-guest-duplicate
+@guest nolog \[cargo\] guest: load #[0-9]+: [0-9]+ order piece\(s\) stripped
+@guest nolog \[coop\] guest: order cargo note
+@guest quit
+wait 3000
+quit

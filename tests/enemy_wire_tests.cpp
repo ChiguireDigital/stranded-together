@@ -758,11 +758,28 @@ void TestScbPhit() {
         f(x);
         return ewire::EncodePhit(hd, x, buf, sizeof(buf)) == 0;
     };
-    CHECK(enc_bad([](ewire::Phit& x) { x.attack = 0x15E; }));   // her push: not relayed
-    CHECK(enc_bad([](ewire::Phit& x) { x.attack = 0x17B; }));   // ElectricZone
+    // round 45 (M11 G93): a MULE's push 0x15E and its ElectricZone 0x17B are carried now (only to a guest with kCap2EnemyMelee);
+    // a grab (kind 4) carries the escape's MulePush 0x170 and nothing else
+    CHECK(!enc_bad([](ewire::Phit& x) { x.attack = 0x15E; }));
+    CHECK(!enc_bad([](ewire::Phit& x) { x.attack = 0x17B; }));
+    CHECK(enc_bad([](ewire::Phit& x) { x.attack = 0x15F; }));
+    CHECK(enc_bad([](ewire::Phit& x) { x.attack = 0x17A; }));
     CHECK(enc_bad([](ewire::Phit& x) { x.flags = 1; }));        // a strike carries no flags
     CHECK(enc_bad([](ewire::Phit& x) { x.kind = 0; }));
-    CHECK(enc_bad([](ewire::Phit& x) { x.kind = 4; }));
+    CHECK(enc_bad([](ewire::Phit& x) { x.kind = 4; }));         // a grab with the strike's 0x16E: refused
+    CHECK(!enc_bad([](ewire::Phit& x) { x.kind = ewire::kPhitGrab, x.attack = ewire::kPhitGrabAttack; }));
+    CHECK(enc_bad([](ewire::Phit& x) { x.kind = ewire::kPhitGrab, x.attack = 0x15E; }));
+    CHECK(enc_bad([](ewire::Phit& x) { x.kind = 5, x.attack = ewire::kPhitGrabAttack; }));
+    CHECK(enc_bad([](ewire::Phit& x) { x.kind = ewire::kPhitGrab, x.attack = ewire::kPhitGrabAttack, x.flags = 1; }));
+    {
+        // a grab round trip (the guest's decoder of this build)
+        ewire::Phit gr = p;
+        gr.kind = ewire::kPhitGrab, gr.attack = ewire::kPhitGrabAttack;
+        const std::size_t gs = ewire::EncodePhit(hd, gr, buf, sizeof(buf));
+        ewire::Phit q2;
+        ewire::ScbHeader g2;
+        CHECK(gs == ewire::kScbHeader + ewire::kPhitSize && ewire::DecodePhit(buf, gs, g2, q2) && q2.kind == ewire::kPhitGrab && q2.attack == 0x170 && q2.id == 0x2029);
+    }
     CHECK(enc_bad([](ewire::Phit& x) { x.id = 0x4000u | 5; }));  // not an enemy
     CHECK(enc_bad([](ewire::Phit& x) { x.point[1] = 8.5f; }));   // beyond 8 m of her
     CHECK(enc_bad([](ewire::Phit& x) { x.point[2] = std::nanf(""); }));
@@ -796,7 +813,9 @@ void TestScbPhit() {
         ewire::Phit o;
         return !ewire::DecodePhit(c, ok, h2, o);
     };
-    CHECK(bad(16 + 8, 0x5E));   // attack 0x15E
+    CHECK(!bad(16 + 8, 0x5E));  // attack 0x15E (round 45, M11 G93: a MULE's push; only sent to a guest with kCap2EnemyMelee)
+    CHECK(bad(16 + 8, 0x5F));   // attack 0x15F
+    CHECK(bad(16 + 10, ewire::kPhitGrab));  // a grab with the strike's 0x16E
     CHECK(bad(16 + 10, 0));     // kind 0
     CHECK(bad(16 + 10, 7));     // kind 7
     CHECK(bad(16 + 11, 1));     // flags on a strike
@@ -973,9 +992,138 @@ void TestIdmpCollect() {
     CHECK(c.Pairs() == 512 && c.Data()[511].id == (0x2000u | 512u));
 }
 
+// Round 45 (M11 G95): SCB1 type 15 (ALERT): her camp alert on a camp the host owns
+void TestScbAlert() {
+    ewire::ScbHeader hd;
+    hd.guids_fp = 0x55AD7620u, hd.seq = 77;
+    ewire::Alert a[3];
+    for (unsigned i = 0; i < 3; ++i) a[i].key = 0x2000u | (0x29 + i), a[i].phase = static_cast<std::uint8_t>(3 + i), a[i].flags = i == 1 ? ewire::kAlertTest : 0;
+    std::uint8_t buf[ewire::kScbHeader + ewire::kAlertMax * ewire::kAlertSize];
+    const std::size_t size = ewire::EncodeAlerts(hd, a, 3, buf, sizeof(buf));
+    CHECK(size == ewire::kScbHeader + 3 * ewire::kAlertSize && buf[4] == ewire::kScbAlert && buf[4] == 15 && buf[6] == 3);
+    ewire::ScbHeader g;
+    static ewire::Alert o[ewire::kAlertMax];
+    CHECK(ewire::DecodeScbHeader(buf, size, g) && g.type == ewire::kScbAlert && g.n == 3 && g.guids_fp == 0x55AD7620u && g.seq == 77);
+    CHECK(ewire::DecodeAlerts(buf, size, g, o));
+    for (unsigned i = 0; i < 3; ++i) CHECK(o[i].key == a[i].key && o[i].phase == a[i].phase && o[i].flags == a[i].flags);
+    {
+        ewire::Alert m[ewire::kAlertMax + 1];
+        for (unsigned i = 0; i <= ewire::kAlertMax; ++i) m[i] = a[0], m[i].key = 0x2000u | (i + 1);
+        const std::size_t s = ewire::EncodeAlerts(hd, m, ewire::kAlertMax, buf, sizeof(buf));
+        CHECK(s == ewire::kScbHeader + ewire::kAlertMax * ewire::kAlertSize && s <= 1024 && ewire::DecodeAlerts(buf, s, g, o) && g.n == ewire::kAlertMax);
+        CHECK(ewire::EncodeAlerts(hd, m, ewire::kAlertMax + 1, buf, sizeof(buf)) == 0);  // n 17
+    }
+    CHECK(ewire::EncodeAlerts(hd, a, 0, buf, sizeof(buf)) == 0);  // n 0
+    CHECK(ewire::EncodeAlerts(hd, a, 1, buf, ewire::kScbHeader + ewire::kAlertSize - 1) == 0);  // cap
+    auto enc_bad = [&](void (*f)(ewire::Alert&)) {
+        ewire::Alert x = a[0];
+        f(x);
+        return ewire::EncodeAlerts(hd, &x, 1, buf, sizeof(buf)) == 0;
+    };
+    CHECK(enc_bad([](ewire::Alert& x) { x.key = 0x4000u | 5; }));  // not an enemy
+    CHECK(enc_bad([](ewire::Alert& x) { x.phase = 2; }));          // calm: no alert
+    CHECK(enc_bad([](ewire::Alert& x) { x.phase = 6; }));
+    CHECK(enc_bad([](ewire::Alert& x) { x.flags = 2; }));
+    CHECK(!enc_bad([](ewire::Alert& x) { x.phase = 5; }));
+    const std::size_t ok = ewire::EncodeAlerts(hd, a, 3, buf, sizeof(buf));
+    auto bad = [&](std::size_t at, std::uint8_t v) {
+        std::uint8_t d[ewire::kScbHeader + 3 * ewire::kAlertSize];
+        std::memcpy(d, buf, ok);
+        d[at] = v;
+        ewire::ScbHeader h2;
+        return !ewire::DecodeAlerts(d, ok, h2, o);
+    };
+    const std::size_t e2 = 16 + 2 * ewire::kAlertSize;
+    CHECK(bad(e2 + 4, 1));     // phase 1
+    CHECK(bad(e2 + 5, 0x80));  // an unknown flag
+    CHECK(bad(e2 + 6, 1));     // the pad
+    CHECK(bad(e2 + 2, 0x10));  // not an enemy
+    CHECK(bad(6, 2));          // n 2 with 3 entries' size
+    CHECK(!bad(e2 + 4, 4));
+    CHECK(!ewire::DecodeAlerts(buf, ok - 1, g, o));  // short
+}
+
+// Round 45 (M11 G90): SCB1 type 14 (CORPSE): the host's corpses
+void TestScbCorpse() {
+    ewire::ScbHeader hd;
+    hd.guids_fp = 0x55AD7620u, hd.seq = 12;
+    ewire::Corpse c[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        c[i].key = 0x2000u | (40 + i);
+        c[i].ver = static_cast<std::uint16_t>(65534 + i);  // wraps
+        c[i].state = static_cast<std::uint8_t>(i == 0 ? 1 : i == 1 ? 2 : 5);
+        c[i].flags = static_cast<std::uint8_t>(i == 0 ? ewire::kCorpseAsleep | ewire::kCorpseRealized : i == 2 ? ewire::kCorpseTest : 0);
+        c[i].pos[0] = -1690.6123 + i, c[i].pos[1] = 1086.9871, c[i].pos[2] = -310.5;
+        c[i].yaw = static_cast<float>(1.25 - i);
+        c[i].epoch = static_cast<std::uint8_t>(3 + i);
+    }
+    std::uint8_t buf[ewire::kScbHeader + ewire::kCorpseMax * ewire::kCorpseSize];
+    const std::size_t size = ewire::EncodeCorpses(hd, c, 3, buf, sizeof(buf));
+    CHECK(size == ewire::kScbHeader + 3 * ewire::kCorpseSize && buf[4] == ewire::kScbCorpse && buf[6] == 3);
+    ewire::ScbHeader g;
+    static ewire::Corpse o[ewire::kCorpseMax];
+    CHECK(ewire::DecodeScbHeader(buf, size, g) && g.type == ewire::kScbCorpse && g.n == 3 && g.guids_fp == 0x55AD7620u && g.seq == 12);
+    CHECK(ewire::DecodeCorpses(buf, size, g, o));
+    for (unsigned i = 0; i < 3; ++i) {
+        CHECK(o[i].key == c[i].key && o[i].ver == c[i].ver && o[i].state == c[i].state && o[i].flags == c[i].flags && o[i].epoch == c[i].epoch);
+        for (int k = 0; k < 3; ++k) CHECK(std::fabs(o[i].pos[k] - c[i].pos[k]) <= 0.0006);
+        CHECK(YawErrDeg(o[i].yaw, c[i].yaw) < 0.01);
+    }
+    // the most (32) fits channel 6's 1024 B
+    {
+        ewire::Corpse m[ewire::kCorpseMax];
+        for (unsigned i = 0; i < ewire::kCorpseMax; ++i) m[i] = c[0], m[i].key = 0x2000u | (i + 1);
+        const std::size_t s = ewire::EncodeCorpses(hd, m, ewire::kCorpseMax, buf, sizeof(buf));
+        CHECK(s == ewire::kScbHeader + ewire::kCorpseMax * ewire::kCorpseSize && s <= 1024);
+        CHECK(ewire::DecodeCorpses(buf, s, g, o) && g.n == ewire::kCorpseMax);
+        CHECK(ewire::EncodeCorpses(hd, m, ewire::kCorpseMax + 1, buf, sizeof(buf)) == 0);  // n 33
+    }
+    CHECK(ewire::EncodeCorpses(hd, c, 0, buf, sizeof(buf)) == 0);  // n 0
+    CHECK(ewire::EncodeCorpses(hd, c, 1, buf, ewire::kScbHeader + ewire::kCorpseSize - 1) == 0);  // cap
+    // encoder refusals
+    auto enc_bad = [&](void (*f)(ewire::Corpse&)) {
+        ewire::Corpse x = c[0];
+        f(x);
+        return ewire::EncodeCorpses(hd, &x, 1, buf, sizeof(buf)) == 0;
+    };
+    CHECK(enc_bad([](ewire::Corpse& x) { x.key = 0x4000u | 5; }));  // not an enemy
+    CHECK(enc_bad([](ewire::Corpse& x) { x.state = 6; }));
+    CHECK(enc_bad([](ewire::Corpse& x) { x.flags = 0x20; }));
+    CHECK(!enc_bad([](ewire::Corpse& x) { x.flags = ewire::kCorpseDown | ewire::kCorpseRealized; }));  // round 45 G100: a carried down MULE
+    CHECK(enc_bad([](ewire::Corpse& x) { x.epoch = 0; }));
+    CHECK(enc_bad([](ewire::Corpse& x) { x.pos[2] = std::nan(""); }));
+    CHECK(enc_bad([](ewire::Corpse& x) { x.pos[0] = 2.0e6; }));
+    CHECK(enc_bad([](ewire::Corpse& x) { x.yaw = std::nanf(""); }));
+    CHECK(!enc_bad([](ewire::Corpse& x) { x.state = 0; }));  // alive again: a valid entry
+    // decoder refusals on the wire bytes (one bad entry rejects the message)
+    const std::size_t ok = ewire::EncodeCorpses(hd, c, 3, buf, sizeof(buf));
+    auto bad = [&](std::size_t at, std::uint8_t v) {
+        std::uint8_t d[ewire::kScbHeader + 3 * ewire::kCorpseSize];
+        std::memcpy(d, buf, ok);
+        d[at] = v;
+        ewire::ScbHeader h2;
+        return !ewire::DecodeCorpses(d, ok, h2, o);
+    };
+    const std::size_t e2 = 16 + 2 * ewire::kCorpseSize;
+    CHECK(bad(e2 + 6, 6));      // state 6
+    CHECK(bad(e2 + 7, 0x80));   // an unknown flag
+    CHECK(bad(e2 + 22, 0));     // epoch 0
+    CHECK(bad(e2 + 23, 1));     // the pad
+    CHECK(bad(e2 + 2, 0x10));   // the id's type byte: not an enemy
+    CHECK(bad(6, 2));           // n 2 with 3 entries' size
+    CHECK(bad(4, ewire::kScbOutcome + 0));  // another type's decoder (OUTCOME is 24 B too: decodes as a header, not as CORPSE)
+    CHECK(!bad(e2 + 6, 5));
+    CHECK(!ewire::DecodeCorpses(buf, ok - 1, g, o));  // short
+    // a CORPSE is not an OUTCOME (the same entry size)
+    ewire::Outcome oc[ewire::kOutcomeMax];
+    CHECK(!ewire::DecodeOutcomes(buf, ok, g, oc));
+}
+
 }  // namespace
 
 int main() {
+    TestScbCorpse();
+    TestScbAlert();
     TestSpv();
     TestScbRestrain();
     TestScbOwn();

@@ -27,8 +27,9 @@ enum class Role : std::uint8_t { host, guest };
 enum class LinkState : std::uint8_t { off, disabled, listening, connecting, handshake, connected, reconnecting, lost, rejected, waiting };
 const char* LinkStateName(LinkState state) noexcept;
 
+// pinned (round 48, M14 G24): the host's session took its first guest and takes no other one (SessionConfig::pin_first_peer).
 enum class RejectReason : std::uint8_t {
-    none = 0, proto_mismatch = 1, build_mismatch = 2, mode_mismatch = 3, bad_code = 4, busy = 5, role_mismatch = 6
+    none = 0, proto_mismatch = 1, build_mismatch = 2, mode_mismatch = 3, bad_code = 4, busy = 5, role_mismatch = 6, pinned = 7
 };
 const char* RejectReasonName(RejectReason reason) noexcept;
 
@@ -91,6 +92,11 @@ struct SessionConfig {
     // raises the session counter to at least this value, so the first committed
     // session is skew+1 (never lowers it: a restarted session never reuses a number).
     std::uint32_t session_skew = 0;
+    // Host (round 48, M14 G24): the first guest endpoint that commits a session is pinned for this Session's life (the
+    // hosting session: the code's life); a HELLO from any other endpoint, even with the right code, gets REJECT pinned
+    // (after its MAC and build checks). The same endpoint reconnects as before. The Steam link sets it (the endpoint is the
+    // SteamID); the UDP link does not (an address and port change on a reconnect).
+    bool pin_first_peer = false;
 };
 
 struct SessionIo {
@@ -100,8 +106,11 @@ struct SessionIo {
 };
 
 enum class EventKind : std::uint8_t {
-    listening, connecting, handshake, connected, lost, reconnecting, reconnected, rebound, rejected, warn_build, crypto
+    listening, connecting, handshake, connected, lost, reconnecting, reconnected, rebound, rejected, warn_build, crypto,
+    pinned,       // host: this endpoint was pinned (its first commit; e.peer)
+    pin_refused   // host: a HELLO from another endpoint was refused (e.peer; at most one event per kPinRefuseEventMs)
 };
+inline constexpr std::uint64_t kPinRefuseEventMs = 10000;
 enum class HandshakeStep : std::uint8_t { hello_rx, welcome_rx, confirm_tx, confirm_rx };
 const char* HandshakeStepName(HandshakeStep step) noexcept;
 struct Event {
@@ -131,6 +140,7 @@ struct SessionStats {
     std::uint64_t src_changed;
     std::uint64_t reject_ignored;
     std::uint64_t tx_packets, tx_bytes, rx_packets, rx_bytes;
+    std::uint64_t pin_refused;  // HELLOs refused by the pin (round 48)
 };
 
 class Session {
@@ -164,6 +174,12 @@ public:
     std::uint16_t remote_proto() const noexcept { return remote_proto_; }
     const SessionStats& stats() const noexcept { return stats_; }
     const RttEstimator& rtt() const noexcept { return rtt_; }
+    // Round 48 (M14 G24). Host: true once a guest is pinned (pin_first_peer), and its endpoint.
+    bool pinned() const noexcept { return pinned_; }
+    Endpoint pinned_peer() const noexcept { return pinned_peer_; }
+    // The current session's save-channel seal keys (SessionKeys::seal_*, ours to send with and the peer's): false (both
+    // zeroed) without a current session.
+    bool SealKeys(std::uint8_t (&tx)[kSealKeyBytes], std::uint8_t (&rx)[kSealKeyBytes]) const noexcept;
     LossMeter& loss() noexcept { return loss_; }
     JitterMeter& jitter() noexcept { return jitter_; }
     std::uint64_t last_tx_ms() const noexcept { return current_.last_tx_ms; }
@@ -184,6 +200,7 @@ private:
         std::uint64_t ack_since_ms;
         Endpoint endpoint;
         std::uint8_t ng[kNonceSize];
+        std::uint8_t seal_tx[kSealKeyBytes], seal_rx[kSealKeyBytes];  // round 48 (M14 G24)
     };
     struct Pending {
         bool used;
@@ -266,6 +283,10 @@ private:
     bool committed_ = false;
     bool peer_closed_ = false;  // the current session ended by the peer's CLOSE (host)
     std::uint64_t last_commit_ms_ = 0;
+    bool pinned_ = false;              // round 48 (M14 G24): pin_first_peer
+    Endpoint pinned_peer_{};
+    bool pin_event_sent_ = false;
+    std::uint64_t pin_event_ms_ = 0;
     // Guest.
     Live next_{};  // handshake in progress
     std::uint8_t nonces_[kGuestNonces][kNonceSize]{};

@@ -15,22 +15,33 @@
 // v0.7); kExact | m (0x80..0x9E) is "the baggage config's own model m". A receiver older than round 14 maps any model of
 // 31 or more but 0xFF to no prop, so it draws nothing for these (never a white case at the hip).
 #pragma once
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 
 namespace st::cargorules {
 
 inline constexpr std::uint8_t kNone = 0xFF;   // no model: not drawn
 inline constexpr std::uint8_t kExact = 0x80;  // model byte flag: the baggage config's own model (low bits: EDSBaggage2Model)
 inline constexpr unsigned kModels = 31;       // EDSBaggage2Model 0..30 (the baggage config's ModelResources)
+// Round 40 (M6 G51): the body bag. The game's chooser draws a case 6 (BodyBag) piece with the config's own
+// DeadBodyBagModelResources[0] (DSBaggage2Config +0x258, the branch at 0x142C5AE80), not one of the 31: on the wire it is the
+// exact model 31 (kExact | 31 = 0x9F). A receiver before this round maps 0x9F to Draw::none (nothing drawn, as before).
+inline constexpr unsigned kBodyBag = 31;
+inline constexpr unsigned kDrawModels = 32;   // the exact models a receiver may name: 0..30 and the body bag (31)
 
 // The carrier's slot types the hips hold (left / right waist).
 inline bool IsWaist(std::uint8_t slot_type) { return slot_type == 4 || slot_type == 5; }
 
-// The list item's attribute, case type and volume -> EDSBaggage2Model (the model the game draws), kNone when unknown.
+// The list item's attribute, case type and volume -> EDSBaggage2Model, the v0.7 cutscene-case value (an approximation of
+// GameModel below: attribute 1 for personal, volume 3+ clamped to L), kNone when unknown. Round 40 (M6 G54): case 13
+// (Delicate) maps like Normal, as the game's chooser does (before, delicate cargo was invisible on the partner).
 inline std::uint8_t ModelFromCase(std::uint8_t attr, std::uint8_t kase, std::uint8_t vol) {
     const std::uint8_t size = vol > 2 ? 2 : vol;  // S, M, L (LL: L)
     switch (kase) {
-        case 0: return static_cast<std::uint8_t>((attr == 1 ? 4 : 1) + size);  // Normal (Personal: 4..6)
+        case 0:                                                                  // Normal (Personal: 4..6)
+        case 13: return static_cast<std::uint8_t>((attr == 1 ? 4 : 1) + size);  // Delicate: drawn as Normal (round 40)
         case 1: return 13;                                                       // LiquidOnly: barrel
         case 2: return static_cast<std::uint8_t>(15 + size);                     // Weapon cases wsm0 / wmd0 / wla0
         case 9: return static_cast<std::uint8_t>(vol >= 3 ? 21 : 18 + size);     // Material
@@ -70,11 +81,12 @@ inline std::uint8_t SendModel(std::uint8_t slot_type, std::uint8_t attr, std::ui
     return m == kNone ? kNone : static_cast<std::uint8_t>(kExact | m);
 }
 
-// The receiver: the exact model a cargo item names (0..30), or -1 (a cutscene-prop model, or none).
+// The receiver: the exact model a cargo item names (0..30, or 31 the body bag since round 40 G51), or -1 (a cutscene-prop
+// model, or none).
 inline int ExactModel(std::uint8_t model) {
     if (model == kNone || !(model & kExact)) return -1;
     const unsigned m = model & 0x7Fu;
-    return m < kModels ? static_cast<int>(m) : -1;
+    return m < kDrawModels ? static_cast<int>(m) : -1;
 }
 
 // What the receiver draws for a cargo item's model byte (partner_gear.cpp PropForKind). `waist_on`: session.ini waist_cargo.
@@ -90,15 +102,361 @@ inline Draw ReceiverDraw(std::uint8_t model, bool waist_on) {
     return model == kNone ? Draw::unknown : Draw::none;
 }
 
-// A short name of an EDSBaggage2Model for the log.
+// A short name of an EDSBaggage2Model for the log (the enum's own names, table 0x143DD0D50; the hip crates with their mesh).
 inline const char* ModelName(unsigned m) {
     switch (m) {
+        case 0: return "None";
+        case 1: return "NormalSmall";
+        case 2: return "NormalMiddle";
+        case 3: return "NormalLarge";
+        case 4: return "PersonalSmall";
+        case 5: return "PersonalMiddle";
+        case 6: return "PersonalLarge";
+        case 7: return "PostBuilder";
+        case 8: return "ZiplineBuilder";
+        case 9: return "BridgeBuilder";
+        case 10: return "MuleBaggage";
+        case 11: return "Cart";
+        case 12: return "OpenedCart";
+        case 13: return "Barrel";
         case 14: return "folding ladder (flad)";
         case 15: return "weapon case S (wsm0)";
         case 16: return "weapon case M (wmd0)";
         case 17: return "weapon case L (wla0)";
-        default: return m < kModels ? "baggage model" : "?";
+        case 18: return "MaterialSmall";
+        case 19: return "MaterialMiddle";
+        case 20: return "MaterialLarge";
+        case 21: return "MaterialBarrel";
+        case 22: return "BombBarrel";
+        case 23: return "ArmShield";
+        case 24: return "WaistShield";
+        case 25: return "LeftShieldLv2";
+        case 26: return "RightShieldLv2";
+        case 27: return "SmallDelicate";
+        case 28: return "HeatParts";
+        case 29: return "HalfLifeCube";
+        case 30: return "PoisonGas";
+        case kBodyBag: return "DeadBodyBag";  // round 40 (G51): DeadBodyBagModelResources[0]
+        default: return "?";
     }
 }
+
+// ---------------------------------------------------------------- round 40 (M6 G54): every piece with the game's own model
+// The game picks a carried piece's model in FUN_142C5AD70(config, list item, personal) (wrapper FUN_142C5ACC0, which first
+// looks the NameCode up in a per-code override table of the baggage manager, +0x46DFB0 count / +0x46DFB8 data, and returns
+// that entry's model resource when set; the override is not mirrored here). `personal` is the DSBaggage2's flags +0x204
+// bit 5 (read at 0x142C4A21F before the call at 0x142C4A235). The list item gives the NameCode (+0x34), the case type
+// (+0x3B), the contents byte (+0x3C: 3 a bomb) and the volume (+0x3E). GameModel is that chooser, branch for branch, as an
+// EDSBaggage2Model; case 6 BodyBag: kBodyBag (31, the config's DeadBodyBagModelResources[0], round 40 G51); kNone for a case
+// type the game does not have.
+inline bool SmallMaterialCode(std::uint32_t c) {
+    return c == 0x093F5C71u || c == 0x7B54DF72u || c == 0x68042C86u || c == 0x1A6FAF85u || c == 0x4EA5CB6Eu || c == 0x3CCE486Du;
+}
+inline bool HalfLifeCode(std::uint32_t c) {
+    return c == 0x03E867FCu || c == 0x7183E4FFu || c == 0x62D3170Bu || c == 0x10B89408u || c == 0x4472F0E3u || c == 0x361973E0u;
+}
+inline bool NeverPersonalCode(std::uint32_t c) { return c == 0x1A8B69F4u || c == 0x4E410D1Fu || c == 0x3C2A8E1Cu; }
+
+inline std::uint8_t GameModel(std::uint8_t kase, std::uint8_t vol, std::uint8_t contents, bool personal, std::uint32_t name_code) {
+    if (SmallMaterialCode(name_code)) return 18;  // MaterialSmall
+    if (HalfLifeCode(name_code)) return 29;       // HalfLifeCube
+    if (kase == 18) return 30;                    // ToxicGas: PoisonGas
+    if (vol == 3) {
+        if (kase == 9) return 21;      // MaterialBarrel
+        if (contents == 3) return 22;  // BombBarrel
+        return 13;                     // Barrel
+    }
+    switch (kase) {
+        case 1: return 13;                                                              // LiquidOnly: Barrel
+        case 2: return static_cast<std::uint8_t>(vol == 0 ? 15 : vol == 1 ? 16 : 17);  // Weapon cases
+        case 6: return static_cast<std::uint8_t>(kBodyBag);                             // BodyBag: DeadBodyBagModelResources[0] (G51)
+        case 9:
+            if (vol <= 2) return static_cast<std::uint8_t>(18 + vol);  // MaterialSmall / Middle / Large
+            break;
+        case 10: return 11;  // Cart
+        case 11: return 7;   // ConstractionMachine: PostBuilder
+        case 12: return 14;  // Ladder (flad)
+        case 17:
+            if (vol == 0) return 27;  // SmallDelicate
+            break;
+        default: break;
+    }
+    if (kase > 18) return kNone;  // a case type the game does not have
+    // the default branch: Normal (0), Delicate (13), LivingThing (16), a Material / SmallDelicate of another volume
+    const bool p = personal && !NeverPersonalCode(name_code);
+    if (vol == 1) return p ? 5 : 2;
+    if (vol == 2) return p ? 6 : 3;
+    return p ? 4 : 1;
+}
+
+// The carrier's slot types a piece is sent from with the exact model: the back (1), the arms (2 / 3), the hips (4 / 5), the
+// hands (6 / 7) (partner_gear.cpp BuildFrame anchors each).
+inline bool CarrySlot(std::uint8_t slot_type) { return slot_type >= 1 && slot_type <= 7; }
+inline bool IsArm(std::uint8_t slot_type) { return slot_type == 2 || slot_type == 3; }
+inline bool IsHand(std::uint8_t slot_type) { return slot_type == 6 || slot_type == 7; }
+
+// The pieces drawn with the exact model: every delivery (DeliveryCase), LivingThing (16), the weapon cases (2), the
+// construction machine (11), the folding ladder (12) and (round 40 G51) the body bag (6, model kBodyBag). Equipment (4) and
+// the rest stay unsent; the cart (10) is towed.
+inline bool ExactCase(std::uint8_t kase) { return DeliveryCase(kase) || kase == 2 || kase == 6 || kase == 11 || kase == 12 || kase == 16; }
+
+// One carried piece as the sender reads it (partner_gear.cpp ReadItems).
+struct Piece {
+    std::uint8_t slot_type = 0;   // carrier slot type (1 back, 2 / 3 arms, 4 / 5 hips, 6 / 7 hands)
+    std::uint8_t attr = 0;        // list item +0x3A
+    std::uint8_t kase = 0;        // list item +0x3B
+    std::uint8_t vol = 0;         // list item +0x3E
+    std::uint8_t contents = 0;    // list item +0x3C
+    bool personal = false;        // DSBaggage2 +0x204 bit 5 (unread: attribute 1)
+    std::uint32_t name_code = 0;  // list item +0x34
+};
+
+// The model byte the sender puts in the STC1 cargo item (kNone: not sent). `partner_exact`: the partner's newest frame
+// carries wire::kGearCargoExactCap. Without it (a build before round 40, or the partner's waist_cargo / cargo_exact off) the
+// value is v0.7's / round 20's (SendModel), so an older receiver gets exactly what it always did. With it: kExact | GameModel
+// for every ExactCase piece on any CarrySlot, the arms and hands too, but a ladder in a hand (the held_items clone draws it,
+// round 20 review). Our own waist_cargo stays the switch of every exact model.
+inline std::uint8_t SendModelFor(const Piece& p, bool waist_on, bool any_slot, bool partner_exact) {
+    if (!partner_exact || !waist_on) return SendModel(p.slot_type, p.attr, p.kase, p.vol, waist_on, any_slot);
+    if (!CarrySlot(p.slot_type) || !ExactCase(p.kase)) return kNone;
+    if (IsHand(p.slot_type) && p.kase == 12) return kNone;
+    const std::uint8_t m = GameModel(p.kase, p.vol, p.contents, p.personal, p.name_code);
+    return m >= kDrawModels ? kNone : static_cast<std::uint8_t>(kExact | m);
+}
+
+// The receiver's fallback when a cargo item's exact model cannot be drawn (bag_model.cpp not available, or the model refused
+// for the session: no mesh): the cutscene-case value of the same model (v0.7's prop where one exists); kNone for anything
+// else and for the hip crates (the weapon cases 15-17 and the ladder 14: a white delivery case at the hip is what round 14
+// took out) and the body bag (no case prop is a body: round 40 G51).
+inline std::uint8_t CutsceneFallback(std::uint8_t model) {
+    const int m = ExactModel(model);
+    return m < 0 || m >= static_cast<int>(kModels) || (m >= 14 && m <= 17) ? kNone : static_cast<std::uint8_t>(m);
+}
+
+// ---------------------------------------------------------------- round 40 (M6 G51-G53): story cargo
+// What kind of story cargo a list item is, from its case (+0x3B) and contents byte (+0x3C) as the cargo catalogue reads them
+// (run 20261204-135740: case 6 BodyBag, 10 items of volume 4+, e.g. 506360244 45 kg; case 16 LivingThing, 7 items of volume
+// 2 with contents 6, e.g. 1382690150 28 kg); the contents byte 3 is the game's bomb (its chooser draws a volume 3 piece with
+// it as 22 BombBarrel). All three are DSBaggage2 pieces with a list item (not attached entities): drawn on the partner with
+// GameModel's model (the body bag kBodyBag, a bomb barrel 22, living cargo by size) and covered by Classify.
+enum class Story : std::uint8_t { none = 0, body_bag = 1, bomb = 2, living = 3 };
+inline constexpr std::uint8_t kContentsBomb = 3, kContentsLiving = 6;
+inline Story StoryOf(std::uint8_t kase, std::uint8_t contents) noexcept {
+    if (kase == 6) return Story::body_bag;
+    if (kase == 16) return Story::living;
+    if (contents == kContentsBomb) return Story::bomb;
+    return Story::none;
+}
+inline const char* StoryName(Story s) noexcept {
+    switch (s) {
+        case Story::none: return "-";
+        case Story::body_bag: return "body bag";
+        case Story::bomb: return "bomb";
+        case Story::living: return "living cargo";
+    }
+    return "?";
+}
+// A duplicate of one of these in her world is a second necrosis or a second timer (M6's goal: never): the host's even
+// without an order link (Classify's hazard).
+inline bool Hazard(Story s) noexcept { return s == Story::body_bag || s == Story::bomb; }
+
+// ---------------------------------------------------------------- round 40 (M6 G50): her copy of the host's order cargo
+// The guest loads the host's save, so her Sam carries a copy of every piece his carried at save time, the order cargo too
+// (probe R2: identical carriers). The user's cargo model: she keeps her own pack (equipment, materials, her non-order cargo);
+// only ORDER cargo is the host's, so her copies of it are stripped after each load (cargo_strip.cpp, the game's own
+// DeleteBaggage), or locked when a strip would break her copy of the order. A piece is read from the baggage manager's array
+// (+0x80 == 1 held by Sam, +0xB0 the order) and its DSGameBaggageListItem (+0x3A attribute, +0x3B case, +0x3E volume).
+
+// What a held piece is.
+enum class Verdict : std::uint8_t {
+    personal,   // list item attribute not 0 (Personal and the like): her own gear, kept
+    gear,       // a gear case (weapon case 2, equipment 4, cart 10, folding ladder 12): kept even with an order link
+    no_order,   // no order link (+0xB0 0 or not an order id): her non-order cargo, kept
+    order,      // attribute 0 and an order link: the host's order cargo
+    hazard,     // round 40 (G51 / G52): attribute 0, no order link, but a body bag or a bomb (StoryOf / Hazard): the host's too
+};
+inline bool GearCase(std::uint8_t kase) noexcept { return kase == 2 || kase == 4 || kase == 10 || kase == 12; }
+// The +0xB0 value as an order id: a small non-zero id (the story ids: 20 for Order 2, 60 for Order 5), else 0.
+inline std::uint32_t OrderIdOf(std::uint64_t mission_raw) noexcept {
+    return mission_raw != 0 && mission_raw <= 0xFFFFFFFFull ? static_cast<std::uint32_t>(mission_raw) : 0;
+}
+// `contents`: the list item's contents byte (+0x3C; round 40 G52: 3 a bomb). The body bag (case 6), a bomb and living cargo
+// (case 16) with an order link are order cargo like any other piece; a body bag or bomb without one is a hazard.
+inline Verdict Classify(std::uint8_t attr, std::uint8_t kase, std::uint64_t mission_raw, std::uint8_t contents = 0) noexcept {
+    if (attr != 0) return Verdict::personal;
+    if (GearCase(kase)) return Verdict::gear;
+    if (!OrderIdOf(mission_raw)) return Hazard(StoryOf(kase, contents)) ? Verdict::hazard : Verdict::no_order;
+    return Verdict::order;
+}
+// The host's pieces (her copies are stripped or locked): order cargo and hazards.
+inline bool HostOwned(Verdict v) noexcept { return v == Verdict::order || v == Verdict::hazard; }
+inline const char* VerdictName(Verdict v) noexcept {
+    switch (v) {
+        case Verdict::personal: return "personal (kept)";
+        case Verdict::gear: return "gear case (kept)";
+        case Verdict::no_order: return "no order (kept)";
+        case Verdict::order: return "order cargo";
+        case Verdict::hazard: return "body bag / bomb, no order (the host's)";
+    }
+    return "?";
+}
+
+// session.ini strip_order_cargo: 0 off (the duplicate is logged only: the control), 1 strip (default), 2 lock.
+enum class StripMode : int { off = 0, strip = 1, lock = 2 };
+inline StripMode StripModeOf(int v) noexcept { return v == 0 ? StripMode::off : v == 2 ? StripMode::lock : StripMode::strip; }
+inline const char* StripModeName(StripMode m) noexcept {
+    return m == StripMode::off ? "off (logged only)" : m == StripMode::lock ? "lock" : "strip";
+}
+
+// The game's delete request (DeleteBaggage 0x142CD1460, a type 2 request) is consumed only for a piece whose +0x21 is 1, 2
+// or 8 (the consumer 0x142C95B54, the same test as the add-to-player request): any other state would be dropped silently.
+inline bool DeleteTakesState(std::uint8_t use) noexcept { return use == 1 || use == 2 || use == 8; }
+
+// What the after-load pass does with one held piece.
+enum class Act : std::uint8_t {
+    keep,      // not order cargo
+    logged,    // order cargo, strip_order_cargo=0: left (the duplicate the control run shows)
+    strip,     // order cargo: deleted with the game's DeleteBaggage
+    lock,      // order cargo left on her Sam: the lock mode, the delete unavailable, or a strip broke this order before
+};
+// `broken`: a strip took her copy of this piece's order out of progress before (this session). `delete_ok`: the byte checks
+// of the delete path passed. `use`: the piece's +0x21. `why` (optional) says why a piece is locked instead of stripped.
+inline Act Decide(Verdict v, StripMode mode, bool broken, bool delete_ok, std::uint8_t use, const char** why = nullptr) noexcept {
+    const char* w = nullptr;
+    Act a = Act::strip;
+    if (!HostOwned(v)) a = Act::keep;
+    else if (mode == StripMode::off) a = Act::logged, w = "strip_order_cargo=0";
+    else if (mode == StripMode::lock) a = Act::lock, w = "strip_order_cargo=2";
+    else if (broken) a = Act::lock, w = "a strip broke her copy of this order before";
+    else if (!delete_ok) a = Act::lock, w = "the delete path's byte checks failed";
+    else if (!DeleteTakesState(use)) a = Act::lock, w = "the piece's state (+0x21) is not one the delete request takes";
+    if (why) *why = w;
+    return a;
+}
+inline const char* ActName(Act a) noexcept {
+    switch (a) {
+        case Act::keep: return "kept";
+        case Act::logged: return "LEFT (the duplicate)";
+        case Act::strip: return "stripped";
+        case Act::lock: return "locked";
+    }
+    return "?";
+}
+
+// Her copy of an order after a strip: running before (the attempt state 4 in progress, or 0x800 the automation's complete)
+// and no longer now = the strip broke it (the order failed, was cancelled or reset in her world).
+inline bool OrderRunning(std::uint16_t state) noexcept { return state == 4 || state == 0x800; }
+inline bool StripBroke(std::uint16_t before, std::uint16_t now) noexcept { return OrderRunning(before) && !OrderRunning(now); }
+
+// When the after-load pass runs: once per load of the host's save (coop::LocalWorldSerial changes), `settle_ms` after her
+// world is ready (coop::WorldReady) and stays ready (a load in between restarts the wait). Game thread.
+struct LoadWatch {
+    std::uint32_t done = 0;    // the serial the pass ran for
+    std::uint32_t seen = 0;    // the serial the wait is for
+    double ready_since = -1;   // < 0: not ready
+    bool any = false;          // a pass ran at all (serial 0 can be a first world)
+};
+inline bool LoadPassDue(LoadWatch& w, bool world_ready, std::uint32_t serial, double now, double settle_ms) noexcept {
+    if (!world_ready) {
+        w.ready_since = -1;
+        return false;
+    }
+    if (w.any && serial == w.done) return false;
+    if (w.ready_since < 0 || w.seen != serial) {
+        w.ready_since = now;
+        w.seen = serial;
+    }
+    if (now - w.ready_since < settle_ms) return false;
+    w.done = serial;
+    w.any = true;
+    return true;
+}
+
+// The info-log line after a pass that stripped or locked anything (her game's own info log through coop_session's notice
+// channel; never a banner a player sees). "" when the pass changed nothing a player should know.
+inline void StripNotice(const char* host, int stripped, int locked, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return;
+    out[0] = 0;
+    const char* h = host && host[0] ? host : "The host";
+    if (stripped > 0) std::snprintf(out, cap, "%s carries the order cargo", h);
+    else if (locked > 0) std::snprintf(out, cap, "%s carries the order cargo; your copy is locked", h);
+}
+
+// ---------------------------------------------------------------- round 40 (M6 G55): the partner's cargo condition
+// Each carried piece's two wear values as the game's own rate getters compute them (DSBaggage2 exports, byte-checked in
+// partner_gear.cpp): GetContentsLifeRate 0x142CD1FE0 = +0x34 / list item ContentsDurability (u32 +0x54), GetCoatingLifeRate
+// 0x142CD1F90 = +0x30 / list item CaseDurability (u32 +0x58), each clamped to 0..1 (0 when the durability is 0). On the wire
+// (STC1's condition trailer, pose_wire.hpp) each is one byte: 0..kCondFull in half-percent steps, kCondUnknown when not read.
+inline constexpr std::uint8_t kCondFull = 200;
+inline constexpr std::uint8_t kCondUnknown = 0xFF;
+// `value`: the piece's float; `durability`: the list item's u32. Unknown: a durability of 0 (the game's rate is 0 then, but
+// nothing wears: no reading) or a value that is not finite.
+inline std::uint8_t CondByte(float value, std::uint32_t durability) noexcept {
+    if (durability == 0 || !std::isfinite(value)) return kCondUnknown;
+    double r = static_cast<double>(value) / static_cast<double>(durability);
+    r = r < 0 ? 0 : r > 1 ? 1 : r;
+    return static_cast<std::uint8_t>(std::lround(r * kCondFull));
+}
+// The byte as a percentage (-1: unknown or not a condition byte).
+inline double CondPercent(std::uint8_t b) noexcept { return b <= kCondFull ? b * (100.0 / kCondFull) : -1.0; }
+
+// The receiver's watch over the partner's cargo condition (partner_gear.cpp SetPartnerGear): one line per piece when its life
+// or coating moved by kCondStep or more since its last reported value, reached 0 or became (un)known. Keyed by the layout hash
+// and the item index: a new layout (a piece picked up, dropped, delivered) starts over without lines (its pieces' first
+// values are the baseline; `fresh` says so, with how many are worn).
+inline constexpr std::uint8_t kCondStep = 10;  // 5 %
+inline constexpr unsigned kCondItems = 56;     // wire::kMaxGearItems
+struct CondChange {
+    unsigned item = 0;
+    std::uint8_t model = 0;
+    std::uint8_t life_was = kCondUnknown, life = kCondUnknown;
+    std::uint8_t coat_was = kCondUnknown, coat = kCondUnknown;
+};
+inline bool CondMoved(std::uint8_t was, std::uint8_t now) noexcept {
+    if (was == now) return false;
+    if (was == kCondUnknown || now == kCondUnknown) return true;
+    if (now == 0) return true;
+    return (was > now ? was - now : now - was) >= kCondStep;
+}
+struct CondWatch {
+    bool have = false;
+    std::uint16_t layout = 0;
+    unsigned n = 0;
+    std::uint8_t life[kCondItems] = {}, coat[kCondItems] = {};
+    // `is_cargo[i]`, `model[i]`, `life[i]`, `coat[i]` for the frame's n items. Returns how many changes went to out (at most cap);
+    // `fresh`: this frame started a new layout (no changes then), `worn`: its pieces under full life or coating.
+    int Step(std::uint16_t lay, unsigned count, const bool* is_cargo, const std::uint8_t* model, const std::uint8_t* l, const std::uint8_t* c,
+             CondChange* out, int cap, bool* fresh = nullptr, int* worn = nullptr) noexcept {
+        if (count > kCondItems) count = kCondItems;
+        const bool restart = !have || lay != layout || count != n;
+        if (fresh) *fresh = restart;
+        int k = 0, w = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            if (!is_cargo[i]) {
+                life[i] = coat[i] = kCondUnknown;
+                continue;
+            }
+            if ((l[i] != kCondUnknown && l[i] < kCondFull) || (c[i] != kCondUnknown && c[i] < kCondFull)) ++w;
+            if (restart) {
+                life[i] = l[i], coat[i] = c[i];
+                continue;
+            }
+            const bool ml = CondMoved(life[i], l[i]), mc = CondMoved(coat[i], c[i]);
+            if (!ml && !mc) continue;
+            if (k < cap && out) {
+                CondChange& o = out[k];
+                o.item = i, o.model = model[i];
+                o.life_was = life[i], o.life = l[i], o.coat_was = coat[i], o.coat = c[i];
+            }
+            ++k;
+            if (ml) life[i] = l[i];
+            if (mc) coat[i] = c[i];
+        }
+        have = true, layout = lay, n = count;
+        if (worn) *worn = w;
+        return k < cap ? k : cap;
+    }
+    void Reset() noexcept { have = false, n = 0; }
+};
 
 }  // namespace st::cargorules

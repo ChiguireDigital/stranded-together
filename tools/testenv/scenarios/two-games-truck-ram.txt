@@ -1,0 +1,85 @@
+# Round 45 (M11 G99) gate: a host MULE truck rams the guest, the hit is relayed. The host's MULE truck is her V3 follower on her
+# screen (vehicle_mule_v3 / vehicle_mule_seat at their defaults); her game runs its MULE truck attack VehicleTackle 0x157 on her
+# real Sam through the vehicle hits' direct path (enemy_truck_rams=1, the default; amount 100) when the truck reaches her at over
+# 15 km/h, and reports each hit to the host (STH1 crash 2, only to a host whose scene CAPS say kCap2TruckRam). Same place as
+# two-games-truck-v3-seated (the MULE Camp Southwest of Lake Knot City; the calm patrol boards about 50 s after the goto).
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-truck-ram -SeedSaves complete-100 -GuestSeed profile-only -Id g99-ram
+# Steps: the keys and the rams line on both; V3 live; the patrol boards and drives; her Sam put 6 m, then 7 m in front of the
+#   truck's origin (its bumper about 2 m from her: the host's MULE braked for her partner body from 9 m in run 021328; a real ram
+#   when the truck keeps on: "seen by Sam's damage handler" / "the health drop"); then one forced ram call
+#   (vehicle_hit 3: the same direct path, the crash sphere) so the relay is always exercised; the hit line on the guest and the
+#   STH1 report on the host; the counters.
+# covers: vehicle-mule vehicle-hit
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] ride_together=.* enemy_truck_rams=1
+@guest waitlog 5 \[config\] ride_together=.* enemy_truck_rams=1
+@guest waitlog 5 \[vhit\] MULE truck rams \(G99\) ON \(guest\)
+waitlog 5 \[vhit\] MULE truck rams \(G99\) OFF: the host
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+waitlog 30 \[truckv3\] v3 host: LIVE
+@guest waitlog 30 \[truckv3\] v3 guest: LIVE
+screenshot 01-host-calm
+@guest screenshot 01-guest-calm
+# ---- the patrol boards: the host sends its truck as DRIVE frames, the guest follows it
+waitlog 150 \[truckv3\] v3 host: truck 0x0200(0F|10) MULE 0x[0-9A-F]+ drives it: DRIVE frames to the guest \(#1;
+@guest waitlog 15 \[truckv3\] v3 guest: truck 0x0200(0F|10): the host's MULE drives it: followed here
+@guest waitlog 15 \[vdrive\] follower of truck 0x0200(0F|10) attached #1:
+wait 10000
+# ---- a real ram: her Sam 9 m in front of the moving truck, facing it (twice)
+@guest action vehicle_hit 13 6
+wait 400
+screenshot 02-host-ram-a
+@guest screenshot 02-guest-ram-a
+wait 3500
+@guest screenshot 03-guest-after-a
+screenshot 03-host-after-a
+@guest action vehicle_hit 0
+wait 4000
+@guest action vehicle_hit 13 7
+wait 400
+@guest screenshot 04-guest-ram-b
+screenshot 04-host-ram-b
+wait 3500
+@guest action vehicle_hit 0
+# ---- the forced ram call (the same direct path with the truck's MULE attack; the relay always runs)
+@guest action vehicle_hit 3
+# (review fix: the real rams above log the same hit / report lines, so these matched ram #1's in run 20261206-022239. The forced
+# call's own hit line ends "seen by the test (one call)"; the host's report of it comes after that line: waitnew from here)
+@guest waitlog 10 \[vhit\] MULE truck 0x0200(0F|10) \(the host's MULE drives it\) hit Sam \(#[0-9]+, ram #[0-9]+\): attack 0x157 speed [0-9.]+ km/h health [0-9.]+ -> [0-9.]+ .*seen by the test \(one call\)
+waitnew 10 \[vhit\] the partner's game reports \(#[0-9]+, ram #[0-9]+\) our MULE truck 0x0200(0F|10) \(a MULE of ours drives it\) hit their Sam: attack 0x157 \(direct\)
+@guest screenshot 05-guest-forced
+screenshot 05-host-forced
+wait 3000
+@guest action vehicle_hit 0
+@guest waitnew 5 \[vhit\] rams: MULE truck rams ON; calls [1-9][0-9]*, hits [1-9][0-9]*; STH1 ram reports sent [1-9][0-9]*, not sent 0
+action vehicle_hit 0
+waitnew 5 \[vhit\] rams: MULE truck rams OFF: the host .* received [1-9][0-9]*
+@guest action enemy_sync 0
+@both action truck_v3 3
+@both action vehicle_drive 0
+screenshot 06-host-end
+@guest screenshot 06-guest-end
+# ---- off
+nolog \[vhit\].*FAULT
+@guest nolog \[vhit\].*FAULT
+nolog \[vshare\] FAULT
+@guest nolog \[vshare\] FAULT
+nolog \[vdrive\] FAULT
+@guest nolog \[vdrive\] FAULT
+nolog \[enemy\] FAULT
+@guest nolog \[enemy\] FAULT
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest nolog \[vhit\] MULE truck rams: the host does not take the ram reports
+@guest quit
+wait 3000
+quit

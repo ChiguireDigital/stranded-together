@@ -1,0 +1,141 @@
+# Round 45 (M11 G91 + G100; docs/enemy-sync.md 36): a tie-up that holds 60 s or more, the bola's fallback, a carried down MULE.
+# Camp ownership pinned OFF (ini enemy_owner=0), so every MULE of the camp is a host-owned frozen mirror on her side and the host
+# decides its outcome. At the MULE Camp Southwest of Lake Knot City (cp 04004), every MULE resurrected, both Sams invulnerable.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-restrain-real -SeedSaves complete-100 -GuestSeed profile-only -Id r45-restrain
+# Steps:
+#   B the bola's fallback (deterministic): her Sam 1.5 m from her mirror of 02029, `enemy_restrain 0 3` (a synthetic bola HIT,
+#     attack 0x102, through the capture path: held, watched 1.5 s, no native bit on a frozen copy, sent as kind 5 k 2). The host's
+#     setter k 2, its readback, then the tie keep: the restraint gauge filled once (the line names the type's decay flag: whether
+#     the game itself would untie it), kept full; `t=60 s: still restrained` on the host and her OUTCOME table still restrained
+#     after 60 s (the round-23 runs untied at about 22 s); the keep over after 60 s.
+#   C the carried down MULE (test states, inside B's 60 s): `enemy_sync 12 2` on the host (the tied MULE reported carried by his
+#     Sam: a CORPSE entry flagged kCorpseDown): her mirror hidden here, kept frozen; `enemy_sync 12 1` (put down): shown again,
+#     his frames place it. Then a real carry is tried (optional): his Sam 1.2 m from it, Y held (the game's pick-up).
+#   A the Bola Gun Lv2 given to her (dev_give, logged); a real bola shot is not driven (the wheel page holding it is not reached
+#     by the virtual pad; run 20261206-003015).
+# covers: enemy-restrain enemy-hits
+role host
+graphics low
+timeout 360
+launcherini local-test
+# round 26 (docs/enemy-sync.md 14.19): the round-25 keys default on now; pinned off as in the other camp scenarios
+ini enemy_m2_probes=0
+ini enemy_take_know=0
+ini enemy_take_camp=0
+ini enemy_ticket_return=0
+ini enemy_single_hold_vehicle=0
+ini enemy_single_rule=0
+ini enemy_take_role=0
+ini enemy_take_face=0
+# host-owned mirrors only
+ini enemy_owner=0
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] enemy_tie_keep=60 enemy_carry=1
+@guest waitlog 5 \[config\] enemy_tie_keep=60 enemy_carry=1
+waitlog 5 \[config\] enemy_restrain_relay=1 enemy_replay_flush=1
+@guest waitlog 5 \[config\] enemy_restrain_relay=1 enemy_replay_flush=1
+waitlog 30 \[enemy\] hits: outcome carry checks ok
+@guest waitlog 30 \[enemy\] hits: outcome carry checks ok
+waitlog 30 \[enemy\] tie keep: byte checks 3/3 ok \(enemy_tie_keep=60
+@guest waitlog 30 \[enemy\] tie keep: byte checks 3/3 ok \(enemy_tie_keep=60
+waitlog 5 \[enemy\] carried down MULEs: on
+@guest waitlog 5 \[enemy\] carried down MULEs: on
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+wait 4000
+?@both action dev_god 2
+@both action dev_enemies 1
+waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+@guest waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+action enemy_probe 5 1
+@guest action enemy_probe 5 1
+waitlog 40 \[enemy\] sync on \(host\)
+@guest waitlog 40 \[enemy\] sync on \(guest\)
+@guest waitlog 30 \[enemy\] mirror on id=
+waitlog 30 \[enemy\] hits on \(host\)
+@guest waitlog 30 \[enemy\] hits on \(guest\)
+@guest waitlog 30 \[enemy\] restrain relay on:
+waitlog 30 \[enemy\] corpses: the partner takes them
+waitlog 30 \[enemy\] carried down MULEs: the partner takes them \(kCap2EnemyCarry\)
+wait 4000
+# ---- B, the bola's fallback and the tie keep: her Sam 1.5 m from her mirror of 02029, a synthetic bola HIT through the capture path
+@guest action enemy_look 0x2029 1.5 0.5
+wait 800
+@guest action enemy_restrain 0 3
+@guest waitnew 5 \[enemy\] restrain watch id=02029 opened: bola HIT #[0-9]+ \(attack 0x102 .*the fallback's evidence.*\[enemy_restrain test\]
+@guest waitlog 10 \[enemy\] restrain HIT sent #[0-9]+ id=02029 k 2 \(bola \(test\); test \(enemy_restrain\)\): to the host
+waitlog 10 \[enemy\] restrain HIT #[0-9]+ id=02029 from the guest \(bola \(test\); test \(enemy_restrain\)\): outcome setter k 2 (called|deferred)
+@guest waitlog 15 \[enemy\] OUTCOME id=02029 none -> restrained ver [0-9]+ \(cause guest;
+waitlog 5 \[enemy\] OUTCOME id=02029 none -> restrained \(cause guest HIT #[0-9]+, bola \(test\)\): read back 1 s after the setter k 2
+waitlog 5 \[enemy\] tie keep id=02029 on \(HIT #[0-9]+ from the guest, bola \(test\)\)
+waitlog 5 \[enemy\] tie keep id=02029: gauge [0-9.]+ -> [0-9.]+ of [0-9.]+ \((filled|full already)
+wait 700
+screenshot 05-host-tied
+@guest screenshot 05-guest-tied
+# ---- C, the carried down MULE (test states on the host): carried -> her mirror hidden; put down -> shown again
+wait 4000
+action enemy_sync 12 2 0
+waitnew 5 \[enemy\] enemy_sync 12: down MULE id=02029 \(restrained\) reported as carried by the host's Sam
+waitlog 5 \[enemy\] carried down MULE id=02029 on the host \(restrained\): new -> carried by the host's Sam .*a TEST state
+@guest waitlog 10 \[enemy\] carried down MULE id=02029: the host's is carried by the host's Sam .*a test state
+@guest waitlog 5 \[enemy\] carried down MULE id=02029: hidden here while the host's Sam carries it \(restrained there
+@guest waitlog 5 \[enemy\] corpse id=02029 hidden here, kept frozen \(a down MULE carried by the host's Sam
+wait 1000
+@guest screenshot 06-guest-carried-hidden
+action enemy_sync 12 1 0
+waitnew 5 \[enemy\] enemy_sync 12: down MULE id=02029 \(restrained\) reported as lying
+@guest waitnew 10 \[enemy\] carried down MULE id=02029: shown again at the drop
+wait 1500
+@guest screenshot 07-guest-put-down
+@guest action enemy_sync 12
+@guest waitnew 5 \[enemy\] carried down MULEs \(guest\): on; .*hides 1, shown again 1
+action enemy_sync 12 -1
+waitnew 5 \[enemy\] enemy_sync 12 -1: 1 carried-MULE test state\(s\) cleared
+# a real carry (stills only; run 20261206-003015: the game offers "Kick" (X) next to a tied MULE, no pick-up, so Y did nothing):
+# his Sam 1.2 m from it, Y held; the carried-MULE line comes only if the game picks it up (enemy_sync 12 then counts it)
+?action enemy_look -9 1.2 0.5
+wait 800
+?pad Y 1500
+wait 2000
+?screenshot 08-host-carry-try
+?@guest screenshot 08-guest-carry-try
+pad none 0
+# ---- B again: the tie held 60 s (the round-23 runs untied at about 22 s), the keep over after it
+waitlog 75 \[enemy\] tie keep id=02029 t=60 s: still restrained
+@guest action enemy_sync 4
+@guest waitnew 5 \[enemy\] outcome id=02029 restrained ver
+screenshot 09-host-tied-60s
+@guest screenshot 09-guest-tied-60s
+waitlog 10 \[enemy\] tie keep id=02029: the keep is over after 6[0-9]\.[0-9] s \(enemy_tie_keep=60; outcome now restrained
+action enemy_sync 0
+waitnew 5 \[enemy\] tie keep \(round 45\): on \(enemy_tie_keep=60 s\); started 1, fills 1, .*over 1, untied in the game 0, lost 0, faults 0
+nolog \[enemy\] tie keep id=[0-9A-F]{5}: untied in the game
+nolog \[enemy\] tie keep id=[0-9A-F]{5}: the gauge write FAULTED
+# ---- A, a real bola (evidence only): the Bola Gun Lv2 given to her pack (dev_give, logged). Run 20261206-003015 tried her
+# equipment wheel's lower slots (dpad right + stick): page 1/2 holds the tools (the repair spray), the gun never came to her hands,
+# so no real bola reached a copy; the fallback (B) is what is proven
+?@guest action dev_give 0 641945777
+?@guest waitnew 25 \[dev\] give Bola Gun \(Lv\. 2\): [0-9]+/[0-9]+ arrived
+@guest action enemy_sync 0
+# ---- off
+@both action enemy_sync 2
+waitlog 5 \[enemy\] sync off \(debug action\)
+@guest waitlog 5 \[enemy\] sync off \(debug action\)
+nolog \[enemy\] FAULT
+@guest nolog \[enemy\] FAULT
+nolog \[enemy\] hits FAULT
+@guest nolog \[enemy\] hits FAULT
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+nolog restrain HIT #[0-9]+ id=[0-9A-F]{5} from the guest refused
+nolog \[enemy\] restrain readback id=
+nolog \[enemy\] camp (cp|loose) [0-9A-F]+ -> (guest|host)
+action enemy_probe 5 0
+?@both action dev_god 0
+@guest quit
+wait 3000
+quit

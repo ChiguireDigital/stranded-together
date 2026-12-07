@@ -1,5 +1,6 @@
 // The carried cargo on the other screen, the pure part (native/mod/cargo_rules.hpp): which carried pieces are sent with which
 // model byte, and what the receiver draws for it (docs/real-partner-body.md section 39). No game.
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -33,6 +34,12 @@ void TestModels() {
     CHECK(ModelFromCase(0, 17, 0) == 27);
     CHECK(ModelFromCase(0, 18, 0) == 30);
     CHECK(ModelFromCase(1, 4, 0) == kNone);
+    // round 40 (M6 G54): case 13 (Delicate) is drawn as Normal by size (it was kNone: invisible)
+    CHECK(ModelFromCase(0, 13, 0) == 1);
+    CHECK(ModelFromCase(0, 13, 1) == 2);
+    CHECK(ModelFromCase(0, 13, 2) == 3);
+    CHECK(ModelFromCase(1, 13, 1) == 5);
+    CHECK(SendModel(1, 0, 13, 1, true) == 2 && SendModel(6, 0, 13, 0, false) == 1);
     CHECK(DeliveryCase(0) && DeliveryCase(1) && DeliveryCase(9) && DeliveryCase(13) && DeliveryCase(17) && DeliveryCase(18));
     CHECK(!DeliveryCase(2) && !DeliveryCase(4) && !DeliveryCase(12) && !DeliveryCase(10));
 }
@@ -82,7 +89,8 @@ void TestReceive() {
     CHECK(ExactModel(kExact | 14) == 14);
     CHECK(ExactModel(kExact | 0) == 0);
     CHECK(ExactModel(kExact | 30) == 30);
-    CHECK(ExactModel(kExact | 31) == -1);
+    CHECK(ExactModel(kExact | 31) == 31);  // round 40 (M6 G51): the body bag (DeadBodyBagModelResources[0])
+    CHECK(ExactModel(kExact | 32) == -1);
     CHECK(ExactModel(0xFE) == -1);
     CHECK(ExactModel(kNone) == -1);
     CHECK(ExactModel(15) == -1);
@@ -108,7 +116,8 @@ void TestReceive() {
         CHECK(ReceiverDraw(kNone, on) == Draw::unknown);
         CHECK(ReceiverDraw(31, on) == Draw::none);
         CHECK(ReceiverDraw(0x7F, on) == Draw::none);
-        CHECK(ReceiverDraw(kExact | 31, on) == Draw::none);
+        CHECK(ReceiverDraw(kExact | 31, on) == (on ? Draw::exact : Draw::none));  // the body bag (an older receiver: none)
+        CHECK(ReceiverDraw(kExact | 32, on) == Draw::none);
         CHECK(ReceiverDraw(0xFE, on) == Draw::none);
     }
     // a sender's waist piece is drawn only by a receiver with waist_cargo on; a delivery by any
@@ -123,6 +132,291 @@ void TestNames() {
     CHECK(std::strcmp(ModelName(99), "?") == 0);
     CHECK(IsWaist(4) && IsWaist(5) && !IsWaist(1) && !IsWaist(6));
 }
+void TestGameModel() {
+    // round 40 (M6 G54): the game's chooser FUN_142C5AD70, branch for branch
+    // Normal / Delicate / LivingThing: by size, personal 4..6
+    for (std::uint8_t k : {std::uint8_t{0}, std::uint8_t{13}, std::uint8_t{16}}) {
+        CHECK(GameModel(k, 0, 0, false, 1) == 1);
+        CHECK(GameModel(k, 1, 0, false, 1) == 2);
+        CHECK(GameModel(k, 2, 0, false, 1) == 3);
+        CHECK(GameModel(k, 0, 0, true, 1) == 4);
+        CHECK(GameModel(k, 1, 0, true, 1) == 5);
+        CHECK(GameModel(k, 2, 0, true, 1) == 6);
+        CHECK(GameModel(k, 5, 0, false, 1) == 1);  // an unknown volume: small
+        CHECK(GameModel(k, 3, 0, true, 1) == 13);  // volume 3: the barrel
+    }
+    // volume 3: Material -> MaterialBarrel, a bomb -> BombBarrel, else Barrel
+    CHECK(GameModel(9, 3, 0, false, 1) == 21);
+    CHECK(GameModel(0, 3, 3, false, 1) == 22);
+    CHECK(GameModel(2, 3, 3, false, 1) == 22);
+    CHECK(GameModel(2, 3, 0, false, 1) == 13);
+    // ToxicGas: PoisonGas at any volume (before the volume-3 branch)
+    CHECK(GameModel(18, 0, 0, false, 1) == 30 && GameModel(18, 3, 3, false, 1) == 30);
+    CHECK(GameModel(1, 0, 0, false, 1) == 13 && GameModel(1, 2, 0, true, 1) == 13);  // LiquidOnly
+    CHECK(GameModel(2, 0, 0, false, 1) == 15 && GameModel(2, 1, 0, false, 1) == 16 && GameModel(2, 2, 0, false, 1) == 17 && GameModel(2, 4, 0, false, 1) == 17);
+    CHECK(GameModel(9, 0, 0, false, 1) == 18 && GameModel(9, 1, 0, false, 1) == 19 && GameModel(9, 2, 0, false, 1) == 20);
+    CHECK(GameModel(9, 4, 0, true, 1) == 4);  // Material of another volume: the default branch
+    CHECK(GameModel(10, 0, 0, false, 1) == 11);
+    CHECK(GameModel(11, 0, 0, false, 1) == 7);
+    CHECK(GameModel(12, 0, 0, false, 1) == 14 && GameModel(12, 2, 0, false, 1) == 14);
+    CHECK(GameModel(17, 0, 0, false, 1) == 27);
+    CHECK(GameModel(17, 1, 0, false, 1) == 2);  // SmallDelicate of another volume: the default branch
+    CHECK(GameModel(6, 0, 0, false, 1) == kBodyBag && GameModel(6, 4, 0, false, 506360244u) == kBodyBag);  // BodyBag: DeadBodyBagModelResources[0]
+    CHECK(std::strcmp(ModelName(kBodyBag), "DeadBodyBag") == 0);
+    CHECK(GameModel(19, 0, 0, false, 1) == kNone && GameModel(200, 1, 0, false, 1) == kNone);
+    // the NameCode branches come first: small material, half-life cube; never-personal codes
+    CHECK(GameModel(0, 2, 0, true, 0x093F5C71u) == 18 && GameModel(18, 0, 0, false, 0x3CCE486Du) == 18);
+    CHECK(GameModel(0, 3, 3, false, 0x03E867FCu) == 29 && GameModel(9, 0, 0, false, 0x361973E0u) == 29);
+    CHECK(GameModel(0, 1, 0, true, 0x1A8B69F4u) == 2 && GameModel(13, 2, 0, true, 0x3C2A8E1Cu) == 3);
+    // every model it returns is one of the 31 and named
+    for (unsigned k = 0; k < 20; ++k)
+        for (unsigned v = 0; v < 6; ++v)
+            for (bool p : {false, true}) {
+                const std::uint8_t m = GameModel(static_cast<std::uint8_t>(k), static_cast<std::uint8_t>(v), 0, p, 1);
+                CHECK(m == kNone || ((m < kModels || m == kBodyBag) && std::strcmp(ModelName(m), "?") != 0));
+            }
+    // the v0.7 approximation agrees with the game for Normal / Delicate S..L
+    for (std::uint8_t k : {std::uint8_t{0}, std::uint8_t{13}})
+        for (std::uint8_t v = 0; v < 3; ++v) CHECK(ModelFromCase(0, k, v) == GameModel(k, v, 0, false, 1));
+}
+
+void TestSendExact() {
+    // round 40 (M6 G54): to a partner whose frames carry kGearCargoExactCap every piece is its own model, any carrier slot
+    Piece p;
+    p.kase = 0, p.vol = 1;
+    for (std::uint8_t slot = 1; slot <= 7; ++slot) {
+        p.slot_type = slot;
+        CHECK(SendModelFor(p, true, true, true) == (kExact | 2));
+    }
+    p.slot_type = 0;
+    CHECK(SendModelFor(p, true, true, true) == kNone);
+    p.slot_type = 8;
+    CHECK(SendModelFor(p, true, true, true) == kNone);
+    // the arms and hands: a Delicate piece, a weapon case; a ladder in a hand is the held_items clone's (not sent), on an arm sent
+    p = Piece{};
+    p.slot_type = 2, p.kase = 13, p.vol = 0;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 1));
+    p.slot_type = 7, p.kase = 2, p.vol = 1;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 16));
+    p.slot_type = 6, p.kase = 12, p.vol = 0;
+    CHECK(SendModelFor(p, true, true, true) == kNone);
+    p.slot_type = 3;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 14));
+    // personal (the piece's bit, not the attribute), contents, NameCode
+    p = Piece{};
+    p.slot_type = 1, p.kase = 0, p.vol = 2, p.attr = 0, p.personal = true;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 6));
+    p.vol = 3, p.contents = 3;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 22));
+    p.vol = 0, p.contents = 0, p.name_code = 0x10B89408u;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 29));
+    // the special cases: SmallDelicate, ToxicGas, LiquidOnly, Material, LivingThing, the construction machine
+    p = Piece{};
+    p.slot_type = 1;
+    p.kase = 17;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 27));
+    p.kase = 18;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 30));
+    p.kase = 1;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 13));
+    p.kase = 9, p.vol = 2;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 20));
+    p.kase = 16, p.vol = 1;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 2));
+    p.kase = 11, p.vol = 0;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 7));
+    // round 40 (M6 G51): the body bag, its own model (31)
+    p.kase = 6, p.vol = 4;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | kBodyBag));
+    CHECK(SendModelFor(p, true, true, false) == SendModel(p.slot_type, p.attr, 6, 4, true, true));  // an older partner: as before
+    // a bomb (contents 3) of volume 3: 22 BombBarrel (the nuke, 00270)
+    p.kase = 0, p.vol = 3, p.contents = kContentsBomb;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 22));
+    CHECK(std::strcmp(ModelName(22), "BombBarrel") == 0);
+    // living cargo (case 16, volume 2, contents 6): NormalLarge like any case 16 of volume 2
+    p.kase = 16, p.vol = 2, p.contents = 6;
+    CHECK(SendModelFor(p, true, true, true) == (kExact | 3));
+    p.contents = 0;
+    // not sent: equipment, the cart, the other cases
+    for (std::uint8_t k : {std::uint8_t{3}, std::uint8_t{4}, std::uint8_t{5}, std::uint8_t{7}, std::uint8_t{8}, std::uint8_t{10},
+                           std::uint8_t{14}, std::uint8_t{15}, std::uint8_t{19}}) {
+        p.kase = k;
+        CHECK(SendModelFor(p, true, true, true) == kNone);
+    }
+    // without the partner's flag (a build before round 40, or its cargo_exact / waist_cargo off): exactly SendModel's values
+    for (std::uint8_t slot = 0; slot <= 8; ++slot)
+        for (std::uint8_t k = 0; k <= 19; ++k)
+            for (std::uint8_t v = 0; v <= 4; ++v)
+                for (int w = 0; w < 2; ++w)
+                    for (int a = 0; a < 2; ++a) {
+                        Piece q;
+                        q.slot_type = slot, q.kase = k, q.vol = v, q.attr = 1, q.personal = true, q.contents = 3, q.name_code = 0x03E867FCu;
+                        CHECK(SendModelFor(q, w != 0, a != 0, false) == SendModel(slot, 1, k, v, w != 0, a != 0));
+                    }
+    // our own waist_cargo off: the old values even to a partner with the flag (never an exact model)
+    p = Piece{};
+    p.slot_type = 2, p.kase = 0, p.vol = 1;
+    CHECK(SendModelFor(p, false, true, true) == 2);
+    p.kase = 2;
+    CHECK(SendModelFor(p, false, true, true) == kNone);
+    // every exact value round-trips to the receiver
+    for (std::uint8_t slot = 1; slot <= 7; ++slot)
+        for (std::uint8_t k = 0; k <= 18; ++k)
+            for (std::uint8_t v = 0; v <= 3; ++v) {
+                Piece q;
+                q.slot_type = slot, q.kase = k, q.vol = v;
+                const std::uint8_t m = SendModelFor(q, true, true, true);
+                if (m == kNone) continue;
+                CHECK(ReceiverDraw(m, true) == Draw::exact);
+                CHECK(ExactModel(m) == GameModel(k, v, 0, false, 0));
+            }
+}
+
+void TestFallback() {
+    // a refused / unavailable baggage model: the cutscene case of the same model, never a case at the hip for the hip crates
+    CHECK(CutsceneFallback(kExact | 2) == 2);
+    CHECK(CutsceneFallback(kExact | 27) == 27);
+    CHECK(CutsceneFallback(kExact | 30) == 30);
+    CHECK(CutsceneFallback(kExact | 13) == 13);
+    CHECK(CutsceneFallback(kExact | 14) == kNone);
+    CHECK(CutsceneFallback(kExact | 15) == kNone && CutsceneFallback(kExact | 16) == kNone && CutsceneFallback(kExact | 17) == kNone);
+    CHECK(CutsceneFallback(2) == kNone && CutsceneFallback(kNone) == kNone && CutsceneFallback(kExact | 31) == kNone);
+    CHECK(std::strcmp(ModelName(27), "SmallDelicate") == 0 && std::strcmp(ModelName(30), "PoisonGas") == 0 && std::strcmp(ModelName(2), "NormalMiddle") == 0);
+    CHECK(CarrySlot(1) && CarrySlot(7) && !CarrySlot(0) && !CarrySlot(8) && IsArm(2) && IsArm(3) && !IsArm(4) && IsHand(6) && IsHand(7) && !IsHand(5));
+}
+
+void TestStrip() {
+    // round 40 (M6 G50): her copy of the host's order cargo
+    CHECK(GearCase(2) && GearCase(4) && GearCase(10) && GearCase(12));
+    CHECK(!GearCase(0) && !GearCase(1) && !GearCase(9) && !GearCase(13));
+    CHECK(OrderIdOf(0) == 0 && OrderIdOf(20) == 20 && OrderIdOf(0x100000000ull) == 0 && OrderIdOf(0xFFFFFFFFull) == 0xFFFFFFFFu);
+    // Order 2's morphine: attribute 0, case 0, order 20
+    CHECK(Classify(0, 0, 20) == Verdict::order);
+    CHECK(Classify(1, 0, 20) == Verdict::personal);   // Personal
+    CHECK(Classify(0, 4, 20) == Verdict::gear);       // an equipment case is never stripped
+    CHECK(Classify(0, 0, 0) == Verdict::no_order);    // a lost piece or her own pickup
+    CHECK(Classify(0, 0, 0x7FF600001234ull) == Verdict::no_order);  // a pointer-like value is no order id
+    CHECK(std::strcmp(VerdictName(Verdict::order), "order cargo") == 0);
+    // round 40 (M6 G51-G53): the story cargo. A body bag or a bomb is the host's even with no order link (her copy would
+    // be a second corpse timer / a second bomb in her world); living cargo with no order is her own like any piece.
+    CHECK(StoryOf(6, 0) == Story::body_bag && StoryOf(16, 6) == Story::living && StoryOf(0, kContentsBomb) == Story::bomb);
+    CHECK(StoryOf(13, 3) == Story::bomb && StoryOf(16, 0) == Story::living && StoryOf(0, 0) == Story::none && StoryOf(0, 6) == Story::none);
+    CHECK(StoryOf(6, 3) == Story::body_bag);  // the case decides first
+    CHECK(Hazard(Story::body_bag) && Hazard(Story::bomb) && !Hazard(Story::living) && !Hazard(Story::none));
+    CHECK(std::strcmp(StoryName(Story::body_bag), "body bag") == 0 && std::strcmp(StoryName(Story::bomb), "bomb") == 0 &&
+          std::strcmp(StoryName(Story::living), "living cargo") == 0);
+    CHECK(Classify(0, 6, 30) == Verdict::order);            // Ep1 Order 3's body bag (mission 30): order cargo
+    CHECK(Classify(0, 6, 0) == Verdict::hazard);            // a body bag with no order link: still the host's
+    CHECK(Classify(0, 0, 0, kContentsBomb) == Verdict::hazard);   // a bomb with no order link
+    CHECK(Classify(0, 0, 270, kContentsBomb) == Verdict::order);  // the nuke (mission 00270)
+    CHECK(Classify(0, 16, 0, kContentsLiving) == Verdict::no_order);   // living cargo, no order: hers
+    CHECK(Classify(0, 16, 430, kContentsLiving) == Verdict::order);    // Mama's (00430)
+    CHECK(Classify(1, 6, 0) == Verdict::personal && Classify(0, 4, 0, kContentsBomb) == Verdict::gear);
+    CHECK(HostOwned(Verdict::order) && HostOwned(Verdict::hazard) && !HostOwned(Verdict::no_order) && !HostOwned(Verdict::gear) &&
+          !HostOwned(Verdict::personal));
+    {
+        const char* why = nullptr;
+        CHECK(Decide(Verdict::hazard, StripMode::strip, false, true, 1, &why) == Act::strip && why == nullptr);
+        CHECK(Decide(Verdict::hazard, StripMode::lock, false, true, 1) == Act::lock);
+        CHECK(Decide(Verdict::hazard, StripMode::off, false, true, 1) == Act::logged);
+        CHECK(Decide(Verdict::hazard, StripMode::strip, false, false, 1) == Act::lock);  // bytes off: locked, never deleted blind
+    }
+    CHECK(StripModeOf(0) == StripMode::off && StripModeOf(1) == StripMode::strip && StripModeOf(2) == StripMode::lock);
+    CHECK(StripModeOf(7) == StripMode::strip);
+    CHECK(DeleteTakesState(1) && DeleteTakesState(2) && DeleteTakesState(8));
+    CHECK(!DeleteTakesState(0) && !DeleteTakesState(3) && !DeleteTakesState(4));
+    const char* why = "x";
+    CHECK(Decide(Verdict::personal, StripMode::strip, false, true, 1, &why) == Act::keep && why == nullptr);
+    CHECK(Decide(Verdict::gear, StripMode::strip, true, false, 0) == Act::keep);
+    CHECK(Decide(Verdict::no_order, StripMode::lock, false, true, 1) == Act::keep);
+    CHECK(Decide(Verdict::order, StripMode::strip, false, true, 1, &why) == Act::strip && why == nullptr);
+    CHECK(Decide(Verdict::order, StripMode::strip, false, true, 8) == Act::strip);
+    CHECK(Decide(Verdict::order, StripMode::off, false, true, 1, &why) == Act::logged && why);
+    CHECK(Decide(Verdict::order, StripMode::lock, false, true, 1, &why) == Act::lock && why);
+    CHECK(Decide(Verdict::order, StripMode::strip, true, true, 1, &why) == Act::lock && why);    // broke before
+    CHECK(Decide(Verdict::order, StripMode::strip, false, false, 1, &why) == Act::lock && why);  // bytes off
+    CHECK(Decide(Verdict::order, StripMode::strip, false, true, 4, &why) == Act::lock && why);   // state the request drops
+    CHECK(std::strcmp(ActName(Act::strip), "stripped") == 0);
+    // the order after a strip
+    CHECK(OrderRunning(4) && OrderRunning(0x800) && !OrderRunning(0) && !OrderRunning(8));
+    CHECK(StripBroke(4, 0) && StripBroke(4, 8) && StripBroke(0x800, 2));
+    CHECK(!StripBroke(4, 4) && !StripBroke(4, 0x800) && !StripBroke(0, 0) && !StripBroke(2, 0));
+    // the pass: once per load, after the world settles
+    {
+        LoadWatch w;
+        CHECK(!LoadPassDue(w, false, 0, 0, 4000));
+        CHECK(!LoadPassDue(w, true, 0, 1000, 4000));   // ready from 1000
+        CHECK(!LoadPassDue(w, true, 0, 4999, 4000));
+        CHECK(LoadPassDue(w, true, 0, 5000, 4000));     // first world, serial 0
+        CHECK(!LoadPassDue(w, true, 0, 9000, 4000));    // once
+        CHECK(!LoadPassDue(w, false, 0, 9500, 4000));   // a load starts
+        CHECK(!LoadPassDue(w, true, 1, 10000, 4000));   // the next serial
+        CHECK(!LoadPassDue(w, false, 1, 11000, 4000));  // not ready again: the wait restarts
+        CHECK(!LoadPassDue(w, true, 1, 12000, 4000));
+        CHECK(!LoadPassDue(w, true, 1, 15999, 4000));
+        CHECK(LoadPassDue(w, true, 1, 16000, 4000));
+        CHECK(!LoadPassDue(w, true, 1, 30000, 4000));
+        CHECK(!LoadPassDue(w, true, 2, 30000, 4000));   // serial changes while ready (a quick reload)
+        CHECK(LoadPassDue(w, true, 2, 34000, 4000));
+    }
+    char b[96];
+    StripNotice("Fragile", 1, 0, b, sizeof b);
+    CHECK(std::strcmp(b, "Fragile carries the order cargo") == 0);
+    StripNotice("", 0, 2, b, sizeof b);
+    CHECK(std::strcmp(b, "The host carries the order cargo; your copy is locked") == 0);
+    StripNotice(nullptr, 0, 0, b, sizeof b);
+    CHECK(b[0] == 0);
+    StripNotice("H", 1, 0, b, 4);
+    CHECK(std::strlen(b) == 3);
+}
+
+// Round 40 (M6 G55): cargo condition bytes and the receiver's watch of them.
+void TestCond() {
+    // the piece's float over the list item's durability, as the game's rate getters
+    CHECK(CondByte(30000.0f, 30000) == 200 && CondByte(0.0f, 30000) == 0 && CondByte(18000.0f, 30000) == 120);
+    CHECK(CondByte(51000.0f, 30000) == 200 && CondByte(-6000.0f, 30000) == 0);  // clamped like the getters
+    CHECK(CondByte(50.0f, 0) == kCondUnknown);                                   // no durability: unknown (the getter says 0)
+    CHECK(CondByte(std::nanf(""), 100) == kCondUnknown && CondByte(INFINITY, 100) == kCondUnknown);
+    CHECK(CondByte(0.75f, 100) == 2 && CondByte(99.0f, 100) == 198);
+    CHECK(CondPercent(200) == 100.0 && CondPercent(120) == 60.0 && CondPercent(1) == 0.5 && CondPercent(kCondUnknown) < 0);
+    CHECK(!CondMoved(200, 200) && !CondMoved(200, 191) && CondMoved(200, 190) && CondMoved(100, 110));
+    CHECK(CondMoved(kCondUnknown, 200) && CondMoved(200, kCondUnknown) && CondMoved(5, 0) && !CondMoved(0, 0));
+
+    CondWatch w;
+    const bool cargo[4] = {false, true, true, false};
+    const std::uint8_t model[4] = {0, 2, 30, 0};
+    std::uint8_t life[4] = {kCondUnknown, 200, 200, kCondUnknown}, coat[4] = {kCondUnknown, 200, kCondUnknown, kCondUnknown};
+    CondChange ch[4];
+    bool fresh = false;
+    int worn = -1;
+    // the first frame is the baseline: no changes
+    CHECK(w.Step(0x1234, 4, cargo, model, life, coat, ch, 4, &fresh, &worn) == 0 && fresh && worn == 0);
+    // a small wear is not reported, a 5 % step is, against the last reported value
+    life[1] = 195;
+    CHECK(w.Step(0x1234, 4, cargo, model, life, coat, ch, 4, &fresh, &worn) == 0 && !fresh && worn == 1);
+    life[1] = 189;
+    CHECK(w.Step(0x1234, 4, cargo, model, life, coat, ch, 4, &fresh, &worn) == 1);
+    CHECK(ch[0].item == 1 && ch[0].model == 2 && ch[0].life_was == 200 && ch[0].life == 189 && ch[0].coat_was == 200 && ch[0].coat == 200);
+    life[1] = 120;
+    coat[2] = 100;  // unknown -> known: reported
+    CHECK(w.Step(0x1234, 4, cargo, model, life, coat, ch, 4, &fresh, &worn) == 2 && worn == 2);
+    CHECK(ch[0].item == 1 && ch[0].life_was == 189 && ch[0].life == 120 && ch[1].item == 2 && ch[1].coat_was == kCondUnknown && ch[1].coat == 100);
+    // reaching 0 is always reported
+    life[1] = 118;
+    CHECK(w.Step(0x1234, 4, cargo, model, life, coat, ch, 4) == 0);
+    life[1] = 0;
+    CHECK(w.Step(0x1234, 4, cargo, model, life, coat, ch, 4) == 1 && ch[0].life == 0 && ch[0].life_was == 120);
+    // out-of-room changes are counted no further than cap
+    life[1] = 200, coat[2] = 200;
+    CHECK(w.Step(0x1234, 4, cargo, model, life, coat, ch, 1) == 1 && ch[0].item == 1);
+    // another layout or count is a new baseline
+    life[1] = 40;
+    CHECK(w.Step(0x9999, 4, cargo, model, life, coat, ch, 4, &fresh, &worn) == 0 && fresh && worn == 1);
+    CHECK(w.Step(0x9999, 3, cargo, model, life, coat, ch, 4, &fresh) == 0 && fresh);
+    w.Reset();
+    life[1] = 10;
+    CHECK(w.Step(0x9999, 3, cargo, model, life, coat, ch, 4, &fresh) == 0 && fresh);
+}
 }  // namespace
 
 int main() {
@@ -130,6 +424,11 @@ int main() {
     TestSend();
     TestReceive();
     TestNames();
+    TestGameModel();
+    TestSendExact();
+    TestFallback();
+    TestStrip();
+    TestCond();
     std::printf("cargo_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

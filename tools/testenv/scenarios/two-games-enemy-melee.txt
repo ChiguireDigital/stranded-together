@@ -1,0 +1,172 @@
+# Round 45 (M11 G92 + G93 + G97, docs/enemy-sync.md "Round 45: melee, rams, thrown cargo, MULE melee and hit feedback"). At the
+# MULE Camp Southwest of Lake Knot City (cp 04004), the host owns every enemy (enemy_owner=0, as two-games-enemy-hit).
+# G97: her test HIT on the mirror she faces is applied on the host and her game logs "[enemy] hit feedback played" (the host's MULE
+# plays its own hit reaction on his frames; he poses the MULE she hit first). G92: her melee, cargo and ram hits through the
+# capture's own rules (enemy_hit_send <attack> -1 | -2 | -3: OursFor, GuestCapture; a ram sent twice is ONE HIT), then her real
+# pad X punches at 0.8 m from the mirror (the OnHit detour: "her hit on mirror .. melee", PlayerComboA 0x117; her body against the
+# mirror, the Push 0x15E, is contact: dropped, never a HIT, G92 review fix), her own copy untouched (health and
+# stamina 1000). G93: forced strikes of the MULE nearest her body on the host (enemy_tgt 14 9 <attack>; 0 a grab) go through the
+# relay's own send path (scene CAPS kCap2EnemyMelee for the push 0x15E, ElectricZone 0x17B and the grab) and strike her real Sam
+# ("[phit] PHIT applied .. dealt .., her state ..").
+# Launcher Local test files as the launcher writes them (enemy_melee_more=1, enemy_hit_feedback=1 by default).
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-melee -SeedSaves complete-100 -GuestSeed profile-only -Id r45-melee
+# The checks: no enemy / phit FAULT, no byte check failed, no game-server write (the supervisor: 0 writes, the host's saves unchanged).
+# covers: enemy-hits enemy-melee
+role host
+graphics low
+timeout 360
+launcherini local-test
+# round 26 (docs/enemy-sync.md 14.19): the round-25 keys pinned off as in two-games-enemy-hit
+ini enemy_m2_probes=0
+ini enemy_take_know=0
+ini enemy_take_camp=0
+ini enemy_ticket_return=0
+ini enemy_single_hold_vehicle=0
+ini enemy_single_rule=0
+ini enemy_take_role=0
+ini enemy_take_face=0
+# the host-owned mirrors this scenario tests (her camp ownership off, as two-games-enemy-hit)
+ini enemy_owner=0
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] enemy_partner_melee=1 enemy_melee_face=0 enemy_melee_more=1 enemy_hit_feedback=1
+@guest waitlog 5 \[config\] enemy_partner_melee=1 enemy_melee_face=0 enemy_melee_more=1 enemy_hit_feedback=1
+waitlog 5 \[enemy\] hits: byte checks [0-9]+/[0-9]+ ok
+@guest waitlog 5 \[enemy\] hits: byte checks [0-9]+/[0-9]+ ok
+waitlog 5 \[phit\] more strikes \(round 45, M11 G93\): on: a MULE's push 0x15E, ElectricZone 0x17B and grabs
+@guest waitlog 5 \[phit\] more strikes \(round 45, M11 G93\): on: this game takes
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+wait 4000
+@both action dev_god 2
+@both action dev_enemies 1
+waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+@guest waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+action enemy_probe 5 1
+@guest action enemy_probe 5 1
+waitlog 40 \[enemy\] sync on \(host\).*\(equal
+@guest waitlog 40 \[enemy\] sync on \(guest\).*\(equal
+@guest waitlog 30 \[enemy\] mirror on id=
+waitlog 30 \[link\] combat parts: .*hits on
+@guest waitlog 30 \[link\] combat parts: .*hits on
+waitlog 30 \[enemy\] hits on \(host\)
+@guest waitlog 30 \[enemy\] hits on \(guest\)
+@guest waitlog 30 \[phit\] hello sent \(guest: this game applies PHIT, mode 1\)
+waitlog 30 \[phit\] relay \(host\): armed \(her game takes PHIT\)
+wait 4000
+# ---- the attack registry entries (information: which of her strikes count as lethal here)
+@guest action enemy_attack 0x117
+@guest action enemy_attack 0x106
+@guest action enemy_attack 0x157
+@guest action enemy_attack 0x158
+# ---- G97: her test HIT on the mirror she faces at 8 m: applied on the host, her feedback line
+@guest action enemy_look 0 8 1.2
+wait 1500
+@guest action enemy_hit_send 0x47 1 0
+@guest waitnew 5 \[enemy\] HIT sent #1 id=
+waitlog 15 \[enemy\] HIT applied #1 id=
+@guest waitlog 10 \[enemy\] HITRES #1 id=.* applied
+@guest waitlog 5 \[enemy\] hit feedback played id=[0-9A-F]{5} \(HIT #1 applied there\): the host's MULE's own hit reaction on its frames, this mirror
+wait 1500
+screenshot 01-host-hit
+@guest screenshot 01-guest-feedback
+# ---- G92: the capture's own rules for her melee, a case of hers and her vehicle's ram (sent, or refused as lethal by the default)
+@guest action enemy_hit_send 0x117 -1 0
+@guest waitlog 5 \[enemy\] capture test 1/1 id=[0-9A-F]{5} attack 0x117 as melee: hers
+@guest waitlog 3 \[enemy\] (HIT sent #[0-9]+ id=[0-9A-F]{5} attack 0x117 kind sphere/job \(melee\)|hits: her lethal rounds are)
+wait 1500
+@guest action enemy_hit_send 0x106 -2 0
+@guest waitlog 5 \[enemy\] capture test 1/1 id=[0-9A-F]{5} attack 0x106 as cargo: hers
+wait 1500
+@guest action enemy_hit_send 0x157 -3 0
+@guest waitlog 5 \[enemy\] capture test 2/2 id=[0-9A-F]{5} attack 0x157 as a vehicle ram: hers
+@guest waitlog 5 \[enemy\] HIT not sent id=[0-9A-F]{5} attack 0x157: the same ram
+wait 2000
+# ---- G92: her real pad X punches at the mirror (0.8 m, facing it): the OnHit detour sees her melee on the mirror
+# (G92 review fix, part 1: put 0.8 m into the mirror, her body pushes it at once (0x15E serial 0x5, no press: runs 010032 / 010709).
+# That is body contact: dropped at the detour, never a HIT (erules::PushAttack; review 2: not even in her punch's frame). No contact line before the snap; after it, no
+# 0x15E HIT sent and no melee line of the detour: nothing of hers was a punch yet. The contact line itself is checked after the
+# punches (run 030559's snap made no contact; she always stands against the mirror after a punch).)
+@guest nolog \[enemy\] her body contact on mirror
+@guest nolog \[auto\] [0-9]+:[0-9]+ pad X
+@guest action enemy_look 0 0.8 1.0
+wait 2000
+@guest screenshot 02-guest-before-punch
+@guest nolog \[enemy\] HIT sent #[0-9]+ id=[0-9A-F]{5} attack 0x15E
+nolog \[enemy\] HIT applied #[0-9]+ id=[0-9A-F]{5} attack 0x15E
+@guest nolog \[enemy\] her hit on mirror [0-9A-F]{5} \(OnHit, depth [0-9]+; melee\)
+# (part 2, the press: untilnew, so only a line written since this step started ends it (run 20261206-010709's whole-log until ended
+# at once on the capture test's "HIT sent #2 .. 0x117", no X pressed). The regex takes a real punch only: part >= 0 (the capture
+# test's HIT has part -1), a melee attack (a push is not melee now). Then the detour's own melee line since the press step
+# started (its 4-line cap is no longer spent on the contact pushes) and the pad X line (none before: the nolog above).)
+@guest untilnew 30 1200 \[enemy\] HIT sent #[0-9]+ id=[0-9A-F]{5} attack 0x(11[7-9]|11[D-F]|12[4-9]|10B) kind sphere/job \(melee\) part [0-9]+ amount => pad X 120
+@guest waitnew 2 \[enemy\] her hit on mirror [0-9A-F]{5} \(OnHit, depth [0-9]+; melee\): attack 0x(11[7-9]|11[D-F]|12[4-9]|10B) serial
+@guest waitlog 1 \[auto\] [0-9]+:[0-9]+ pad X 120 -> ok
+# the host applied her real punch (part >= 0: never the capture test's), and her body against the mirror was dropped as contact
+waitlog 10 \[enemy\] HIT applied #[0-9]+ id=[0-9A-F]{5} attack 0x(11[7-9]|11[D-F]|12[4-9]|10B) kind 2 part [0-9]+ owner
+@guest waitlog 5 \[enemy\] her body contact on mirror [0-9A-F]{5} \(push 0x15E .*\): dropped here, not a HIT
+# review 2: not one of her pushes was sent, not even the one in her punch's frame (run 032042 had sent that one)
+@guest nolog \[enemy\] HIT sent #[0-9]+ id=[0-9A-F]{5} attack 0x15E
+nolog \[enemy\] HIT applied #[0-9]+ id=[0-9A-F]{5} attack 0x15E
+@guest screenshot 02-guest-punch
+screenshot 02-host-punch
+wait 2000
+# her own copy untouched (the host decides: her game applied none of her hits)
+@guest action enemy_dump 0 7
+@guest waitnew 5 \[enemy\] dump tag=7 id=[0-9A-F]{5}: .*\(health 1000\.0 stamina 1000\.0
+# ---- G93: forced strikes at her body (the host's relay send path; her real Sam struck), unshielded, not invulnerable
+@guest action enemy_look -8 150
+wait 3000
+@guest action enemy_probe 5 0
+@guest action dev_god 0
+wait 1000
+action enemy_tgt 14 9 0x16D
+waitlog 5 \[phit\] PHIT sent #[0-9]+ id=02[0-9A-F]{3} attack 0x16D .*\(forced\)
+@guest waitlog 6 \[phit\] PHIT applied #[0-9]+ id=02[0-9A-F]{3} attack 0x16D [^:]*: health [0-9.]+ -> [0-9.]+ \((hurt|no drop)\), dealt [0-9.]+, damage messages [0-9]+ \(message amount
+wait 2500
+action enemy_tgt 14 9 0x15E
+waitlog 5 \[phit\] PHIT sent #[0-9]+ id=02[0-9A-F]{3} attack 0x15E .*\(forced\)
+@guest waitlog 6 \[phit\] PHIT applied #[0-9]+ id=02[0-9A-F]{3} attack 0x15E [^:]*: health [0-9.]+ -> [0-9.]+ \((hurt|no drop)\), dealt
+wait 2500
+action enemy_tgt 14 9 0x17B
+waitlog 5 \[phit\] PHIT sent #[0-9]+ id=02[0-9A-F]{3} attack 0x17B .*\(forced\)
+@guest waitlog 6 \[phit\] PHIT (applied #[0-9]+ id=02[0-9A-F]{3} attack 0x17B [^:]*: health|refused #[0-9]+ id=02[0-9A-F]{3} attack 0x17B)
+wait 2500
+action enemy_tgt 14 9 0
+waitlog 5 \[phit\] PHIT sent #[0-9]+ id=02[0-9A-F]{3} grab \(a held escape.*\(forced\)
+@guest waitlog 6 \[phit\] grab relayed #[0-9]+ id=02[0-9A-F]{3}: the host's MULE grabbed her body there
+@guest waitlog 6 \[phit\] PHIT applied #[0-9]+ id=02[0-9A-F]{3} attack 0x170 [^:]*\(a grab: the held escape\): health [0-9.]+ -> [0-9.]+ \((hurt|no drop)\)
+wait 3000
+action enemy_tgt 14 9 0x171
+waitlog 5 \[phit\] PHIT sent #[0-9]+ id=02[0-9A-F]{3} attack 0x171 .*\(forced\)
+@guest waitlog 6 \[phit\] PHIT applied #[0-9]+ id=02[0-9A-F]{3} attack 0x171 [^:]*: health [0-9.]+ -> [0-9.]+ \((hurt|no drop)\), dealt
+@guest screenshot 03-guest-tackled
+wait 2000
+?@guest action dev_god 2
+@guest action enemy_probe 5 1
+# ---- the counters
+action enemy_tgt 14 7
+waitnew 3 \[phit\] relay \(host\) status: armed; .*more on \(the guest takes them\) \(push / zone sent [1-9][0-9]*, not sent 0; grabs sent [1-9][0-9]*, not [0-9]+; forced 5\)
+@guest action enemy_tgt 14 7
+@guest waitnew 3 \[phit\] relay \(guest\) status: mode 1; .*faults 0, bad 0; .*more taken \(kCap2EnemyMelee\) \(grabs [1-9]
+@guest action enemy_sync 0
+@guest waitnew 5 \[enemy\] hits by source \(round 45\): melee [1-9][0-9]*, .*her pushes 0x15E: body contact dropped [1-9][0-9]*; hit feedback \(enemy_hit_feedback=1\): played [1-9]
+action enemy_sync 0
+waitnew 5 \[enemy\] hits: rx [1-9][0-9]* applied [1-9]
+nolog \[enemy\] FAULT
+@guest nolog \[enemy\] FAULT
+nolog \[enemy\] hits FAULT
+@guest nolog \[enemy\] hits FAULT
+nolog \[phit\] .*FAULT
+@guest nolog \[phit\] .*FAULT
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@both action enemy_sync 2
+action enemy_probe 5 0
+?@both action dev_god 0
+@guest quit
+wait 3000
+quit

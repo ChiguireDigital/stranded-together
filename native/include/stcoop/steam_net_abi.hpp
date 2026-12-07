@@ -133,8 +133,75 @@ inline constexpr std::int32_t kConnFlagRelayed = 16;
 inline constexpr std::size_t kConnInfoEndReason = 0xB4;
 inline constexpr std::size_t kConnInfoEndDebug = 0xB8;
 inline constexpr std::size_t kConnInfoEndDebugSize = 0x80;
-// The quick status the API would fill (0x78 bytes); always passed as null.
+// The quick status the API fills (0x78 bytes: GetSessionConnectionInfo zeroes 0x78 bytes, then copies the connection's
+// SteamNetConnectionRealTimeStatus_t). Round 49 (M15 G131, M2 G07): read for Steam's pending bytes and send rate; the
+// transport passes a larger buffer with guard bytes and stops passing it when the guard is touched.
 inline constexpr std::size_t kQuickStatusSize = 0x78;
+inline constexpr std::size_t kQuickState = 0x00;              // int  m_eState (== the return value)
+inline constexpr std::size_t kQuickPing = 0x04;               // int  m_nPing (ms)
+inline constexpr std::size_t kQuickQualityLocal = 0x08;       // float m_flConnectionQualityLocal (0..1, -1 unknown)
+inline constexpr std::size_t kQuickQualityRemote = 0x0C;      // float m_flConnectionQualityRemote
+inline constexpr std::size_t kQuickOutBytesPerSec = 0x14;     // float m_flOutBytesPerSec
+inline constexpr std::size_t kQuickInBytesPerSec = 0x1C;      // float m_flInBytesPerSec
+inline constexpr std::size_t kQuickSendRate = 0x20;           // int  m_nSendRateBytesPerSecond (the estimate)
+inline constexpr std::size_t kQuickPendingUnreliable = 0x24;  // int  m_cbPendingUnreliable
+inline constexpr std::size_t kQuickPendingReliable = 0x28;    // int  m_cbPendingReliable
+inline constexpr std::size_t kQuickSentUnackedReliable = 0x2C;  // int m_cbSentUnackedReliable
+inline constexpr std::size_t kQuickQueueTime = 0x30;          // int64 m_usecQueueTime
+struct QuickStatus {
+    bool valid;                 // the cross-checks passed (state, ranges)
+    std::int32_t state, ping_ms, send_rate, pending_unreliable, pending_reliable, sent_unacked;
+    std::int32_t quality_local_permille, quality_remote_permille;  // -1 unknown
+    std::uint32_t out_bytes_per_sec, in_bytes_per_sec;
+    std::int64_t queue_us;
+};
+inline std::int32_t ReadI32(const std::uint8_t* p, std::size_t at) noexcept {
+    std::int32_t v = 0;
+    for (unsigned i = 0; i < 4; ++i) v |= static_cast<std::int32_t>(static_cast<std::uint32_t>(p[at + i]) << (8 * i));
+    return v;
+}
+inline float ReadF32(const std::uint8_t* p, std::size_t at) noexcept {
+    std::uint32_t u = static_cast<std::uint32_t>(ReadI32(p, at));
+    float f = 0;
+    static_assert(sizeof(f) == sizeof(u), "float is 32-bit");
+    std::uint8_t* d = reinterpret_cast<std::uint8_t*>(&f);
+    for (unsigned i = 0; i < 4; ++i) d[i] = static_cast<std::uint8_t>(u >> (8 * i));
+    return f;
+}
+// Decodes a quick status; valid only when its state equals the returned state, the ping, quality, rates and byte counts
+// are in range (a layout change reads as garbage and fails these). Anything else: valid = false, all zero.
+inline QuickStatus DecodeQuickStatus(std::int32_t returned, const std::uint8_t* quick) noexcept {
+    QuickStatus q{};
+    if (!quick) return q;
+    const std::int32_t state = ReadI32(quick, kQuickState);
+    const std::int32_t ping = ReadI32(quick, kQuickPing);
+    const float ql = ReadF32(quick, kQuickQualityLocal), qr = ReadF32(quick, kQuickQualityRemote);
+    const float out_bps = ReadF32(quick, kQuickOutBytesPerSec), in_bps = ReadF32(quick, kQuickInBytesPerSec);
+    const std::int32_t rate = ReadI32(quick, kQuickSendRate);
+    const std::int32_t pu = ReadI32(quick, kQuickPendingUnreliable), pr = ReadI32(quick, kQuickPendingReliable);
+    const std::int32_t su = ReadI32(quick, kQuickSentUnackedReliable);
+    constexpr std::int32_t kMaxBytes = 64 * 1024 * 1024;
+    const auto quality_ok = [](float f) noexcept { return f == f && f >= -1.0f && f <= 1.01f; };
+    const auto rate_ok = [](float f) noexcept { return f == f && f >= 0.0f && f < 1.0e9f; };
+    if (state != returned || ping < -1 || ping > 100000 || !quality_ok(ql) || !quality_ok(qr) || !rate_ok(out_bps) || !rate_ok(in_bps) ||
+        rate < 0 || rate > 0x10000000 || pu < 0 || pu > kMaxBytes || pr < 0 || pr > kMaxBytes || su < 0 || su > kMaxBytes)
+        return q;
+    q.valid = true;
+    q.state = state;
+    q.ping_ms = ping;
+    q.send_rate = rate;
+    q.pending_unreliable = pu;
+    q.pending_reliable = pr;
+    q.sent_unacked = su;
+    q.quality_local_permille = ql < 0 ? -1 : static_cast<std::int32_t>(ql * 1000.0f + 0.5f);
+    q.quality_remote_permille = qr < 0 ? -1 : static_cast<std::int32_t>(qr * 1000.0f + 0.5f);
+    q.out_bytes_per_sec = static_cast<std::uint32_t>(out_bps);
+    q.in_bytes_per_sec = static_cast<std::uint32_t>(in_bps);
+    std::int64_t queue = 0;
+    for (unsigned i = 0; i < 8; ++i) queue |= static_cast<std::int64_t>(static_cast<std::uint64_t>(quick[kQuickQueueTime + i]) << (8 * i));
+    q.queue_us = queue;
+    return q;
+}
 enum ConnectionState : std::int32_t {
     kConnNone = 0, kConnConnecting = 1, kConnFindingRoute = 2, kConnConnected = 3, kConnClosedByPeer = 4,
     kConnProblemDetectedLocally = 5
@@ -224,7 +291,13 @@ inline constexpr std::int32_t kConfigScopeGlobal = 1;
 inline constexpr std::int32_t kConfigScopeSocketsInterface = 2;
 inline constexpr std::int32_t kConfigScopeListenSocket = 3;
 inline constexpr std::int32_t kConfigScopeConnection = 4;
+inline constexpr std::int32_t kConfigTypeInt32 = 1;
 inline constexpr std::int32_t kConfigTypePtr = 5;
+// Round 49 (M15 G131, M2 G07): the send buffer and rate clamps (ESteamNetworkingConfigValue 9 / 10 / 11, int32, Connection
+// scope values set at Global scope: every connection made afterwards, our Messages sessions included, starts with them).
+inline constexpr std::int32_t kConfigSendBufferSize = 9;
+inline constexpr std::int32_t kConfigSendRateMin = 10;
+inline constexpr std::int32_t kConfigSendRateMax = 11;
 using ConfigCallbackFn = void (*)(void* payload);
 // SteamNetConnectionStatusChangedCallback_t (1221): hConn, info, old state.
 inline constexpr int kCallbackConnectionStatusChanged = 1221;

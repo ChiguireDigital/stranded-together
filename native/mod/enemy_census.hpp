@@ -184,10 +184,20 @@ inline Comparison Compare(const std::vector<Seen>& a, const std::vector<Seen>& b
 // ---------------------------------------------------------------- the game side (enemy_census.cpp)
 // Game thread (a debug action). False with a reason in msg when the census is off (a byte check failed) or no world.
 bool Census(int tag, double radius_m, int flags, char* msg, std::size_t cap) noexcept;
+// Round 37 (G28, actor_census.cpp): the actor registry object [0x147BBB8C0] for another read-only walk, once the census's own
+// registry byte checks (kCore) passed (they run and log on the first call); 0 when they failed or there is no world.
+std::uintptr_t CensusRegistry() noexcept;
 // Enemy sync P1a (docs/enemy-sync.md 8): the census's two fingerprints and the enemy count alone (one walk of the registry and the
 // NPC maps, the same byte-checked sites, no lines but the byte checks' once). Game thread, once per world: it takes milliseconds.
 // False when the census is off or there is no world.
 bool Fingerprint(std::uint32_t* ids_fp, std::uint32_t* guids_fp, std::uint16_t* count) noexcept;
+// Round 45 (M11 G87, the per-GUID id table): the same walk, and every in-use type-1 actor that has a GUID as an {id, GUID} pair (an
+// actor no NPC record names is left out: it can never be bound). Game thread; false as Fingerprint.
+struct IdGuid {
+    std::uint32_t id = 0;
+    std::uint8_t guid[16] = {};
+};
+bool IdGuids(std::vector<IdGuid>* pairs, std::uint32_t* ids_fp, std::uint32_t* guids_fp, std::uint16_t* count) noexcept;
 
 // Round 34 P0a (boss_probe.hpp, docs/enemy-sync.md "Round 34 probes"): the boss-class actors within radius_m of `at`, read only (the
 // registry walked as the census does, ReadProcessMemory only). A boss: a DSCliffGameActor or DSHiggsGameActor (by vtable), or an

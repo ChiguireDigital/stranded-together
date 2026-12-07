@@ -35,8 +35,26 @@ const char* StatusName(Status status) noexcept {
     case Status::bad_char: return "bad_char";
     case Status::bad_length: return "bad_length";
     case Status::bad_check: return "bad_check";
+    case Status::bad_version: return "bad_version";
     default: return "bad_steamid";
     }
+}
+
+bool ValidVersion(const char* text, std::size_t size) noexcept {
+    if (!text || size == 0 || size > kVersionChars || text[0] < '0' || text[0] > '9') return false;
+    for (std::size_t i = 0; i < size; ++i)
+        if (!((text[i] >= '0' && text[i] <= '9') || text[i] == '.')) return false;
+    return true;
+}
+
+bool VersionOfBuild(const char* build, char (&out)[kVersionChars + 1]) noexcept {
+    for (char& c : out) c = 0;
+    if (!build) return false;
+    std::size_t n = 0;
+    while (build[n] && build[n] != '+' && build[n] != '-' && n <= kVersionChars) ++n;
+    if (!ValidVersion(build, n)) return false;
+    for (std::size_t i = 0; i < n; ++i) out[i] = build[i];
+    return true;
 }
 
 void Check(const char (&secret)[link::kSecretChars], std::uint64_t host, char (&out)[3]) noexcept {
@@ -80,16 +98,33 @@ bool Format(const char (&secret)[link::kSecretChars], std::uint64_t host, char* 
     return at == kCodeChars;
 }
 
-bool FormatInvite(const char (&secret)[link::kSecretChars], std::uint64_t host, char* out, std::size_t capacity) noexcept {
+bool Format(const char (&secret)[link::kSecretChars], std::uint64_t host, const char* version, char* out, std::size_t capacity) noexcept {
+    if (!version || !version[0]) return Format(secret, host, out, capacity);
+    if (!out || !capacity) return false;
+    out[0] = 0;
+    const std::size_t v = Length(version);
+    if (!ValidVersion(version, v) || capacity < kCodeChars + 1 + v + 1) return false;
+    if (!Format(secret, host, out, capacity)) return false;
+    out[kCodeChars] = '#';
+    for (std::size_t i = 0; i < v; ++i) out[kCodeChars + 1 + i] = version[i];
+    out[kCodeChars + 1 + v] = 0;
+    return true;
+}
+
+bool FormatInvite(const char (&secret)[link::kSecretChars], std::uint64_t host, const char* version, char* out, std::size_t capacity) noexcept {
     if (!out || !capacity) return false;
     out[0] = 0;
     if (capacity < kInvitePrefixSize + kCodeChars + 1) return false;
     for (std::size_t i = 0; i < kInvitePrefixSize; ++i) out[i] = kInvitePrefix[i];
-    if (!Format(secret, host, out + kInvitePrefixSize, capacity - kInvitePrefixSize)) {
+    if (!Format(secret, host, version, out + kInvitePrefixSize, capacity - kInvitePrefixSize)) {
         link::SecureZero(out, capacity);
         return false;
     }
     return true;
+}
+
+bool FormatInvite(const char (&secret)[link::kSecretChars], std::uint64_t host, char* out, std::size_t capacity) noexcept {
+    return FormatInvite(secret, host, nullptr, out, capacity);
 }
 
 bool ParseId64(const char* text, std::size_t size, std::uint64_t& out) noexcept {
@@ -143,8 +178,13 @@ Status Parse(const char* text, std::size_t size, Code& out) noexcept {
         link::SecureZero(left, sizeof(left));
         if (status == Status::ok && k != link::kSecretChars + 2) status = Status::bad_length;
     }
+    // Round 49: an optional "#<version>" after the SteamID.
+    std::size_t id_end = n, version_at = n;
+    for (std::size_t i = at + 1; status == Status::ok && i < n; ++i)
+        if (compact[i] == '#') { id_end = i; version_at = i + 1; break; }
     std::uint64_t host = 0;
-    if (status == Status::ok && !ParseId64(compact + at + 1, n - at - 1, host)) status = Status::bad_steamid;
+    if (status == Status::ok && !ParseId64(compact + at + 1, id_end - at - 1, host)) status = Status::bad_steamid;
+    if (status == Status::ok && id_end < n && !ValidVersion(compact + version_at, n - version_at)) status = Status::bad_version;
     if (status == Status::ok) {
         char secret[link::kSecretChars]{};
         for (std::size_t i = 0; i < link::kSecretChars; ++i) secret[i] = body[i];
@@ -156,6 +196,7 @@ Status Parse(const char* text, std::size_t size, Code& out) noexcept {
             for (std::size_t i = 0; i < link::kSecretChars; ++i) out.secret[i] = secret[i];
             out.secret[link::kSecretChars] = 0;
             out.host = host;
+            for (std::size_t i = 0; version_at + i < n && i < kVersionChars; ++i) out.version[i] = compact[version_at + i];
         }
         link::SecureZero(secret, sizeof(secret));
     }

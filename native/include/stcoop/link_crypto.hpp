@@ -64,9 +64,13 @@ void DerivePsk(const char (&secret)[kSecretChars], HmacKey& out) noexcept;
 void DeriveHandshakeKey(const HmacKey& psk, HmacKey& out) noexcept;
 // K_g2h / K_h2g = Kdf(K_psk, "g2h"/"h2g", Ng || Nh); sid = u64 LE of
 // Kdf(K_psk, "sid", Ng || Nh)[0..8), 1 when that is 0.
+// Round 48 (M14 G24): also the raw AES-256-GCM keys that seal the save channel (4) in UDP mode
+// (link_seal.hpp): seal_g2h / seal_h2g = Kdf(K_psk, "seal-g2h"/"seal-h2g", Ng || Nh), fresh per session.
+inline constexpr std::size_t kSealKeyBytes = 32;
 struct SessionKeys {
     HmacKey g2h, h2g;
     std::uint64_t sid;
+    std::uint8_t seal_g2h[kSealKeyBytes], seal_h2g[kSealKeyBytes];
 };
 void DeriveSessionKeys(const HmacKey& psk, const std::uint8_t (&ng)[kNonceSize], const std::uint8_t (&nh)[kNonceSize],
                        SessionKeys& out) noexcept;

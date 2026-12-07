@@ -29,6 +29,7 @@
 #include "partner_outfit.hpp"
 #include "partner_source.hpp"
 #include "real_body.hpp"
+#include "shot_sync.hpp"
 #include "ride_together.hpp"
 #include "texture_looks.hpp"
 #include "texture_share.hpp"
@@ -67,6 +68,13 @@ constexpr std::uintptr_t kStackN = 0x10, kStackItems = 0x18;
 // +0x3B case type, +0x3E volume, +0x50 weight (dsdc_types offsets).
 constexpr std::uintptr_t kBagModel = 0x20, kBagListItem = 0x28, kBagWorld = 0x38;
 constexpr std::uintptr_t kListId = 0x30, kListAttribute = 0x3A, kListWeight = 0x50;
+// Round 40 (M6 G54): the list item's NameCode and the piece's flags (bit 5: personal), as the game's model chooser reads them
+// (PersonalBitChecked byte-checks both reads).
+constexpr std::uintptr_t kListNameCode = 0x34, kBagFlags = 0x204;
+// Round 40 (M6 G55): the piece's two wear values and their list item maxima, as the game's DSBaggage2 exports read them
+// (CargoCondChecked byte-checks both getters): +0x30 coating (CaseDurability u32 +0x58), +0x34 contents life (ContentsDurability
+// u32 +0x54).
+constexpr std::uintptr_t kBagCoat = 0x30, kBagLife = 0x34, kListLifeMax = 0x54, kListCoatMax = 0x58;
 constexpr std::uintptr_t kSlotTotal = 0x0C;
 // v0.23: the game's own cargo hides (CargoHideSites): the carrier object's hide-reason mask (0x142CB27A0: reasons 0..4, the
 // inventory update's 0 = HideBackpack / the Root mask, 1 = a cutscene's HideBaggage), and the back slot's own hidden bit
@@ -119,6 +127,12 @@ enum PropId : int {
 };
 static_assert(sizeof(kProps) / sizeof(kProps[0]) == kPropCount, "prop table");
 bool IsWeaponProp(int key) { return key >= kPropWAsr && key < kPropCount; }
+// The cutscene prop of a kProps key ("w_hand_gun" ...), or kPropNone.
+int PropByKey(const char* key) {
+    for (int i = 0; key && i < kPropCount; ++i)
+        if (std::strcmp(kProps[i].key, key) == 0) return i;
+    return kPropNone;
+}
 // Round 6 (section 31): a weapon without a cutscene prop is drawn as a "held clone" of its own resource (held_items.cpp): the
 // prop keys kKeyHeld + resource id, after the entity keys (kPropCount + resource id). session.ini held_items / `gear 26`.
 constexpr int kKeyHeld = kPropCount + static_cast<int>(wire::kMaxGearRes);
@@ -128,9 +142,23 @@ bool IsHandProp(int key) { return IsWeaponProp(key) || IsHeldKey(key); }
 // case and the folding ladder at the hips) is drawn as a "baggage model" (bag_model.cpp): the prop keys kKeyBag + EDSBaggage2Model,
 // after the held clones' keys. session.ini waist_cargo / `gear 36`.
 constexpr int kKeyBag = kKeyHeld + static_cast<int>(wire::kMaxGearRes);
-bool IsBagKey(int key) { return key >= kKeyBag && key < kKeyBag + static_cast<int>(cargorules::kModels); }
+// Round 40 (M6 G51): kKeyBag + 31 is the body bag (cargorules::kBodyBag: the config's DeadBodyBagModelResources[0]).
+bool IsBagKey(int key) { return key >= kKeyBag && key < kKeyBag + static_cast<int>(cargorules::kDrawModels); }
 bool g_waist_cargo = true;  // session.ini waist_cargo (default 1 since round 15, section 39.6) / `gear 36 <0/1>`: the hip crates sent and drawn
 bool g_cases_any_slot = true;  // session.ini cargo_cases_any_slot (round 20 F2, section 39.8) / `gear 36 6 <0/1>`: the cases on any slot
+// Round 40 (M6 G54, section 39.10): session.ini cargo_exact / `gear 36 8 <0/1>`: every carried piece drawn with the baggage
+// config's own model, the arms and hands sent too. Our frames carry wire::kGearCargoExactCap while we can draw them (this on,
+// waist_cargo on, bag_model.cpp available); our sender uses cargorules::SendModelFor's exact values only for a partner whose
+// frames carry it.
+bool g_cargo_exact = true;
+bool CargoExactCap();         // we draw them (below)
+bool PersonalBitChecked();    // the game's chooser and its personal bit check out (below)
+// Round 40 (M6 G55): session.ini cargo_cond / `gear 36 10 <0/1>`: each carried piece's contents life and coating sent in STC1's
+// condition trailer (to a partner whose frames carry wire::kGearCargoCondCap; ours carry it while this is on), and the
+// partner's logged here when they move (cargorules::CondWatch; log only: no panel or mark, native UI only).
+bool g_cargo_cond = true;
+bool CargoCondChecked();      // the game's two rate getters check out (below)
+cargorules::CondWatch g_cond_watch;
 heldrules::Mode g_held_mode = heldrules::Mode::all;
 
 // The sender's weapon resource (its core, the path STR1 names) -> the prop drawn for it. Exact: the
@@ -377,6 +405,7 @@ struct LocalItem {
     std::uint8_t res = wire::kGearNone;  // entity, weapon: our resource id
     std::uintptr_t parent_e = 0;         // entity, weapon: its parent entity (anchors on that item when it is one)
     std::uint8_t hint_joint = 0xFF;      // weapon: the Sam joint its mover's helper names (in a hand), else 0xFF
+    std::uint8_t life = wire::kGearCondUnknown, coat = wire::kGearCondUnknown;  // cargo: its condition bytes (round 40 G55)
 };
 
 // ---------------------------------------------------------------- gear resource tables (STR1)
@@ -810,7 +839,7 @@ bool g_have_partner = false;
 // A prop's key: what it shows. kProps index (0..kPropCount-1), or kPropCount + resource id (an
 // entity item). Props are matched to items by key on a layout change (wire::GearAssignProps).
 constexpr int kKeyEntity = kPropCount;
-constexpr int kKeyCount = kKeyBag + static_cast<int>(cargorules::kModels);  // entity keys, the held clones', the baggage models'
+constexpr int kKeyCount = kKeyBag + static_cast<int>(cargorules::kDrawModels);  // entity keys, the held clones', the baggage models' (and the body bag)
 
 struct Prop {
     int def = kPropNone;   // key (see above); kPropNone = no prop for this item
@@ -846,6 +875,10 @@ struct PropSet {
     bool pillion_hide = false;     // v0.23: our Sam on the partner's trike pillion: its backpack props hidden (DriveSet)
     unsigned spawned = 0, failed = 0, removed = 0, retried = 0, reshown = 0, kept = 0;
     bool refused[kKeyCount] = {};  // keys whose entity was refused by validation (deterministic: this session)
+    // Round 46 (M12 G102): per resource id, the class fallback prop + 1 its held clone is drawn as here (0: the clone itself),
+    // set when the clone cannot be made here (heldrules::UseFallback); cleared with the resource table entry.
+    std::uint8_t held_fb[wire::kMaxGearRes] = {};
+    unsigned held_pending_logs = 0, held_fb_logs = 0;
     double next_stats_ms = 0;
     double last_placed_ms = 0;
     std::uint32_t placement_off = 0;  // ticks the detour's list was found unpublished (a placement fault)
@@ -912,6 +945,18 @@ struct PropSet {
         double hair_next_ms = 0;
     } exo;
 };
+// The prop key a set draws an item with. Round 40 (M6 G54): a carried piece's baggage model the set refused for the session
+// (no mesh, collision, validation) or that bag_model.cpp cannot make (its checks failed, turned off) falls back to the
+// cutscene case prop of the same EDSBaggage2Model (cargorules::CutsceneFallback; none for the models without one).
+int SetPropFor(const PropSet& s, const wire::GearItem& it) {
+    const int k = PropFor(it, s.res);
+    // round 46 (M12 G102): a held clone that cannot be made here (not ours and not streamed): its class's cutscene prop
+    if (IsHeldKey(k) && s.held_fb[k - kKeyHeld]) return s.held_fb[k - kKeyHeld] - 1;
+    if (it.kind != wire::GearKind::cargo || !IsBagKey(k)) return k;
+    if (!s.refused[k] && bagmodel::Available(nullptr, 0)) return k;
+    const std::uint8_t m = cargorules::CutsceneFallback(it.model);
+    return m < cargorules::kModels ? kModelMap[m].prop : kPropNone;
+}
 PropSet g_sets[2] = {{"gear", realbody::GearSlot::partner}, {"gear-self", realbody::GearSlot::self}};
 std::uint8_t g_self_src[wire::kMaxGearItems] = {};  // the self set's item i shows item g_self_src[i] of our own frame (g_local)
 
@@ -1445,6 +1490,7 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
         it.res = wire::kGearNone;
         it.parent_e = 0;
         it.hint_joint = 0xFF;
+        it.life = it.coat = wire::kGearCondUnknown;
     };
     auto add_entity = [&](wire::GearKind k, std::uintptr_t e) {
         Xf w;
@@ -1530,6 +1576,8 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
         static Node stack[256];  // Sam has ~45 children of his own, the backpack ~15
         int sp = 0;
         unsigned visited = 0, skipped = 0;
+        const char* hand_path = nullptr;  // round 46 (G102): the weapon in a hand (the shots' classification)
+        int hand_id = -1;
         for (std::uintptr_t c = Q(p + 0x78), guard = 0; c && sp < 256 && guard < 128; c = Q(c + 0x80), ++guard) stack[sp++] = {c, p, 1};
         while (sp > 0 && visited < 320) {
             const Node nd = stack[--sp];
@@ -1587,6 +1635,9 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
                 if (!ReadWorld(nd.e, &w) || Dist(w, sam) > 3.0) continue;
                 WeaponInfo wi;
                 ReadWeaponInfo(nd.e, p, &wi);
+                if (nd.parent == p && ((wi.joint >= 26 && wi.joint <= 28) || (wi.joint >= 55 && wi.joint <= 57)) && !hand_path &&
+                    static_cast<unsigned>(wid) < g_res_local_n)
+                    hand_path = g_res_local[wid].path, hand_id = wi.id == wire::kGearNone ? -1 : wi.id;
                 add(wire::GearKind::weapon, wi.id, 0, nd.e, true, w);
                 if (g_item_count && g_items[g_item_count - 1].e == nd.e) {
                     LocalItem& li = g_items[g_item_count - 1];
@@ -1656,6 +1707,7 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
                     reinterpret_cast<void*>(nd.parent));
         }
         if (verbose) Log("[gear] entity walk: %u visited, %u not under ds/entities", visited, skipped);
+        shots::NoteHandWeapon(hand_path, hand_id, static_cast<double>(GetTickCount64()));
         // weapons no longer shown (holstered into a pouch, thrown, put away)
         for (WeaponSeen& k : g_wseen) {
             if (k.e && !k.seen) {
@@ -1705,6 +1757,16 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
     }
     const std::uintptr_t slot_arr = Q(car + kCarSlots);
     unsigned pieces = 0, refused = 0, walked = 0, hidden = 0, exact_pieces = 0, other_pieces = 0;
+    // round 40 (M6 G54): the partner draws every piece with its own model (its newest frame carries kGearCargoExactCap; our own
+    // gear on the debug body counts as such a partner when we draw them ourselves)
+    const bool exact_debug = realbody::GetOwner() == realbody::Owner::debug && g_debug_body && CargoExactCap();
+    const bool partner_exact = g_cargo_exact && ((g_have_partner && (g_partner.flags & wire::kGearCargoExactCap) != 0) || exact_debug);
+    const bool personal_bit = partner_exact && PersonalBitChecked();
+    const bool cond_read = g_cargo_cond && CargoCondChecked();  // round 40 (M6 G55)
+    unsigned cond_n = 0, cond_worn = 0;
+    unsigned all_n = 0, all_at[8] = {};  // pieces sent as their own model with partner_exact, per slot type
+    std::uint32_t all_sig = 0;           // their models and slot types (logged when it changes)
+    char all_names[480] = {};
     // v0.23: the game's own cargo hides mirrored (the trike driver's HideBackpack while the partner rides behind him, a
     // cutscene's HideBaggage, the Root mask): a hidden piece is not sent. Without the checks every piece counts as shown (v0.22).
     const bool hide_sites = CargoHideSites();
@@ -1760,7 +1822,17 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
                 const std::uint8_t from_li = li_ok ? ModelFromListItem(li) : wire::kGearNone;
                 // section 39: deliveries as their cutscene case model (Drawn), the hip crates (weapon case, folding ladder) as the
                 // baggage config's own model (cargorules::kExact | m); equipment, tools elsewhere: not sent
-                const std::uint8_t model = li_ok ? cargorules::SendModel(type, lf[0], lf[1], lf[4], g_waist_cargo, g_cases_any_slot) : wire::kGearNone;
+                // round 40 (M6 G54): to a partner that draws them all, every piece as the model the game's chooser picks
+                // (cargorules::GameModel: the NameCode +0x34, the contents byte +0x3C, the piece's personal bit +0x204 bit 5)
+                cargorules::Piece pc;
+                pc.slot_type = type, pc.attr = lf[0], pc.kase = lf[1], pc.contents = lf[2], pc.vol = lf[4];
+                pc.personal = lf[0] == 1;
+                if (li_ok && partner_exact) {
+                    Rd(li + kListNameCode, pc.name_code);
+                    std::uint32_t bflags = 0;
+                    if (personal_bit && Rd(bag + kBagFlags, bflags)) pc.personal = ((bflags >> 5) & 1u) != 0;
+                }
+                const std::uint8_t model = li_ok ? cargorules::SendModelFor(pc, g_waist_cargo, g_cases_any_slot, partner_exact) : wire::kGearNone;
                 const bool exact = cargorules::ExactModel(model) >= 0;
                 const bool shown = slot_shown && !(exact && slot_bit);
                 Xf w;
@@ -1779,13 +1851,16 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
                     std::uint8_t lx[0x10] = {};
                     if (li_ok) mem::Read(li + 0x30, lx, sizeof(lx));
                     Log("[gear]     slot type %u stack %d piece %d: %p entity index %d model byte %u (+0x21 %u), list item %08X attribute %u case %u volume %u "
-                        "weight %.1f [+0x30: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X] -> model %u (%s); at %.3f %.3f %.3f (%.2f m from Sam)%s",
+                        "weight %.1f [+0x30: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X] -> model %u (%s); sent 0x%02X '%s' "
+                        "(personal %d); at %.3f %.3f %.3f (%.2f m from Sam)%s",
                         type, ti, bi, reinterpret_cast<void*>(bag), eidx, mb[0], mb[1], id, f[0], f[1], f[4], weight, lx[0], lx[1], lx[2], lx[3], lx[4], lx[5],
                         lx[6], lx[7], lx[8], lx[9], lx[10], lx[11], lx[12], lx[13], lx[14], lx[15], from_li,
-                        cargorules::ExactModel(model) >= 0 ? (cargorules::IsWaist(type) ? "drawn: the game's own model at the hip"
-                                                                                        : "drawn: the game's own model off the hips (cargo_cases_any_slot)")
+                        cargorules::ExactModel(model) >= 0 ? (partner_exact             ? "drawn: the game's own model (cargo_exact)"
+                                                              : cargorules::IsWaist(type) ? "drawn: the game's own model at the hip"
+                                                                                          : "drawn: the game's own model off the hips (cargo_cases_any_slot)")
                         : model != wire::kGearNone       ? "drawn"
                                                          : "not drawn: equipment / weapon / tool",
+                        model, model == wire::kGearNone ? "-" : cargorules::ModelName(static_cast<unsigned>(model & 0x7Fu)), pc.personal ? 1 : 0,
                         w.p[0], w.p[1], w.p[2], Dist(w, sam),
                         placed ? "" : " NOT PLACED");
                 }
@@ -1794,10 +1869,38 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
                 if (placed && model != wire::kGearNone) {
                     const auto before = g_item_count;
                     add(wire::GearKind::cargo, model, type, bag, shown, w);
-                    if (exact && shown && g_item_count > before) ++(cargorules::IsWaist(type) ? exact_pieces : other_pieces);  // counted only when sent, shown (round 14 review)
+                    const bool sent = shown && g_item_count > before;
+                    if (g_item_count > before && cond_read && li_ok) {
+                        // round 40 (M6 G55): its contents life and coating, as the game's own rate getters compute them
+                        float life = 0, coat = 0;
+                        std::uint32_t life_max = 0, coat_max = 0;
+                        LocalItem& li_it = g_items[g_item_count - 1];
+                        if (Rd(bag + kBagLife, life) && Rd(li + kListLifeMax, life_max)) li_it.life = cargorules::CondByte(life, life_max);
+                        if (Rd(bag + kBagCoat, coat) && Rd(li + kListCoatMax, coat_max)) li_it.coat = cargorules::CondByte(coat, coat_max);
+                        ++cond_n;
+                        cond_worn += (li_it.life < cargorules::kCondFull) || (li_it.coat < cargorules::kCondFull);
+                    }
+                    // the hip crates and the cases / ladders off the hips (the round 14 / 20 lines): counted only when sent, shown
+                    if (exact && sent && (lf[1] == 2 || lf[1] == 12)) ++(cargorules::IsWaist(type) ? exact_pieces : other_pieces);
+                    if (exact && sent && partner_exact) {
+                        ++all_n, ++all_at[type & 7];
+                        all_sig = all_sig * 131u + static_cast<std::uint32_t>(model) * 8u + type;
+                        const std::size_t used = std::strlen(all_names);
+                        if (used + 40 < sizeof(all_names))
+                            std::snprintf(all_names + used, sizeof(all_names) - used, "%s%u %s", used ? ", " : "", static_cast<unsigned>(model & 0x7Fu),
+                                          cargorules::ModelName(static_cast<unsigned>(model & 0x7Fu)));
+                    }
                 }
             }
         }
+    }
+    {
+        // round 40 (M6 G55): how many pieces' condition we read and how many are worn (logged when it changes)
+        static unsigned s_cond_n = ~0u, s_cond_worn = ~0u, s_cond_logs = 0;
+        if ((cond_n != s_cond_n || cond_worn != s_cond_worn) && ++s_cond_logs <= 60)
+            Log("[gear] our carried cargo: the condition of %u piece(s) read (%u worn: contents life or coating under 100%%)%s", cond_n, cond_worn,
+                cond_read ? "" : g_cargo_cond ? " (cargo_cond on, the game's rate getters do not match: not read)" : " (cargo_cond off)");
+        s_cond_n = cond_n, s_cond_worn = cond_worn;
     }
     if (cut) {
         static bool logged = false;
@@ -1828,6 +1931,16 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
             Log("[gear] our carried cargo: %u case / ladder piece(s) off the hips sent as the game's own baggage model (cargo_cases_any_slot %s)", other_pieces,
                 other_on ? "on" : g_waist_cargo ? "off" : "off: waist_cargo off");
         s_other = other_pieces, s_other_known = true, s_other_on = other_on;
+        // round 40 (M6 G54): every piece as the game's own model to a partner that draws them all (named, by slot)
+        static std::uint32_t s_all_sig = 0;
+        static unsigned s_all_n = 0, s_all_logs = 0;
+        static int s_all_on = -1;
+        if ((s_all_on != (partner_exact ? 1 : 0) || all_n != s_all_n || all_sig != s_all_sig) && ++s_all_logs <= 60)
+            Log("[gear] our carried cargo: %u piece(s) sent as the game's own baggage model to a partner that draws them all (%s): back %u, arms %u, "
+                "hips %u, hands %u: %s",
+                all_n, partner_exact ? "kGearCargoExactCap" : g_cargo_exact ? "off: the partner's frames lack kGearCargoExactCap" : "off: cargo_exact off", all_at[1],
+                all_at[2] + all_at[3], all_at[4] + all_at[5], all_at[6] + all_at[7], all_n ? all_names : "-");
+        s_all_on = partner_exact ? 1 : 0, s_all_n = all_n, s_all_sig = all_sig;
     }
     return true;
 }
@@ -1859,6 +1972,12 @@ bool BuildFrame(game::Entity* local, const Xf& sam, bool self_hidden, bool keep_
     // its item not being the backpack, take the pose off the backpack props. The sender sends them only to frames that carry
     // this flag, which v0.40 never sets.
     if (g_odra_on && g_opose_on) f.flags |= wire::kGearOdraPoseCap;
+    if (CargoExactCap()) f.flags |= wire::kGearCargoExactCap;  // round 40 (M6 G54): send us every piece's own baggage model
+    // round 40 (M6 G55): we take the cargo condition trailer; we send it to a partner whose frames take it (our own gear on the
+    // debug body: we read it ourselves)
+    if (g_cargo_cond) f.flags |= wire::kGearCargoCondCap;
+    f.cond = g_cargo_cond && ((g_have_partner && (g_partner.flags & wire::kGearCargoCondCap) != 0) ||
+                              (realbody::GetOwner() == realbody::Owner::debug && g_debug_body));
     // Joint frames of Sam (model matrices) in world space.
     Xf joints[77];
     bool have_joint[77] = {};
@@ -1895,6 +2014,7 @@ bool BuildFrame(game::Entity* local, const Xf& sam, bool self_hidden, bool keep_
         gi.model = it.model;
         gi.variation = it.variation;
         gi.res = it.res;
+        if (it.kind == wire::GearKind::cargo) gi.life = it.life, gi.coat = it.coat;  // round 40 (M6 G55)
         const Xf* anchor = nullptr;
         int parent_item = -1;
         float hc_p[3], hc_r[3][3];
@@ -2850,6 +2970,45 @@ bool CargoHideSites() {
     Log("[gear] the game's cargo hides %s", m ? "verified (carrier +0x8C, back slot +0x75): hidden cargo is not sent"
                                               : "do not match this game build: every carried piece is sent as shown (v0.22)");
     return m;
+}
+
+// Round 40 (M6 G54): the game's model chooser (cargorules::GameModel mirrors it) and the piece's personal bit it is given: the
+// caller 0x142C4A20F reads DSBaggage2 +0x204, the list item +0x28, shifts the flags right 5 and calls the wrapper 0x142C5ACC0
+// with bit 0; the chooser 0x142C5AD70 starts with the list item's NameCode (+0x34) and case (+0x3B) and the first small-material
+// code. A mismatch: the personal bit is not read (attribute 1 stands for it, as before) and one log line says so.
+bool PersonalBitChecked() {
+    static int ok = -1;
+    if (ok >= 0) return ok == 1;
+    const std::uintptr_t b = mem::Base();
+    const bool m = mem::CodeMatches(b + 0x2C4A20F, "8B BA 04 02 00 00 4D 8B F8 48 8B 5A 28 48 8B F2 C1 EF 05 48 8B D3 44 0F B6 C7 48 89 4C 24 20 41 80 E0 01 4C 8B E9 E8") &&
+                   mem::RipTarget(b + 0x2C4A235, 1, 5) == b + 0x2C5ACC0 &&
+                   mem::CodeMatches(b + 0x2C5AD70, "44 8B 52 34 45 0F B6 D8 0F B6 42 3B 4C 8B C2 4C 8B C9 41 81 FA 71 5C 3F 09");
+    ok = m ? 1 : 0;
+    Log("[gear] the game's baggage model chooser %s", m ? "verified (0x142C5AD70; personal: DSBaggage2 +0x204 bit 5): each piece is sent as the model it picks"
+                                                         : "does not match this game build: personal pieces are told by their attribute (1) only");
+    return m;
+}
+
+// Round 40 (M6 G55): the game's two DSBaggage2 rate getters (script exports), whose reads the sender copies: GetCoatingLifeRate
+// 0x142CD1F90 (the list item +0x28, its u32 +0x58, the piece's f32 +0x30) and GetContentsLifeRate 0x142CD1FE0 (+0x28, u32 +0x54,
+// f32 +0x34), each "value / durability, clamped to 0..1". A mismatch: no condition is read or sent (unknown), one log line.
+bool CargoCondChecked() {
+    static int ok = -1;
+    if (ok >= 0) return ok == 1;
+    const std::uintptr_t b = mem::Base();
+    const bool m = mem::CodeMatches(b + 0x2CD1F90, "48 8B 41 28 C5 E8 57 D2 C5 F8 57 C0 8B 50 58 C4 E1 EA 2A D2 C5 F8 2E D0 7A 02 74 1B C5 FA 10 49 30 C5 F2 5E D2") &&
+                   mem::CodeMatches(b + 0x2CD1FE0, "48 8B 41 28 C5 E8 57 D2 C5 F8 57 C0 8B 50 54 C4 E1 EA 2A D2 C5 F8 2E D0 7A 02 74 1B C5 FA 10 49 34 C5 F2 5E D2");
+    ok = m ? 1 : 0;
+    Log("[gear] the game's cargo condition getters %s", m ? "verified (coating +0x30 / CaseDurability +0x58, contents life +0x34 / ContentsDurability +0x54): each "
+                                                            "carried piece's condition is sent (STC1 condition trailer)"
+                                                          : "do not match this game build: no cargo condition is read or sent");
+    return m;
+}
+
+// Round 40 (M6 G54): we draw every carried piece of the partner with its own model (our frames say so).
+bool CargoExactCap() {
+    if (!g_cargo_exact || !g_waist_cargo) return false;
+    return bagmodel::Available(nullptr, 0);
 }
 
 // Section 28 (round 6): the backpack's rain cover wears out. Its state is a data block of the inventory's backpack object
@@ -3941,13 +4100,14 @@ void ApplyPoses(PropSet& s, double now) {
 // A held clone (section 31): a plain Entity of the weapon resource our own game has loaded for the same item (held_items.cpp),
 // created at once; `sp` describes it as a realized, spawner-less entity (holo::SpawnTeardown removes it).
 std::uint32_t g_held_made = 0, g_held_failed = 0;
-bool HeldBegin(const char* path, const std::uint8_t (&guid)[16], const game::WorldTransform& at, holo::Spawn* sp, char* why, std::size_t cap) {
+bool HeldBegin(const char* path, const std::uint8_t (&guid)[16], const game::WorldTransform& at, holo::Spawn* sp, held::Outcome* o, char* why,
+               std::size_t cap) {
+    *o = held::Outcome{};
     game::Entity* local = nullptr;
     if (!game::TryGetLocalPlayer(&local) || !local) return std::snprintf(why, cap, "no local player"), false;
     game::Entity* e = nullptr;
-    bool approx = false;
-    if (!held::Create(local, path, guid, at, &e, &approx, why, cap)) {
-        ++g_held_failed;
+    if (!held::Create(local, path, guid, at, &e, o, why, cap)) {
+        if (!o->pending) ++g_held_failed;
         return false;
     }
     *sp = holo::Spawn{};
@@ -5024,7 +5184,7 @@ void DriveSet(PropSet& s, game::Entity* body, bool body_visible, bool local_acti
         for (unsigned i = 0; i < wire::kMaxGearItems; ++i) {
             const Prop& p = s.props[i];
             old_keys[i] = (p.loading || p.live || p.failed) ? p.def : -1;
-            want[i] = i < f.count ? PropFor(f.items[i], s.res) : -1;
+            want[i] = i < f.count ? SetPropFor(s, f.items[i]) : -1;
         }
         wire::GearAssignProps(old_keys, wire::kMaxGearItems, want, f.count, map);
         Unpublish(s);
@@ -5110,7 +5270,7 @@ void DriveSet(PropSet& s, game::Entity* body, bool body_visible, bool local_acti
     at.pos.z -= 20.0;  // out of sight until the first placement
     for (unsigned i = 0; i < f.count; ++i) {
         Prop& p = s.props[i];
-        const int want = PropFor(f.items[i], s.res);
+        const int want = SetPropFor(s, f.items[i]);
         if (want < 0 || want >= kKeyCount || s.refused[want]) continue;
         const char* path = nullptr;
         const std::uint8_t* gid = nullptr;
@@ -5127,9 +5287,33 @@ void DriveSet(PropSet& s, game::Entity* body, bool body_visible, bool local_acti
                 std::snprintf(why, sizeof(why), "TEST: start failure injected (gear 5)");
             }
             bool started = false;
+            held::Outcome ho{};
             if (!injected && IsHeldKey(want)) {
-                // a held clone (section 31): made at once from our own game's copy of the item's resource (no spawner)
-                started = HeldBegin(path, g16, at, &p.sp, why, sizeof(why));
+                // a held clone (section 31): made at once from our own game's copy of the item's resource (no spawner), or
+                // (round 46, G102) from the item's resource streamed by GUID when we do not own it
+                started = HeldBegin(path, g16, at, &p.sp, &ho, why, sizeof(why));
+                if (!started && ho.pending) {
+                    // streaming: asked again shortly; not a failure
+                    p.def = want;
+                    p.failed = true;
+                    p.retry_ms = now + 250;
+                    if (++s.held_pending_logs <= 10) Log("[%s] prop %u '%s' waits: %s", s.tag, i, label, why);
+                    continue;
+                }
+                const heldrules::StreamMode hm = static_cast<heldrules::StreamMode>(held::StreamMode());
+                const char* fk = heldrules::FallbackPropKey(heldrules::ClassOf(path));
+                const int fp = fk ? PropByKey(fk) : kPropNone;
+                if (!started && heldrules::UseFallback(hm, false, ho.final_no) && fp >= 0 && !s.refused[fp]) {
+                    s.held_fb[want - kKeyHeld] = static_cast<std::uint8_t>(fp + 1);
+                    p.def = fp;
+                    p.failed = false;
+                    p.fails = 0;
+                    p.retry_ms = 0;
+                    if (++s.held_fb_logs <= 30)
+                        Log("[%s] prop %u '%s' (%s): no held clone here (%s): drawn as its class fallback prop '%s'", s.tag, i, label,
+                            heldrules::ClassText(heldrules::ClassOf(path)), why, kProps[fp].key);
+                    continue;
+                }
             } else if (!injected && IsBagKey(want)) {
                 // a baggage model (section 39): the game's own model of the carried piece, made at once (no spawner)
                 started = BagBegin(static_cast<unsigned>(want - kKeyBag), at, &p.sp, why, sizeof(why));
@@ -5323,7 +5507,7 @@ void DriveSet(PropSet& s, game::Entity* body, bool body_visible, bool local_acti
         for (unsigned i = 0; i < f.count; ++i) {
             const Prop& p = s.props[i];
             live += p.live, shown += p.shown, failed_now += p.failed;
-            const int k = PropFor(f.items[i], s.res);
+            const int k = SetPropFor(s, f.items[i]);
             const char* a = nullptr;
             const std::uint8_t* b = nullptr;
             const char* c = nullptr;
@@ -6131,13 +6315,22 @@ void Init(const Config& config) noexcept {
     g_hood_colour = config.hood_colour;
     hoodfold::Configure(config.hood_fold_hide);
     g_held_mode = static_cast<heldrules::Mode>(config.held_items < 0 ? 0 : config.held_items > 2 ? 2 : config.held_items);
+    held::Configure(config.held_stream);
     g_waist_cargo = config.waist_cargo;
     g_cases_any_slot = config.cargo_cases_any_slot;
+    g_cargo_exact = config.cargo_exact;
+    g_cargo_cond = config.cargo_cond;
+    Log("[gear] cargo_cond=%d: %s", g_cargo_cond ? 1 : 0,
+        g_cargo_cond ? "each carried piece's contents life and coating sent to a partner that takes them, the partner's logged when they move (round 40)"
+                     : "no cargo condition sent or taken (before round 40)");
     Log("[gear] cargo_cases_any_slot=%d: the weapon cases and folding ladders %s", g_cases_any_slot ? 1 : 0,
         g_cases_any_slot ? "stacked on the backpack sent too (round 20 F2; arms and hands not)" : "at the hips only (v0.32)");
     Log("[gear] waist_cargo=%d: the hip crates (weapon case, folding ladder) %s", g_waist_cargo ? 1 : 0,
         g_waist_cargo ? "sent; the partner's made as the game's own baggage model (section 39)"
                       : "not sent or drawn (v0.28)");
+    Log("[gear] cargo_exact=%d: %s", g_cargo_exact ? 1 : 0,
+        g_cargo_exact && g_waist_cargo ? "every carried piece (back, arms, hips, hands) as the game's own baggage model, with a partner whose frames say so (round 40)"
+                                       : "deliveries as cutscene cases, the arms and hands unsent (round 20)");
     Log("[boots] her boots: boots_look=%s (%s), boots_own_porter=%d", bootslook::StyleName(g_boots_style),
         g_boots_style == bootslook::Style::own ? "her own boots, painted with the guest's boot pictures; no boots prop, feet not scaled"
                                                : "Sam's boots on her feet; sole grass / intact porter boots keep her own",
@@ -6389,6 +6582,7 @@ void SetPartnerRes(const wire::GearRes& r) noexcept {
         if (wire::GearResWeaponOnly(r.path)) {
             // a weapon resource: kept for the partner's weapon items, which show a prop by its core (section 17)
             const bool fresh = !e.used || std::strcmp(e.path, r.path) != 0 || std::memcmp(e.guid, r.guid, 16) != 0;
+            if (fresh) s.held_fb[r.id] = 0;  // round 46: a new item of this id tries its own held clone again
             e.used = true;
             e.weapon_only = true;
             std::memcpy(e.guid, r.guid, 16);
@@ -6397,7 +6591,9 @@ void SetPartnerRes(const wire::GearRes& r) noexcept {
             const WeaponMap* m = WeaponFor(r.path);
             if (fresh && ++g_res_refused <= 40)
                 Log("[gear] the partner's weapon resource %u '%s' %s: never loaded itself; its weapon items show %s", r.id, r.path, GuidStr(r.guid).c_str(),
-                    m ? (m->exact ? kProps[m->prop].key : "an approximate prop") : "nothing (no prop for this weapon)");
+                    m ? (m->exact ? kProps[m->prop].key : "an approximate prop")
+                      : heldrules::Wanted(g_held_mode, r.path, false) ? "a held clone (round 46: streamed by GUID if we do not own it)"
+                                                                      : "nothing (no prop for this weapon)");
             return;
         }
         if (++g_res_refused <= 20) Log("[gear] the partner's resource %u '%s' %s not loaded: %s", r.id, r.path, GuidStr(r.guid).c_str(), no);
@@ -6560,14 +6756,63 @@ void SetPartnerPose(const wire::GearPose& p) noexcept {
     ++g_pose_partner_seq;
 }
 
+// Round 40 (M6 G55): the partner's cargo condition (STC1's trailer): whether its frames take ours and carry theirs, and one log
+// line per piece whose contents life or coating moved (cargorules::CondWatch: 5 % steps, 0, (un)known). Log only.
+void PartnerCond(const wire::GearFrame& f) noexcept {
+    static int s_cap = -1, s_has = -1;
+    static unsigned s_cap_logs = 0, s_lines = 0;
+    const int cap_now = (f.flags & wire::kGearCargoCondCap) != 0 ? 1 : 0, has_now = f.cond ? 1 : 0;
+    if ((cap_now != s_cap || has_now != s_has) && ++s_cap_logs <= 20)
+        Log("[gear] the partner's frames %s the cargo condition flag and %s its cargo's condition (%s)", cap_now ? "carry" : "do not carry", has_now ? "carry" : "do not carry",
+            !g_cargo_cond ? "cargo_cond=0 here: ours not sent, theirs not taken"
+            : cap_now     ? (has_now ? "ours sent, theirs taken" : "ours sent; theirs not yet (cargo_cond=0 there takes the flag away)")
+                          : "cargo_cond=0 there or an older build: ours not sent");
+    s_cap = cap_now, s_has = has_now;
+    if (!g_cargo_cond || !f.cond) {
+        g_cond_watch.Reset();
+        return;
+    }
+    bool is_cargo[wire::kMaxGearItems] = {};
+    std::uint8_t model[wire::kMaxGearItems] = {}, life[wire::kMaxGearItems] = {}, coat[wire::kMaxGearItems] = {};
+    for (unsigned i = 0; i < f.count && i < wire::kMaxGearItems; ++i) {
+        const wire::GearItem& it = f.items[i];
+        is_cargo[i] = it.kind == wire::GearKind::cargo;
+        model[i] = it.model, life[i] = it.life, coat[i] = it.coat;
+    }
+    cargorules::CondChange ch[8];
+    bool fresh = false;
+    int worn = 0;
+    const int n = g_cond_watch.Step(wire::GearLayoutHash(f), f.count, is_cargo, model, life, coat, ch, 8, &fresh, &worn);
+    auto pct = [](std::uint8_t b, char* out, std::size_t cap) {
+        if (b > cargorules::kCondFull) std::snprintf(out, cap, "?");
+        else std::snprintf(out, cap, "%.1f%%", cargorules::CondPercent(b));
+    };
+    if (fresh && ++s_lines <= 200) {
+        unsigned cargo = 0;
+        for (unsigned i = 0; i < f.count; ++i) cargo += is_cargo[i];
+        Log("[gear] partner cargo condition: %u piece(s) in this layout, %d worn", cargo, worn);
+    }
+    for (int k = 0; k < n; ++k) {
+        if (++s_lines > 200) break;
+        const cargorules::CondChange& c = ch[k];
+        char lw[16], ln[16], cw[16], cn[16];
+        pct(c.life_was, lw, sizeof(lw)), pct(c.life, ln, sizeof(ln)), pct(c.coat_was, cw, sizeof(cw)), pct(c.coat, cn, sizeof(cn));
+        const int m = cargorules::ExactModel(c.model);
+        Log("[gear] partner cargo condition: piece #%u (%s): life %s -> %s, coating %s -> %s", c.item,
+            m >= 0 ? cargorules::ModelName(static_cast<unsigned>(m)) : c.model < cargorules::kModels ? cargorules::ModelName(c.model) : "?", lw, ln, cw, cn);
+    }
+}
+
 void SetPartnerGear(const wire::GearFrame* f) noexcept {
     if (!f) {
         if (g_have_partner) Log("[gear] the partner's gear cleared");
         g_have_partner = false;
         for (ResEntry& e : g_res_partner) e = ResEntry{};
+        std::memset(g_sets[0].held_fb, 0, sizeof(g_sets[0].held_fb));  // round 46: the fallbacks go with the table
         for (PartnerLook& l : g_plook) l = PartnerLook{};
         g_have_pose_partner = false;
         g_have_hpose_partner = false;
+        g_cond_watch.Reset();
         g_odra.cap_seen = -1;
         g_opose.cap_seen = -1;
         for (OdraRx& r : g_opose.rx) r.n = 0, r.stale = false;  // round 29 O2: the partner's Odradek frames go with its gear
@@ -6594,8 +6839,31 @@ void SetPartnerGear(const wire::GearFrame* f) noexcept {
         g_odra.cap_seen = cap_now;
     }
     if (!g_have_partner || wire::GearLayoutHash(*f) != wire::GearLayoutHash(g_partner)) DescribeFrame(*f, "the partner's gear", g_res_partner);
+    PartnerCond(*f);
     g_partner = *f;
     g_have_partner = true;
+}
+
+std::uintptr_t PartnerPodProp() noexcept {
+    const PropSet& s = g_sets[0];
+    if (!s.have_want || !s.body) return 0;
+    for (unsigned i = 0; i < s.want.count && i < wire::kMaxGearItems; ++i) {
+        const wire::GearItem& it = s.want.items[i];
+        const Prop& p = s.props[i];
+        if (!p.live || !p.sp.e) continue;
+        if (it.kind == wire::GearKind::bb_pod) return reinterpret_cast<std::uintptr_t>(p.sp.e);
+        if (it.kind == wire::GearKind::entity && it.parent == wire::kGearNoParent &&
+            partner::FindComponentByName(p.sp.e, "DSBBPodComponent"))
+            return reinterpret_cast<std::uintptr_t>(p.sp.e);  // gear 8 1: a copy of the game's pod entity
+    }
+    return 0;
+}
+
+std::uintptr_t PartnerExoCarrier() noexcept {
+    const PropSet& s = g_sets[0];
+    const auto& x = s.exo;
+    if (!x.p.live || !x.p.sp.e || !x.tree_ok || !holo::SpawnAlive(x.p.sp)) return 0;
+    return reinterpret_cast<std::uintptr_t>(x.p.sp.e);
 }
 
 void EmergencyStop() noexcept {
@@ -6609,6 +6877,16 @@ void EmergencyStop() noexcept {
     if (g_hg.restores != before) Log("[headgear] emergency stop: %u accessory mover(s) put back", g_hg.restores - before);
 }
 
+// Round 43 (M9 G68): a world-cargo prop (world_cargo.cpp) is made exactly as the cargo on the partner's back: the baggage model
+// entity with the same extra components (BagBegin). Game thread.
+bool MakeBagProp(unsigned model, const game::WorldTransform& at, game::Entity** out, char* why, std::size_t cap) noexcept {
+    if (out) *out = nullptr;
+    holo::Spawn sp;
+    if (!out || !BagBegin(model, at, &sp, why, cap)) return false;
+    *out = sp.e;
+    return true;
+}
+
 std::uint8_t CargoModelOf(std::uintptr_t bag) noexcept {
     if (!bag || std::strcmp(TypeOf(bag), "DSBaggage2") != 0) return wire::kGearNone;
     const std::uintptr_t li = Q(bag + kBagListItem);
@@ -6616,6 +6894,24 @@ std::uint8_t CargoModelOf(std::uintptr_t bag) noexcept {
     std::uint8_t lf[5] = {};
     if (!mem::Read(li + kListAttribute, lf, sizeof(lf))) return wire::kGearNone;
     return Drawn(lf[1]) ? ModelFromListItem(li) : wire::kGearNone;
+}
+
+// Round 46 (M12 G101, throw_sync.cpp): a cinematic prop of kProps by its key, loaded the way the gear's own props are (path + GUID,
+// realbody::BeginByPath), and a realized one checked and set up the way the gear sets up its props (ValidateProp, invisible, awake,
+// its collision off). Game thread.
+bool BeginPropByKey(const char* key, const game::WorldTransform& at, std::uint32_t tag, holo::Spawn* out, char* why, std::size_t cap) noexcept {
+    if (!key || !out) return std::snprintf(why, cap, "no key"), false;
+    for (const PropDef& d : kProps)
+        if (std::strcmp(d.key, key) == 0) return realbody::BeginByPath(d.path, d.guid, at, tag, out, why, cap);
+    return std::snprintf(why, cap, "no prop '%s'", key), false;
+}
+bool AdoptLooseProp(game::Entity* e, const char* label, char* why, std::size_t cap) noexcept {
+    if (!e) return std::snprintf(why, cap, "no entity"), false;
+    if (!ValidateProp(e, false, why, cap)) return false;
+    partner::SetVisible(e, false);
+    partner::WakeIfAsleep(e);
+    if (!vsync::CopyCollisionOff(e, label)) return std::snprintf(why, cap, "its collision could not be turned off"), false;
+    return true;
 }
 
 bool CargoProp(std::uint8_t model, const char** key, const char** path, const char** guid) noexcept {
@@ -6988,7 +7284,20 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
                 for (NodeMemo& m : g_memo) m = NodeMemo{};  // the walk's "not sent" verdicts depend on the mode
                 g_next_read_ms = 0;
             }
-            char info[300];
+            // round 46 (M12 G102): 4 <0|1> (hidden runs) our own resources ignored: every held clone streamed by GUID; 5 <0|1|2>
+            // held_stream (0 off, 1 stream then the class fallback, 2 the fallback only). Either clears the fallbacks taken.
+            if (v[1] == 4 || v[1] == 5) {
+                if (v[1] == 4 && !automation::Enabled()) return std::snprintf(msg, cap, "gear 26 4: hidden runs only"), false;
+                if (v[1] == 4) held::SetForceStream(v[2] != 0);
+                else held::SetStreamMode(static_cast<int>(v[2]));
+                for (PropSet& s : g_sets) {
+                    std::memset(s.held_fb, 0, sizeof(s.held_fb));
+                    if (s.have_want) s.published_hash ^= 1;  // the props matched to their (new) keys again at the next tick
+                }
+                Log("[gear] held items: %s", v[1] == 4 ? (v[2] != 0 ? "TEST: our own resources ignored (every held clone streamed by GUID)" : "our own resources used again")
+                                                       : heldrules::StreamModeText(static_cast<heldrules::StreamMode>(held::StreamMode())));
+            }
+            char info[520];
             held::Info(info, sizeof(info));
             unsigned live = 0, shown = 0;
             for (const PropSet& s : g_sets)
@@ -7204,7 +7513,10 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
         }
         case 36: {
             // the hip crates (section 39): 0 / 1 waist_cargo off / on (both sides: sender and receiver); 6 <0/1> cargo_cases_any_slot
-            // (round 20 F2, the sender); any other value: status
+            // (round 20 F2, the sender); 8 <0/1> cargo_exact (round 40 M6 G54: every piece as its own model, both sides); any other
+            // value: status
+            if (v[1] == 8 && (v[2] == 0 || v[2] == 1)) g_cargo_exact = v[2] != 0, g_next_read_ms = 0;
+            if (v[1] == 10 && (v[2] == 0 || v[2] == 1)) g_cargo_cond = v[2] != 0, g_next_read_ms = 0;  // round 40 (M6 G55)
             if (v[1] == 0 || v[1] == 1) {
                 g_waist_cargo = v[1] != 0;
                 g_next_read_ms = 0;
@@ -7212,7 +7524,7 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
             if (v[1] == 6 && (v[2] == 0 || v[2] == 1)) g_cases_any_slot = v[2] != 0, g_next_read_ms = 0;
             if (v[1] == 4 && v[2] >= 0 && v[2] <= 7) g_bag_extras = static_cast<int>(v[2]);  // tests: the extra components of new ones
             if (v[1] == 5 && (v[2] == 0 || v[2] == 1)) bagmodel::SetBind(v[2] != 0);  // tests: the reps' handlers of new ones (section 39.6)
-            char info[300];
+            char info[520];
             bagmodel::Info(info, sizeof(info));
             unsigned live = 0, shown = 0;
             for (const PropSet& s : g_sets)
@@ -7232,6 +7544,39 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
                           g_waist_cargo ? 1 : 0, ours, theirs, g_cases_any_slot ? 1 : 0, ours_back, theirs_back, live, shown, g_bag_made, g_bag_failed);
             Log("[gear] %s", msg);
             Log("[gear]   %s", info);
+            {
+                // round 40 (M6 G54): every piece as its own model; the partner's cargo pieces and what each is drawn with
+                char list[1400] = {};
+                unsigned exact_n = 0, fallback_n = 0, cargo_n = 0;
+                const PropSet& cs = g_sets[0];
+                for (unsigned i = 0; i < cs.want.count; ++i) {
+                    const wire::GearItem& it = cs.want.items[i];
+                    if (it.kind != wire::GearKind::cargo) continue;
+                    ++cargo_n;
+                    const int k = SetPropFor(cs, it);
+                    const int m = cargorules::ExactModel(it.model);
+                    const bool own = IsBagKey(k);
+                    exact_n += own, fallback_n += m >= 0 && !own;
+                    const std::size_t used = std::strlen(list);
+                    // round 40 (M6 G55): its contents life / coating as the partner's last frame said (- when not sent)
+                    char cond[40] = "";
+                    if (g_partner.cond && (it.life <= cargorules::kCondFull || it.coat <= cargorules::kCondFull)) {
+                        char lp[8] = "?", cp[8] = "?";
+                        if (it.life <= cargorules::kCondFull) std::snprintf(lp, sizeof(lp), "%.0f%%", cargorules::CondPercent(it.life));
+                        if (it.coat <= cargorules::kCondFull) std::snprintf(cp, sizeof(cp), "%.0f%%", cargorules::CondPercent(it.coat));
+                        std::snprintf(cond, sizeof(cond), " life %s coat %s", lp, cp);
+                    }
+                    if (used + 110 < sizeof(list))
+                        std::snprintf(list + used, sizeof(list) - used, "%s#%u %s%s joint %u %s%s", used ? "; " : "", i,
+                                      m >= 0 ? cargorules::ModelName(static_cast<unsigned>(m)) : it.model < cargorules::kModels ? "cutscene case" : "?",
+                                      m >= 0 ? (own ? " (own model)" : " (cutscene fallback)") : "", it.joint,
+                                      cs.props[i].live ? (cs.props[i].shown ? "shown" : "live") : cs.props[i].loading ? "loading" : "not drawn", cond);
+                }
+                Log("[gear]   cargo_exact %d (our frames carry kGearCargoExactCap %d, the partner's %d): the partner's %u cargo piece(s), %u as their own "
+                    "model, %u on the cutscene fallback: %s",
+                    g_cargo_exact ? 1 : 0, CargoExactCap() ? 1 : 0, g_have_partner && (g_partner.flags & wire::kGearCargoExactCap) ? 1 : 0, cargo_n, exact_n,
+                    fallback_n, cargo_n ? list : "-");
+            }
             // each partner hip prop: where it is against the body's hips joint (the sender's pose relative to it)
             const PropSet& ps = g_sets[0];
             for (unsigned i = 0; i < ps.want.count; ++i) {

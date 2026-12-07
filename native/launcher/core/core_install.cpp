@@ -5,11 +5,16 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include "core_install.hpp"
 
+#include <algorithm>
+#include <functional>
+
 #include "core_text.hpp"
 #include "launcher/zip.hpp"
+#include "log_rules.hpp"   // native/mod, pure: the rotated log names, the minidump names (round 49)
 
 namespace st::core {
 namespace {
@@ -311,52 +316,325 @@ bool SaveSettings(const InstancePaths& paths, const json::Value& settings, std::
 }
 
 // ---- Collect logs -----------------------------------------------------------------------
-bool CollectLogs(Env& env, const InstancePaths& paths, const std::string& summary, std::string& path_out, std::string& error) {
-    path_out.clear();
-    const std::wstring desktop = env.DesktopDir();
-    if (desktop.empty() || !IsDir(desktop)) {
-        error = "Your Desktop folder was not found.";
+// Round 49 (M15 G132 + M2 G13): see core_install.hpp.
+std::vector<std::pair<std::string, std::wstring>> ModLogFolders(const InstancePaths& paths) {
+    std::vector<std::pair<std::string, std::wstring>> out;
+    out.push_back({"mod", paths.mod});
+    for (const wchar_t* who : {L"host", L"guest"}) {
+        const std::wstring dir = JoinPath2(JoinPath2(paths.mod, L"instances"), who);
+        if (IsDir(dir) && !IsReparsePoint(dir)) out.push_back({"instances/" + Utf8(who), dir});
+    }
+    return out;
+}
+
+namespace {
+std::int64_t NewestSessionMs(const std::wstring& dir, std::string* role) {
+    std::int64_t best = 0;
+    for (const wchar_t* n : {L"session.ini", L"session.last.ini"}) {
+        const std::wstring p = JoinPath2(dir, n);
+        if (!IsFile(p)) continue;
+        const std::int64_t t = WriteTimeMs(p);
+        if (t <= best) continue;
+        best = t;
+        if (role) {
+            std::string text;
+            ReadTextShared(p, text, 256u << 10);
+            role->clear();
+            for (const std::string& line : SplitLines(text)) {
+                const std::string l = Trim(line);
+                if (StartsWith(l, "role=")) *role = Trim(l.substr(5));
+            }
+        }
+    }
+    return best;
+}
+
+bool IsTestDumpW(const std::wstring& name) { return logrules::IsTestDumpName(Utf8(name)); }
+bool IsDumpW(const std::wstring& name) { return logrules::IsDumpName(Utf8(name)); }
+
+std::string LowerExt(const std::wstring& name) {
+    const std::size_t dot = name.rfind(L'.');
+    return dot == std::wstring::npos ? std::string() : LowerAscii(Utf8(name.substr(dot)));
+}
+
+// "GPU name" of the primary display adapter, "unknown" when none is reported.
+// summary.txt: a steam.exe process (the registry's ActiveProcess pid can be stale)
+bool SteamExeRunning() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    bool found = false;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe)) found = _wcsicmp(pe.szExeFile, L"steam.exe") == 0;
+    CloseHandle(snap);
+    return found;
+}
+
+std::string PrimaryGpu() {
+    DISPLAY_DEVICEW dd{};
+    dd.cb = sizeof(dd);
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
+        if (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) return Utf8(dd.DeviceString);
+        dd.cb = sizeof(dd);
+    }
+    return "unknown";
+}
+
+// The newest "[session] peer ..." lines of a mod log (the partner's build and caps), at most 6.
+std::string PeerLines(const std::string& log) {
+    std::vector<std::string> found;
+    for (const std::string& line : SplitLines(log))
+        if (line.find("[session] peer:") != std::string::npos) found.push_back(line);
+    std::string out;
+    const std::size_t from = found.size() > 6 ? found.size() - 6 : 0;
+    for (std::size_t i = from; i < found.size(); ++i) out += "  " + found[i] + "\n";
+    return out;
+}
+}  // namespace
+
+std::string LogsRole(const InstancePaths& paths) {
+    std::string main_role, guest_role;
+    const std::int64_t main_ms = NewestSessionMs(paths.mod, &main_role);
+    const std::int64_t local_ms = std::max(NewestSessionMs(JoinPath2(paths.mod, L"instances\\host"), nullptr),
+                                           NewestSessionMs(JoinPath2(paths.mod, L"instances\\guest"), &guest_role));
+    if (local_ms > main_ms) return "local";
+    if (main_role == "host") return "host";
+    if (main_role == "guest" || main_role == "join") return "guest";
+    if (main_ms) return main_role.empty() ? std::string("none") : LowerAscii(main_role) == "echo" || LowerAscii(main_role) == "solo" ? "solo" : "none";
+    return "none";
+}
+
+std::vector<std::string> WindowsUserWords() {
+    std::vector<std::string> out;
+    wchar_t buf[512] = {};
+    DWORD n = GetEnvironmentVariableW(L"USERNAME", buf, 512);
+    if (n > 0 && n < 512) out.push_back(Utf8(std::wstring(buf, n)));
+    n = GetEnvironmentVariableW(L"USERPROFILE", buf, 512);
+    if (n > 0 && n < 512) {
+        const std::string leaf = Utf8(LeafOf(std::wstring(buf, n)));
+        if (!leaf.empty() && (out.empty() || !IEqualsAscii(out[0], leaf))) out.push_back(leaf);
+    }
+    return out;
+}
+
+CrashEvidence FindCrashEvidence(const InstancePaths& paths) {
+    CrashEvidence ev;
+    for (const auto& folder : ModLogFolders(paths)) {
+        for (const DirEntry& e : ListDirectory(JoinPath2(folder.second, Wide(logrules::kCrashDir)))) {
+            // (an empty dump: a writer the process end cut off, older builds; not a crash the user saw)
+            if (e.directory || !IsDumpW(e.name) || IsTestDumpW(e.name) || e.size == 0 || e.write_ms <= ev.newest_ms) continue;
+            ev.newest_ms = e.write_ms;
+            ev.what = "a crash dump of the game with the mod (" + Utf8(e.name) + ")";
+        }
+    }
+    if (IsFile(paths.crash_report)) {
+        const std::int64_t t = WriteTimeMs(paths.crash_report);
+        if (t > ev.newest_ms) {
+            ev.newest_ms = t;
+            ev.what = "the game's crash report (error.txt)";
+        }
+    }
+    return ev;
+}
+
+bool CollectLogs(Env& env, const InstancePaths& paths, const CollectOptions& options, CollectResult& result, std::string& error) {
+    result = CollectResult{};
+    std::wstring out_dir = options.out_dir;
+    std::string where = "folder";
+    if (out_dir.empty()) {
+        out_dir = env.DesktopDir();
+        where = "Desktop";
+        if (out_dir.empty() || !IsDir(out_dir)) {
+            out_dir = env.DocumentsDir();
+            where = "Documents";
+        }
+    }
+    if (out_dir.empty() || !IsDir(out_dir)) {
+        error = "Neither your Desktop nor your Documents folder was found.";
         return false;
     }
-    ZipWriter zip;
+    const std::string role = options.role.empty() ? LogsRole(paths) : options.role;
     const Civil now = env.LocalTime(env.NowMs());
+    const std::string stamp = FormatStamp(now);
+    const std::string folder = std::string(kLogsZipPrefix) + role + "-" + stamp;
+    const std::vector<std::string> words = options.private_words.empty() ? WindowsUserWords() : options.private_words;
+    auto clean = [&](const std::string& text) { return RedactWords(Redact(text), words); };
+
+    ZipWriter zip;
     std::uint16_t dos_time = 0, dos_date = 0;
     ToDosDateTime(now.year, now.month, now.day, now.hour, now.minute, now.second, dos_time, dos_date);
     zip.SetTimestamp(dos_time, dos_date);
-    std::size_t added = 0;
-    auto add_text = [&](const std::string& name, const std::string& text) {
+    auto add = [&](const std::string& name, const void* data, std::size_t size) {
         std::string e;
-        if (zip.AddFile(name, text.data(), text.size(), e)) ++added;
+        if (zip.AddFile(folder + "/" + name, data, size, e)) result.entries.push_back(folder + "/" + name);
     };
-    struct Source {
-        const std::wstring* path;
-        const char* name;
-        std::uint64_t max;
+    auto add_text = [&](const std::string& name, const std::string& text) {
+        const std::string c = clean(text);
+        add(name, c.data(), c.size());
     };
-    const Source sources[] = {
-        {&paths.mod_log, "stranded_together.log", 8u << 20},
-        {&paths.launcher_log, "launcher.log", 2u << 20},
-        {&paths.launcher_old_log, "launcher.old.log", 2u << 20},
-        {&paths.link_status, "link-status.json", 1u << 20},
-        {&paths.record, "session-record.json", 1u << 20},
-        {&paths.session_last_ini, "session.last.ini", 64u << 10},
-        {&paths.package_json, "package.json", 64u << 10},
-        {&paths.crash_report, "error.txt", 1u << 20},
+    // A text file (its tail): redacted into the zip, or named in `missing`. Never the side seats' pose cache.
+    auto add_file = [&](const std::string& name, const std::wstring& path, std::uint64_t max, bool expected) {
+        if (path.find(L"mule_ride_lib") != std::wstring::npos) return false;
+        if (!IsFile(path) || IsReparsePoint(path)) {
+            if (expected) result.missing.push_back(name);
+            return false;
+        }
+        add_text(name, ReadTail(path, max));
+        return true;
     };
-    // Only these files: never the side seats' pose cache (%LOCALAPPDATA%\StrandedTogether\mule_ride_lib.bin, game animation
-    // data the mod learns at runtime), nor anything else of the game's.
-    for (const Source& s : sources) {
-        if (!IsFile(*s.path) || s.path->find(L"mule_ride_lib") != std::wstring::npos) continue;
-        const std::string text = ReadTail(*s.path, s.max);
-        add_text(s.name, Redact(text));
+
+    std::string peers;   // each folder's "[session] peer" lines (the partner's build and caps) for the summary
+    std::vector<std::pair<std::string, DirEntry>> dumps;   // (zip folder, entry)
+    std::vector<std::pair<std::string, std::wstring>> dump_paths;
+    for (const auto& f : ModLogFolders(paths)) {
+        const bool main = f.first == "mod";
+        for (int k = 0; k <= logrules::kKeepPrevious; ++k) {
+            const std::wstring p = JoinPath2(f.second, logrules::LogNameW(k));
+            if (add_file(f.first + "/" + logrules::LogName(k), p, k == 0 ? 8u << 20 : 4u << 20, k == 0) && k == 0) {
+                const std::string lines = PeerLines(ReadTail(p, 8u << 20));
+                if (!lines.empty()) peers += "  " + f.first + ":\n" + lines;
+            }
+        }
+        add_file(f.first + "/session.ini", JoinPath2(f.second, L"session.ini"), 256u << 10, false);
+        add_file(f.first + "/session.last.ini", JoinPath2(f.second, L"session.last.ini"), 256u << 10, main);
+        add_file(f.first + "/link-status.json", JoinPath2(f.second, L"link-status.json"), 1u << 20, main);
+        for (const wchar_t* n : {L"sandbox-refused.txt", L"sandbox-active.txt"}) add_file(f.first + "/" + Utf8(n), JoinPath2(f.second, n), 64u << 10, false);
+        if (main) {
+            add_file("mod/session-record.json", paths.record, 1u << 20, false);
+            add_file("mod/package.json", paths.package_json, 64u << 10, true);
+            add_file("mod/launcher-settings.json", paths.settings, 256u << 10, false);
+            add_file("mod/join-request.txt", JoinPath2(paths.mod, Wide(kJoinRequestFile)), 16u << 10, false);
+            add_file("mod/launcher.log", paths.launcher_log, 2u << 20, true);
+            add_file("mod/launcher.old.log", paths.launcher_old_log, 2u << 20, false);
+        }
+        // the mod's minidumps: their notes always, the dumps listed (packed below only when asked)
+        const std::wstring crash = JoinPath2(f.second, Wide(logrules::kCrashDir));
+        for (const DirEntry& e : ListDirectory(crash)) {
+            if (e.directory || e.reparse) continue;
+            const std::string n = Utf8(e.name);
+            if (LowerExt(e.name) == ".txt" && StartsWith(n, "crash-")) add_file(f.first + "/crash/" + n, JoinPath2(crash, e.name), 64u << 10, false);
+            else if (IsDumpW(e.name)) dumps.push_back({f.first + "/crash", e}), dump_paths.push_back({f.first + "/crash/" + n, JoinPath2(crash, e.name)});
+        }
     }
-    add_text("summary.txt", Redact(summary));
+    // the game's own files
+    add_file("game/error.txt", paths.crash_report, 1u << 20, false);
+    add_file("game/settings.cfg", JoinPath2(paths.game, L"settings.cfg"), 256u << 10, false);
+    for (const DirEntry& e : ListDirectory(paths.game))
+        if (!e.directory && !e.reparse && LowerExt(e.name) == ".dmp")
+            dumps.push_back({"game", e}), dump_paths.push_back({"game/" + Utf8(e.name), JoinPath2(paths.game, e.name)});
+    for (const auto& d : dumps) result.dumps.push_back(d.first + "/" + Utf8(d.second.name) + " (" + Decimal((d.second.size + 1023) / 1024) + " KB)");
+    if (options.include_dumps) {
+        // the newest 3, at most 256 MB in all (stored as they are: binary, not redacted)
+        std::vector<std::size_t> order(dumps.size());
+        for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return dumps[a].second.write_ms > dumps[b].second.write_ms; });
+        std::uint64_t total = 0;
+        for (std::size_t k = 0; k < order.size() && k < 3; ++k) {
+            const auto& dp = dump_paths[order[k]];
+            Bytes data;
+            std::string e;
+            if (!ReadFileShared(dp.second, data, 256ull << 20, e) || total + data.size() > (256ull << 20)) continue;
+            total += data.size();
+            add(dp.first, data.data(), data.size());
+            result.dumps_packed = true;
+        }
+    }
+
+    // manifest.txt: the installed mod files against package.json, and the game's two checked files
+    std::string manifest = "Installed files (size, SHA-256, package.json's SHA-256, match)\n";
+    json::Value pkg;
+    std::string pkg_text;
+    const bool have_pkg = IsFile(paths.package_json) && ReadTextShared(paths.package_json, pkg_text, 1u << 20) && json::Parse(pkg_text, pkg) && pkg.is_object();
+    manifest += "package.json: " + std::string(have_pkg ? "version " + pkg.Str("version") + " build " + pkg.Str("build_id") : "absent or unreadable") + "\n";
+    auto expected_sha = [&](const std::string& rel) -> std::string {
+        if (!have_pkg) return {};
+        const json::Value* files = pkg.Find("files");
+        if (!files || !files->is_array()) return {};
+        for (const json::Value& f : files->Elements())
+            if (f.is_object() && IEqualsAscii(f.Str("path"), rel)) return UpperAscii(f.Str("sha256"));
+        return {};
+    };
+    auto manifest_row = [&](const std::string& rel, const std::wstring& path, const std::string& want) {
+        if (!IsFile(path)) {
+            manifest += rel + ": absent\n";
+            return;
+        }
+        std::string hex;
+        std::uint64_t size = 0;
+        if (!Sha256FileHex(path, hex, &size)) {
+            manifest += rel + ": unreadable\n";
+            return;
+        }
+        manifest += rel + ": " + Decimal(size) + " bytes, " + hex + ", expected " + (want.empty() ? std::string("-") : want) + ", " +
+                    (want.empty() ? "not listed" : want == hex ? "matches" : "DIFFERS") + "\n";
+    };
+    manifest_row("winhttp.dll", paths.mod_dll, expected_sha("winhttp.dll"));
+    manifest_row("winhttp.dll.disabled", paths.mod_dll_disabled, expected_sha("winhttp.dll"));
+    manifest_row("StrandedTogether.exe", paths.launcher_exe, expected_sha("StrandedTogether.exe"));
+    for (const DirEntry& e : ListDirectory(paths.mod)) {
+        if (e.directory || e.reparse) continue;
+        const std::string rel = "stranded_together/" + Utf8(e.name);
+        const std::string want = expected_sha(rel);
+        if (!want.empty() || rel == "stranded_together/package.json") manifest_row(rel, JoinPath2(paths.mod, e.name), want);
+    }
+    if (have_pkg)
+        if (const json::Value* files = pkg.Find("files"))
+            for (const json::Value& f : files->Elements())
+                if (f.is_object() && !IsFile(JoinPath2(paths.game, Wide(f.Str("path"))))) manifest += f.Str("path") + ": MISSING (listed in package.json)\n";
+    manifest_row("ds.exe", paths.exe, kExeSha256);
+    manifest_row("steam_api64.dll", paths.steam_api, kSteamApiSha256);
+    add_text("manifest.txt", manifest);
+
+    // saves.txt: the sandboxes' save lists, names and sizes only
+    std::string saves = "The launcher's test and guest save copies (stranded_together\\sandbox): names and sizes only, no save is collected.\n";
+    std::size_t listed = 0;
+    std::function<void(const std::wstring&, const std::string&, int)> walk = [&](const std::wstring& dir, const std::string& rel, int depth) {
+        for (const DirEntry& e : ListDirectory(dir)) {
+            if (listed >= 2000) return;
+            if (e.reparse) continue;
+            const std::string r = rel + Utf8(e.name);
+            if (e.directory) {
+                if (depth < 8) walk(JoinPath2(dir, e.name), r + "/", depth + 1);
+            } else {
+                saves += "  " + r + "  " + Decimal(e.size) + "\n";
+                ++listed;
+            }
+        }
+    };
+    walk(JoinPath2(paths.mod, L"sandbox"), "sandbox/", 0);
+    if (!listed) saves += "  (none)\n";
+    add_text("saves.txt", saves);
+
+    // summary.txt last: it names everything above
+    std::string summary = "Stranded Together logs (" + role + ", " + stamp + ")\n";
+    summary += options.summary;
+    if (!options.summary.empty() && options.summary.back() != '\n') summary += "\n";
+    summary += "Windows " + env.OsVersion() + "\n";
+    summary += "GPU " + PrimaryGpu() + "\n";
+    summary += std::string("Steam running ") + (SteamExeRunning() ? "yes" : "no") + " (steam.exe), signed in per the registry " +
+               (SteamClientRunning(env) ? "yes" : "no") + "\n";
+    const PackageInfo package = ReadPackage(paths);
+    summary += "package " + (package.present ? (package.ok ? package.version + " (" + package.build_id + ")" : "damaged: " + package.problem) : std::string("none")) + "\n";
+    const CrashEvidence ev = FindCrashEvidence(paths);
+    if (ev.newest_ms) {
+        const Civil c = env.LocalTime(ev.newest_ms);
+        summary += "newest crash evidence: " + ev.what + ", " + FormatStamp(c) + "\n";
+    }
+    summary += peers.empty() ? "partner: no '[session] peer' line in the mod logs\n" : "partner (the mod logs' '[session] peer' lines):\n" + peers;
+    summary += "minidumps found: " + Decimal(dumps.size()) + (dumps.empty() ? "" : options.include_dumps ? " (the newest packed: they may contain identifiers)" : " (listed only: tick 'Include crash dumps' to send them)") + "\n";
+    for (const std::string& d : result.dumps) summary += "  " + d + "\n";
+    summary += "included (" + Decimal(result.entries.size() + 1) + "):\n";
+    for (const std::string& e : result.entries) summary += "  " + e.substr(folder.size() + 1) + "\n";
+    summary += "  summary.txt\nmissing (" + Decimal(result.missing.size()) + "):\n";
+    for (const std::string& m : result.missing) summary += "  " + m + "\n";
+    add_text("summary.txt", summary);
+
     std::vector<std::uint8_t> bytes;
     if (!zip.Finish(bytes, error)) return false;
-    const std::wstring path = UniquePath(JoinPath2(desktop, L"stranded-together-logs-" + Wide(FormatStamp(now))), L".zip");
+    const std::wstring path = UniquePath(JoinPath2(out_dir, Wide(folder)), L".zip");
     if (!WriteAtomic(path, bytes.data(), bytes.size(), false, error)) return false;
-    path_out = Utf8(path);
-    (void)added;
+    result.path = Utf8(path);
+    (void)where;
     return true;
 }
 

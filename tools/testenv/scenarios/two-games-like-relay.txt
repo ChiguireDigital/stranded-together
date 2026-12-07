@@ -1,0 +1,72 @@
+# Round 48 (M14 G123, docs/coop-session.md "Likes from the guest"): the guest's likes shown on the host, presentation only
+# (like_relay.cpp). Her likes go to the host as LIKE (SCN1 type 12) only when his scene CAPS say kCap2Like; his game shows them with
+# the game's own like-counter pop (its HUD record queued with 0x143092810: the counter from its value, +n), Sam's own ReceivedLike
+# line (the game's voice path) and once a session one line in the game's info log. His likes manager is only read (its counter
+# 3 s after the pop must be unchanged) and nothing goes to the game server (the run's 0 writes).
+# Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-like-relay -SeedSaves complete-100 -GuestSeed profile-only
+# The launcher's Local test files as they are (host_save=1, dev_tools=1; both games sandboxed); like_relay=1 (the default). Both in
+# Central (area 200). The test op like_relay 1 stands in for her game's like (her own likes manager's items reach the online gate's
+# drop only when her game gives a like to another player's structure; her game sees the host's structures as her own).
+# A. One like (like_relay 1 1): her '[like] guest: sent #1', his '[like] rx 1 (id ...)', the pop queued (the HUD queue + 1), Sam's
+#    ReceivedLike asked through the game's queue (check 1, queued 1), the info-log line posted, and 3 s later his likes manager's
+#    counter unchanged. A screenshot of his HUD right after.
+# B. Two more (like_relay 1 2): '[like] rx 2', shown summed, no second ReceivedLike within 30 s, no second info-log line.
+# Pass: every step; no FAULT / FAILED / NOT / CHANGED lines; the run's own checks (host saves unchanged, 0 game-server writes, steam
+# stats guard).
+# covers: likes
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] like_relay=1
+@guest waitlog 5 \[config\] like_relay=1
+waitlog 5 \[like\] host: the like relay on \(the host: the guest's likes are shown here, never counted\); the show path's byte checks ok
+@guest waitlog 5 \[like\] guest: the like relay on \(the guest: her game's likes go to the host\); her likes manager's queue read in the gate's sendLike drop \(byte checks ok\)
+@guest waitlog 5 \[gate\] online gate ON \(guest, locked for the session
+waitlog 30 \[scene\] AREA sent to the guest \(area 200, open world
+@guest waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[89A-F][0-9A-F]{6}\)
+waitlog 60 \[sync\] partner body:
+@guest waitlog 60 \[sync\] partner body:
+wait 4000
+@both action log_positions
+@both action like_relay 0
+waitnew 5 \[like\] status \(host\): .*partner takes LIKE: yes; show path ok
+@guest waitlog 5 \[like\] status \(guest\): .*partner takes LIKE: yes; show path n/a; read path ok; guest: 0 dropped item\(s\) read .* 0 sent \(0 like\(s\)\)
+# ---- A. one like
+log GUEST: LIKE 1
+@guest log GUEST: LIKE 1
+@guest action like_relay 1 1
+@guest waitnew 5 \[like\] guest: test: 1 like\(s\) queued as hers \(like_relay 1\)
+@guest waitlog 5 \[like\] guest: sent #1 \(id 0x[0-9A-F]{8}\): 1 like\(s\) \(test\)
+waitlog 5 \[like\] rx 1 \(id 0x[0-9A-F]{8}, her test like, rx #1 from the guest, [0-9]+ ms after she sent it\): taken
+waitlog 5 \[like\] host: shown #1: 1 like\(s\) from .* \(test\): the like counter pop queued; Sam's ReceivedLike: situation 0 ReceivedLike hash 0x[0-9A-F]{8}: check 1, queued 1; the info-log line queued for the info log
+waitlog 2 \[like\] host: pop #1: the counter [0-9]+ \+ 1 \(HUD queue [0-9]+ -> [1-9][0-9]*, settings value [0-9]+\); nothing added to the likes manager
+waitlog 8 \[nativeui\] post: .*Likes from .* are shown on your counter; your own like count does not change\.
+screenshot 01-host-like-pop
+wait 1500
+screenshot 02-host-like-pop-later
+waitlog 6 \[like\] host: 3 s after pop #1: the likes manager's counter [0-9]+ \(unchanged: presentation only\)
+# ---- B. two more: summed, no second line within 30 s, no second info-log line
+log GUEST: LIKE 2
+@guest log GUEST: LIKE 2
+@guest action like_relay 1 2
+@guest waitnew 5 \[like\] guest: test: 2 like\(s\) queued as hers \(like_relay 1\)
+@guest waitlog 5 \[like\] guest: sent #2 \(id 0x[0-9A-F]{8}\): 2 like\(s\) \(test\)
+waitlog 5 \[like\] rx 2 \(id 0x[0-9A-F]{8}, her test like, rx #2 from the guest, [0-9]+ ms after she sent it\): taken
+waitlog 5 \[like\] host: shown #2: 2 like\(s\) from .* \(test\): the like counter pop queued; Sam's ReceivedLike: not asked \(the last one less than 30 s ago\); the info-log line not posted \(once a session: already\)
+screenshot 03-host-like-pop-2
+waitlog 8 \[like\] host: 3 s after pop #2: the likes manager's counter [0-9]+ \(unchanged: presentation only\)
+@both action like_relay 0
+waitnew 5 \[like\] status \(host\): .*host: 2 rx, 0 duplicate, 2 shown \(3 like\(s\)\), 0 pop\(s\) not queued, 1 ReceivedLike asked, 1 info-log line\(s\), 0 like\(s\) dropped, counter after the pop: 2 unchanged, 0 changed
+@guest waitlog 5 \[like\] status \(guest\): .*2 sent \(3 like\(s\)\), 0 not sent, 0 waiting, 0 dropped, 3 test
+@both action log_positions
+nolog \[like\].*(FAULT|FAILED|NOT|CHANGED| OFF)
+@guest nolog \[like\].*(FAULT|FAILED|NOT|CHANGED| OFF)
+@guest nolog \[like\] rx
+@guest quit
+wait 3000
+quit

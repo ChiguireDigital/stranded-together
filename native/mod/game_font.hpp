@@ -67,4 +67,8 @@ bool ReadCore(const std::wstring& game_dir, const char* path, const wchar_t* pre
 // ReadCore + ParseFontCore for the menu font.
 bool LoadMenuFont(const std::wstring& game_dir, bool allow_load, Font* out, char* why, std::size_t cap) noexcept;
 
+// Round 48 (M14 G124): any one-FontResource core file (the game's per-language fonts, loc_rules.hpp FontPath), searched in
+// every archive; no GUID required. Read-only, memory only, as LoadMenuFont.
+bool LoadFont(const std::wstring& game_dir, const char* path, bool allow_load, Font* out, char* why, std::size_t cap) noexcept;
+
 }  // namespace st::gamefont

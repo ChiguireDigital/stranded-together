@@ -406,7 +406,10 @@ void TestProfiles() {
     CHECK(ProfileMask() == (boss::Bit(boss::Class::cliff) | boss::Bit(boss::Class::higgs)) && ProfileMask() == 0x06);
     // Cliff's profile is S1's behaviour
     CHECK(std::strcmp(c->name, "cliff") == 0 && std::strcmp(c->title, "Cliff") == 0 && c->kind == ShareKind::mirror);
-    CHECK(c->gauge && c->lethal_guard && !c->hidden_follow && !c->show_after_release && c->max_phase == 3 && c->test_attack == 0x47);
+    // round 47 (M13 G110): Cliff's hidden follow on (the freeze-hide fix) and his defeat held; Higgs' defeat not held here
+    CHECK(c->gauge && c->lethal_guard && c->hidden_follow && !c->show_after_release && c->max_phase == 3 && c->test_attack == 0x47);
+    CHECK(c->defeat_hold && !h->defeat_hold);
+    CHECK(ReleaseUndoBits(*c, true, true) == 3u && ReleaseUndoBits(*c, false, false) == 3u);  // a release's own hide is always undone for Cliff
     CHECK(c->lethal == LethalRule::floor1 && c->attacks == AttackRule::sam);
     CHECK(std::strcmp(h->name, "higgs") == 0 && std::strcmp(h->title, "Higgs") == 0 && h->kind == ShareKind::mirror);
     CHECK(!h->gauge && !h->lethal_guard && h->hidden_follow && h->show_after_release && h->max_phase == 2 && h->test_attack == 0x104);
@@ -573,6 +576,76 @@ void TestPuppetHits() {
     CHECK(!PuppetSendOk(true, true, true, 0x12345u, 0x12345u));  // a shared copy
 }
 
+// Round 47 (M13 G110): the host's defeat holds her copy to the section's end.
+void TestDefeat() {
+    const Profile& c = *ProfileOf(boss::Class::cliff);
+    const Profile& h = *ProfileOf(boss::Class::higgs);
+    // the host's defeat: the dead flag or state 2; a life of 0 alone is not one
+    CHECK(HostDefeated(kSbsDead, 0) && HostDefeated(0, 2) && HostDefeated(kSbsDead | kSbsHidden, 2));
+    CHECK(!HostDefeated(0, 0) && !HostDefeated(kSbsHidden | kSbsAsleep | kSbsPose, 1) && !HostDefeated(0, 3));
+    // the latch: once, frozen, the frame of the pair, a profile that holds a defeat
+    CHECK(DefeatLatch(c, true, false, true, kSbsDead, 2));
+    CHECK(!DefeatLatch(c, true, true, true, kSbsDead, 2));    // latched already
+    CHECK(!DefeatLatch(c, false, false, true, kSbsDead, 2));  // not frozen
+    CHECK(!DefeatLatch(c, true, false, false, kSbsDead, 2));  // another boss' frame
+    CHECK(!DefeatLatch(c, true, false, true, 0, 0));          // alive
+    CHECK(!DefeatLatch(h, true, false, true, kSbsDead, 2));   // Higgs: not held here
+    // the gauge: 0 once defeated (her copy's life stays ClampLife's 1)
+    CHECK(GaugeValue(true, 1.0f) == 0.0f && GaugeValue(false, 1234.0f) == 1234.0f);
+    CHECK(GaugeDue(1, GaugeValue(true, 1.0f)) && !GaugeDue(0, GaugeValue(true, 1.0f)));
+    CHECK(ClampLife(0.0f, 14000.0f) == 1.0f);
+    // the hide: only once his frames stop (or none), never twice
+    CHECK(!DefeatHide(true, 100.0, false) && !DefeatHide(true, 2999.0, false));
+    CHECK(DefeatHide(true, 3000.0, false) && DefeatHide(true, -1.0, false));
+    CHECK(!DefeatHide(true, 5000.0, true) && !DefeatHide(false, 5000.0, false));
+    // GuestStep in the defeat hold
+    GuestIn g;
+    g.frozen = true, g.shared = true, g.paired = true, g.realized = true, g.frame_age_ms = 50, g.host_dist_m = 3, g.occupied = true;
+    g.connected = true, g.defeated = true, g.defeat_ms = 1000;
+    CHECK(GuestStep(g).v == GuestV::place && GuestStep(g).why == GuestWhy::defeated);  // his death as he plays it
+    GuestIn x = g;
+    x.frame_age_ms = 3000;  // his frames stopped: held, never released for it
+    CHECK(GuestStep(x).v == GuestV::hold && GuestStep(x).why == GuestWhy::defeated);
+    x = g, x.frame_age_ms = -1;
+    CHECK(GuestStep(x).v == GuestV::hold);
+    x = g, x.frame_age_ms = 600;  // a late frame: held where it is
+    CHECK(GuestStep(x).v == GuestV::hold);
+    x = g, x.shared = false;  // his Cliff gone from the pair: held
+    CHECK(GuestStep(x).v == GuestV::hold && GuestStep(x).why == GuestWhy::defeated);
+    x = g, x.paired = false;
+    CHECK(GuestStep(x).v == GuestV::hold);
+    x = g, x.phase_ok = false, x.phase_bad_ms = 10000;  // the phase rule does not release a defeat hold
+    CHECK(GuestStep(x).v != GuestV::release);
+    x = g, x.not_holding = true;  // never released for not holding (his body may fall or be moved by the end)
+    CHECK(GuestStep(x).v == GuestV::hold);
+    x = g, x.occupied = false;  // Occupied dropped: frozen again, never given up
+    CHECK(GuestStep(x).v == GuestV::refreeze);
+    x.refreeze_ok = false;
+    CHECK(GuestStep(x).v == GuestV::hold && GuestStep(x).why == GuestWhy::defeated);
+    x = g, x.cutscene = true, x.connected = false;  // a cutscene still defers everything
+    CHECK(GuestStep(x).v == GuestV::hold && GuestStep(x).why == GuestWhy::cutscene);
+    x = g, x.connected = false, x.shared = false;  // the link's loss releases it
+    CHECK(GuestStep(x).v == GuestV::release && GuestStep(x).why == GuestWhy::link_lost);
+    x = g, x.realized = false;  // her copy unloaded
+    CHECK(GuestStep(x).v == GuestV::release && GuestStep(x).why == GuestWhy::unrealized);
+    x = g, x.defeat_ms = kDefeatHoldMaxMs;
+    CHECK(GuestStep(x).v == GuestV::release && GuestStep(x).why == GuestWhy::defeat_max);
+    x = g, x.defeat_ms = kDefeatHoldMaxMs - 1, x.frame_age_ms = 60000;
+    CHECK(GuestStep(x).v == GuestV::hold);
+    // not frozen: the defeat flag changes nothing (entry rules only)
+    x = g, x.frozen = false, x.defeated = true;
+    CHECK(GuestStep(x).v == GuestV::freeze);
+    // without the hold, a frozen copy whose frames stop is released as before
+    x = g, x.defeated = false, x.frame_age_ms = 3000;
+    CHECK(GuestStep(x).v == GuestV::release && GuestStep(x).why == GuestWhy::stale);
+    // the texts
+    CHECK(std::strcmp(GuestWhyText(GuestWhy::defeated), "the host's Cliff is defeated (held to the section's end)") == 0);
+    CHECK(std::strcmp(GuestWhyText(GuestWhy::link_lost), "the link is down") == 0);
+    CHECK(std::strcmp(GuestWhyText(GuestWhy::defeat_max), "the defeat hold ran 5 min") == 0);
+    CHECK(std::strcmp(GuestWhyTextFor(GuestWhy::defeated, boss::Class::higgs), "the host's boss is defeated (held to the section's end)") == 0);
+    CHECK(std::strcmp(GuestWhyText(GuestWhy::count), "?") == 0);
+}
+
 int main() {
     TestYaw();
     TestSbs();
@@ -587,6 +660,7 @@ int main() {
     TestHiggsGuest();
     TestHiggsHitGate();
     TestPuppetHits();
+    TestDefeat();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

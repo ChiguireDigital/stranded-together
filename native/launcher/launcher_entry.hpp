@@ -17,6 +17,9 @@ int RunWatch(const std::wstring& session);
 // Developer only: --write-session / --end-session (no window, no Steam launch).
 int RunWriteSession(const ui::Options& options, std::string& report);
 int RunEndSession(const std::wstring& game_dir, std::string& report);
+// Round 49 (M15 G132): --collect-logs [--game-dir <dir>] [--out <dir>] [--include-dumps]: Tools > Collect logs without the window
+// (core_install.hpp CollectLogs); `report` gets the zip's path and entries. 0 = written.
+int RunCollectLogs(const ui::Options& options, std::string& report);
 
 // --extract-textures / --check-textures (Fragile's textures, core_textures.hpp): lines go to `print` as they come
 // (the launcher window reads them from its child's stdout pipe).

@@ -28,6 +28,7 @@ struct BossHit;
 
 namespace st::bossshare {
 
+void PreHookChecks() noexcept;  // bootstrap, before wshare::Install: the gauge sites another module hooks (round 39 G49 hooks the post)
 void Install(const Config& cfg) noexcept;  // bootstrap, after bosssync::Install: the keys, the byte checks
 void Tick(double now_ms) noexcept;         // every frame, after bosssync::Tick
 void EmergencyStop() noexcept;             // her copy given back where it is safe, nothing sent or applied any more
@@ -55,14 +56,16 @@ bool ChecksOk(int cls = 1) noexcept;
 std::uint8_t AdvertiseFlag() noexcept;
 std::uint8_t AdvertiseMask() noexcept;
 
-// boss_watch: the shared Cliff counts as mirrored (the guest: her frozen copy, its newest SBS1's age; the host: its sender, the
-// last send's age). ReleaseId (F1): her copy of `id` given back (true: it was frozen).
+// boss_watch: the shared Cliff counts as mirrored (the guest: her frozen copy, its newest SBS1's age, 0 in a defeat hold (round 47:
+// held on purpose after his frames stop); the host: its sender, the last send's age). ReleaseId (F1): her copy of `id` given back
+// (true: it was frozen).
 bool MirrorWatch(std::uint32_t* id, double* age_ms) noexcept;
 bool ReleaseId(std::uint32_t id, const char* why) noexcept;
 
-// Debug actions (hidden runs or dev_tools): boss_hit <attack | 0> [count] [class] (the host or solo: credited hits on its Cliff,
-// or Higgs with class 2, with the host's apply; attack 0: the profile's test attack), boss_hit_send <attack> [count] (the guest: test hits at her frozen copy's chest, relayed as BHT1), boss_share
-// (one status line).
+// Debug actions (hidden runs, or dev_tools on a sandboxed save: round 47, dev::RealSaveRefusal): boss_hit <attack | 0> [count] [class]
+// (the host or solo: credited hits on its Cliff, or Higgs with class 2, with the host's apply; attack 0: the profile's test attack),
+// boss_hit_send <attack> [count] [amount] (the guest: test hits at her frozen copy's chest, relayed as BHT1; round 47: the amount, at
+// most 500), boss_share (one status line).
 bool HitTest(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 bool HitSend(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 bool Status(const double (&v)[3], char* msg, std::size_t cap) noexcept;

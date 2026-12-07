@@ -1,0 +1,111 @@
+# Round 45 (M11 G90 + G89, docs/enemy-sync.md "Round 45: corpses and lethal rounds"): the host decides every death. At the
+# Terrorist Camp Northwest of Mountain Knot City (Demens), the host kills the Demens she faces: his corpse lies on her mirror where
+# his lies (SCB1 CORPSE, scene CAPS kCap2EnemyCorpse; the lying pose from his SEP1 frames, kept), frozen again lying when she comes
+# back to it, hidden while he carries it (a TEST state: enemy_sync 11 2), released hidden once his is gone (enemy_sync 11 5), and
+# alive again with the host's revive. G89 (the user's decision 2026-12-06: she can kill every enemy, enemy_hits_lethal=1 by
+# default): HER lethal test HITs are applied on the host until his OUTCOME dead, so the corpse is of her kill; no lethal notice.
+# Launcher Local test files as the launcher writes them (enemy_corpses=1, enemy_owned_lethal_guard=1 by default).
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-corpse -SeedSaves complete-100 -GuestSeed profile-only -Id r45-corpse
+# The checks: no enemy FAULT, no byte check failed, no game-server write (the supervisor: 0 writes, the host's saves unchanged).
+# covers: enemy-hits enemy-own
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] enemy_corpses=1 enemy_hits_lethal_stagger=0 enemy_owned_lethal_guard=1
+@guest waitlog 5 \[config\] enemy_corpses=1 enemy_hits_lethal_stagger=0 enemy_owned_lethal_guard=1
+waitlog 5 \[enemy\] corpses: on
+@guest waitlog 5 \[enemy\] corpses: on
+waitlog 5 \[enemy\] mirror byte checks: [0-9]+/[0-9]+ ok
+@guest waitlog 5 \[enemy\] mirror byte checks: [0-9]+/[0-9]+ ok
+waitlog 5 \[enemy\] hits: byte checks [0-9]+/[0-9]+ ok
+@guest waitlog 5 \[enemy\] hits: byte checks [0-9]+/[0-9]+ ok
+goto terrorist-camp-nw
+@guest goto -1690.60 1086.98 0
+wait 4000
+?@both action dev_god 2
+@both action dev_enemies 1
+waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+@guest waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+# (the probe shield on both: dev_god 2 does not keep the camp from knocking a Sam down)
+@both action enemy_probe 5 1
+waitlog 40 \[enemy\] sync on \(host\)
+@guest waitlog 40 \[enemy\] sync on \(guest\)
+waitlog 30 \[enemy\] hits on \(host\)
+@guest waitlog 30 \[enemy\] hits on \(guest\)
+waitlog 30 \[enemy\] corpses: the partner takes them \(kCap2EnemyCorpse\)
+# ---- ownership off (her mirror stays the host's), a non-lethal test HIT at the Demens she faces at 8 m (picks the id on the host)
+@both action enemy_sync 8 0
+wait 2000
+@guest action enemy_look 0 8 1.2
+wait 1500
+@guest action enemy_hit_send 0x47 1 0
+@guest waitnew 5 \[enemy\] HIT sent #1 id=
+waitlog 15 \[enemy\] HIT applied #1 id=
+# ---- G89: HER lethal test HITs (0x01, about 192 damage each on a Demens of 1500, the first one swallowed) applied on the host
+# until his OUTCOME dead (no earlier death in this run, so waitlog cannot pass on an older line); never the lethal notice
+@guest action enemy_hit_send 0x01 14 0
+waitlog 30 \[enemy\] HIT applied #[0-9]+ id=[0-9A-F]{5} attack 0x1 kind
+waitlog 30 \[enemy\] OUTCOME id=[0-9A-F]{5} [a-z]+ -> dead .*cause guest
+@guest nolog \[enemy\] hits: lethal notice
+nolog \[enemy\] HIT refused #[0-9]+ id=[0-9A-F]{5} attack 0x1 .*: lethal
+# ---- G90: the corpse of her kill lies on her mirror where his lies
+waitlog 15 \[enemy\] corpse id=[0-9A-F]+ on the host: .* -> lying at
+@guest waitlog 15 \[enemy\] corpse id=[0-9A-F]+: the host's is lying at
+@guest waitlog 15 \[enemy\] corpse id=[0-9A-F]+: its lying frame is kept here
+@guest waitlog 15 \[enemy\] corpse id=[0-9A-F]+: kept lying \(the host's
+wait 3000
+@guest action enemy_look 0 8 1.2
+wait 1500
+screenshot 01-host-corpse
+@guest screenshot 01-guest-corpse
+@both action enemy_sync 11
+# ---- she goes away (her mirror released) and comes back: frozen again lying
+# (review fix: the corpse lines before she left must not satisfy the re-entry checks. No corpse entry yet here, so the entry
+# numbered #1 is the one after she comes back, and its first act line carries "(corpse entry #1)", logged only after that entry)
+@guest nolog \[enemy\] corpse id=[0-9A-F]+ frozen again lying
+@guest nolog \(corpse entry #
+@guest goto -1290.60 1086.98 0
+wait 8000
+@guest goto -1690.60 1086.98 0
+@guest waitlog 60 \[enemy\] corpse id=[0-9A-F]+ frozen again lying: .*\(corpse entry #1\)
+@guest waitlog 15 \[enemy\] corpse id=[0-9A-F]+: kept lying \(the host's .*\) \(corpse entry #1\)
+wait 3000
+@guest action enemy_look 0 8 1.2
+wait 1500
+@guest screenshot 02-guest-corpse-again
+# ---- carried by the host's Sam (a TEST state): hidden on hers; lying again: shown; gone: released hidden
+action enemy_sync 11 2 0
+waitnew 5 \[enemy\] enemy_sync 11: corpse id=[0-9A-F]+ reported as carried
+@guest waitlog 15 \[enemy\] corpse id=[0-9A-F]+: hidden here \(kept frozen\) \(the host's carried
+action enemy_sync 11 1 0
+@guest waitnew 15 \[enemy\] corpse id=[0-9A-F]+: kept lying \(the host's lying
+action enemy_sync 11 5 0
+@guest waitnew 15 \[enemy\] corpse id=[0-9A-F]+: released hidden \(the host's gone
+action enemy_sync 11 -1
+# ---- the host's revive: alive again on hers
+action dev_enemies 1
+waitnew 10 \[dev\] enemies: every MULE / terrorist resurrected
+@guest waitlog 20 \[enemy\] corpse id=[0-9A-F]+: the host's is alive again
+wait 3000
+@both action enemy_sync 11
+@both action enemy_sync 0
+wait 1000
+nolog \[enemy\] FAULT
+@guest nolog \[enemy\] FAULT
+nolog \[enemy\] hits FAULT
+@guest nolog \[enemy\] hits FAULT
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest nolog the call FAULTED
+@both action enemy_sync 2
+@both action enemy_probe 5 0
+?@both action dev_god 0
+@guest quit
+wait 3000
+quit

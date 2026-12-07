@@ -39,6 +39,26 @@ struct Info {
     std::uint64_t rx_sound = 0, tx_sound = 0, tx_sound_alone = 0;
     // Save transfer messages (STX1, channel 4) queued / delivered.
     std::uint64_t rx_save = 0, tx_save = 0;
+    // Round 48 (M14 G24): UDP: channel 4 sealed this session (AES-256-GCM), messages sealed / opened this session, and
+    // the ones that did not open (all sessions). A Steam host: its first guest is pinned.
+    bool save_sealed = false, pinned = false;
+    std::uint64_t seal_sent = 0, seal_opened = 0, seal_failed = 0;
+    // Round 49 (M15 G131; M2 G07 / G10 / G11 / G15, net_stats_rules.hpp): the session's loss (per mille, 10 s) and jitter, the
+    // reliable retransmissions per second x10, bytes per second sent (total and per channel: [0] frames, [1..6] world,
+    // speech, vehicle, save, assets, combat) and received over the last 2 s; how long the link has been connecting (0 while
+    // connected); the newest refusal's reason name ("" none); the Steam transport's restarts and the idle ticks paced by
+    // Steam's pending bytes. Steam only: Steam's pending bytes, send-rate estimate, ping and quality x1000 (-1 unknown), the
+    // failed sends and LimitExceeded ones, the send-config state (off / ok / refused / no_utils / fault).
+    std::uint32_t loss_permille = 0, jitter_ms = 0, retransmits_x10 = 0, tx_bps = 0, rx_bps = 0;
+    std::uint32_t ch_bps[7] = {};
+    std::uint32_t connecting_s = 0, restarts = 0;
+    char reject[24] = {};
+    std::uint64_t paced = 0;
+    bool steam_quick = false;
+    std::int64_t steam_pending = -1;
+    std::int32_t steam_send_rate = -1, steam_ping_ms = -1, steam_quality = -1;
+    std::uint64_t steam_send_fail = 0, steam_send_limit = 0;
+    const char* steam_send_config = "";
 };
 
 bool Start(const Config& config) noexcept;  // game thread, once
@@ -70,6 +90,9 @@ void SetLocalName(const char* utf8, bool send) noexcept;
 // The partner's name from its newest STN1 frame of the current session (sanitized). False when
 // none arrived this session. generation = the link session it came in (as PopPose's).
 bool PeerName(char* out, std::size_t cap, std::uint32_t* generation, bool* from_host) noexcept;
+// Round 48 (M14 G124): our STN1 frame alone in a datagram of its own (the title screen, loads, menus: no pose datagrams
+// carry it then), so the partner's title knows our name before any pose. False when not sending a name or not connected.
+bool SendNameAlone() noexcept;
 // Gear (docs/real-partner-body.md section 12). Game thread: our backpack / cargo layout (STC1) in a
 // datagram of its own (one FRAME message). False when not connected or it does not encode.
 bool SendGear(const wire::GearFrame& gear) noexcept;
@@ -113,6 +136,8 @@ std::uint32_t Generation() noexcept;
 // ---- Save transfer (STX1, save_xfer.hpp; docs/coop-session.md): the reliable ordered channel 4.
 // Any thread: queues one STX1 message (1..1024 bytes; resent until acknowledged, in order). False when not connected,
 // too large, or the channel's window (32 unacknowledged messages) is full: keep the message and try again later.
+// Round 48 (M14 G24): with the UDP transport the message is sealed first (AES-256-GCM, stcoop/link_seal.hpp: +24 bytes,
+// so at most 1000 bytes there; STX1's largest, a CHUNK, is 998) and the receiver opens it before PopSave / the sink.
 bool SendSave(const void* bytes, std::size_t size) noexcept;
 // Channel 4 messages queued and not yet acknowledged (0..32): the sender's flow control.
 unsigned SaveQueued() noexcept;
@@ -187,6 +212,63 @@ void BossCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
 // session clears them.
 bool PopBossHit(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
 void BossHitCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
+// Round 41 M7 G60 (ping_relay.cpp): PNG1 messages on channel 6 (a ping: the partner's new map marker, ping_rules.hpp), split out
+// the same way; 8 deep (the oldest dropped, counted), at most kPingMax bytes (a larger one is dropped on receipt); a new link
+// session clears them. Sent only to a game that says kCapPing in its SCN1 HELLO.
+inline constexpr std::size_t kPingMax = 32;
+bool PopPing(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+void PingCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
+// Round 42 (the Hey relay, hey_relay.cpp): HEY1 messages on channel 6 (the partner's 'Hey' call, hey_rules.hpp), split out the
+// same way; 8 deep (the oldest dropped, counted), at most kHeyMax bytes (a larger one is dropped on receipt); a new link session
+// clears them. Sent only to a game whose scene CAPS says kCap2Hey.
+inline constexpr std::size_t kHeyMax = 32;
+bool PopHey(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+void HeyCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
+// Round 46 (M12 G101, throw_sync.cpp): THR1 messages on channel 6 (the partner's throw samples and ends, throw_rules.hpp), split out
+// the same way; 64 deep (the oldest dropped, counted: a few throws at 10 samples a second), at most kThrowMax bytes (a larger one is
+// dropped on receipt); a new link session clears them. Sent only to a game whose scene CAPS says kCap2Throw.
+inline constexpr std::size_t kThrowMax = 64;
+bool PopThrow(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+void ThrowCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
+// Round 43 M9 G68 (world_cargo.cpp): BAG1 messages on channel 6 (the partner's census of cargo on the ground near its Sam, the
+// guest's pick-up requests, the host's answers; world_cargo_rules.hpp), split out the same way; 16 deep (the oldest dropped,
+// counted; a census goes again every 5 s), at most kWorldCargoMax bytes; a new link session clears them. Sent only to a game whose
+// scene CAPS says kCap2WorldCargo.
+inline constexpr std::size_t kWorldCargoMax = 1024;
+bool PopWorldCargo(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+void WorldCargoCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
+// Round 44 M10 G75 (bot_share.cpp): BOT1 messages on channel 6 (the host's bots out of their hangars, bot_rules.hpp), split out the
+// same way; 8 deep (the oldest dropped, counted; the host sends 5 a second), at most kBotMax bytes; a new link session clears them.
+// Sent only to a game whose scene CAPS says kCap2Bots.
+inline constexpr std::size_t kBotMax = 800;
+bool PopBot(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+void BotCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
+// Round 42 M8 G63 (res_ledger.cpp): LDG1 messages on channel 6 (the guest's spend records and the host's answers,
+// ledger_rules.hpp), split out the same way; 16 deep (the oldest dropped, counted; the guest resends what was not answered), at
+// most kLedgerMax bytes; a new link session clears them. Sent only to a game that says kCapLedger in its SCN1 HELLO.
+inline constexpr std::size_t kLedgerMax = 192;
+bool PopLedger(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+void LedgerCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
+// Round 42 M8 G64 (bb_state.cpp): BBS1 messages on channel 6 (the partner's BB state, bb_rules.hpp), split out the same way; 4
+// deep (the oldest dropped, counted: only the newest state matters), at most kBbMax bytes (a larger one is dropped on receipt); a
+// new link session clears them. Sent only to a game that says kCapBb in its SCN1 HELLO.
+inline constexpr std::size_t kBbMax = 32;
+bool PopBb(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+void BbCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
+// Round 39 G40 (order_relay.cpp): ORD1 messages on channel 6 (the host's orders, order_rules.hpp), split out the same way; 4
+// deep (the oldest dropped), at most kOrdersMax bytes (a larger one is dropped on receipt, counted); a new link session clears
+// them. Sent only to a game that says kCapOrders in its SCN1 HELLO. (200 since round 39 G44: the world progress trails it;
+// 288 since G46: up to 4 order timers trail that; 304 since round 40: up to 4 completed order ids trail those; 356 since
+// round 40 M6: up to 4 story cargo pieces trail those, only to a guest with kCapCargo; orderrules::kMaxSize 356.)
+inline constexpr std::size_t kOrdersMax = 356;
+bool PopOrders(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+void OrdersCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
+// Round 39 (M5 G48, sub_relay.cpp): SUB1 messages on channel 6 (the host's subtitle lines and their removals, sub_rules.hpp),
+// split out the same way; 16 deep (the oldest dropped, counted), at most kSubMax bytes (subrules::kMaxSize; a larger one is
+// dropped on receipt); a new link session clears them. Sent only to a game that says kCapSub in its SCN1 HELLO.
+inline constexpr std::size_t kSubMax = 460;
+bool PopSub(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+void SubCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
 // The combat frames, unreliable: SEH1 (the beacon, 24 B), SEN1 (enemy states), SEP1 (enemy poses), SFX1 (shots), SPV1 (the
 // player's own visibility, 32 B; round 27 M2), SBS1 (round 35 S1: the shared boss, >= 60 B; boss_share_rules.hpp), each one FRAME
 // message in a datagram of its own; received ones as raw bytes per kind (the magic and the size checked here; the strict
@@ -206,6 +288,8 @@ double NowMsPrecise() noexcept;
 Info GetInfo() noexcept;
 // Host only: "DST1-...@<id>" once Steam knows our id; false otherwise.
 bool BuildJoinCode(char* out, std::size_t capacity) noexcept;
+// Round 48 (M14 G25): a Steam host whose first guest is pinned (pin_guest): steam_invite then drops its 'connect' presence.
+bool GuestPinned() noexcept;
 void Shutdown() noexcept;  // process exit: one CLOSE, best effort
 
 }  // namespace st::link

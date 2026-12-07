@@ -38,6 +38,12 @@ bool DebugPartnerPosition(double (&out)[3]) noexcept;  // live partner entity, e
 // it is a vehicle's (kPoseInVehicle) and when it arrived (link::NowMsPrecise's clock, as scene::Tick's now). False: none in
 // this link session.
 bool PartnerNewestPose(double (&pos)[3], float* yaw, bool* riding, double* rx_ms) noexcept;
+// Round 45 (M11 G94, game thread): the partner's stop state (pose_wire.hpp kPoseStopped: its pause menu, cuff map or system
+// pause) is fresh (a stop pose within wire::kStopFreshMs; link sessions only). last_rx_ms: the newest stop pose (0: none);
+// since_ms: when its current run began (0: none). Both on link::NowMsPrecise's clock.
+bool PartnerStopped(double* last_rx_ms, double* since_ms) noexcept;
+// Round 45 (M11 G94): this game is in a stop state now (sent on our poses).
+bool LocalStopped() noexcept;
 // Collision tests (action collision 3): the partner body stands still `dist_m` ahead of Sam (along
 // the camera's forward, else his last walking direction), facing him, holding its last pose; 0 = it follows the stream again.
 // dz_m: the partner this far above (+) or below (-) Sam (tests: Sam on a ledge above it), -10..10.

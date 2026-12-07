@@ -1,0 +1,88 @@
+# Round 43 (M9 G70 + G72 phase 1, docs/coop-session.md "Lockers, posts and recycling"): the host_save=1 guest's private locker,
+# postbox, MULE post (camp loot) and recycling refused in her sandbox, between two games on the launcher's own Local test files,
+# hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-store-guard -SeedSaves complete-100 -GuestSeed profile-only
+# Her game hooks the cargo menu's move 0x142D1A590 (byte-checked; the host's game hooks nothing). Each kind of move is driven
+# through the game's own menu move (store_guard 2: the call goes through the detour; a real piece and real slots when her world
+# has them, else a stand-in, logged): a take from her private locker, a store into it, a recycle (onto the terminal's recycle
+# shelf), a take from a postbox, a take from a MULE post (at the MULE camp SW of Lake Knot City, its posts loaded). Each returns
+# the game's own refusal 3, the piece does not move, her census fingerprint (Sam and every box) is unchanged, one line in her
+# game's own info log per kind. The host's census after: his Sam and private locker unchanged since his first (the shared locker,
+# postboxes and MULE posts stream with the area), his game logs no refusal (it hooks nothing).
+# Pass: every step; no FAULT / FAILED lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# covers: store-guard
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] store_guard=1
+@guest waitlog 5 \[config\] store_guard=1
+waitlog 5 \[store\] host: store guard off \(the host: his lockers and posts are his own world's\)
+@guest waitlog 5 \[store\] guest: store guard on \(2/2 byte checks ok
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+wait 3000
+# ---- A. the censuses before
+log A: CENSUS BEFORE
+@guest log A: CENSUS BEFORE
+action store_guard 1
+waitnew 5 \[store\] host: census: Sam [0-9]+, private locker [0-9]+, .*fingerprint 0x[0-9A-F]+
+@guest action store_guard 1
+@guest waitnew 5 \[store\] guest: census: Sam [0-9]+, private locker [0-9]+, .*fingerprint 0x[0-9A-F]+
+# ---- B. her moves through the game's own menu move, each refused by the detour
+log B: HER LOCKER, POSTBOX AND RECYCLE MOVES
+@guest log B: HER LOCKER, POSTBOX AND RECYCLE MOVES
+@guest action store_guard 2 1
+@guest waitnew 5 \[store\] guest: dev move 1: the game's move returned 3 \(refused\); the piece did not move; census fingerprint 0x[0-9A-F]+ -> 0x[0-9A-F]+ \(unchanged\)
+@guest waitlog 5 \[store\] guest: native info log: "Co-op: the private locker belongs to the host's world\. Nothing was taken\." \(queued\)
+@guest wait 1500
+@guest screenshot B1-guest-infolog-locker-take
+@guest action store_guard 2 2
+@guest waitnew 5 \[store\] guest: dev move 2: the game's move returned 3 \(refused\); the piece did not move; census fingerprint 0x[0-9A-F]+ -> 0x[0-9A-F]+ \(unchanged\)
+@guest waitlog 5 \[store\] guest: native info log: "Co-op: the private locker belongs to the host's world\. Nothing was stored\." \(queued\)
+@guest action store_guard 2 3
+@guest waitnew 5 \[store\] guest: dev move 3: the game's move returned 3 \(refused\); the piece did not move; census fingerprint 0x[0-9A-F]+ -> 0x[0-9A-F]+ \(unchanged\)
+@guest waitlog 5 \[store\] guest: native info log: "Co-op: recycling belongs to the host's world\. Nothing was recycled\." \(queued\)
+@guest action store_guard 2 4
+@guest waitnew 5 \[store\] guest: dev move 4: the game's move returned 3 \(refused\); the piece did not move; census fingerprint 0x[0-9A-F]+ -> 0x[0-9A-F]+ \(unchanged\)
+@guest waitlog 5 \[store\] guest: native info log: "Co-op: this postbox belongs to the host's world\. Nothing was taken\." \(queued\)
+@guest wait 1500
+@guest screenshot B2-guest-infolog-recycle-post
+# ---- C. a MULE post's loot at the camp SW of Lake Knot City
+log C: THE MULE CAMP SW OF LAKE KNOT CITY
+@guest log C: THE MULE CAMP SW OF LAKE KNOT CITY
+?@both action dev_god 2
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+wait 6000
+@guest action store_guard 1
+@guest waitnew 5 \[store\] guest: census: Sam [0-9]+, private locker [0-9]+, .*MULE post [0-9]+, .*fingerprint 0x[0-9A-F]+ \(Sam and private locker\); since the first census: unchanged
+@guest action store_guard 2 5
+@guest waitnew 5 \[store\] guest: dev move 5: the game's move returned 3 \(refused\); the piece did not move; census fingerprint 0x[0-9A-F]+ -> 0x[0-9A-F]+ \(unchanged\)
+@guest waitlog 5 \[store\] guest: native info log: "Co-op: MULE loot belongs to the host's world\. Nothing was taken\." \(queued\)
+@guest wait 1500
+@guest screenshot C1-guest-infolog-mule
+# ---- D. the status lines and the host's census after
+log D: STATUS AND THE HOST'S CENSUS AFTER
+@guest log D: STATUS AND THE HOST'S CENSUS AFTER
+@guest action store_guard 0
+@guest waitnew 5 \[store\] status \(guest: on\): refused [5-9] \([0-9]+ take, [0-9]+ store, [0-9]+ recycle\).* [5-9] info-log line\(s\), 0 read fault\(s\), 5 dev move\(s\)
+action store_guard 0
+waitnew 5 \[store\] status \(host: off \(the host: his lockers and posts are his own world's\)\): refused 0
+action store_guard 1
+waitnew 5 \[store\] host: census: Sam [0-9]+, private locker [0-9]+, .*fingerprint 0x[0-9A-F]+ \(Sam and private locker\); since the first census: unchanged
+nolog \[store\] host: refused
+nolog \[store\].*FAULT
+@guest nolog \[store\].*FAULT
+nolog \[store\].*FAILED
+@guest nolog \[store\].*FAILED
+@guest nolog \[store\] guest: dev move [0-9]: the game's move returned [0-24-9]
+@guest nolog \(CHANGED\)
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

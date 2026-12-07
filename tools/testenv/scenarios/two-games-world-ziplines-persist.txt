@@ -17,7 +17,7 @@ waitlog 10 \[world\] world sync ON \(host\): shared structures \(PCC structures,
 wait 4000
 action dev_build 22 1 12
 waitnew 5 \[world\] dev build: id [0-9]+ type 22 \(zipline\) anim 1 .* offline 1
-@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 22 \(zipline\) anim 1 printer 1 \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 22 \(zipline\) anim 0 printer 0 mode loaded \(the host's build\)
 @guest pad none 1400 lx=32767
 @guest pad none 450 ly=32767
 @guest wait 1500

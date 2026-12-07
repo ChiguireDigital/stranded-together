@@ -34,6 +34,12 @@ constexpr float kAgitOwn7C = 10.0f;         // comp+0x7C while agitated (PF 7)
 constexpr int kBackTries = 5;               // the write-back is read back once a second, at most 5 times
 // BB stress (build spec, Stage 5 gate): if "Lou's stress level is increasing" shows in the mirror leg's shots and not in the
 // control leg's, this goes false (the agitation write only on a sandboxed guest, never on the host) before the default flips.
+// Gate run (round 42 M8 G64, two-games-bt-gazer-bb, runs 20261204-195619 / -200016 / -200306): the HOST mirrored the guest's
+// gazer 40AB1A93 at 29.4 m with the pair (+0x80 1, +0x7C 10, agit 1.0) for 33-40 s; his own BB stress (bb_state's watch,
+// [Sam + 0x54C0] +0x4334) stayed flat for the whole 21 s mirror leg (rise 0, no danger, no rising sample) in all three runs.
+// Every stress step (+10..12 %, and the "Lou's stress level" notice in 01-host-control-10s) followed a fall from the (-1026, 40)
+// ledge (health 1000 -> 829..873), in the control leg as much as before the mirror leg: the verdict is "no effect", so this
+// stays true.
 constexpr bool kAgitOnHost = true;
 
 // The sender's agitation byte (GZST2 u8 agit): the graph var (comp's [[+0x198]+0x58] + idx*0x30 + 0x20) when the gazer has a

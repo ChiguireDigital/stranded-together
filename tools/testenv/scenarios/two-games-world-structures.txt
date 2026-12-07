@@ -1,0 +1,211 @@
+# Round 44 (M10 G78 + G79 + G77; docs/world-sync.md "Round 44"): the never-run structure types between two games on the
+# launcher's own Local test files, hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-world-structures -SeedSaves complete-100 -GuestSeed profile-only -Id m10-g78
+# 1. The host dev_builds each type the roadmap names (catapult 12, jump ramp 44, chiral bridge 41, bridge 30 m 31, bridge
+#    45 m 34, safe house 3) in a line ahead of his Sam: each one ADD -> the guest mirrors it with the host's id ('loaded').
+#    Counts per type in both worlds (offline 1).
+# 2. DUR: the nearest one's durability drops on the host -> the guest applies it.
+# 3. REM manual: the host dismantles all six -> each goes in her world too.
+# 4. Printer (G79): the guest's dev GBUILD (a timefall shelter) is created by the host through his printer queue
+#    (world_partner_printer=1, the default since run 20261205-081623 showed that without the queue it stays at level 0)
+#    and builds up to level 1 in his world; the contributor name is a log line only.
+# 4b. Refusal (G79): the host refuses her next build (world_sync 30) -> REJ -> her refund step runs once (dev: no tool).
+# 5. Decay (G79): the shelter's durability set to 0 on the host (DUR 0 reaches her) -> removed with the removal bits (the
+#    game's own collapse at 0 is not seen within 40 s) -> classed 'decay' -> REM decay -> gone in hers.
+# 6. Pods (G77): the host's dev cargo pod (dev_build 37) is empty and the game removes it at once: nothing is sent, she gets
+#    no copy (a pod mirror needs a real launch with cargo: not drivable here).
+#    Round 45 (review fix): her world-load pods (the copied save) are counted and never taken as hers; at the end none of
+#    hers ('hers kept local 0').
+# Pass: the lines below, no FAULT, no byte check failure, no OTGC WRITE, no mirror FAIL, both exit 0.
+# covers: world-sync gate
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+waitlog 10 \[world\] world sync ON \(host\)
+@guest waitlog 90 \[world\] world sync ON \(guest\)
+@guest waitlog 120 \[world\] guest: snapshot #1 complete: bound [0-9]+, created 0, removed 0, replaced 0
+waitlog 30 \[world\] host: SNAP_REQ \(reason 0\): SUM sent
+# round 45 (G77 review fix): her pods are hers only with positive evidence; the world-load pods (the copied save) are the host's
+@guest waitlog 10 \[world\] guest: cargo pods at world load \(the copied save, the host's\): [0-9]+; never taken as hers
+waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[89A-F][0-9A-F][0-9A-F]\)
+@both goto mknot-road
+wait 5000
+action world_sync 10 -1 60
+@guest action world_sync 10 -1 60
+# ---- 1. the six types, one by one
+
+action dev_build 12 1 8
+waitnew 5 \[world\] dev build: id [0-9]+ type 12 \(catapult\) anim 1 .* offline 1
+waitlog 5 \[world\] host: new structure hid [0-9]+ type 12 \(catapult\) origin host anim 1 printer 1 offline 1 -> ADD
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 12 \(catapult\) anim 0 printer 0 mode loaded \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ ok: gid [0-9]+ state [0-9] level [0-9] offline 1 server id empty
+wait 1500
+action dev_build 44 1 14
+waitnew 5 \[world\] dev build: id [0-9]+ type 44 \(jump ramp\) anim 1 .* offline 1
+waitlog 5 \[world\] host: new structure hid [0-9]+ type 44 \(jump ramp\) origin host anim 1 printer 1 offline 1 -> ADD
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 44 \(jump ramp\) anim 0 printer 0 mode loaded \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ ok: gid [0-9]+ state [0-9] level [0-9] offline 1 server id empty
+wait 1500
+action dev_build 41 1 20
+waitnew 5 \[world\] dev build: id [0-9]+ type 41 \(chiral bridge\) anim 1 .* offline 1
+waitlog 5 \[world\] host: new structure hid [0-9]+ type 41 \(chiral bridge\) origin host anim 1 printer 1 offline 1 -> ADD
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 41 \(chiral bridge\) anim 0 printer 0 mode loaded \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ ok: gid [0-9]+ state [0-9] level [0-9] offline 1 server id empty
+wait 1500
+action dev_build 31 1 26
+waitnew 5 \[world\] dev build: id [0-9]+ type 31 \(bridge 30 m\) anim 1 .* offline 1
+waitlog 5 \[world\] host: new structure hid [0-9]+ type 31 \(bridge 30 m\) origin host anim 1 printer 1 offline 1 -> ADD
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 31 \(bridge 30 m\) anim 0 printer 0 mode loaded \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ ok: gid [0-9]+ state [0-9] level [0-9] offline 1 server id empty
+wait 1500
+action dev_build 34 1 32
+waitnew 5 \[world\] dev build: id [0-9]+ type 34 \(bridge 45 m\) anim 1 .* offline 1
+waitlog 5 \[world\] host: new structure hid [0-9]+ type 34 \(bridge 45 m\) origin host anim 1 printer 1 offline 1 -> ADD
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 34 \(bridge 45 m\) anim 0 printer 0 mode loaded \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ ok: gid [0-9]+ state [0-9] level [0-9] offline 1 server id empty
+wait 1500
+action dev_build 3 1 38
+waitnew 5 \[world\] dev build: id [0-9]+ type 3 \(safe house\) anim 1 .* offline 1
+waitlog 5 \[world\] host: new structure hid [0-9]+ type 3 \(safe house\) origin host anim 1 printer 1 offline 1 -> ADD
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 3 \(safe house\) anim 0 printer 0 mode loaded \(the host's build\)
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ ok: gid [0-9]+ state [0-9] level [0-9] offline 1 server id empty
+wait 1500
+wait 3000
+screenshot S1-host-six-types
+@guest screenshot S1-guest-six-types
+action world_sync 10 12 60
+waitnew 3 \[world\] check: type 12 within 60 m: 1 \(ids [0-9]+\) offline 1
+@guest action world_sync 10 12 60
+@guest waitnew 3 \[world\] check: type 12 within 60 m: 1 \(ids [0-9]+\) offline 1
+action world_sync 10 44 60
+waitnew 3 \[world\] check: type 44 within 60 m: 1 \(ids [0-9]+\) offline 1
+@guest action world_sync 10 44 60
+@guest waitnew 3 \[world\] check: type 44 within 60 m: 1 \(ids [0-9]+\) offline 1
+action world_sync 10 41 60
+waitnew 3 \[world\] check: type 41 within 60 m: 1 \(ids [0-9]+\) offline 1
+@guest action world_sync 10 41 60
+@guest waitnew 3 \[world\] check: type 41 within 60 m: 1 \(ids [0-9]+\) offline 1
+action world_sync 10 31 60
+waitnew 3 \[world\] check: type 31 within 60 m: 1 \(ids [0-9]+\) offline 1
+@guest action world_sync 10 31 60
+@guest waitnew 3 \[world\] check: type 31 within 60 m: 1 \(ids [0-9]+\) offline 1
+action world_sync 10 34 60
+waitnew 3 \[world\] check: type 34 within 60 m: 1 \(ids [0-9]+\) offline 1
+@guest action world_sync 10 34 60
+@guest waitnew 3 \[world\] check: type 34 within 60 m: 1 \(ids [0-9]+\) offline 1
+action world_sync 10 3 60
+waitnew 3 \[world\] check: type 3 within 60 m: 1 \(ids [0-9]+\) offline 1
+@guest action world_sync 10 3 60
+@guest waitnew 3 \[world\] check: type 3 within 60 m: 1 \(ids [0-9]+\) offline 1
+@both action world_sync 0
+# ---- 2. DUR: the nearest one (the catapult) down to 600 s on the host
+action dev_build_decay 0 600
+waitnew 3 \[world\] dev decay: id [0-9]+ \(catapult\)
+@guest waitnew 15 \[world\] guest: DUR [0-9]+: [0-9]+ applied, [0-9]+ moved more than 2 %
+# ---- 3. REM manual: the host dismantles all six, nearest first
+action dev_build_remove 0 1
+waitnew 3 \[world\] dev remove: id [0-9]+ \(catapult\) dismantled
+waitlog 5 \[world\] host: hid [0-9]+ \(catapult\) removed \(manual\).* -> REM
+@guest waitlog 10 \[world\] guest: REM hid [0-9]+ \(catapult\) manual: removed gid [0-9]+
+wait 3000
+action dev_build_remove 0 1
+waitnew 3 \[world\] dev remove: id [0-9]+ \(jump ramp\) dismantled
+waitlog 5 \[world\] host: hid [0-9]+ \(jump ramp\) removed \(manual\).* -> REM
+@guest waitlog 10 \[world\] guest: REM hid [0-9]+ \(jump ramp\) manual: removed gid [0-9]+
+wait 3000
+action dev_build_remove 0 1
+waitnew 3 \[world\] dev remove: id [0-9]+ \(chiral bridge\) dismantled
+waitlog 5 \[world\] host: hid [0-9]+ \(chiral bridge\) removed \(manual\).* -> REM
+@guest waitlog 10 \[world\] guest: REM hid [0-9]+ \(chiral bridge\) manual: removed gid [0-9]+
+wait 3000
+action dev_build_remove 0 1
+waitnew 3 \[world\] dev remove: id [0-9]+ \(bridge 30 m\) dismantled
+waitlog 5 \[world\] host: hid [0-9]+ \(bridge 30 m\) removed \(manual\).* -> REM
+@guest waitlog 10 \[world\] guest: REM hid [0-9]+ \(bridge 30 m\) manual: removed gid [0-9]+
+wait 3000
+action dev_build_remove 0 1
+waitnew 3 \[world\] dev remove: id [0-9]+ \(bridge 45 m\) dismantled
+waitlog 5 \[world\] host: hid [0-9]+ \(bridge 45 m\) removed \(manual\).* -> REM
+@guest waitlog 10 \[world\] guest: REM hid [0-9]+ \(bridge 45 m\) manual: removed gid [0-9]+
+wait 3000
+action dev_build_remove 0 1
+waitnew 3 \[world\] dev remove: id [0-9]+ \(safe house\) dismantled
+waitlog 5 \[world\] host: hid [0-9]+ \(safe house\) removed \(manual\).* -> REM
+@guest waitlog 10 \[world\] guest: REM hid [0-9]+ \(safe house\) manual: removed gid [0-9]+
+wait 3000
+wait 4000
+screenshot S2-host-after-dismantles
+@guest screenshot S2-guest-after-dismantles
+action world_sync 10 -1 60
+waitnew 3 \[world\] check: type -1 within 60 m: 0
+@guest action world_sync 10 -1 60
+@guest waitnew 3 \[world\] check: type -1 within 60 m: 0
+# ---- 4. her build through the host's printer queue: a timefall shelter 14 m ahead of her, 5 m to the right
+@guest pad none 1400 lx=32767
+@guest pad none 450 ly=32767
+@guest wait 2000
+@guest action dev_build 18 1 14
+@guest waitnew 5 \[world\] dev build: type 18 \(timefall shelter\) .*held for the host
+waitlog 10 \[world\] host: the guest's build #1: created hid [0-9]+ type 18 \(timefall shelter\) offline 1 anim 1 printer 1 \(dev\)
+waitlog 3 \[world\] host: contributor: .* built hid [0-9]+ \(timefall shelter\) \(log only, no UI row\)
+waitlog 10 \[world\] host: new structure hid [0-9]+ type 18 \(timefall shelter\) origin guest .* -> ADD
+@guest waitlog 10 \[world\] guest: build #1 confirmed as hid [0-9]+
+wait 5000
+screenshot S3-host-her-shelter-5s
+@guest screenshot S3-guest-her-shelter-5s
+wait 25000
+screenshot S4-host-her-shelter-30s
+action world_dump 7 3
+action world_sync 10 18 60
+waitnew 3 \[world\] check: type 18 within 60 m: 1 \(ids [0-9]+\) offline 1 level 1
+# ---- 4b. her refused build (G79 refund path): the host refuses her next build (world_sync 30 1, hidden runs only) -> REJ ->
+#      her refund step runs once for that request (a dev build took no tool: nothing to give back; a real PCC build's refund
+#      needs the PCC UI, not drivable here)
+action world_sync 30 1
+waitnew 3 \[world\] test: the guest's next 1 build\(s\) are refused
+@guest action dev_build 18 1 26
+waitlog 10 \[world\] host: test: the guest's build #2 is refused
+waitlog 3 \[world\] host: the guest's build #2 type 18 \(timefall shelter\) REFUSED
+@guest waitlog 10 \[world\] guest: build #2 REFUSED by the host
+@guest waitlog 3 \[world\] guest: build #2 refused: a dev build took no tool from her: nothing to give back
+# ---- 5. decay: the shelter's durability to 0 on the host. The game's own collapse at 0 was not seen within 40 s (run
+#      20261205-184246: only its state message 0x02A2C700 arg 0), so the removal bits (dev_build_remove 0 2: no manual bit,
+#      durability 0) stand in for it: the host's census classes the removal 'decay' -> REM decay -> gone in her world
+action dev_build_decay 0 0
+waitnew 3 \[world\] dev decay: id [0-9]+ \(timefall shelter\)
+@guest waitnew 15 \[world\] guest: DUR [0-9]+: [0-9]+ applied, [0-9]+ moved more than 2 % \(the most: hid [0-9]+ [0-9]+ -> 0 s\)
+action dev_build_remove 0 2
+waitnew 3 \[world\] dev remove: id [0-9]+ \(timefall shelter\) removal bits
+waitlog 10 \[world\] host: hid [0-9]+ \(timefall shelter\) removed \(decay\).* -> REM
+@guest waitlog 10 \[world\] guest: REM hid [0-9]+ \(timefall shelter\) decay: removed gid [0-9]+
+wait 5000
+action world_sync 10 -1 60
+waitnew 3 \[world\] check: type -1 within 60 m: 0
+@guest action world_sync 10 -1 60
+@guest waitnew 3 \[world\] check: type -1 within 60 m: 0
+# ---- 6. the host's cargo pod (G77): a dev-built pod is EMPTY and the game removes an empty Player pod at once (removal
+#      bits within 0.1 s, gone within 2 s: probe 20261205-185138-world-pod-probe-solo), so his census never shares it (no ADD;
+#      the census skips a structure being removed). A pod mirror needs a real catapult launch with cargo (the catapult UI: not
+#      drivable in a hidden run). Checked here: nothing is sent for it and her world gets no copy.
+action dev_build 37 0 10
+waitnew 5 \[world\] dev build: id [0-9]+ type 37 \(cargo pod\) anim 0 .* offline 1
+wait 4000
+screenshot S5-host-pod
+nolog \[world\] host: new structure hid [0-9]+ type 37
+@guest nolog \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 37
+@guest nolog \[world\] guest: cargo pod id [0-9]+ .*is hers
+@both action world_sync 3
+@guest waitnew 3 \[world\] counters round 44: cargo pods shared \([0-9]+ in the census; at world load [0-9]+, judged the host's [0-9]+\), hers kept local 0
+nolog \[world\].*FAULT
+@guest nolog \[world\].*FAULT
+nolog \[world\] byte check FAILED
+@guest nolog \[world\] byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+nolog \[world\] guest: mirror FAIL
+@guest nolog \[world\] guest: mirror FAIL
+@guest quit
+wait 3000
+quit

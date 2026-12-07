@@ -12,10 +12,13 @@
 #include "link.hpp"
 #include "log.hpp"
 #include "nametag_math.hpp"
+#include "loc_rules.hpp"
 #include "overlay/overlay.hpp"
+#include "overlay/overlay_font.hpp"
 #include "overlay/overlay_tags.hpp"
 #include "partner_source.hpp"
 #include "pose_wire.hpp"
+#include "presence_rules.hpp"
 #include "real_body.hpp"
 #include "steam_owner.hpp"
 
@@ -89,6 +92,44 @@ char g_last_hidden[96] = "start";
 std::uint32_t g_logged_peer_hash = 0;
 std::uint32_t g_logged_peer_gen = 0xFFFFFFFFu;
 unsigned g_bad_view_logs = 0;
+double g_next_alone_ms = 0;            // round 48 (M14 G124): our STN1 alone while no pose datagram carries it
+std::uint64_t g_alone_tx_frames = 0;
+unsigned g_alone_sent = 0;
+
+// ---------------------------------------------------------------- photo mode (round 48, M14 G122)
+// The photo-mode object [0x147BFCFC0] (its update 0x142F12900 is called with it from 0x14263BE17); +0x10 is photo mode on: the
+// toggle 0x142F11D10 (obj, on) returns at once when on == [obj+0x10] and else writes it there. Read only.
+constexpr std::uintptr_t kPhotoCall = 0x263BE17, kPhotoGlobal = 0x7BFCFC0, kPhotoUpdate = 0x2F12900, kPhotoToggle = 0x2F11D10;
+constexpr std::uintptr_t kPhotoOn = 0x10;
+int g_photo_ok = 0;  // 0 not checked, 1 ok, -1 a check failed
+bool g_photo_last = false;
+bool PhotoResolve() {
+    if (g_photo_ok) return g_photo_ok > 0;
+    const std::uintptr_t b = mem::Base();
+    const char* why = nullptr;
+    if (!mem::CodeMatches(b + kPhotoCall, "48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ??") || mem::RipTarget(b + kPhotoCall, 3, 7) != b + kPhotoGlobal ||
+        mem::RipTarget(b + kPhotoCall + 7, 1, 5) != b + kPhotoUpdate)
+        why = "the photo-mode update call 0x14263BE17";
+    else if (!mem::CodeMatches(b + kPhotoToggle, "40 53 57 48 83 EC 58 0F B6 DA 48 8B F9 3A 51 10 0F 84"))
+        why = "the photo-mode toggle 0x142F11D10 (+0x10)";
+    g_photo_ok = why ? -1 : 1;
+    if (why) Log("[tags] photo mode is not read (%s does not match): tags are not hidden for it", why);
+    else Log("[tags] photo mode read from [0x147BFCFC0]+0x10 (2 byte checks ok)");
+    return !why;
+}
+bool ReadPhoto(bool* on) {
+    *on = false;
+    if (!PhotoResolve()) return false;
+    const std::uintptr_t obj = mem::Q(mem::Base() + kPhotoGlobal);
+    std::uint8_t v = 0;
+    if (!obj || !mem::Rd(obj + kPhotoOn, v) || v > 1) return false;
+    *on = v != 0;
+    if (*on != g_photo_last) {
+        g_photo_last = *on;
+        Log("[tags] photo mode %s", *on ? "ON" : "off");
+    }
+    return true;
+}
 
 bool Resolve() {
     if (g_resolved) return g_resolved > 0;
@@ -191,6 +232,14 @@ void UpdateOwnName(double now) {
             !g_cfg.player_name.empty() ? "session.ini name=" : "Steam", g_net && g_on ? ", sent to the partner (STN1)" : "");
     }
     if (g_net) link::SetLocalName(g_own, g_on && g_own[0]);
+    // Round 48 (M14 G124): no pose datagram went out in the last second (the title, a load, a menu): our name alone, so the
+    // partner's title says who it waits for
+    if (g_net && g_on && g_own[0]) {
+        const std::uint64_t tx = link::GetInfo().tx_frames;
+        if (tx == g_alone_tx_frames && link::SendNameAlone() && ++g_alone_sent == 1)
+            Log("[tags] our name sent alone (STN1 without a pose: the title, a load or a menu)");
+        g_alone_tx_frames = tx;
+    }
 }
 
 void SetHidden(const char* why) {
@@ -238,6 +287,15 @@ void Tick(game::Entity* local, bool local_active, game::Entity* partner, bool pa
     std::uint64_t flags = 0;
     std::uint32_t load = 0;
     if (!game::ReadStopGates(&flags, &load)) return Hide("game state unreadable");
+    {
+        // round 48 (M14 G122): the weapon selector, the game's own HUD hide and photo mode (presence_rules.hpp TagHideWhy),
+        // first: photo mode may stop the game too, and its own reason is the one logged
+        std::uint64_t cur = 0, req = 0;
+        game::ReadGameState(&cur, &req);
+        bool photo = false;
+        ReadPhoto(&photo);
+        if (const char* why = presence::TagHideWhy(cur | flags, photo)) return Hide(why);
+    }
     if (flags & game::kStoppingGameEventMask) {
         char names[96];
         game::DescribeGameStateFlags(flags & game::kStoppingGameEventMask, names, sizeof(names));
@@ -292,7 +350,10 @@ void Tick(game::Entity* local, bool local_active, game::Entity* partner, bool pa
     std::snprintf(f.tags[0].text, sizeof(f.tags[0].text), "%s", label);
     if (std::strcmp(label, g_last_label) != 0) {
         std::snprintf(g_last_label, sizeof(g_last_label), "%s", label);
-        Log("[tags] label: %zu B fnv %08X", std::strlen(label), nametag::NameHash(label));
+        const unsigned fonts = loc::FontsFor(label);
+        Log("[tags] label: %zu B fnv %08X%s%s", std::strlen(label), nametag::NameHash(label), fonts ? "; needs the game's fonts: " : "",
+            fonts ? ((fonts & loc::kFontJp) ? "Japanese..." : (fonts & loc::kFontKr) ? "Korean" : (fonts & loc::kFontAr) ? "Arabic" : "Chinese") : "");
+        overlay::font::WantGlyphsFor(label);  // round 48 (M14 G124): CJK / Hangul / Arabic from the game's own fonts
     }
     SetHidden("");
     overlay::tags::Publish(f);
@@ -317,6 +378,11 @@ bool CameraView(game::Entity* local, double (&pos)[3], double (&fwd)[3]) noexcep
     for (int k = 0; k < 3; ++k) pos[k] = v.pos[k];
     fwd[0] = x / n, fwd[1] = y / n, fwd[2] = z / n;
     return true;
+}
+
+bool PhotoMode() noexcept {
+    bool on = false;
+    return ReadPhoto(&on) && on;
 }
 
 std::uintptr_t CameraViewObject(game::Entity* local) noexcept {

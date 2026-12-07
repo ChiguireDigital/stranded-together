@@ -292,7 +292,18 @@ void TestMessage() {
     CHECK(EncodeHit(m, buf, sizeof(buf)) == 0);
     m = Hit(), m.path = 3;
     CHECK(EncodeHit(m, buf, sizeof(buf)) == 0);
-    m = Hit(), m.crash = 2;
+    m = Hit(), m.crash = 3;
+    CHECK(EncodeHit(m, buf, sizeof(buf)) == 0);
+    // round 45 (G99): kHitRam only the guest's report of a host MULE truck's direct 0x157 hit
+    m = Hit(), m.crash = kHitRam;
+    CHECK(EncodeHit(m, buf, sizeof(buf)) == kMessageSize && DecodeHit(buf, kMessageSize, o) && Same(m, o) && o.crash == kHitRam);
+    m = Hit(), m.crash = kHitRam, m.from = 0;
+    CHECK(EncodeHit(m, buf, sizeof(buf)) == 0);
+    m = Hit(), m.crash = kHitRam, m.kind = 3;
+    CHECK(EncodeHit(m, buf, sizeof(buf)) == 0);
+    m = Hit(), m.crash = kHitRam, m.path = 2;
+    CHECK(EncodeHit(m, buf, sizeof(buf)) == 0);
+    m = Hit(), m.crash = kHitRam, m.attack = kAttackPlayer;
     CHECK(EncodeHit(m, buf, sizeof(buf)) == 0);
     m = Hit(), m.attack = 0x159;
     CHECK(EncodeHit(m, buf, sizeof(buf)) == 0);
@@ -322,6 +333,7 @@ void TestMessage() {
     CHECK(bad(kSvmHeaderSize + 5, 0));        // kind
     CHECK(bad(kSvmHeaderSize + 6, 9));        // path
     CHECK(bad(kSvmHeaderSize + 7, 5));        // crash
+    CHECK(!bad(kSvmHeaderSize + 7, kHitRam)); // a ram (the guest's truck 0x157 direct report) passes
     CHECK(bad(kSvmHeaderSize + 12, 0x59));    // attack 0x159
     {
         std::uint8_t c[64];
@@ -428,6 +440,37 @@ void TestCapsule() {
 }
 }  // namespace
 
+// Round 45 (M11 G99): the host's MULE trucks on the guest: who drives, the ram's path.
+void TestRam() {
+    CHECK(NpcTruckDrives(true, true, 0, 0x1FFFFF));
+    CHECK(NpcTruckDrives(true, true, kRamFrameFreshMs, 0x1FFFFF));
+    CHECK(!NpcTruckDrives(false, true, 0, 0x1FFFFF));                 // her follower not attached
+    CHECK(!NpcTruckDrives(true, false, 0, 0x1FFFFF));                 // the partner's Sam drives it (the partner path's)
+    CHECK(!NpcTruckDrives(true, true, kRamFrameFreshMs + 1, 0x1FFFFF)); // the host's frames stopped
+    CHECK(!NpcTruckDrives(true, true, -5, 0x1FFFFF));
+    CHECK(!NpcTruckDrives(true, true, 0, 0x00202E));                  // a MULE of her own world sits in it
+    CHECK(PathForRam(true, true) == Path::direct);
+    CHECK(PathForRam(false, true) == Path::none);                     // no MULE attack slot: never the player attack
+    CHECK(PathForRam(true, false) == Path::none);                     // never the bracket
+    CHECK(AttackOf(PathForRam(true, true), true) == kAttackMule);
+    // the gate with a ram's inputs: friendly fire is not the partner's setting here
+    GateIn g;
+    g.feature_on = true, g.friendly_fire = true, g.have_vehicle = true;
+    g.partner_drives = NpcTruckDrives(true, true, 100, 0x1FFFFF);
+    g.local_ok = g.local_awake = g.local_on_foot = true;
+    g.dist_m = 6, g.speed_kmh = 23, g.now_ms = 1000, g.sam_to_sphere_m = 2.5, g.sphere_radius_m = 1.8;
+    g.path = PathForRam(true, true);
+    CHECK(Gate(g) == Block::ok);
+    g.speed_kmh = 14;
+    CHECK(Gate(g) == Block::slow);
+    g.speed_kmh = 23, g.path = PathForRam(false, true);
+    CHECK(Gate(g) == Block::no_path);
+    g.path = Path::direct, g.feature_on = false;
+    CHECK(Gate(g) == Block::off);
+    g.feature_on = true, g.partner_drives = NpcTruckDrives(true, true, 5000, 0x1FFFFF);
+    CHECK(Gate(g) == Block::not_driven);
+}
+
 int main() {
     TestPaths();
     TestGate();
@@ -438,6 +481,7 @@ int main() {
     TestLimiter();
     TestMessage();
     TestCapsule();
+    TestRam();
     std::printf("tackle_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

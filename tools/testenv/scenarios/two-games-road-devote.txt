@@ -1,0 +1,116 @@
+# Round 45 M10 G80 phase B (the user's decision (b) 2026-12-05; docs/coop-session.md "Roads and signs"): her auto-paver devote
+# is a request to the host, applied to HIS paver through the game's own path and paid by him under HOST PAYS (G63's ledger),
+# once per spend id; a refused one changes nothing in his world and posts ONE native info-log line on her side. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-road-devote -SeedSaves story-pack -GuestSeed profile-only -Id g80-road-devote
+# The launcher's Local test files (host_save=1, dev_tools=1, resource_ledger=1; road_contrib is the default 1). Story point 13
+# (complete-100 has every road built: 52 of 52 complete): all 52 auto-pavers at level 1 of 2. Both games are given one raw
+# metals piece from the game's own list (dev_cargo 11 2: the same NameCode in both worlds). Her dev devote (world_sync 20 0 2:
+# the metal pieces she carries that fit the nearest unfinished paver, taken off her Sam with the game's DeleteBaggage, her
+# paver's AddOthers) goes as a road spend (LDG1 kind 5, the scene CAPS kCap2Roads); the host applies it to his paver of the
+# same id (AddOthers, his paver's invested metals rise by N) and pays it (his metals piece deleted through DeleteBaggage, or
+# the shortfall line); a resend is answered seen before (not applied or debited again); a devote he refuses (world_sync 21 1,
+# the test's stand-in for "his game cannot take it") is answered refused, nothing applied or debited, and her game posts the
+# native line. After his story save and her follow load her paver's invested materials equal his. No game-server write; the
+# real saves unchanged.
+# covers: host-pays world-sync story-follow host-save
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 10 \[config\] road_follow=1 road_contrib=1
+waitlog 30 \[kit\] road contributions \(host\): her auto-paver devotes are applied to his paver
+waitlog 10 \[world\] byte checks: ok .*contrib ok.*roads ok, signs ok\)
+@guest waitlog 30 \[config\] road_follow=1 road_contrib=1
+@guest waitlog 30 \[kit\] road contributions \(guest\): her auto-paver devotes go to the host as requests
+@guest waitlog 10 \[world\] byte checks: ok .*contrib ok.*roads ok, signs ok\)
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 30 \[coop\] host: story follow on:
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+wait 3000
+action resource_ledger 0
+waitnew 10 \[kit\] ledger status \(host\): resource_ledger=1 .*road devotes applied 0, refused 0 \(road_contrib=1, the guest sends them yes\)
+@guest action resource_ledger 0
+@guest waitnew 10 \[kit\] ledger status \(guest\): resource_ledger=1 .*road devotes applied 0, refused 0, unsent 0 \(road_contrib=1, the host takes them yes\)
+# ---- a raw metals piece on both Sams (the game's own list item: the same NameCode in both worlds)
+action resource_ledger 3
+waitnew 10 \[kit\] material pieces on Sam \(host\)
+@guest action resource_ledger 3
+@guest waitnew 10 \[kit\] material pieces on Sam \(guest\)
+action dev_cargo 11 2 1
+waitnew 5 \[dev\] cargo material: metals 1 of [0-9]+ \(code [0-9]+, [0-9.]+ kg\) picked from the game's list
+waitlog 15 \[dev\] give metals 1 of .*: 1/1 arrived
+@guest action dev_cargo 11 2 1
+@guest waitnew 5 \[dev\] cargo material: metals 1 of [0-9]+ \(code [0-9]+, [0-9.]+ kg\) picked from the game's list
+@guest waitlog 15 \[dev\] give metals 1 of .*: 1/1 arrived
+action resource_ledger 3
+waitnew 10 \[kit\] material pieces on Sam \(host\): resins [0-9]+ piece\(s\) [0-9]+, metals [1-9][0-9]* piece\(s\) [1-9]
+@guest action resource_ledger 3
+@guest waitnew 10 \[kit\] material pieces on Sam \(guest\): resins [0-9]+ piece\(s\) [0-9]+, metals [1-9][0-9]* piece\(s\) [1-9]
+screenshot 01-host-before
+# ---- her devote: applied to his paver and paid by him, once
+log GUEST: DEV DEVOTE OF HER METALS
+@guest action world_sync 20 0 2
+@guest waitnew 15 \[world\] guest: dev road devote: auto-paver id [0-9]+ road -?[0-9]+ level 1/2: metals [1-9][0-9]* \([1-9] piece\(s\) taken off her Sam\); her paver invested [0-9/]+ -> [0-9/]+, status [0-9].*; a road spend to the host
+@guest waitlog 10 \[kit\] guest: spend #1, a road contribution \(a dev devote, sandbox; auto-paver id [0-9]+, road -?[0-9]+\): metals [1-9][0-9]*, [1-9] piece\(s\) -> the host pays
+waitlog 20 \[world\] host: the guest's road contribution \(spend #1\) on auto-paver id [0-9]+ road -?[0-9]+ level 1/2: applied 0/0/[1-9][0-9]*/0/0/0, excess 0/0/0/0/0/0; his paver invested [0-9/]+ -> [0-9/]+
+waitlog 10 \[world\] host: contributor: .* contributed to auto-paver id [0-9]+ \(road -?[0-9]+\): 0/0/[1-9][0-9]*/0/0/0 \(log only, no UI row\)
+waitlog 10 \[kit\] host paid for .*: spend #1 \(a road contribution, a dev test spend\): she spent metals ([0-9]+); he paid metals \1 \(his chiral crystals [0-9]+ -> [0-9]+; [1-9] piece\(s\) deleted.*short nothing
+waitlog 10 \[kit\] host: spend #1: ([1-9]) of \1 deleted piece\(s\) gone from his Sam
+@guest waitlog 15 \[kit\] guest: spend #1 answered by the host: applied: paid metals [1-9][0-9]*; short nothing
+@guest waitlog 5 \[kit\] guest: road contribution \(spend #1\) applied to the host's auto-paver id [0-9]+: his paver invested [0-9/]+, level 1
+log HOST PAID, HIS PAVER GOT IT
+action resource_ledger 3
+waitnew 10 \[kit\] material pieces on Sam \(host\)
+# ---- a resend of the same spend: answered, never applied or debited twice
+@guest action resource_ledger 1
+@guest waitnew 10 \[kit\] guest: spend #1 resent \(debug action\)
+waitlog 10 \[kit\] host: spend #1 from .* seen before \(a resend\): not debited again
+@guest waitlog 10 \[kit\] guest: spend #1 answered by the host: seen before \(not debited again\).*\(a resend's answer\)
+action resource_ledger 0
+waitnew 10 \[kit\] ledger status \(host\): .*1 spend\(s\) paid: metals [1-9][0-9]*; short nothing; 1 resend\(s\) answered seen before; 0 refused.*road devotes applied 1, refused 0
+# ---- a devote he cannot take: refused, nothing applied or debited, her ONE native info-log line
+log HOST REFUSES HER NEXT DEVOTE (test stand-in)
+action world_sync 21 1
+waitnew 5 \[world\] test: the guest's next 1 road devote\(s\) are refused
+@guest action dev_cargo 11 2 1
+@guest waitnew 15 \[dev\] give metals 1 of .*: 1/1 arrived
+@guest wait 4000
+@guest action world_sync 20 0 2
+@guest waitnew 15 \[world\] guest: dev road devote: auto-paver id [0-9]+ .*a road spend to the host
+waitlog 20 \[world\] host: the guest's road contribution \(spend #2, [0-9/]+\) on auto-paver id [0-9]+ road -?[0-9]+ REFUSED: his game does not take road contributions now \(test: world_sync 21\); nothing applied
+waitlog 10 \[kit\] host: spend #2 from .* \(a road contribution, a dev devote on auto-paver id [0-9]+\) REFUSED: .*; nothing applied, not debited
+@guest waitlog 15 \[kit\] guest: road contribution \(spend #2, auto-paver id [0-9]+\) REFUSED by the host: his game does not take road contributions now; nothing applied or paid in his world.*native info log: "Road contribution not taken by .*'s world: not possible now"
+@guest waitlog 15 \[nativeui\] post: .*Road contribution not taken by
+@guest screenshot 02-guest-refused-line
+action resource_ledger 0
+waitnew 10 \[kit\] ledger status \(host\): .*1 spend\(s\) paid: metals [1-9][0-9]*; short nothing; 1 resend\(s\) answered seen before; 1 refused.*road devotes applied 1, refused 1
+# ---- his save, her follow load: her paver follows his
+log HIS STORY SAVE, HER FOLLOW LOAD: HER PAVER FOLLOWS HIS
+action story_follow 9
+waitlog 10 \[coop\] host: story changed \(episode -?[0-9]+, [0-9]+ completed, done crc 0x[0-9A-F]{8}, TEST: faked\)
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #[0-9]+, world #1
+@guest waitnew 90 \[coop\] guest: story follow: in the host's world #1 again
+@guest waitlog 60 \[kit\] guest: after load #[0-9]+ her auto-paver id [0-9]+ invested [0-9/]+ level 1/2, the host's after spend #1 [0-9/]+ level 1: equal \(her paver follows his\)
+@guest action world_sync 18 -1
+@guest waitnew 10 \[world\] roads: [0-9]+ auto-pavers, [0-9]+ complete, [0-9]+ worn.*, crc 0x[0-9A-F]{8}; why asked, guest
+@guest action resource_ledger 0
+@guest waitnew 10 \[kit\] ledger status \(guest\): .*2 spend\(s\) sent: .*answered 2: .*0 open.*road devotes applied 1, refused 1, unsent 0
+@guest screenshot 03-guest-after-follow
+nolog \[kit\] ledger byte check FAILED
+@guest nolog \[kit\] ledger byte check FAILED
+nolog \[kit\] host: spend #[0-9]+: .*(faulted|not read|not deleted)
+@guest nolog \[kit\] guest: .*(DIFFER|lost|not sent)
+nolog \[world\].*FAULT
+@guest nolog \[world\].*FAULT
+nolog \[world\] byte check FAILED
+@guest nolog \[world\] byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

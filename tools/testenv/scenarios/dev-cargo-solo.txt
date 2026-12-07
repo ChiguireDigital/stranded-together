@@ -1,0 +1,57 @@
+# Dev cargo, solo (round 37; roadmap G27; docs/debug-actions.md "Dev cargo"), hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios dev-cargo-solo -SeedSaves complete-100 -Id round37-cargo
+# A hidden run has the dev tools on and runs on a sandboxed save. Steps: the byte checks name "cargo"; dev_cargo 5 (the
+# game's cargo catalogue: the baggage list map by case and volume, read only); dev_cargo 1 1 (one Normal M case, the game's
+# own CreateAndAddBaggageToPlayer as dev_give, its list item checked as cargo) and "k/n arrived"; dev_cargo 2 (the newest
+# given piece Sam carries put down through AddBaggageToTemporaryList + PlaceTemporaryListBaggagesAroundPlayer(1)) and
+# its check 1.5 s later "... : on the ground"; dev_cargo 3 (the nearest given piece within 10 m picked up through
+# AddBaggageToPlayerByGameActorId) and "... : on Sam"; dev_cargo 4 (status) between; the world tools' gate under the
+# real-save test override.
+# Delivery is NOT part of this run: a piece made by NameCode belongs to no order, so no terminal lists it
+# (HasCanDeliveryBaggage is per order; docs/debug-actions.md "Dev cargo").
+# Pass: every step ok, the [dev] cargo lines named above, no FAULT, no failed byte check, saves unchanged, 0 game-server writes.
+# covers: dev-tools
+role solo
+timeout 300
+ini dev_tools=1
+start
+wait 3000
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 5 \[dev\] dev tools: .*on: .*cargo
+action dev_status 0
+# ---- the game's cargo catalogue (read only)
+action dev_cargo 5
+waitlog 5 \[dev\] cargo catalogue: [0-9]+ list items
+screenshot 00-before
+# ---- one Normal M case on Sam
+action dev_cargo 1 1
+waitlog 10 \[dev\] cargo Order 1 cargo .*: 1 added, 0 skipped
+waitlog 15 \[dev\] cargo Order 1 cargo .*: 1/1 arrived
+waitlog 2 \[dev\] cargo: 1 new piece\(s\) remembered
+action dev_cargo 4
+wait 1000
+screenshot 01-given
+# ---- drop it
+action dev_cargo 2
+waitlog 10 \[dev\] cargo drop: piece #[0-9]+: .*: (on the ground|NOT dropped)
+waitlog 1 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+action dev_cargo 4
+wait 1500
+screenshot 02-dropped
+# ---- pick it up again
+action dev_cargo 3
+waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: (on Sam|NOT picked up)
+waitlog 1 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+action dev_cargo 4
+wait 1500
+screenshot 03-picked-up
+# ---- the gate: the world tools refuse on a real save (the refusal itself is unit-tested in st_dev_cargo_rules_tests)
+action dev_status 1 1
+action dev_status 0
+waitlog 5 \[dev\] status: world tools: refused: this game plays on its real save
+action dev_status 1 0
+action dev_status 0
+waitnew 5 \[dev\] status: world tools: allowed
+nolog \[dev\].*FAULT
+nolog \[dev\] byte check FAILED
+nolog \[dev\] (give|cargo).*faulted

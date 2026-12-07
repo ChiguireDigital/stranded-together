@@ -1,0 +1,74 @@
+# Round 42 M8 G62 (docs/coop-session.md "Her own kit across loads"): the guest keeps her own kit across a load of the host's
+# save, hidden:
+#   pwsh -File tools\testenv\Story-Library.ps1 -Pack
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-kit -SeedSaves story-pack -GuestSeed profile-only -Id g62-kit
+# The launcher's Local test files (host_save=1, dev_tools=1): the launcher writes guest_kit=1 into the guest's file. The host
+# loads story point 11 (Order 2 main id 20 in progress; his Sam carries its morphine, 0x2A49BC9E). Her first world: no snapshot
+# yet. She dev_gives herself a sticky gun and 2 hematic grenades (her own kit); the host dev_gives himself 2 blood bags (so his
+# next save has 2 consumables hers did not). The host fakes a story change and saves: a story follow (load #2) gives her Sam a
+# copy of his again. Before the load her kit is snapshotted; after it (G50's strip first: his morphine gone) the pass adds the
+# sticky gun and the 2 grenades through the game's CreateAndAddBaggageToPlayer and deletes the 2 surplus blood bags through
+# the game's DeleteBaggage; 3 s later her census proves her kit back and the order cargo still off her Sam. Nothing is drawn.
+# Gives and removes only on her sandbox (host_save=1, saves redirected); the host's saves unchanged, no game-server write.
+# covers: guest-kit order-cargo story-follow
+role host
+graphics low
+timeout 360
+launcherini local-test
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 30 \[kit\] host: her kit is not kept across loads
+@guest waitlog 30 \[config\] guest_kit=1
+@guest waitlog 30 \[kit\] guest: her own kit across loads of the host's save: restore \(guest_kit=1\)
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+log G62: HER FIRST WORLD (no snapshot yet)
+@guest waitlog 40 \[kit\] byte checks: CreateAndAddBaggageToPlayer and the baggage list lookup ([0-9]+)/\1 \(ok\)
+@guest waitlog 40 \[kit\] guest: load #[0-9]+ \(her world ready, G50's strip settled\): no snapshot yet
+log G62: HER OWN KIT (a sticky gun, 2 hematic grenades); HIS 2 BLOOD BAGS
+@guest action dev_give 0 446870126 1
+@guest waitnew 20 \[dev\] give Sticky Gun: 1/1 arrived
+@guest action dev_give 0 1354087217 2
+@guest waitnew 20 \[dev\] give Hematic Grenade \(Lv\. 1\): 2/2 arrived
+action dev_give 0 336212924 2
+waitnew 20 \[dev\] give Blood Bag: 2/2 arrived
+@guest wait 3000
+@guest action guest_kit 0
+@guest waitnew 10 \[kit\] census: Sam carries [0-9]+ piece\(s\); her kit [0-9]+ piece\(s\): .*Sticky Gun x1
+@guest screenshot 01-guest-before-follow
+log G62: THE HOST'S STORY SAVE, HER FOLLOW LOAD
+action story_follow 9
+waitlog 10 \[coop\] host: story changed \(episode -?[0-9]+, [0-9]+ completed, done crc 0x[0-9A-F]{8}, TEST: faked\)
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #[0-9]+, world #1
+@guest waitnew 60 \[kit\] guest: snapshot before the load \(story_follow\) \(load #[0-9]+\): her kit [0-9]+ piece\(s\): .*Sticky Gun x1
+@guest waitnew 60 \[coop\] guest: story follow: in the host's world #1 again
+log G62: HER AFTER-LOAD PASS (after G50's strip)
+@guest waitnew 60 \[cargo\] guest: after the strip \(load #[0-9]+, \+[0-9.]+ s\): .*the order cargo gone 1/1.*\(ok\)
+@guest waitlog 40 \[kit\] guest: load #[0-9]+ \(her world ready, G50's strip settled\): her Sam carries [0-9]+ piece\(s\), [0-9]+ of her kit list; her snapshot \(load #[0-9]+, [0-9.]+ s before this pass\) has [0-9]+: 3 to add \([0-9.]+ kg\), 2 surplus consumable\(s\) to remove, 0 surplus kept; guest_kit=1 \(restore\)
+@guest waitlog 5 \[kit\] guest:   \+ Sticky Gun x1
+@guest waitlog 5 \[kit\] guest:   \+ Hematic Grenade \(Lv\. 1\) x2
+@guest waitlog 5 \[kit\] guest:   - Blood Bag x2 \(a surplus consumable\)
+@guest waitlog 15 \[kit\] guest: load #[0-9]+: 3 piece\(s\) given through CreateAndAddBaggageToPlayer, 2 deleted through DeleteBaggage \(0 not\)
+@guest waitlog 15 \[kit\] guest: after the restore \(load #[0-9]+, \+[0-9.]+ s\): her Sam carries [0-9]+ piece\(s\); her kit [0-9]+ piece\(s\): .*Sticky Gun x1.*\(ok\)
+log G62: HER CENSUS AFTER THE FOLLOW
+@guest action guest_kit 0
+@guest waitnew 10 \[kit\] census: Sam carries [0-9]+ piece\(s\); her kit [0-9]+ piece\(s\): .*Sticky Gun x1
+@guest action order_cargo 0
+@guest waitnew 10 \[cargo\] census: Sam carries [0-9]+ piece\(s\), 0 of them order cargo
+@guest screenshot 02-guest-after-follow
+log G62: THE HOST KEEPS HIS (his order cargo on his Sam)
+action order_cargo 0
+waitnew 10 \[cargo\] census: Sam carries [1-9][0-9]* piece\(s\), 1 of them order cargo
+@guest nolog \[kit\] byte check FAILED
+@guest nolog \[kit\] .*FAULTED
+@guest nolog \[kit\] .*NOT restored
+@guest nolog \[kit\] .*NOT added
+@guest nolog \[kit\] guest:   #[0-9]+ .*: not removed
+@guest nolog \[cargo\] .*FAULTED
+nolog \[kit\] guest:
+@guest quit
+wait 3000
+quit

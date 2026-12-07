@@ -496,4 +496,12 @@ bool LoadMenuFont(const std::wstring& game_dir, bool allow_load, Font* out, char
     return ok;
 }
 
+bool LoadFont(const std::wstring& game_dir, const char* path, bool allow_load, Font* out, char* why, std::size_t cap) noexcept {
+    std::vector<std::uint8_t> core;
+    if (!ReadCore(game_dir, path, nullptr, allow_load, &core, why, cap)) return false;
+    const bool ok = ParseFontCore(core.data(), core.size(), nullptr, out, why, cap);
+    std::fill(core.begin(), core.end(), std::uint8_t{0});
+    return ok;
+}
+
 }  // namespace st::gamefont

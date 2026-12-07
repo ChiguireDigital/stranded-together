@@ -10,6 +10,7 @@
 #include "MinHook.h"
 #include "automation.hpp"
 #include "config.hpp"
+#include "like_relay.hpp"
 #include "log.hpp"
 #include "partner_source.hpp"
 #include "world_rules.hpp"
@@ -381,6 +382,7 @@ void H_http(std::uintptr_t client, std::uintptr_t req, std::uintptr_t task) {
 void H_like(std::uintptr_t mgr, const void* p) {
     if (g_automation || (g_role == 2 && (g_guest_locked || g_sync_on.load(std::memory_order_acquire)))) {
         if (c_like.fetch_add(1) == 0) Log("[gate] dropped the likes manager's sendLike%s (further ones counted)", g_automation ? " (hidden run)" : " (world sync guest)");
+        if (g_role == 2) likes::NoteGameLike(mgr, p);  // round 48 (M14 G123): her likes go to the host, shown there only (like_relay)
         return;
     }
     ++c_like_pass;

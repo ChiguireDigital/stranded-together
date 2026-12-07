@@ -157,6 +157,7 @@ enum class Scene {
     tools_textures,            // Tools > Fragile's textures: not extracted yet
     tools_textures_extracting, // ... extracting (progress bar, Cancel)
     tools_textures_done,       // ... extracted, edited folders listed, Check my edits report
+    tools_save_backups,        // round 49 (M15 G133): Tools > Save backups, a backup picked, Restore... asked
     count
 };
 int SceneCount();
@@ -164,7 +165,7 @@ const char* SceneName(Scene scene);   // "" when out of range
 
 // ---- Command line ----------------------------------------------------------
 struct Options {
-    enum class Mode { gui, watch, selftest, screenshots, help, write_session, end_session, extract_textures, check_textures } mode = Mode::gui;
+    enum class Mode { gui, watch, selftest, screenshots, help, write_session, end_session, extract_textures, check_textures, collect_logs } mode = Mode::gui;
     bool mock = false;              // --mock (developer flag; the real model is the default)
     std::wstring watch_session;     // --watch <session>
     // Developer: --write-session host|join|echo|solo [--code <code>] [--game-dir <dir>]
@@ -177,6 +178,8 @@ struct Options {
     int write_port_local = 0;
     int write_port_peer = 0;
     std::wstring game_dir;          // --game-dir <dir> (default: the exe's folder)
+    // Round 49 (M15 G132): --collect-logs [--game-dir <dir>] [--out <dir>] [--include-dumps] (the zip goes to --out, else the Desktop)
+    bool collect_include_dumps = false;
     // Fragile's textures (core_textures.hpp): --extract-textures / --check-textures --out <dir> [--game-dir <dir>]
     //   [--no-previews] [--allow-out-under <dir>] [--cancel-after-sets <n>]. The launcher window starts the first as its
     //   child; the hidden check (tools/testenv/Test-TextureExtract.ps1) runs it into a run folder.

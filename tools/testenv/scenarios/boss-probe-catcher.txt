@@ -8,7 +8,7 @@
 # Q6's catcher damage sites (0x142A68F40 / 0x1429F10F4) are not driven by this run (that needs a hit that hurts it, e.g. a
 # hematic grenade). Nothing kills it.
 # Tolerant: every step whose outcome is a question is optional (a failed optional step still marks the run failed; read the log).
-# covers: enemies research
+# covers: enemies research bt-catlink
 # select: probe
 role solo
 graphics low
@@ -37,6 +37,9 @@ waitnew 5 \[bt\] cat bring: FUN_142A928C0\(0\) called
 action enemy_census 901 0 13
 waitlog 30 \[enemy\] census done tag=901
 ?waitnew 5 \[boss\] vitals DS[A-Za-z]+ actor [0-9A-F]{5}:
+# round 47 (M13 G106, design35b S3-0): the boss census lists the catcher records (no catcher exists before the bring: waitlog is safe)
+waitlog 15 \[bt\] catlink: census: record 0E00[1-3] Quad \(type 1\): components base, quad damage; life 100\.0 / 100\.0 \(base \+0x13C\)
+waitlog 15 \[boss\] census \(solo\): .*quad:0E00[1-3]:100/100 \(Quad record, base \+0x13C\)
 screenshot 01-catcher
 wait 3000
 action enemy_census 902 0 13
@@ -49,6 +52,7 @@ action enemy_census 903 0 13
 waitlog 30 \[enemy\] census done tag=903
 action bt_probe 0
 waitlog 5 \[bt\] probe stop
+nolog \[gate\] OTGC WRITE
 nolog \[boss\] .*byte check FAILED
 nolog \[boss\] probe FAULT
 nolog \[enemy\] census byte check FAILED

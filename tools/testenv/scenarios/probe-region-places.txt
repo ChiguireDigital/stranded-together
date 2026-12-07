@@ -1,0 +1,35 @@
+# Round 41 (M7 G58, docs/coop-session.md "Arrival points"): the facilities of each open region for the follow's arrival
+# table (storyrules::FacilityNear). Probe, solo, on complete-100 (Mountain Knot City, area 200):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios probe-region-places -SeedSaves complete-100 -Id g58places
+# dev_places in Central (200), then story_area 400 (the West) and dev_places there, then story_area 100 (the East) and
+# dev_places there: the "[dev] place N: <name> (delivery base|prepper shelter|safe house..., type T, ..., area A, ...) at
+# (x, y, z)" lines are the table's source. Not a pass/fail test of a feature: a probe; the optional steps keep it going.
+# covers: story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start control 200
+wait 5000
+log G58 PROBE: the places of Central (200)
+action dev_places
+wait 3000
+log G58 PROBE: the West (400)
+action story_area 400
+waitlog 10 \[story\] area jump 200 -> 400 requested
+waitlog 150 \[story\] area jump: in area 400 after
+wait 8000
+action dev_places
+wait 3000
+screenshot a01-west
+log G58 PROBE: the East (100)
+action story_area 100
+?waitlog 10 \[story\] area jump 400 -> 100 requested
+?waitlog 150 \[story\] area jump: in area 100 after
+wait 8000
+action dev_places
+wait 3000
+screenshot a02-east
+nolog \[story\].*FAULT
+nolog \[dev\].*FAULT
+quit

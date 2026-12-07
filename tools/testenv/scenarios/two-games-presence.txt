@@ -1,0 +1,110 @@
+# Round 48 (M14 G121 + G122 + G124 + G129; docs/coop-session.md "Partner activity, the tag's gates, lifts and doubles"), on
+# the launcher's own Local test files:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-presence -SeedSaves complete-100 -GuestSeed profile-only -Id round48-presence
+# A. The host opens START (the cuff map or the pause menu): his poses (and, Sam asleep, the 2 Hz keepalive) carry the
+#    activity code; her log names it, and "playing" again when he closes it. Log only (no tag suffix, no banner).
+# B. voice_subtitles=1 comes from the launcher's file; a test line on his body's talking entity shows in HER game's own
+#    subtitles as "<his name>: ..." (shot g02).
+# C. The NPC double guard on his game (her body is Fragile in the porter suit, story code fgl): a test double 10 m from her
+#    body turns the guard on and her body into the porter body (shot h03); off again 5 s after the test double goes.
+# D. The host rides the terminal's lift down into the private room (South Knot City's pad, hold B) while she stands
+#    beside him: from the B press his game sends the room's hidden poses, hers takes his body away before the lift sinks
+#    (shots g10..g15 every 0.5 s: no body below the floor), and his tag goes with it. The way back up (the lift hold) has
+#    no scripted room exit (round 42): not run.
+# Saves unchanged and 0 game-server writes as every run.
+# covers: presence private-room partner-body
+role host
+graphics low
+timeout 360
+launcherini local-test
+start control 200
+@guest waitlog 60 \[self\] showing 'fragile_suit' in place of Sam .*fit on
+waitlog 60 \[sync\] partner body: real 'fragile_suit'
+@guest waitlog 60 \[sync\] partner body: real
+@guest waitlog 5 \[config\] self_voice=\S+ voice_sync=1 voice_subtitles=1
+@guest waitlog 5 \[pvoice\] the partner's name before its subtitle: on
+waitlog 5 \[double\] npc_double_guard=1
+waitlog 5 \[double\] the world's entity list read from \[0x147BC4E70\]\+0x438 \(2 byte checks ok\)
+log A. THE HOST OPENS START
+pad START 150
+waitnew 8 \[sync\] our activity: (map|pause menu|system pause) \(sent to the partner on the poses, code [123]\)
+@guest waitnew 8 \[sync\] partner activity: (map|pause menu|system pause) \((on its live poses|its keepalive)\) \(#\d+\)
+wait 2500
+@guest screenshot g01-host-in-start
+# a first START may show the game's own "new ranked event" box (OK on A) over the cuff map
+pad A 150
+wait 1500
+untilnew 20 2500 \[sync\] our activity: playing again after => pad B 150
+@guest waitnew 8 \[sync\] partner activity: playing
+log B. HIS LINE IN HER SUBTITLES WITH HIS NAME
+@guest waitlog 30 \[pvoice\] talking entity
+@guest action voice_sync 1 700
+@guest waitnew 10 \[pvoice\] subtitle with the partner's name: ".+: .+" \(#\d+\)
+wait 400
+@guest screenshot g02-subtitle-with-his-name
+log C. THE NPC DOUBLE GUARD ON HIS GAME (a test double)
+action teleport_to_partner
+wait 2000
+pad none 900 ly=-32767
+wait 1500
+action npc_double 2
+action npc_double 0
+# no double before the test one (run 20261206-150333: the hologram stand-in's lingering World entry was taken for one)
+waitnew 5 \[double\] status: npc_double: on, character 'fgl', guard off \(entries 0\)
+action npc_double 1 10
+waitnew 5 \[double\] guard on \(#1\): a story NPC of the partner's character \('fgl'\) 10\.0 m from the partner body
+waitnew 5 \[sync\] partner character now 'porter' \(was 'fragile_suit'\)
+untilnew 30 1000 \[debug\] status: partner=[0-9A-F]*[1-9A-F][0-9A-F]* state=visible => action log_status
+waitlog 30 \[sync\] partner body: real 'porter'
+wait 1500
+screenshot h03-her-body-as-porter
+action npc_double 2
+action npc_double 1 -1
+waitnew 12 \[double\] guard off after [0-9.]+ s: no 'fgl' within 40 m for 5 s
+waitnew 5 \[sync\] partner character now 'fragile_suit' \(was 'porter'\)
+untilnew 30 1000 \[debug\] status: partner=[0-9A-F]*[1-9A-F][0-9A-F]* state=visible => action log_status
+wait 1500
+screenshot h04-her-body-back
+log D. THE HOST RIDES THE LIFT DOWN
+goto south-knot
+action teleport 1387.0 -1286.5 138.6
+wait 1500
+pad none 1200 ly=32767
+wait 1200
+pad none 1300 ly=-32767
+wait 2500
+@guest action teleport_to_partner
+wait 2000
+@guest pad none 900 ly=-32767
+wait 1500
+@guest until 30 1000 \[debug\] status: partner=[0-9A-F]*[1-9A-F][0-9A-F]* state=visible => action log_status
+@guest screenshot g09-host-on-pad
+log PRIVATE ROOM REQUEST (the host holds B)
+pad B 2500
+waitlog 15 \[room\] this player is in the private room \(game state
+waitlog 5 \[room\] sending hidden poses with the private room's flag
+@guest screenshot g10-lift
+@guest waitlog 10 \[room\] partner in the private room \(visit #1\): its body is taken away
+@guest screenshot g11-lift
+wait 500
+@guest screenshot g12-lift
+wait 500
+@guest screenshot g13-lift
+@guest waitlog 5 \[sync\] partner in the private room: body (removed|not shown) \(hidden poses for
+wait 500
+@guest screenshot g14-lift
+wait 1500
+@guest action log_status
+@guest waitnew 5 \[debug\] status: partner=0+ state=none
+@guest screenshot g15-pad-empty
+until 60 1000 status: game state: \S+ \[PrivateRoom(\|bit39)?\] requested \S+ \[PrivateRoom(\|bit39)?\] phase 0 => action log_status
+@guest action log_status
+@guest waitnew 5 \[debug\] status: partner=0+ state=none
+@guest screenshot g16-pad-empty-later
+nolog \[double\] status: .*faults [1-9]
+nolog \[double\] guard on \(#2\)
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit
