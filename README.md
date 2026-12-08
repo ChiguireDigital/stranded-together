@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>Two-player online co-op for DEATH STRANDING DIRECTOR'S CUT</b><br>
-  Windows · Steam · <a href="https://github.com/TrollTaylor/stranded-together/releases">Download</a>
+  Windows · Steam · <a href="https://github.com/TrollTaylor/stranded-together/releases">Download</a> · <a href="https://discord.gg/BSqjfUMKVg">Discord Server</a> 
 </p>
 
 <p align="center">
