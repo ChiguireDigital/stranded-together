@@ -429,7 +429,7 @@ void TestInviteRules() {
 // session.ini writes the bare 20-character secret (the launcher's `secret=` value); link-secret.txt
 // carries the same characters followed by a newline. Both forms must parse.
 void TestSecretText() {
-    char out[lk::kSecretChars + 1];
+    char out[lk::kSecretChars];
     const char* bare = "YTSJ1FZNZSHX3SEQ0CV0";
     CHECK(lk::ParseSecretText(bare, std::strlen(bare), out) == lk::SecretStatus::ok);
     CHECK(std::memcmp(out, bare, lk::kSecretChars) == 0);
