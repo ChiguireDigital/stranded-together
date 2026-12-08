@@ -1346,35 +1346,39 @@ void TestBodyTable() {
 
 void TestBodyChoice() {
     // sender: my_character -> STJ1 body_id
-    bodies::OwnChoice o = bodies::ChooseOwn(false, "fragile");
-    CHECK(o.body->id == 3 && !o.host_forced && !o.unknown_key);
-    o = bodies::ChooseOwn(false, "Cliff");
+    bodies::OwnChoice o = bodies::ChooseOwn("fragile");
+    CHECK(o.body->id == 3 && !o.unknown_key);
+    o = bodies::ChooseOwn("Cliff");
     CHECK(o.body->id == 5);
-    o = bodies::ChooseOwn(false, "");
+    o = bodies::ChooseOwn("");
     CHECK(o.body == &bodies::Default() && !o.unknown_key);
-    o = bodies::ChooseOwn(false, nullptr);
+    o = bodies::ChooseOwn(nullptr);
     CHECK(o.body == &bodies::Default() && !o.unknown_key);
-    o = bodies::ChooseOwn(false, "gandalf");
+    o = bodies::ChooseOwn("gandalf");
     CHECK(o.body == &bodies::Default() && o.unknown_key);
-    o = bodies::ChooseOwn(false, "heartman");
+    o = bodies::ChooseOwn("heartman");
     CHECK(o.body->id == 8 && !o.unknown_key);
     // A body appended to the table but not proven yet (none today) is sent as asked; the receiver shows sam.
     const bodies::Body* unproven = nullptr;
     for (std::size_t i = 0; i < bodies::Count() && !unproven; ++i)
         if (!bodies::At(i).offered) unproven = &bodies::At(i);
     if (unproven) {
-        o = bodies::ChooseOwn(false, unproven->key);
+        o = bodies::ChooseOwn(unproven->key);
         CHECK(o.body == unproven && !o.unknown_key);
     }
-    // the host is always Sam
-    o = bodies::ChooseOwn(true, "fragile");
-    CHECK(o.body == &bodies::Default() && o.host_forced);
-    o = bodies::ChooseOwn(true, "sam");
-    CHECK(o.body == &bodies::Default() && !o.host_forced);
-    o = bodies::ChooseOwn(true, "");
-    CHECK(o.body == &bodies::Default() && !o.host_forced && !o.unknown_key);
-    o = bodies::ChooseOwn(true, "gandalf");
-    CHECK(o.body == &bodies::Default() && !o.host_forced && o.unknown_key);
+    // Either player picks the same way (the host may be Fragile, the guest Sam, or both the same).
+    o = bodies::ChooseOwn("fragile_suit");
+    CHECK(o.body->id == 16 && std::strcmp(o.body->key, "fragile_suit") == 0 && !o.unknown_key);
+    o = bodies::ChooseOwn("sam");
+    CHECK(o.body == &bodies::Default() && o.body->id == 1 && !o.unknown_key);
+    // Log wording follows the character, not the role.
+    CHECK(std::strcmp(bodies::CharacterWord("sam"), "Sam") == 0);
+    CHECK(std::strcmp(bodies::CharacterWord("fragile_suit"), "Fragile") == 0);
+    CHECK(std::strcmp(bodies::CharacterWord("fragile"), "Fragile") == 0);
+    CHECK(std::strcmp(bodies::CharacterWord(""), "Sam") == 0 && std::strcmp(bodies::CharacterWord(nullptr), "Sam") == 0);
+    CHECK(std::strcmp(bodies::CharacterWord("gandalf"), "Sam") == 0);
+    CHECK(std::strcmp(bodies::CharacterWord("heartman"), bodies::FindByKey("heartman")->label) == 0);
+    if (bodies::FindByKey("sam_mule")) CHECK(std::strcmp(bodies::CharacterWord("sam_mule"), "Sam") == 0);
 
     // receiver: the peer's id when offered, else sam; partner_character overrides
     bodies::PartnerChoice p = bodies::ChoosePartner("", true, 3);
@@ -1535,10 +1539,10 @@ void TestSelfVoiceSetting() {
         const bool sam = std::strncmp(b.key, "sam", 3) == 0;
         CHECK(selfvoice::ResolveMute(Mode::automatic, b.key) == !sam);
     }
-    // What the mod resolves: ChooseOwn makes the host Sam whatever my_character says.
-    CHECK(!selfvoice::ResolveMute(Mode::automatic, bodies::ChooseOwn(true, "fragile_suit").body->key));
-    CHECK(selfvoice::ResolveMute(Mode::automatic, bodies::ChooseOwn(false, "fragile_suit").body->key));
-    CHECK(!selfvoice::ResolveMute(Mode::automatic, bodies::ChooseOwn(false, "gandalf").body->key));  // unknown: sam
+    // What the mod resolves, the same for the host and the guest: a Fragile pick is muted, a Sam pick is not.
+    CHECK(selfvoice::ResolveMute(Mode::automatic, bodies::ChooseOwn("fragile_suit").body->key));
+    CHECK(!selfvoice::ResolveMute(Mode::automatic, bodies::ChooseOwn("sam").body->key));
+    CHECK(!selfvoice::ResolveMute(Mode::automatic, bodies::ChooseOwn("gandalf").body->key));  // unknown: sam
 }
 
 // ---- partner voice: STS1 frame (docs/audio-research.md sections 7 and 15)

@@ -39,7 +39,9 @@ selection.
 
 ## Recommended launcher list
 
-The host is Sam (his own body). The guest picks one of these (`session.ini partner_holo=<HashId>`):
+For the hologram partner (`partner_body=holo`) the host is Sam (his own body) and the guest picks one of these
+(`session.ini partner_holo=<HashId>`). With the real partner body (the default) each player, host or guest, picks Sam
+or Fragile in her porter suit instead (`my_character`; docs/real-partner-body.md section 5):
 
 | Display name | HashId | Idle (clip 0) | Notes |
 |---|---|---|---|
@@ -102,8 +104,9 @@ There is no walk or run clip for these bodies, and there is none on Sam's skelet
 
 ## Sam for the host
 
-There is no Sam hologram. The host is Sam, so the host needs none himself. But the guest has to see the
-host as someone. These are the candidates; none has been tested yet:
+There is no Sam hologram. In the hologram mode the host is Sam, so the host needs none himself. But the guest has to
+see the host as someone. (With the real partner body this is solved: a Sam player is shown as Sam's real cutscene
+body, section 5 of docs/real-partner-body.md, whichever role picked Sam.) These are the candidates; none has been tested yet:
 
 1. **`DSPlayerSubspaceConfig.SubspacePlayerResource`**: resource `DSPlayerAKukanEntityResource`,
    `ds/entities/player/akukan/ds_player_akukan_entity`. This is the Sam of the cargo and customise menus.

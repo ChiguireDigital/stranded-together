@@ -1,0 +1,82 @@
+# Character choice D5 (docs/real-partner-body.md section 43.5), host first: the HOST is Fragile (fragile_suit + the self view),
+# the guest is Sam. two-games-cutscene-follow-prologue's route on the launcher's own Local test files (story pack point 15, the
+# prologue rain): the host walks into the shelter, his in-game cutscene begins, the guest (~112 m away) is PULLED to his
+# trigger place and her own trigger plays her own lead-in, then both play cs00_s00200 linked. Checks:
+#   1. host: '[self] cutscene: Sam shown' (his Fragile gives Sam back) and the guest's Sam body hidden at once on his screen
+#   2. guest: the pull's forced rule ('[self] cutscene (state ...) ...: the self view is off (the mod started ...: the pull')
+#      and the host's Fragile body hidden at once on her screen (his hidden poses start at his rising edge)
+#   3. mid-cut screenshots of both windows: only Sams, no Fragile
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-fragile-host -SeedSaves story-pack -GuestSeed profile-only -Id d5-host
+# covers: self-view partner-body cut-follow cutscene story host-save
+role host
+graphics low
+timeout 420
+launcherini local-test
+@host ini my_character=fragile_suit
+@host ini self_character=1
+@guest ini my_character=sam
+start story 15 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=0 cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15
+@guest waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=0 cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15
+waitlog 5 \[scene\] cut follow on \(host: .*cut relay on
+waitlog 5 \[scene\] cut pull on \(host:
+@guest waitlog 5 \[scene\] cut pull on \(guest:
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner caps \(caps2 0x[89A-F][0-9A-F]{7}\)
+waitlog 60 \[scene\] partner caps \(caps2 0x[89A-F][0-9A-F]{7}\)
+@guest waitlog 60 \[scene\] cut relay: her own demo triggers are held for the host \(open\)
+@guest waitplayer 60
+# ---- 0. the host plays Fragile with the self view, the guest Sam; each sees the other's character
+waitlog 5 \[sync\] my character: 'fragile_suit' \(body_id 16\)
+@guest waitlog 5 \[sync\] my character: 'sam' \(body_id 1\)
+waitlog 60 \[self\] showing 'fragile_suit' in place of Sam
+waitlog 60 \[sync\] partner body: real 'sam
+@guest waitlog 60 \[sync\] partner body: real 'fragile_suit'
+waitlog 5 \[self\] cutscene rule: our body is not Sam, the partner's body is Sam or none
+@guest waitlog 5 \[self\] cutscene rule: our body is Sam, the partner's body is not Sam
+wait 3000
+@both action scene 1 1
+screenshot 01-host-start
+@guest screenshot 01-guest-start
+# ---- 1. the host walks into the shelter: Sam on his screen, the guest's body hidden at once
+log HOST: TO THE SHELTER, WALK IN
+?goto prologue-rain-cargo
+until 40 2500 \[mission\] cutscene start: cut #[0-9]+ kind 2 => pad none 1500 ly=32767
+waitlog 5 \[self\] cutscene: Sam shown \(state
+waitlog 5 \[sync\] (a cutscene here: the partner body|partner in a cutscene: its body) hidden at once
+# ---- 2. the guest is pulled: the forced rule at once, the host's Fragile body hidden at once on her screen
+@guest waitlog 10 \[scene\] cut pull: the host's cut #[0-9]+: teleported to its trigger place \(.*from its cut's begin\)
+@guest waitlog 5 \[self\] cutscene \(state .*\(the mod started this game's copy of a cutscene: the pull to the partner's cutscene\)
+@guest waitlog 5 \[sync\] (a cutscene here: the partner body|partner in a cutscene: its body) hidden at once
+@guest waitlog 10 \[scene\] cut pull: the host's cut #[0-9]+: this game's own trigger fired at its place: cut #[0-9]+ kind 2 after
+wait 1000
+screenshot 02-host-lead-in
+@guest screenshot 02-guest-pulled
+wait 1500
+screenshot 02b-host-lead-in
+@guest screenshot 02b-guest-pulled
+# ---- 3. both play the demo linked: Sams only
+waitlog 15 \[scene\] cut follow: host started network 37abf773-e1d8-7746-87a8-33417173ef24 \(play fact e894e017-.*CUTPLAN sent; demo scene cs00_s00200
+@guest waitlog 20 \[scene\] cut follow: this game starts the same network 37abf773-e1d8-7746-87a8-33417173ef24
+waitlog 30 \[scene\] linked \(guid
+@guest waitlog 30 \[scene\] linked \(guid
+wait 4000
+screenshot 03-host-playing
+@guest screenshot 03-guest-playing
+@both action scene 1 0
+nolog \[self\] the game state cannot be read
+@guest nolog \[self\] the game state cannot be read
+nolog \[self\] Sam shown again .*body could not be hidden
+nolog \[sync\] my_character=.* ignored
+@guest nolog \[sync\] my_character=.* ignored
+@guest nolog \[game\] teleport: Sam is in the air
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest quit
+wait 3000
+quit

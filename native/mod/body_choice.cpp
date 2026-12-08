@@ -1,21 +1,28 @@
 #include "body_choice.hpp"
 
+#include <cstring>
+
 namespace st::bodies {
 
-OwnChoice ChooseOwn(bool is_host, const char* my_character) {
+OwnChoice ChooseOwn(const char* my_character) {
     OwnChoice c;
     const bool set = my_character && *my_character;
     const Body* asked = set ? FindByKey(my_character) : nullptr;
     c.unknown_key = set && !asked;
-    if (is_host) {
-        // The host is always Sam (shared contract with the launcher, whose Host screen says
-        // so and writes my_character=sam); a hand-edited session.ini cannot change that.
-        c.body = &Default();
-        c.host_forced = asked && asked != &Default();
-        return c;
-    }
+    // No role test: the host-only systems (host save, CUTPLAN, the pull, the New Game
+    // co-start) follow the role, never the body, so a Fragile host changes none of them.
     c.body = asked ? asked : &Default();
     return c;
+}
+
+const char* CharacterWord(const char* key) {
+    const Body* b = key && *key ? FindByKey(key) : nullptr;
+    if (!b) return "Sam";
+    const char* k = b->key;
+    // sam and its variants (sam_mule), fragile and fragile_suit: the table keys are lower case
+    if (std::strncmp(k, "sam", 3) == 0 && (!k[3] || k[3] == '_')) return "Sam";
+    if (std::strncmp(k, "fragile", 7) == 0 && (!k[7] || k[7] == '_')) return "Fragile";
+    return b->label;
 }
 
 PartnerChoice ChoosePartner(const char* override_key, bool peer_known, std::uint8_t peer_body_id) {

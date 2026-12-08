@@ -201,32 +201,12 @@ bool SliderIntField(const char* id, const char* label, int* value, int lo, int h
     return changed;
 }
 
-// The guest's fixed character (the Debug option "Allow other characters" off): in the combo's place
-// and of its height, a frame with a person icon and the label; nothing to open.
-void FixedCharacter(const std::string& label, float logical_width, bool enabled) {
-    const Font f(GetFonts().regular, kSmall + 1.0f);
-    const float h = ImGui::GetTextLineHeight() + Px(16.0f);   // the combo's frame: padding 8 above and below
-    const float w = Px(logical_width);
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    ImDrawList* d = ImGui::GetWindowDrawList();
-    d->AddRectFilled(p, ImVec2(p.x + w, p.y + h), col::kField, Px(7.0f));
-    d->AddRect(p, ImVec2(p.x + w, p.y + h), col::kBorder, Px(7.0f), 0, Px(1.0f));
-    // dimmed like the combo while it cannot change (connected, a local test running)
-    DrawIcon(d, Icon::person, ImVec2(p.x + Px(17.0f), p.y + h * 0.5f), Px(14.0f), enabled ? col::kAccent : col::kTextFaint);
-    d->AddText(ImVec2(p.x + Px(32.0f), p.y + Px(8.0f)), enabled ? col::kText : col::kTextDim, label.c_str());
-    ImGui::Dummy(ImVec2(w, h));
-}
-
-// The character list (Join, the local test): core::GuestCharacterChoices, by their labels (every
-// offered body of native/mod/body_table.cpp with the Debug option "Allow other characters", else
-// Fragile (porter suit) alone, drawn as FixedCharacter). Returns true when another character was
-// picked (*key is set to its key). open: open the list now (the screenshot scene that shows it).
+// The character list (Host, Join, both local-test games): core::CharacterChoices, by their labels: Sam
+// and Fragile (porter suit), or every offered body of native/mod/body_table.cpp with the Debug option
+// "Allow other characters". Returns true when another character was picked (*key is set to its key).
+// open: open the list now (the screenshot scene that shows it).
 bool CharacterCombo(const char* id, std::string* key, float logical_width, bool enabled, bool allow_others, bool open = false) {
-    if (!allow_others) {
-        FixedCharacter(core::CharacterLabel(core::kGuestCharacter), logical_width, enabled);
-        return false;
-    }
-    const std::vector<core::CharacterChoice> choices = core::GuestCharacterChoices(true);
+    const std::vector<core::CharacterChoice> choices = core::CharacterChoices(allow_others);
     const std::string current = core::CharacterLabel(*key);
     bool picked = false;
     const Font f(GetFonts().regular, kSmall + 1.0f);
@@ -253,6 +233,30 @@ bool CharacterCombo(const char* id, std::string* key, float logical_width, bool 
     }
     if (!enabled) ImGui::EndDisabled();
     ImGui::PopStyleVar(3);
+    return picked;
+}
+
+// The line under every character pick: whatever either player picked, the game's cutscenes show Sam (the mod's rule).
+constexpr const char* kCutscenesSamNote = "Cutscenes always show Sam on both screens.";
+// The note beside a greyed-out pick: partner_body=holo installs no pose hook, so the game sends no character and has no
+// self view (docs/real-partner-body.md section 5).
+constexpr const char* kPickNeedsRealNote = "Needs Real partner body (Debug).";
+
+// YOUR CHARACTER on Host and Join (session.ini my_character): the combo, what it does beside it, and the cutscene rule
+// under it. Greyed out with Hologram. Returns true when another character was picked (*key is set to its key).
+bool CharacterRow(const char* id, std::string* key, bool enabled, const DebugOptions& o, bool open = false) {
+    const float row_y = ImGui::GetCursorPosY();
+    const bool picked = CharacterCombo(id, key, 220.0f, enabled && o.real_partner_body, o.allow_other_characters, open);
+    ImGui::SameLine(0.0f, Px(14.0f));
+    ImGui::SetCursorPosY(row_y + Px(1.0f));
+    if (o.real_partner_body)
+        Text(*key == core::kHostCharacter ? "Your partner sees you as this character (experimental)."
+             : o.self_character          ? "Your partner sees you as this character (experimental),\nand so do you on your own screen."
+                                         : "Your partner sees you as this character (experimental).\nOn your own screen you stay Sam (Debug page).",
+             col::kTextDim, kSmall, nullptr, 0.0f);
+    else
+        Text(kPickNeedsRealNote, col::kWarn, kSmall, nullptr, 0.0f);
+    Text(kCutscenesSamNote, col::kTextFaint, kSmall, nullptr, 0.0f);
     return picked;
 }
 
@@ -753,8 +757,6 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
          "connected.",
          col::kTextDim, kSmall, nullptr, 0.0f);
     Gap(2.0f);
-    // The guest picks a character on Join; the host has no choice (my_character=sam).
-    Message(Icon::person, col::kAccent, "You appear as: Sam (the host is always Sam)", kSmall, 0.0f, col::kText);
     // The host-held save (M1.11): said plainly before the host starts.
     if (model_.debug_options().host_save)
         Message(Icon::info, col::kCool,
@@ -773,6 +775,15 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
     ImGui::EndGroup();
     EndCard();
     Gap(2.0f);
+    // The character the partner sees the host as (session.ini my_character; launcher-settings.json host_character, Sam by
+    // default). Saved when picked. Sam or Fragile (porter suit), like Join; both players may pick the same one.
+    SectionLabel("YOUR CHARACTER");
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(4.0f));
+    {
+        std::string character = model_.host_character();
+        if (CharacterRow("##hostcharacter", &character, !session, model_.debug_options())) model_.set_host_character(character);
+    }
+    Gap(4.0f);
     const bool can = ui::CanHost(phase, checks);
     if (Button("Host game", ButtonKind::primary, ImVec2(190.0f, 46.0f), can, Icon::play, true)) {
         CommitFields();
@@ -884,26 +895,15 @@ void LauncherUi::JoinTab(Phase phase) {
         Message(icon, ToneColor(view.tone), view.message, kSmall, field_w);
     }
     Gap(4.0f);
-    // The character the host sees you as (session.ini my_character). Saved when picked.
+    // The character the host sees you as (session.ini my_character; Fragile (porter suit) by default). Saved when picked.
+    // Sam or Fragile (porter suit), like Host; both players may pick the same one.
     SectionLabel("YOUR CHARACTER");
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(4.0f));
     {
         std::string character = model_.my_character();
-        const float row_y = ImGui::GetCursorPosY();
-        if (CharacterCombo("##character", &character, 220.0f, view.field_enabled, model_.debug_options().allow_other_characters,
-                           open_character_list_))
+        if (CharacterRow("##character", &character, view.field_enabled, model_.debug_options(), open_character_list_))
             model_.set_my_character(character);
         open_character_list_ = false;
-        ImGui::SameLine(0.0f, Px(14.0f));
-        ImGui::SetCursorPosY(row_y + Px(1.0f));
-        if (model_.debug_options().real_partner_body)
-            Text(character == core::kHostCharacter        ? "Your partner sees you as this character (experimental)."
-                 : model_.debug_options().self_character ? "Your partner sees you as this character (experimental),\nand so do you on your own screen."
-                                                         : "Your partner sees you as this character (experimental).\nOn your own screen you stay Sam (Debug page).",
-                 col::kTextDim, kSmall, nullptr, 0.0f);
-        else
-            Text("Partner body is Hologram (Debug page): your partner\nsees you as a hologram, not this character.", col::kWarn, kSmall,
-                 nullptr, 0.0f);
     }
     {
         Gap(2.0f);
@@ -1420,9 +1420,9 @@ void LauncherUi::TexturesCard(Phase phase) {
         int boots = t.boots_own ? 0 : 1;
         if (Segmented("##texboots", kBoots, 2, &boots, std::fmin(ImGui::GetContentRegionAvail().x / Scale(), 460.0f), !in_game))
             model_.set_boots_look(boots == 0);
-        Text(t.boots_own ? "Fragile keeps her own porter boots on both screens, painted with your pictures of the boot type the guest wears "
+        Text(t.boots_own ? "Fragile keeps her own porter boots on both screens, painted with your pictures of the boot type the Fragile player wears "
                            "(Fragile boots\\NN <type>). Their shape is always her porter boot."
-                         : "Sam's real boots of the type the guest wears are drawn over her feet (their own shape and wear). Your boot pictures "
+                         : "Sam's real boots of the type the Fragile player wears are drawn over her feet (their own shape and wear). Your boot pictures "
                            "are hidden under them.",
              col::kTextDim, kSmall, nullptr, 0.0f);
     }
@@ -1595,25 +1595,43 @@ void LauncherUi::DebugSavesTab(Phase phase) {
         ImGui::SetCursorPosY(row_y);   // as the guest row below: SameLine already adds the combo's text offset
         Text("for both games (two games share this PC: lower it if either stutters).", col::kTextFaint, kSmall, nullptr, -1.0f);
     }
-    Gap(2.0f);
-    {
-        // The guest game's my_character: the quickest way to see a chosen character (in the host window).
+    // Each game's my_character: the quickest way to see a chosen character (each in the other's window). Sam or Fragile
+    // (porter suit) for either game, the same one for both if you like; greyed out with Hologram (no pose hook).
+    const bool real = model_.debug_options().real_partner_body;
+    const bool allow_others = model_.debug_options().allow_other_characters;
+    for (int game = 0; game < 2; ++game) {
+        Gap(2.0f);
+        const bool host_game = game == 0;
         const float row_y = ImGui::GetCursorPosY();
         ImGui::SetCursorPosY(row_y + Px(8.0f));
-        Text("Guest appears as", col::kTextDim, kSmall, nullptr, -1.0f);
-        ImGui::SameLine(0.0f, Px(10.0f));
+        // Both labels as wide as the longer one, so the two combos line up.
+        float label_w = 0.0f;
+        {
+            const Font f(GetFonts().regular, kSmall);
+            label_w = ImGui::CalcTextSize("Guest appears as").x;
+        }
+        const ImVec2 label_at = ImGui::GetCursorPos();
+        Text(host_game ? "Host appears as" : "Guest appears as", col::kTextDim, kSmall, nullptr, -1.0f);
+        ImGui::SameLine(0.0f, 0.0f);
+        ImGui::SetCursorPosX(std::fmax(ImGui::GetCursorPosX(), label_at.x + label_w) + Px(10.0f));
         ImGui::SetCursorPosY(row_y);
-        std::string character = lt.guest_character;
-        if (CharacterCombo("##guestcharacter", &character, 200.0f, !lt.running, model_.debug_options().allow_other_characters))
-            model_.set_local_test_guest_character(character);
+        std::string character = host_game ? lt.host_character : lt.guest_character;
+        if (CharacterCombo(host_game ? "##hostgamecharacter" : "##guestcharacter", &character, 200.0f, !lt.running && real, allow_others)) {
+            if (host_game) model_.set_local_test_host_character(character);
+            else model_.set_local_test_guest_character(character);
+        }
         ImGui::SameLine(0.0f, Px(12.0f));
         // Not row_y + 8 like the label before the combo: after SameLine ImGui already adds the
         // combo's frame padding (the line's text offset), so +8 would put this text 8 px too low.
         ImGui::SetCursorPosY(row_y);
-        Text("in the host window. The host is always Sam.", col::kTextFaint, kSmall, nullptr, -1.0f);
+        Text(!real ? kPickNeedsRealNote : host_game ? "in the guest window." : "in the host window.", real ? col::kTextFaint : col::kWarn,
+             kSmall, nullptr, -1.0f);
+    }
+    {
+        Text(kCutscenesSamNote, col::kTextFaint, kSmall, nullptr, 0.0f);
         // Both local-test games get the Debug option's partner_body: with Hologram neither sends
-        // joint frames, so the host window shows the guest as a hologram.
-        if (!model_.debug_options().real_partner_body) Message(Icon::warning, col::kWarn, kHologramNote, kSmall, 0.0f, col::kTextDim);
+        // joint frames, so each window shows the other game as a hologram.
+        if (!real) Message(Icon::warning, col::kWarn, kHologramNote, kSmall, 0.0f, col::kTextDim);
         // The local test plays the online session (host_save=1): the waiting screen, shared vehicles, riding, hits.
         if (!model_.debug_options().host_save) Message(Icon::warning, col::kWarn, kHostSaveOffNote, kSmall, 0.0f, col::kTextDim);
     }
@@ -1707,17 +1725,18 @@ void LauncherUi::DebugOptionsTab(Phase phase) {
                                    "(Join) is not sent.",
              col::kTextFaint, kSmall, nullptr, 0.0f);
         // session.ini self_character: on your own screen Sam is replaced by your character too. Needs
-        // Real character (the pose hook); written only for a guest whose character is not Sam.
+        // Real character (the pose hook); written for a host or guest whose character is not Sam.
         Gap(2.0f);
         committed |= Checkbox("See yourself as your character", &o.self_character, o.real_partner_body);
-        Text(o.real_partner_body && o.self_character ? "On your own screen you appear as your character, Fragile unless you picked another (the host is always Sam)."
+        Text(o.real_partner_body && o.self_character ? "On your own screen you appear as the character you picked (Host or Join), outside cutscenes: "
+                                                       "cutscenes always show Sam on both screens."
                                                      : "On your own screen you stay Sam.",
              col::kTextFaint, kSmall, nullptr, 0.0f);
         // session.ini self_voice: auto (Sam's voice muted on your game when your character is not Sam) or sam.
         Gap(2.0f);
         committed |= Checkbox("Mute Sam's voice when you are not Sam", &o.mute_sam_voice, true);
         Text(o.mute_sam_voice ? "Playing Fragile (or anyone but Sam), you no longer hear Sam's lines, grunts and breathing on your game. "
-                                "Footsteps, gear, BB and radio calls stay. The host is always Sam and hears him."
+                                "Footsteps, gear, BB and radio calls stay. Playing Sam, host or guest, you hear him."
                               : "You hear Sam's voice on your game whatever character you play.",
              col::kTextFaint, kSmall, nullptr, 0.0f);
         // session.ini voice_sync: each player hears the other's voice from their body.
@@ -1781,11 +1800,11 @@ void LauncherUi::DebugOptionsTab(Phase phase) {
                                  "they never hurt you, your vehicles, cargo, structures or enemies, though the noise can still alert enemies."
                                : "Your partner's shots are not shown on your screen.",
              col::kTextFaint, kSmall, nullptr, 0.0f);
-        // Launcher-only: which characters Join and the local test offer the guest.
+        // Launcher-only: which characters Host, Join and the local test offer (Sam and Fragile always).
         Gap(2.0f);
         committed |= Checkbox("Allow other characters", &o.allow_other_characters, true);
-        Text(o.allow_other_characters ? "Join and the local test offer every character (experimental). The host is always Sam."
-                                      : "Guests play Fragile in her porter suit. The host is always Sam.",
+        Text(o.allow_other_characters ? "Host, Join and the local test offer every character (experimental), for either player."
+                                      : "Each player, host or guest, plays Sam or Fragile in her porter suit (both may pick the same).",
              col::kTextFaint, kSmall, nullptr, 0.0f);
     }
     Gap(4.0f);
@@ -2202,15 +2221,11 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
     lan.peer_ip = "192.168.1.20";
     mock.set_lan(lan);
     mock.set_player_name("");
-    {
-        // The stored picks back to the default (they can only be set with other characters allowed).
-        DebugOptions all;
-        all.allow_other_characters = true;
-        mock.set_debug_options(all);
-        mock.set_my_character(core::kGuestCharacter);
-        mock.set_local_test_guest_character(core::kGuestCharacter);
-        mock.set_debug_options(DebugOptions{});
-    }
+    // The stored picks back to the defaults: the host Sam, the guest Fragile (porter suit) (always settable).
+    mock.set_host_character(core::kHostCharacter);
+    mock.set_my_character(core::kGuestCharacter);
+    mock.set_local_test_host_character(core::kHostCharacter);
+    mock.set_local_test_guest_character(core::kGuestCharacter);
     open_character_list_ = false;
     scroll_to_partner_body_ = false;
     scroll_to_coop_save_ = false;
@@ -2232,6 +2247,9 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
     Page page = Page::play;
     switch (static_cast<ui::Scene>(index)) {
     case ui::Scene::play_host: break;
+    case ui::Scene::play_host_fragile:   // the host picked Fragile (porter suit): either player plays either character
+        mock.set_host_character(core::kGuestCharacter);
+        break;
     case ui::Scene::play_host_launching:
         mock.jump_to_session(Role::host, Transport::steam, Phase::launching, 1.0);
         hosted_code_ = mock.join_code();
@@ -2246,7 +2264,7 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
         copy_into(bad);
         break;
     }
-    case ui::Scene::play_join_valid:   // the guest's fixed character: Fragile (porter suit)
+    case ui::Scene::play_join_valid:   // the guest's default character: Fragile (porter suit)
         play_tab_ = ui::PlayTab::join;
         copy_into(MockModel::PartnerCode());
         break;

@@ -1064,6 +1064,10 @@ void SandboxRules() {
           "scenario ini: the round 32 E section keys");
     Check(te::ScenarioIniKeyAllowed("section_follow_area"), "scenario ini: section_follow_area allowed (round 33 S2 area follow)");
     Check(te::ScenarioIniKeyAllowed("cut_follow"), "scenario ini: cut_follow allowed (round 33 S3 cut follow)");
+    Check(te::ScenarioIniKeyAllowed("cut_pull") && te::ScenarioIniKeyAllowed("cut_pull_fire_s") && te::ScenarioIniKeyAllowed("cut_pull_lead_m") &&
+              te::ScenarioIniKeyAllowed("cut_pull_max_m") && te::ScenarioIniKeyAllowed("cut_follow_stream_s") && te::LauncherIniOverrideAllowed("cut_pull") &&
+              te::LauncherIniOverrideAllowed("cut_pull_fire_s") && te::LauncherIniOverrideAllowed("cut_follow_stream_s") && !te::ScenarioIniKeyAllowed("cut_pull_x"),
+          "scenario ini: the issue #2 pull keys allowed, over the launcher ini too");
     Check(te::ScenarioIniKeyAllowed("mission_watch") && te::ScenarioIniKeyAllowed("mission_hold") && te::LauncherIniOverrideAllowed("mission_hold") &&
               !te::ScenarioIniKeyAllowed("mission"),
           "scenario ini: mission_watch / mission_hold allowed (round 39 G45), over the launcher ini too");
@@ -1116,7 +1120,8 @@ void SandboxRules() {
         Check(te::ScenarioIniKeyAllowed(k) && te::LauncherIniOverrideAllowed(k), "scenario ini: a round 11 key allowed (also on top of launcherini)", k);
     Check(te::ScenarioIniKeyAllowed("exo_carrier") && !te::LauncherIniOverrideAllowed("exo_carrier"),
           "scenario ini: exo_carrier allowed in scenarios, not on top of launcherini");
-    Check(!te::LauncherIniOverrideAllowed("host_save") && !te::LauncherIniOverrideAllowed("my_character") && !te::LauncherIniOverrideAllowed(""),
+    // (my_character / self_character may be: the character choice's picks, below)
+    Check(!te::LauncherIniOverrideAllowed("host_save") && !te::LauncherIniOverrideAllowed("partner_body") && !te::LauncherIniOverrideAllowed(""),
           "launcherini: the launcher's own keys are not overridden");
     // launcherini (the launcher's own Local test files): role host, graphics low, no ini lines
     Check(te::ParseScenario("role host\ngraphics low\nlauncherini local-test\nwaitready 5\nquit\n", &sc, &err) && sc.launcher_ini == "local-test",
@@ -1133,6 +1138,15 @@ void SandboxRules() {
           "scenario: launcherini takes the textures / tint test switches", err);
     Check(!te::ScenarioIniKeyAllowed("textures_dir") && !te::LauncherIniOverrideAllowed("textures_dir") && !te::LauncherIniOverrideAllowed("host_save"),
           "scenario: textures_dir is the supervisor's alone");
+    // the character choice: either game's pick (Sam or Fragile) on the launcher's own files
+    Check(te::LauncherIniOverrideAllowed("my_character") && te::LauncherIniOverrideAllowed("self_character") && te::ScenarioIniKeyAllowed("my_character") &&
+              te::ScenarioIniKeyAllowed("self_character"),
+          "scenario: my_character / self_character allowed in both lists");
+    Check(te::ParseScenario("role host\ngraphics low\nlauncherini local-test\n@host ini my_character=fragile_suit\n@host ini self_character=1\n"
+                            "@guest ini my_character=sam\nquit\n",
+                            &sc, &err) &&
+              sc.host_ini.size() == 2 && sc.guest_ini.size() == 1 && sc.guest_ini[0] == "my_character=sam",
+          "scenario: launcherini takes a Fragile host and a Sam guest", err);
     Check(te::ScenarioIniKeyAllowed("section_intro_link") && te::LauncherIniOverrideAllowed("section_intro_link"),
           "scenario ini: section_intro_link can be pinned (also on top of launcherini)");
     Check(te::ScenarioIniKeyAllowed("section_rescue") && te::LauncherIniOverrideAllowed("section_rescue"),

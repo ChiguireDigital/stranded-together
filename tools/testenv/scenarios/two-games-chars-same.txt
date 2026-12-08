@@ -1,0 +1,79 @@
+# Character choice (docs/real-partner-body.md section 5; docs/features.md "Who you play as"): both players pick the same
+# character, Fragile in the porter suit, each with the self view. The launcher's own Local test files with the picks named
+# here (the Local test's pickers live in the launcher's settings, which a hidden run only reads). Story pack point 15
+# (prologue rain, the starting suit). Checks:
+#   1. both send 'fragile_suit' (body_id 16) with the self view on; no "ignored" line
+#   2. textures both ways at once (texture_share's one dispatcher, twire::Route): each game sends its look and shows the
+#      other's; no refusal, no malformed message
+#   3. the directions stay apart: gold on the guest (real_outfit 5 16, the debug colour override of her own Fragile)
+#      reaches the host's copy of her as colour 16 while his own Fragile stays in row 5 (and on her screen his Fragile
+#      keeps the light grey look he sends)
+#   4. screenshots of both screens: two Fragiles each
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-chars-same -SeedSaves story-pack -GuestSeed profile-only -Id chars
+# covers: self-view partner-body texture-share suit-colour host-save story
+role host
+graphics low
+timeout 480
+launcherini local-test
+textures extract
+@host ini my_character=fragile_suit
+@host ini self_character=1
+@guest ini my_character=fragile_suit
+@guest ini self_character=1
+start story 15 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitplayer 60
+# ---- 1. both play Fragile
+waitlog 5 \[sync\] my character: 'fragile_suit' \(body_id 16\); joint frames \(STJ1\) sent with every pose
+@guest waitlog 5 \[sync\] my character: 'fragile_suit' \(body_id 16\); joint frames \(STJ1\) sent with every pose
+waitlog 5 \[self\] self view on: 'fragile_suit'
+@guest waitlog 5 \[self\] self view on: 'fragile_suit'
+waitlog 5 \[tex\] texture sharing \(host\): sends this game's Fragile look \(send on\); shows the partner's
+@guest waitlog 5 \[tex\] texture sharing \(guest\): sends this game's Fragile look \(send on\); shows the partner's
+waitlog 60 \[self\] showing 'fragile_suit' in place of Sam
+@guest waitlog 60 \[self\] showing 'fragile_suit' in place of Sam
+waitlog 60 \[sync\] partner body: real 'fragile_suit'
+@guest waitlog 60 \[sync\] partner body: real 'fragile_suit'
+# ---- 2. textures both ways
+waitlog 90 \[tex\] look #[0-9]+ sent: colour 5,
+@guest waitlog 90 \[tex\] look #[0-9]+ sent: colour 5,
+waitlog 90 \[tex\] partner look #[0-9]+: colour 5,
+@guest waitlog 90 \[tex\] partner look #[0-9]+: colour 5,
+waitlog 90 \[tex\] partner look .*complete for colour 5
+@guest waitlog 90 \[tex\] partner look .*complete for colour 5
+wait 3000
+action collision 3 2.5
+@guest action collision 3 2.5
+wait 2500
+screenshot 01-host-sees-two-fragiles
+@guest screenshot 01-guest-sees-two-fragiles
+# ---- 3. gold on the guest: only the guest-to-host direction changes
+@guest action real_outfit 5 16
+@guest waitnew 60 \[tex\] look #[0-9]+ sent: colour 16,
+waitnew 60 \[tex\] partner look #[0-9]+: colour 16,
+waitnew 90 \[tex\] partner look .*complete for colour 16
+wait 3000
+screenshot 02-host-sees-guest-gold-self-grey
+@guest screenshot 02-guest-gold-override
+nolog \[tex\] look #[0-9]+ sent: colour 16,
+@guest action real_outfit 5 -1
+action collision 3 0
+@guest action collision 3 0
+action real_stats
+@guest action real_stats
+nolog \[sync\] my_character=.* ignored
+@guest nolog \[sync\] my_character=.* ignored
+nolog \[tex\] (guest|host) refused
+@guest nolog \[tex\] (guest|host) refused
+nolog \[tex\] a malformed
+@guest nolog \[tex\] a malformed
+nolog \[tex\] .*FAULTED
+@guest nolog \[tex\] .*FAULTED
+nolog \[suit\] .*FAULTED
+@guest nolog \[suit\] .*FAULTED
+@guest quit
+wait 3000
+quit

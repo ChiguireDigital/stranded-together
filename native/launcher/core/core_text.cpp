@@ -170,18 +170,23 @@ std::string CharacterLabel(const std::string& key) {
     return b ? std::string(b->label) : std::string("Sam");
 }
 
-std::string GuestPickOrDefault(const std::string& key) {
+bool IsBasicCharacter(const std::string& key) { return key == kHostCharacter || key == kGuestCharacter; }
+
+std::string CharacterPickOrDefault(const std::string& key, const std::string& fallback) {
     const bodies::Body* b = bodies::FindByKey(key.c_str());
-    return b && b->offered ? std::string(b->key) : std::string(kGuestCharacter);
+    return b && b->offered ? std::string(b->key) : fallback;
 }
 
-std::string GuestCharacter(const std::string& key, bool allow_others) {
-    return allow_others ? GuestPickOrDefault(key) : std::string(kGuestCharacter);
+std::string PickCharacter(const std::string& key, bool allow_others, const std::string& fallback) {
+    const std::string pick = CharacterPickOrDefault(key, fallback);
+    return allow_others || IsBasicCharacter(pick) ? pick : fallback;
 }
 
-std::vector<CharacterChoice> GuestCharacterChoices(bool allow_others) {
-    if (allow_others) return OfferedCharacters();
-    return {{kGuestCharacter, CharacterLabel(kGuestCharacter)}};
+std::vector<CharacterChoice> CharacterChoices(bool allow_others) {
+    std::vector<CharacterChoice> out;
+    for (const CharacterChoice& c : OfferedCharacters())
+        if (allow_others || IsBasicCharacter(c.key)) out.push_back(c);
+    return out;
 }
 
 // ---- session.ini ----------------------------------------------------------------
@@ -307,7 +312,7 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
         return false;
     }
     // Only offered bodies: a body nobody has seen work in game is never sent to a partner.
-    if (!host && !s.my_character.empty() && !IsOfferedCharacter(s.my_character)) {
+    if (!s.my_character.empty() && !IsOfferedCharacter(s.my_character)) {
         std::string keys;
         for (const CharacterChoice& c : OfferedCharacters()) keys += (keys.empty() ? "" : ", ") + c.key;
         error = "my_character must be one of the offered characters (" + keys + ")";
@@ -383,13 +388,12 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
     if ((host || guest) && s.host_save) t += "resource_ledger=" + std::to_string(s.resource_ledger) + "\n";
     // Round 39 (G42): the host's follow save, for every host_save host (his game is the one that saves).
     if (host && s.host_save) t += std::string("story_follow_quicksave=") + (s.story_follow_quicksave ? "1" : "0") + "\n";
-    // The host is always Sam (only the guest picks a character). Written for every host, so the
-    // rule is plain in the file; the mod applies it too.
-    if (host) t += std::string("my_character=") + kHostCharacter + "\n";
-    else if (!s.my_character.empty()) t += "my_character=" + s.my_character + "\n";
+    // Each player's pick, host and guest alike (both may pick the same). Written for every host (sam
+    // when nothing was picked), so his character is plain in the file; another role only when set.
+    if (host || !s.my_character.empty()) t += "my_character=" + (s.my_character.empty() ? std::string("sam") : s.my_character) + "\n";
     if (!s.partner_body.empty()) t += "partner_body=" + s.partner_body + "\n";
-    // Self view: only a guest (or echo / solo) whose character is not Sam needs it.
-    if (!host && s.self_character && !s.my_character.empty() && s.my_character != kHostCharacter) t += "self_character=1\n";
+    // Self view: any role whose character is not Sam needs it (Sam is the game's own body).
+    if (s.self_character && !s.my_character.empty() && s.my_character != "sam") t += "self_character=1\n";
     if (!s.self_voice.empty()) t += "self_voice=" + s.self_voice + "\n";
     if (s.voice_sync) t += "voice_sync=1\n";
     if (s.voice_subtitles) t += "voice_subtitles=1\n";

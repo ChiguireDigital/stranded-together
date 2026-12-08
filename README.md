@@ -12,8 +12,9 @@
 </p>
 
 Stranded Together lets two people play DEATH STRANDING DIRECTOR'S CUT together over Steam. One player **hosts**: they
-play their own save as Sam, exactly as in single player. The other **joins** as Fragile and plays in the host's world:
-the same story, the same roads, the same cargo and the same enemies. The host's game saves the progress; the guest's
+play their own save, exactly as in single player. The other **joins** and plays in the host's world: the same story,
+the same roads, the same cargo and the same enemies. Each player picks Sam or Fragile in her porter suit (by default
+the host is Sam and the guest Fragile; both may pick the same one), and cutscenes always show Sam on both screens. The host's game saves the progress; the guest's
 own saves are never opened or changed.
 
 A fan project built on the launcher and network stack of
@@ -46,7 +47,7 @@ when the launcher starts the game.
    partner (it works like a password: do not post it in public). Pick **Continue** or **Load** on your title screen as
    usual. Before each session the launcher backs up your saves.
 2. **Join:** **Play → Join**, paste the code, **Join game**. Your game waits on its title screen ("Waiting for <host> to
-   start the game"), receives the host's save and puts you next to the host as Fragile. Steam's own **Join Game** on
+   start the game"), receives the host's save and puts you next to the host as your character. Steam's own **Join Game** on
    the host in your friends list fills the code in for you.
 
 Keep the launcher open while you play: its **In game** page shows the connection. The player who joins finds every step
@@ -61,7 +62,7 @@ in plain words in [FRIEND-GUIDE.txt](tools/launcher/FRIEND-GUIDE.txt) (also in t
 
 - **One world, one story:** the guest plays a copy of the host's save and follows the host's loads, story saves,
   flashbacks, the Beach and other area changes, and watches the story's cutscenes together with the host.
-- **Each other's character:** Sam and Fragile with their real animation, gear, cargo, held tools and weapons, a name
+- **Each other's character:** Sam or Fragile, as each of you picked, with their real animation, gear, cargo, held tools and weapons, a name
   above the head; you cannot walk through each other. Gunfire, Odradek scans, footsteps and voice are heard and seen
   on both screens.
 - **Vehicles:** every vehicle is one shared vehicle; ride along in your partner's passenger seat.

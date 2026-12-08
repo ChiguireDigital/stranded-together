@@ -32,6 +32,14 @@
 // own trigger later sends his CUTPLAN, and her held set is made then (storyjump::FollowCutscene with the held call). Released
 // alone (the set made now) on a refusal, cut_relay_wait_s, the link down, the host down or in another area; dropped on a load.
 // The host's copy is never started for her and nothing is written to his save.
+//
+// GitHub issue #2 part A, the pull (both roles, cut_pull=1): a story trigger is a walk-in volume and a game makes its copy only
+// at its own walk-in, so when the partner's in-game cutscene (kind 2) begins and this game plays none, this game's Sam is
+// placed (TeleportMode::place) at the partner's pose at the begin plus cut_pull_lead_m along his heading; this game's own
+// trigger then plays its own copy (scenerules::CutPullGate / CutPullPlace / CutPullWatch). No cut of its own within
+// cut_pull_fire_s: put back. Kind 1 is never pulled (a death's cut is one; a demo is linked by the plan). The host also pulls
+// on a CUTASK he answers wait. 3a: the guest's held set of a network the host's last plan names is made at once, and when
+// the pull put her into his running cut her set waits for his plan without CUTASK. 3e: one plan per network per cut.
 #pragma once
 
 #include <cstdint>

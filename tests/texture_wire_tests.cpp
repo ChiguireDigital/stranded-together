@@ -314,10 +314,64 @@ void TestRecipe() {
     for (unsigned i = 0; i < 8; ++i) full.e[i].slot = static_cast<std::uint8_t>(i), full.e[i].colour = 3, full.e[i].variant = 0;
     const std::size_t nf = tw::EncodeRecipe(full, buf, sizeof(buf));
     CHECK(nf == 326 && nf <= tw::kMaxMessage && tw::DecodeRecipe(buf, nf, d) && d.n == 8);
-    // the LOOK is unchanged by the new kind; an unknown kind 8 is still none
-    std::vector<std::uint8_t> k8(buf, buf + nf);
-    k8[5] = 8;
-    CHECK(tw::PeekKind(k8.data(), k8.size()) == tw::Kind::none);
+    // the LOOK is unchanged by the new kind; an unknown kind 9 is still none
+    std::vector<std::uint8_t> k9(buf, buf + nf);
+    k9[5] = 9;
+    CHECK(tw::PeekKind(k9.data(), k9.size()) == tw::Kind::none);
+}
+
+// Character choice: the PAUSE kind (the sender's budget pause) and the one dispatcher of the asset queue.
+void TestPauseAndRoute() {
+    std::uint8_t buf[tw::kMaxMessage];
+    tw::Result r;
+    r.id[0] = 7;
+    r.code = tw::kBudget;
+    const std::size_t n = tw::EncodePause(r, buf, sizeof(buf));
+    CHECK(n == 6 + 33 && tw::PeekKind(buf, n) == tw::Kind::pause);
+    tw::Result d;
+    CHECK(tw::DecodePause(buf, n, d) && d.code == tw::kBudget && d.id[0] == 7);
+    CHECK(!tw::DecodeResult(buf, n, d));  // a PAUSE is never read as a RESULT, nor the other way round
+    const std::size_t nr = tw::EncodeResult(r, buf, sizeof(buf));
+    CHECK(nr == n && !tw::DecodePause(buf, nr, d));
+    r.code = tw::kOk;
+    CHECK(tw::EncodePause(r, buf, sizeof(buf)) == 0);  // only the budget code is a pause
+    r.code = tw::kBudget;
+    std::vector<std::uint8_t> bad(buf, buf + tw::EncodePause(r, buf, sizeof(buf)));
+    bad.back() = tw::kOk;
+    CHECK(!tw::DecodePause(bad.data(), bad.size(), d));
+
+    using K = tw::Kind;
+    using S = tw::Side;
+    // both Fragile: each game sends and receives
+    CHECK(tw::Route(K::look, 0, true, true) == S::receiver);
+    CHECK(tw::Route(K::chunk, 0, true, true) == S::receiver);
+    CHECK(tw::Route(K::recipe, 0, true, true) == S::receiver);
+    CHECK(tw::Route(K::pause, tw::kBudget, true, true) == S::receiver);
+    CHECK(tw::Route(K::have, 0, true, true) == S::sender);
+    CHECK(tw::Route(K::want, 0, true, true) == S::sender);
+    for (std::uint8_t c = tw::kOk; c <= tw::kBudget; ++c) CHECK(tw::Route(K::result, c, true, true) == S::sender);
+    // a Fragile player with a Sam partner: sends only
+    CHECK(tw::Route(K::look, 0, true, false) == S::none);
+    CHECK(tw::Route(K::pause, tw::kBudget, true, false) == S::none);
+    CHECK(tw::Route(K::want, 0, true, false) == S::sender);
+    CHECK(tw::Route(K::result, tw::kBudget, true, false) == S::sender);
+    // a Sam player (receives only): a v1.0.2 sender's pause came as RESULT kBudget
+    CHECK(tw::Route(K::result, tw::kBudget, false, true) == S::receiver);
+    CHECK(tw::Route(K::result, tw::kOk, false, true) == S::none);
+    // review fix: both Fragile (sending and receiving) with a v1.0.2 partner: its pause (RESULT kBudget) names a blob of its own
+    // look and goes to the receiver; a budget answer about one of ours, and any other code, stay the sender's
+    CHECK(tw::Route(K::result, tw::kBudget, true, true, true) == S::receiver);
+    CHECK(tw::Route(K::result, tw::kBudget, true, true, false) == S::sender);
+    CHECK(tw::Route(K::result, tw::kOk, true, true, true) == S::sender);
+    CHECK(tw::Route(K::result, tw::kBudget, true, false, true) == S::sender);  // not receiving: nobody else takes it
+    CHECK(tw::Route(K::result, tw::kBudget, false, true, false) == S::receiver);
+    CHECK(tw::Route(K::want, 0, false, true) == S::none);
+    CHECK(tw::Route(K::have, 0, false, true) == S::none);
+    CHECK(tw::Route(K::look, 0, false, true) == S::receiver);
+    // never a side for CANCEL, none, or a game that runs neither side
+    CHECK(tw::Route(K::cancel, 0, true, true) == S::none);
+    CHECK(tw::Route(K::none, 0, true, true) == S::none);
+    CHECK(tw::Route(K::look, 0, false, false) == S::none && tw::Route(K::want, 0, false, false) == S::none);
 }
 
 void TestAssembly() {
@@ -374,6 +428,7 @@ int main() {
     TestBlobSrgbNormal();
     TestWireMessages();
     TestRecipe();
+    TestPauseAndRoute();
     TestAssembly();
     TestBucket();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);

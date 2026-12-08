@@ -253,7 +253,7 @@ Reliable ordered link channel 4. Every message: `u8 0x53 | u8 1 | u8 kind | u8 f
 | 7 RESULT | guest->host | u8 ok, u16 code (0 ok, 1 sha mismatch, 2 parse, 3 version, 4 disk, 5 load refused, 6 load failed) | 8+3 |
 | 8 ABORT | either | u16 code (1 superseded, 2 cancelled, 3 read failed, 4 protocol, 5 session end) | 8+2 |
 | 9 STORY | host->guest | u32 load_counter (the offer's), u32 world_counter (the host's world), u8 episode (0..15, 0xFF unknown), u16 main_done, u16 sub_done, u32 done_crc (round 32 D: sent right before a reason 6 OFFER, the same xfer id) | 8+17 |
-| 10 NGT | either | xfer_id 0 (a control message); u8 op (1 INVITE host->guest, 2 STAGE either, 3 ABORT host->guest, 4 FIRST_SAVE host->guest), u32 ng_id (never 0), u8 stage (0 none, 1 title, 2 loading, 3 prompts, 4 held, 5 released, 6 declined, 7 passed), u8 reason, u32 load_counter, u8 flags (STAGE released: bit 0 together; FIRST_SAVE: bit 0 adoption allowed), u32 story_crc (FIRST_SAVE: the host's done crc, 0 unknown) (GitHub issue #3: "New Game together" in section 5) | 8+16 |
+| 10 NGT | either | xfer_id 0 (a control message); u8 op (1 INVITE host->guest, 2 STAGE either, 3 ABORT host->guest, 4 FIRST_SAVE host->guest, 5 HOST_TITLE host->guest), u32 ng_id (never 0), u8 stage (0 none, 1 title, 2 loading, 3 prompts, 4 held, 5 released, 6 declined, 7 passed; HOST_TITLE: always 1), u8 reason (HOST_TITLE: the title step 0 none, 1 dialog, 2 difficulty, 3 confirm, 4 text size, 5 starting), u32 load_counter, u8 flags (STAGE released: bit 0 together; FIRST_SAVE: bit 0 adoption allowed; INVITE / HOST_TITLE: bit 1 the difficulty is in story_crc), u32 story_crc (FIRST_SAVE: the host's done crc, 0 unknown; INVITE / HOST_TITLE with bit 1: the host's difficulty 0..4) (GitHub issue #3: "New Game together" in section 5; GitHub issue #5: "The guest's New Game pages") | 8+16 |
 
 The design said 8+80 / 8+44 for STATE / GSTATE; its fields add up to 74 / 43, which is what is sent. **Stage 2
 addition:** the guest also sends a STATE (phase 0, everything else zero) carrying only its own game version, at once
@@ -1088,8 +1088,9 @@ banner, the round 32 hold). Details, the wire and every log line: docs/real-part
   wait (his copy waits for his own trigger or is not streamed in: he leads) or refused (his copy runs or has played, another
   area, a boss-fight row, not catalogued, his side off), and his info log shows "Your partner is waiting at a cutscene":
   `[scene] cut relay: the guest waits at <name> (row R) D m away: her trigger held (your copy: present|absent|never; reply
-  wait|refused: <why>); <probe>`. **Nothing is written to the host's save and his Sam is never moved**: his copy starts only
-  by his own trigger (a host-side start at her request is phase 2, not built: the probe's present/absent says whether his
+  wait|refused: <why>); <probe>`. **Nothing is written to the host's save, and her CUTASK never starts his copy**: his copy
+  starts only by his own trigger (his Sam is moved only by the pull below, which puts him at her trigger so that his own
+  trigger fires) (a host-side start at her request is phase 2, not built: the probe's present/absent says whether his
   network is armed before his mission reaches it). When he walks in, part A sends his CUTPLAN; on the guest the plan for
   the held network passes her own in-game cutscene (the follow gate's "a cutscene of its own" and story_jump's world gate
   cutscene step are skipped for it) and `storyjump::FollowCutscene` makes her mission's own call (`storyjump::MakeHeldSet`:
@@ -1106,8 +1107,9 @@ banner, the round 32 hold). Details, the wire and every log line: docs/real-part
   and may stay on screen while she waits. The capability: caps2 bit 31 `kCap2CutRelay` (bit 30 is kept for another fix of
   this release; the CAPS message's second u32 cannot carry caps: an older decoder refuses the whole message when it is not 0);
   an older host never gets CUTASK (she plays her trigger alone, as before). Tests: `two-games-cutscene-follow-prologue` (A),
-  `two-games-cutscene-relay-guest-first` (B), on the story pack's point 15 (`prologue-rain`), ctest `st_scene_rules_tests`
-  (`TestPlanReopen`, `TestCutRelayWire`, `TestCutRelayRules`).
+  `two-games-cutscene-relay-guest-first` (B, with `cut_pull=0`), `two-games-cutscene-pull-guest-first` (B with the pull), on
+  the story pack's point 15 (`prologue-rain`), ctest `st_scene_rules_tests` (`TestPlanReopen`, `TestCutRelayWire`,
+  `TestCutRelayRules`, `TestCutPull`, `TestCutRelayLead`).
 * **Status (GitHub issue #2):** built and unit-tested; partly proven in hidden runs. The trigger is a walk-in at the rain
   shelter (place `prologue-rain-cargo`): a `goto` there alone starts nothing (`20261207-093236`), two 1.5 s walks forward do.
   A, run `20261207-093814` (FAIL at the guest's start): the host's cut #1 (kind 2) got `no CUTPLAN` at 2 s, then `re-opened
@@ -1125,6 +1127,80 @@ banner, the round 32 hold). Details, the wire and every log line: docs/real-part
   next demo (cut #2 on both; run `20261207-105753` waited for "the followed cutscene is over" and her Order 1 node, which
   come only after that chain). The host's probe read
   `absent` (his copy is not in his registry before his own walk-in), which is the answer phase 2 needs.
+* **The pull (GitHub issue #2 part A, both roles; `cut_pull`, default 1):** "if host or guest enters a cutscene the other
+  player needs to see it as well". A story cutscene's trigger is a walk-in volume, and a game makes its copy of the scene
+  only when its own Sam walks in (run `20261207-093814` above). So when the partner's cut begins (SCN1 cut state: kind 2,
+  an in-game cutscene, the lead-in of every story demo) and this game plays none, this game's Sam is placed
+  (`TeleportMode::place`, the probe's ground ray) at the partner's pose at the begin, `cut_pull_lead_m` (0.75 m) on along
+  his heading (his move over the last second, else his facing), facing the same way, and this game's own trigger fires
+  its own copy: `[scene] cut pull: the host's|guest's cut #N (kind 2) began at X Y Z, heading HX HY (...): its trigger place
+  X Y Z`, `...: teleported to its trigger place (... D m from here ...)`, the info-log line "Joining your partner's
+  cutscene", then `...: this game's own trigger fired at its place: cut #N kind 2 after T s`. If no cut of its own begins
+  within `cut_pull_fire_s` (5 s), Sam is put back where he was (`...: back at ...`). The demo that follows is linked as
+  before: the host's CUTPLAN on his re-opened decision, and on the guest her mission's held play fact set is made at his
+  plan (3a: when his plan is already here, at once, `the host's plan for it (his cut #N, T s old) is here: made into his
+  plan at once (no CUTASK)`; when the pull put her into his running cut, `held here for the host's plan (the pull put her
+  into his cut #N: he leads; no CUTASK)`). The host sends at most one plan per network per cut (3e: a later play fact
+  start of a planned network does not re-open the decision). The gate (`scenerules::CutPullGate`): not when the partner's
+  cut follows this game's own (the pulled game's copy begins a moment later and must not pull back), not for kind 1 (a
+  cutscene with no lead-in: a death's is one, and a story demo's runtime root GUID names no catalogue row, so kind 1 is
+  never pulled; the demo is linked by the plan), a movie, either player down, in a boss fight or a private room, the two in
+  different areas, this game in its own cut or holding a relayed set, carried, or the placement gate closed; it waits
+  (up to 10 s from the partner's begin) for a known position, an area change, getting up or a placement gate, and ends when
+  this game's world changes meanwhile (a load: `not for ...: this game's world changed while it waited`). A pull from
+  farther than 300 m gets 10 s more to fire before Sam is put back (the scene streams in first). `cut_pull_max_m`
+  (0: no limit) caps the distance. The host also pulls on a CUTASK his probe answers `wait` (the fallback when her cut
+  state does not reach him; it takes over a pull at her begin that is still waiting, for example for a menu, which would
+  give up 10 s after her begin while her hold waits up to `cut_relay_wait_s`: `[scene] cut pull: the guest's cut #N: the
+  pull for it is taken over by CUTASK #n`). The guest's follow teleport now uses place mode 4 m behind the host's trigger
+  place (never the scene origin's snap, which could leave Sam in the air), and the teleport check flags a landing in the air.
+  Review fixes: the host's "different areas" test has the guest's area too (`scenerules::CutPullPartnerArea`): a CUTASK's
+  area, else her up DOWN's (DOWN below: an up DOWN now names her last readable area), else unknown (an older guest: no
+  refusal for it, as before), so a host who changed area is never placed at her coordinates in his own area
+  (`[scene] cut pull: not for the guest's cut #N: the partner is in another area`). A new link session (the partner's game
+  restarted: its cut numbers start at 1 again) forgets the partner's cut state kept here (its pose trail, the cut a pull
+  fired for, the guest's last plan; the counters stay): `[scene] cut pull: a new link session: the partner's cut state is
+  forgotten (its cut numbers start again)`, ending a pull still waiting and putting Sam back from one that placed him.
+* **Linking the two copies after a pull (GitHub issue #2 part B, `scenerules::CutAskVerdict` / `CutRelayRelease` /
+  `CutRelayMerge` / `FollowedNets`):**
+  - 3b, the host leads a network his own cut runs for. A CUTASK for a network whose plan he sent in this cut, whose start
+    waits for his plan, or whose cut the pull put him into (his own copy's lead-in runs) is answered `wait` with the new
+    CUTANS reason 6, never `refused (his copy runs)`: `[scene] cut relay: the guest waits at <name> (row R) ...: her trigger
+    held (your copy: ...; reply wait: his copy runs for his own cutscene: he leads, his plan follows; <which>)`. No waiting
+    line and no pull follow it (he is in his copy already). On the guest, `the host answers CUTASK #n: wait (...): his copy
+    runs for his own cutscene: he leads, ...`; when his plan for it is already here, her set is made into it now (`... made
+    into his plan at once (after the host's answer to CUTASK #n)`), else his plan takes the held set when it comes. 3a's plan
+    window (`cut_follow_stream_s`) has no age limit while the plan's cut still runs on the host.
+  - 3c, the hold waits for the host's running cut. Past `cut_relay_wait_s` the held set is kept while his CUT is fresh with a
+    kind (same area), 60 s more at most: `[scene] cut relay: the host's cutscene runs (his cut #N): the hold of <name> is kept
+    past cut_relay_wait_s (120 s), up to 60 s more`; then `released: the host did not reach it within cut_relay_wait_s and the
+    extra time his cutscene got`. A pull late in her wait gives his lead-in (6.5 s to his plan in run `20261207-110514`) the
+    time it needs.
+  - 3d, a followed network is not made again. After she started a network with the host's plan (`this game starts the same
+    network`), her own later set of its play fact in the same world (`coop::LocalWorldSerial`) is dropped, never made, and
+    nothing is asked: `[scene] cut relay: dropped: she already watched it with the host in this world (her mission's play
+    fact set of <name>, row R, is not made)`.
+* **Status of the pull:** host-first proven. The probe (`cutscene-pull-probe`, run `20261207-152347`): a `goto` (place mode)
+  to 199.56 170.73 at the rain shelter starts the trigger's in-game cutscene (the later optional steps were refused because
+  that cutscene was running). Run `20261207-152803` (FAIL at step 3): pulled (105 m), her trigger fired after 0.1 s, but her
+  mission's set came 1 s before his plan, so she sent CUTASK (linked all the same). With the "held for his plan, no CUTASK"
+  branch, run `20261207-153649` (PASS, 84 steps): the host walks in, the guest at the spawn is pulled 105 m and her own
+  trigger fires after 0.1 s, her set waits for his plan without CUTASK, `linked` on both, his skip reaches her; the host was
+  not pulled back (`the partner's cutscene follows this game's own`); saves unchanged, 0 game server writes. Guest first
+  (`two-games-cutscene-pull-guest-first`, part B): run `20261207-155138` (FAIL only at two optional steps that waited for the
+  CUTASK order's lines) and run `20261207-155359` (PASS, 79 steps): the guest walks in, the host at the spawn is pulled 105 m
+  at her kind 2 begin and his own trigger fires after 0.1 s; his lead-in was about 0.6 s shorter than hers, so his CUTPLAN
+  came first and her set was made into it at once (3a, `his cut #1, 0.6 s old ... (no CUTASK)`): her wait was 0 s, both
+  `linked` (about 30 frames, 0.5 s, apart), his skip reached her; saves unchanged, 0 game server writes. Phase 1 with the
+  pull off (`two-games-cutscene-relay-guest-first`, now `ini cut_pull=0`): run `20261207-155533` (PASS): held, CUTASK #1,
+  `wait (his copy: absent)`, his walk-in 32 s later, her held set released at his plan, `linked`, the skip. Not run yet: the
+  CUTASK order after a pull (3b's `he leads`, unit-tested), the 3c extension, the 3d drop, the put-back, the far pull and
+  the CUTASK-fallback pull.
+  After the review fixes (the host's area gate from her up DOWN, the new-link reset, the release's forced cutscene rule)
+  `two-games-cutscene-pull-guest-first` ran again: run `20261207-180955` (PASS, 79 steps): the host pulled 105 m at her
+  kind 2 begin, his own trigger fired after 0.1 s, linked; saves unchanged, 0 game server writes. That proves the same-area
+  pull still passes the gate; the refusal in another area, the new-link reset and the release alone are unit-tested or
+  traced only, not run.
 
 ### After a followed cutscene (round 39, M5 G47)
 
@@ -1300,7 +1376,9 @@ open-world part and the DOWN message off; the section part keeps `section_rescue
   While she is not connected, not in the world or on another version, one line says the ask waits.
 * **DOWN (SCN1 type 8, 20 B, cap `kCapDown` 0x40).** `{u8 code 0 up / 1 died / 2 Seam / 3 Game Over, u8 flags (bit 0 asks for
   the host's newest save), u16 area, u32 down_ms, u32 request_no}`; strict decoder (`DownMsgOk`: code at most 3, no unknown
-  flag, "up" carries nothing else, flag bit 0 set if and only if `request_no` is non-zero). The guest sends it on a change,
+  flag, "up" carries nothing else but its area, flag bit 0 set if and only if `request_no` is non-zero). Review fix (issue
+  #2): an up DOWN carries her last readable area (a change sends it at once), the host's pull gate's guest area; an older
+  host ignores it. The guest sends it on a change,
   every 1 s while down and every 5 s while up; only to a peer that announced `kCapDown`. The host logs
   `[scene] the guest is down (in the Seam, open world, 6 s): '<guest> is down' on your screen`, `[scene] the guest asks for
   your newest save (ask #1, ...)`, `[scene] the guest is up again`, and drops it after 6 s without one
@@ -4165,8 +4243,9 @@ rules, `st_save_xfer_tests`), STX1 kind 10 NGT (section 4). Keys (session.ini, l
   ok; ...`); any mismatch, a failed hook or `newgame_together=0` turns it off with one line, and then the scene CAPS leave out
   `kCap2NewGameTogether` (0x40000000, `scene_rules.hpp`). The host invites only a partner whose CAPS carry that bit
   (`scene::PeerTakesNewGameTogether`); otherwise everything is as before: "the partner joins at your first save".
-* **The invite.** The host's new world (`0x1426393E0`, H_newworld) sends NGT INVITE (`[coop] host: New Game together #N: the
-  partner is invited ...`). The guest's title label reads "<host> started a New Game: select to join" (`rules::InviteLabel`;
+* **The invite.** (Since GitHub issue #5 the default `newgame_together_auto=1` gives her no dialog and no pages: "The guest's New
+  Game pages" below. This bullet is the `newgame_together_auto=0` way, and the way with a v1.0.2 host.) The host's new world
+  (`0x1426393E0`, H_newworld) sends NGT INVITE (`[coop] host: New Game together #N: the partner is invited ...`). The guest's title label reads "<host> started a New Game: select to join" (`rules::InviteLabel`;
   "New Game with <host>: select to join" for a long name) and the title menu's next update opens the game's own "start a new
   game?" dialog (`0x14327B4A0`, kind 1, as OnNewGame does; once per invite; NEW GAME opens it again). She walks the game's own
   steps (OK, difficulty, confirm, text size). Her start passes the gate once (H_flow: `the title's New Game start passes the
@@ -4205,6 +4284,13 @@ rules, `st_save_xfer_tests`), STX1 kind 10 NGT (section 4). Keys (session.ini, l
   otherwise it is loaded. Off by default: the load is the safe way.
 * **Leaving.** The host back at the title sends ABORT; the guest back at her title (she follows the host there as always)
   ends her co-start (STAGE declined).
+* **Her suit colour pick (GitHub issue #6).** At the co-start (H_newworld, right after `her own new world starts in the
+  sandbox`) the guest's remembered suit colour pick is forgotten (`[suit] guest: New Game together: her remembered pick 16
+  forgotten (Fragile follows Sam's suit; the file emptied)` or `... no remembered pick`): a pick she made on another save is
+  not for the new playthrough. Any later world in which her Sam wears the starting suit does the same (a Continue, a late
+  join, a host who started alone; docs/real-partner-body.md sections 9.5 and 27.2). Fragile then wears the start row (light
+  grey) while her Sam wears the starting suit and follows his colour (or a new pick) in the porter suit. Only a guest
+  who plays Fragile keeps a pick (the launcher's default guest); scenario `two-games-newgame-together-auto` checks the line.
 * **Debug action** `coop_session 10 0` (status) and `10 1` (hidden runs: the HDR / SDR page finishes at its next update; the
   settings page's accept is a pad hold, which a hidden run passes for HDR (`pad A 3000`) but not for the SDR page that follows
   it).
@@ -4226,6 +4312,101 @@ first save in a hidden run is stood in for by an existing slot (`coop_session 9 
 FIRST_SAVE, the OFFER, the guest's write and the gate holding the load during her opening. **Not verified:** the guest's load
 after the opening ends (the gate's own path, as for a story follow), the decline, the timeout and the link-loss releases (unit
 tests only), the adoption (`newgame_together_adopt=1`).
+
+### The guest's New Game pages (GitHub issue #5)
+
+Goal: the guest picks no difficulty of her own. When the host starts a New Game she gets none of the title's New Game pages
+(the "start a new game?" dialog, the difficulty list, its confirm, the text-size list); her NEW GAME label shows where the host
+is in his, and her new world starts with his difficulty when his starts. Her own text size is kept. The in-world prompts stay on
+both games (HDR / SDR and the birthday, the hold above). Key (session.ini, the guest's): `newgame_together_auto=1` (default: the
+launcher writes no `newgame_together` key, so its Local test and online files get this); `0` is the v1.0.2 way above (her own
+dialog and pages). Code: `title_wait.cpp` (the host's watch, her start), `newgame_together.cpp` (HOST_TITLE, the INVITE's
+difficulty, the claim), `coop_rules.hpp` namespace `ngt` (`TitleStep`, `HostStepLabel`, `AutoStart`, `TitleLabel`'s order; unit
+tests in `st_save_xfer_tests`), `settings_match.cpp` (`ProfileDifficulty`, read only).
+
+* **The pages are panels of one title menu.** Difficulty, its confirm and text size are not pages of their own: they are panels
+  of DSUITitleMenuFunction (vtable `0x143E94BE8`): the menu `+0xA8`, the difficulty list's panel `+0xB0`, text size `+0xB8`, the
+  dialog `+0xC0`, the root `+0xA0`, the lists `+0xE8` / `+0xF0`. NEW GAME (OnNewGame `0x1432799F0`) opens dialog kind 1 (3 with
+  a save) through `0x14327B4A0`, which writes the kind to the title state `+0x83`. The dialog's OK `0x14327A370`: kind 1 / 3 ->
+  `0x14327B0D0` (the difficulty list, opened on the profile's difficulty, byte 6); kind 2 (the difficulty's confirm) -> the
+  text-size panel. The difficulty accept `0x143279DA0` opens confirm kind 2 and keeps the list index (= the difficulty 0..4) at
+  `+0x131`. The text-size accept `0x143279DD0` is the New Game start: a cue `0x143284870(this, [this+0x110])`, the root's fade
+  `0x141B56940([this+0xA0], [[this+0x50]+0xD0], 1)`, start type `+0x130 = 1`, the UI input lock `0x14300E240(UI, 0x63ED7512)`,
+  profile byte 6 = `+0x131` (`0x142DCF930`), the text size (profile byte `0x23`, set and applied), then a tail jump to the
+  settings save `0x142DCDAB0`. The fade's end runs OnStartGameFlowImpl `0x14327B1A0` (H_flow): the lock released, the root
+  hidden, and with `+0x130 == 1` `_l000_area00` / `ds_world` (H_newworld). OnContinueGame `0x1432778F0` runs the same start from
+  the plain title (`+0x130 = 0`): starting without the pages is the game's own pattern.
+* **The host's progress.** At coop::Install the host's mod puts in `title_wait::InstallHostWatch` (its own byte checks below;
+  `[title] host: New Game watch on (...)`). The title menu's Update post-hook (shared with the guest's title and the hidden
+  runs' quickstart: one hook, whoever comes first; the quickstart's boot-logo skip is still armed when the host's watch went in
+  first) reads, read only, the four panels' visible bytes, the dialog kind, `+0x130` and `+0x131`, and `rules::ngt::TitleStep`
+  makes the step: start type 1 starting; the text-size panel text size; the difficulty panel with dialog kind 2 confirm; the
+  difficulty panel difficulty; the dialog with kind 1 / 3 dialog; anything else (other dialogs: kinds 4, 5, 7, 9, 10, 11)
+  none. Each change is logged (`[title] host: New Game step difficulty (difficulty not chosen)`). His game thread sends NGT
+  HOST_TITLE (op 5, stage 1, `reason` the step, flags bit 1 with the difficulty from the confirm on, ng_id the number his
+  INVITE will carry) on every change while no world is loaded, the link is up and the partner takes New Game together;
+  repeated every 5 s while on a page (no more than 3 messages to a partner that sent no NGT on this link: a v1.0.2 partner
+  drops op 5 with a shared 5-line decode-failure log budget); one step-0 message when he goes back to the plain title; none
+  after his INVITE. `[ngt] host: HOST_TITLE difficulty (difficulty not chosen) to the partner's title`.
+* **Her label.** `[ngt] guest: the host's New Game page: confirm (difficulty Hard)`; a step older than 10 s counts as none. Her
+  NEW GAME label (`rules::TitleLabel`, after the link, the transfer and the host's state; after "first save" pending; only
+  while his phase is title): "<host> is starting a New Game", "<host> is choosing the difficulty", "<host> chose Hard:
+  confirming", "<host> chose Hard; text size..." (`rules::HostStepLabel`, at most 46 characters for any 16-character name and
+  difficulty). Back on his plain title: "Waiting for <host> to start the game" again.
+* **His INVITE carries his difficulty.** At H_newworld his text-size accept has already committed profile byte 6, so
+  `setmatch::ProfileDifficulty()` reads it (read only; it needs only settings_match's byte checks, not `settings_match=1`); the
+  difficulty his pages showed last is the fallback. INVITE flags bit 1, story_crc = the difficulty (`[ngt] host: INVITE #1
+  carries your difficulty Hard (your profile)`). Neither known: no flag, and she gets the v1.0.2 dialog.
+* **Her start.** With the flag, `newgame_together_auto=1` and her start's byte checks ok (`[title] New Game together: the start
+  with the host's difficulty is armed (8 byte checks ok, every call target checked)`), her label reads "Starting the New Game
+  with <host>" and the title menu's next update on the plain title (our label in it, once per invite) runs the text-size
+  accept's own start without its two text-size lines and with his difficulty in place of her list: the cue, the fade, `+0x130 =
+  1`, the input lock, profile byte 6 = his, the settings save (her sandboxed `profile\game_settings.cfg`, as her own v1.0.2
+  accept wrote it). Every call target is read from the checked bytes of `0x143279DD0` (RipTarget), every pointer it passes is
+  read structurally first. `[title] New Game together #1: started with the host's difficulty Hard (was Very Easy; text size
+  kept 1): the text-size accept's own start, no pages`. Her game sends STAGE title (`[ngt] guest: auto-started for #1`); the
+  fade's end passes the gate and takes the ticket exactly as her own accept did (`the title's New Game start passes the gate`,
+  `her own new world starts in the sandbox`). Her settings_match then reads `our difficulty changed ... -> Hard` and the compare
+  says the same on both.
+* **Edge rules.** The decline rule (back on the plain title 1.5 s) never arms after her start (no dialog was opened). After her
+  start the invite stays hers for 10 s whatever an ABORT or the lapse rule did meanwhile (`GuestInvite`, the ticket), so her
+  fade's H_flow is never blocked with the start's input lock held; a later ABORT ends the co-start through the back-at-the-title
+  rule. Not on the plain title when the INVITE came (another menu in front): "Starting ..." holds 5 s, then "<host> started a
+  New Game: select to join"; her start runs once her title shows the plain title again (as the v1.0.2 dialog opened
+  then), or at a NEW GAME press (no dialog). A fault before the fade was queued: the v1.0.2 dialog instead; after it: logged loudly (the fade runs). Her NEW GAME / CONTINUE while he walks his pages: ignored as
+  always (EXIT GAME stays her way out). The link down before the INVITE: the step goes stale after 10 s, "Reconnecting...", and
+  his INVITE is refused unlinked: she joins at his first save. A v1.0.2 partner in either role: the v1.0.2 page walk (a v1.0.2
+  host's INVITE has no flag; a v1.0.2 guest drops HOST_TITLE and ignores the flag). The host side only reads; her only write is
+  profile byte 6 and her sandboxed settings save; no save slot, never the host's save or her real one, never the game server.
+* **Proof (hidden runs, 2026-12-07).** `20261207-161116-two-games-newgame-together-auto` PASS (96 steps, the launcher's Local
+  test inis): the boot logos skipped on the guest, her label through `Taylor is starting a New Game`, `... is choosing the
+  difficulty`, back to `Waiting for Taylor to start the game` after his B and in again (his `A, LEFT, A` after the B did
+  land on NEW GAME), `Taylor chose Hard: confirming`, `Taylor chose Hard; text size...`, `Starting the New Game with
+  Taylor`; then `started with the host's difficulty Hard (was Very Easy; text size kept 0): the text-size accept's own
+  start, no pages`, no dialog line and no decline, her difficulty `Very Easy -> Hard`, the compare `the same`, both
+  openings (stills `02-guest-label-difficulty`, `03-guest-label-textsize`: the label on NEW GAME, nothing else on her
+  title). `20261207-161632-two-games-newgame-together` PASS (97 steps, `@guest ini newgame_together_auto=0`): the v1.0.2
+  dialog opens on her title (`02-guest-newgame-dialog`) and she walks the pages. Both: saves unchanged, 0 game server
+  writes. (The first try of the latter, `20261207-161410`, failed only at the issue #6 pick line, which a hologram guest
+  never writes: that check moved to the auto scenario.)
+
+| Address | What | Bytes checked |
+|---|---|---|
+| 0x14327B4A0 | open the title dialog: the kind to state `+0x83`, `+0x82 = 1` (the host's watch; its call names `0x1430125A0`) | `48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 0F B6 F2 48 8B D9 E8 DB 70 D9 FF B2 01 4C 8B 80 D0 02 00 00 41 88 B0 83 00 00 00 41 C6 80 82 00 00 00 01 48 8B 8B C0 00 00 00` |
+| 0x14327A370 | the dialog's OK: the kinds and the panels `+0xB0` / `+0xB8` (the host's watch) | `48 89 5C 24 08 57 48 83 EC 20 48 8B F9 E8 1E 82 D9 FF 48 8B 98 D0 02 00 00 0F B6 93 83 00 00 00 8D 42 FF A8 FD 0F 84 8F 01 00 00 80 FA 02 75 6B 48 8B 8F B0 00 00 00 33 D2 E8 A2 C4 8D FE 48 8B 8F B8 00 00 00 B2 01` |
+| 0x143279DA0 | the difficulty accept: confirm kind 2, `+0x131` = the list index (the host's watch) | `40 53 48 83 EC 20 B2 02 48 8B D9 E8 F0 16 00 00 48 8B 8B E8 00 00 00 E8 34 CF 8C FE 88 83 31 01 00 00 48 83 C4 20 5B C3` |
+| 0x143279DD0 | the text-size accept, the New Game start (the host's watch: the first 0x5C bytes; her start: all 0x9C bytes, its calls at +0x14 / +0x2E / +0x3A / +0x47 / +0x4C / +0x61 and the tail jump at +0x97 must reach the rows below) | `48 89 5C 24 10 57 48 83 EC 20 48 8B 91 10 01 00 00 48 8B F9 E8 87 AA 00 00 ...` (title_wait.cpp `kAutoSites`) |
+| 0x143284870 | the start cue (its RIP operand names the menu system `0x1457965F8`) | `48 8B 05 81 1D 51 02 48 8B 88 E0 00 00 00 48 89 51 40 C6 41 48 01 C3` |
+| 0x141B56940 | the root's fade (its end runs OnStartGameFlowImpl) | `48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 30 48 8B` |
+| 0x1430125A0 / 0x14300E240 | the UI globals getter / the UI input lock (`0x63ED7512`, released by OnStartGameFlowImpl) | `48 89 5C 24 08 57 48 83 EC 20 8B DA 48 8B F9 E8` (the lock) |
+| 0x142DD4170 / 0x142DCF930 | the profile getter (names `0x147BE6A48`) / the profile byte set (byte 6 = the difficulty) | `48 8B 05 ?? ?? ?? ?? 48 05 60 02 00 00 C3` / `48 8B 81 A0 00 00 00 0F B6 D2 44 38 04 10 74 12 44 88 04 10 48 8B 05 FD 70 E1 04 C6 80 9D 06 00 00 01 C3` |
+| 0x142DCDAB0 | the settings save (names `0x147BE6A48`) | `48 83 EC 28 48 8B 0D 8D 8F E1 04 E8 60 A2 7B 00 48 8B 0D 81 8F E1 04` |
+
+Hidden: `two-games-newgame-together-auto` (the default, on the launcher's own Local test ini; the host Hard, the guest Very Easy
+before) and `two-games-newgame-together` with `@guest ini newgame_together_auto=0` (the v1.0.2 page walk). **Not verified yet:**
+neither has run on this build (the addresses and bytes were checked statically against ds.exe; the pure rules by unit tests).
+Not covered by a run either: the link loss before the INVITE, a v1.0.2 partner in either role (unit tests of the protocol only),
+the 5 s "select to join" fallback, and an ABORT during her fade.
 
 ## 6. Byte checks (coop_session.cpp `kSites`)
 
@@ -4347,8 +4528,9 @@ is profile-only already), foreground, one at a time:
 | `two-games-hostsave-continue` | the guest's native title; A on the label ignored; with the game's own menu back for the test (`8 3`: every item and the "New Game" label restored, `02a`) the whole New Game path (OK, difficulty, OK, text size) ends at the gate (`gate: BLOCKED ... New Game`); the host's Continue over channel 4; the guest's title load from that state; both at the same spot (snapshots) |
 | `two-games-hostsave-reload` | the host's in-world Load of autosave18 (`coop_session 5 4 18`) followed in the guest's world (manualsave6); then the host's QuitGame and the guest following it to the title (D1-4); its new title page (#2) hides CONTINUE / LOAD GAME although the guest now has manualsave5/6; A on the label ignored; Quit Game (DOWN, then `@guest quit pad`) ends the guest's game with exit code 0 |
 | `two-games-hostsave-retry` | the -2 Retry request (`coop_session 7 2`: no checkpoint exists in a freshly loaded world, see 9), the approx newest-autosave offer, the guest's in-world load |
-| `two-games-newgame-together` | GitHub issue #3: the host's New Game invites the guest; her own dialog opens and she walks it; both prompts (HDR held 3 s, SDR by `coop_session 10 1`); the host's birthday held 10 s with no cutscene (`03-host-held`); hers released both; both openings start; no partner body while apart; autosave18 standing in for the first save: FIRST_SAVE, the OFFER, her write, the gate holding it in her opening |
-| `two-games-newgame-together-launcher` | the same on the launcher's own Local test ini (the keys' defaults) |
+| `two-games-newgame-together` | GitHub issue #3: the host's New Game invites the guest; her own dialog opens and she walks it (`@guest ini newgame_together_auto=0` since GitHub issue #5: the v1.0.2 page path); both prompts (HDR held 3 s, SDR by `coop_session 10 1`); the host's birthday held 10 s with no cutscene (`03-host-held`); hers released both; both openings start; no partner body while apart; autosave18 standing in for the first save: FIRST_SAVE, the OFFER, her write, the gate holding it in her opening |
+| `two-games-newgame-together-launcher` | the same on the launcher's own Local test ini (the keys' defaults, but `newgame_together_auto=0` for the guest) |
+| `two-games-newgame-together-auto` | GitHub issue #5 on the launcher's Local test ini: the host Hard, the guest Very Easy; her label follows his pages (starting, difficulty, back out, confirm with Hard, text size); his INVITE starts her world with Hard, no dialog and no pages, her text size kept; settings_match "the same"; the prompts, the birthday hold and both openings as above |
 | `two-games-hostsave-newgame` | the host's New Game (one DOWN, OK, difficulty, OK, text size), the guest's "you join at their first save" state for 35 s, then autosave18 standing in for the first save (`coop_session 9 4 18`): offered (reason 2) and loaded at the guest's title |
 | `two-games-hostsave-linkloss` | a 20 s outage (banner, no reload), then a 75 s outage (back to the waiting screen after 60 s, the newest save on return) |
 | `two-games-hostsave-late` | the host in the world before the link exists; the stale Continue offer cancelled; late join with the newest save; the teleport offer accepted |

@@ -231,6 +231,14 @@ struct CutSync {
     bool peer_relay = false;
     bool host_down = false;
     std::uint16_t host_area = 0xFFFF;
+    // issue #2, the pull: the partner's cut began here (local clock, its CUT's kind_ms taken off; 0 none); the guest: the host's
+    // fresh AREA's state bits (kAreaGsMask: Knot Space, Game Over, a faint, a boss battle ...; 0 none)
+    double partner_since_ms = 0;
+    std::uint64_t host_gs = 0;
+    bool guest_down = false;  // the host: the guest's fresh DOWN says down (died, the Seam, Game Over, a faint)
+    // the host: the guest's area from her fresh DOWN (an up DOWN names it since the review fix; 0xFFFF unknown: an older guest
+    // while up, no DOWN for 6 s, or down_rejoin=0)
+    std::uint16_t guest_area = 0xFFFF;
 };
 CutSync GetCutSync() noexcept;
 // Sends the host's CUTPLAN (game thread). false and why: not sent (no partner taking CUTPLAN, the link, the encoder).

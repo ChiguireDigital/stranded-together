@@ -4,6 +4,10 @@ Fragile's porter suit and boots are pictures (textures) inside the game's data. 
 own installed game** into a folder of ordinary PNG files that you can open in any paint program (Paint.NET, GIMP,
 Krita, Photoshop...). You paint; Stranded Together shows your pictures on the guest's Fragile.
 
+Since the character choice (2026-12-07) either player may play Fragile, the host too, and both may. Below, "the guest"
+means the player who plays Fragile and "the host" her partner: a Fragile host sends his look and his guest shows it, and
+with both players Fragile the looks travel both ways at once (docs/real-partner-body.md section 29.3, "Who sends").
+
 Since v0.24.0: **her suit and her boots wear your edited pictures in the game**, on your own screen and on your
 partner's.
 

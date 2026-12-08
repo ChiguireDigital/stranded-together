@@ -127,6 +127,11 @@ the target, dz, his flags, the load mask, and whether the entity changed. "ok" m
 3 m horizontally (and 5 m in z for mode 1). The +2 s result is the Status tab's
 "last teleport".
 
+GitHub issue #2 (the pure rule `devrules::TeleportCheck`, dev_rules.hpp): a mode 2 snap aimed at the
+ray's centre whose landing is still within 5 m of that centre has not found ground (Sam hangs in
+the air): the result reads "NOT AT TARGET (in the air)" and logs `[game] teleport: Sam is in the
+air ...`. The cutscene follow and the pull use mode 1 (place) for that reason.
+
 Known risks: collision not streamed in at a far target (Sam may fall; mode 2 repeats its
 snap while loading), carts left behind, leaving a mission area may fail the mission, an
 autosave may follow, the partner sees a jump (the sync snaps beyond 25 m).
@@ -2244,10 +2249,12 @@ hook, which is installed at start-up only with `session.ini partner_body=real` o
   default: `[self] trace` lines with the scored frames around every frame where Sam's world or his root joint moved over
   0.5 m (8 before, 8 after: his world and root joint, her world and pose root, the rule's reason, her drawn root against
   his).
-  `self_view 24 <0/1/2>`: the cutscene rule (docs/real-partner-body.md section 43) now, as `session.ini self_cutscene`:
+  `self_view 24 <1/2>`: the cutscene rule (docs/real-partner-body.md section 43) now, as `session.ini self_cutscene`:
   1 (the default) Sam shown in every cutscene, in-game cutscene and movie of the game state (the playable private room
-  keeps her), 2 the same or while Sam is bound to a sequence, 0 off (v0.45). Logs `[self] self view cutscene rule ...`
-  with the cutscenes and unshows counted so far.
+  keeps her; with a body that is not Sam also while Sam is bound to a sequence, section 43.6), 2 the same or while Sam is
+  bound to a sequence for every body. 0 (off, v0.45) is refused since the character choice and the rule stays 1 (the
+  message says `self_cutscene=0 ignored: cutscenes always show Sam`). Logs `[self] self view cutscene rule ...` with the
+  cutscenes and unshows counted so far.
   `self_view 4`: the
   subspace work object's state and menu kind, and every ArtPart of the menu's figure (asked / effective
   visible, top-level, children) in the log. In hidden tests a `[menu] subspace state ...` line is logged on
@@ -2292,6 +2299,18 @@ hook, which is installed at start-up only with `session.ini partner_body=real` o
   colour she wore) | not a pick (it opened on s, not her pick p; no suit colour previewed or confirmed)`, `[suit] guest: her
   Sam's suit colour byte a -> b (her pick) written`, `[suit] wardrobe: her self body
   shows colour N (...)`, `[menu] the wardrobe (the private room's uniform menu) is open`.
+* GitHub issue #6 (docs/real-partner-body.md sections 9.5, 27.2, 37.5): Sam's story suit. `session.ini partner_sam_variant`
+  (default 1; 0: always the porter-suit body, v1.0.2): our Sam in the starting suit is the `sam_mule` body (id 15) on the
+  other screen. `session.ini fragile_start_colour` (default -1 = row 5, the measured light grey; 0..16 forces a row): the
+  colour a `fragile_suit` player's Fragile wears while her Sam wears the starting suit. Both are allowed in scenario ini
+  lines. No new action: `self_view 19 0` / `19 2` switch Sam between the porter and the starting suit in a hidden run,
+  `real_outfit 4 c` picks, `real_outfit 5 c` overrides her colour. Log lines: `[outfit] our Sam's suit: start|porter|other
+  (variant v, by its GUID | a clothes switch, by index | by index (the variant not loaded))`, `[sync] Sam's suit (self view
+  off): sending 'sam_mule' (was 'sam'): our Sam wears the starting suit`, `[suit] Fragile follows Sam's story suit: row 5
+  ...`, `[suit] her Sam wears the starting suit: Fragile in row 5 (no pick | pick p kept for the porter suit; ...)`, `[suit]
+  her Sam wears the porter suit: Fragile in colour c (her pick | her Sam's suit colour)`, `[suit] guest: <why>: her
+  remembered pick p forgotten (...)` / `no remembered pick`, `[outfit] body <p>: gold (16) has no exos here (...): palette
+  row 9 instead`. Scenario `two-games-start-suit`.
 
 Scenarios: `real-body-diag`, `real-body-tour`, `real-body-tour-all` (every table id, solo), `self-view`, `self-view-edges`, `self-view-menu`, `outfit-probe`, `fragile-suit-colours`, `fragile-suit-tune` (solo), `two-games-real-self`, `two-games-outfit`, `two-games-fragile-suit` (role host), `echo-real-100`, `echo-real-fragile-100` (role echo),
 `two-games-real`, `two-games-real-fallback` (role host, two games). `real_spawn` takes any id in the table,

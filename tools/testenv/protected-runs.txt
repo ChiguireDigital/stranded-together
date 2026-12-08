@@ -320,3 +320,25 @@
 20261207-110514-two-games-cutscene-relay-guest-first # PASS (GitHub issue #2 B): held, CUTASK, released at his plan, linked, his skip reached her (67 steps)
 20261207-104002-two-games-newgame-together           # PASS (GitHub issue #3): New Game together, the birthday hold, released together (97 steps)
 20261207-104339-two-games-newgame-together-launcher  # PASS (GitHub issue #3): the same on the launcher's Local test inis (99 steps)
+20261207-152347-cutscene-pull-probe                  # PROBE (GitHub issue #2 pull): a place-mode goto fires the rain shelter's trigger
+20261207-152803-two-games-cutscene-follow-prologue   # FAIL at step 3 (GitHub issue #2 pull): pulled and fired; her set came before his plan, CUTASK sent
+20261207-153649-two-games-cutscene-follow-prologue   # PASS (GitHub issue #2 pull, host first): pulled, fired, held for his plan without CUTASK, linked, skip (84 steps)
+20261207-155138-two-games-cutscene-pull-guest-first  # FAIL only at two optional steps (GitHub issue #2 B, guest first): his plan came first, no CUTASK; linked
+20261207-155359-two-games-cutscene-pull-guest-first  # PASS (GitHub issue #2 B, guest first): the host pulled, fired, her set made into his plan at once, linked, skip (79 steps)
+20261207-155533-two-games-cutscene-relay-guest-first # PASS (GitHub issue #2 B, cut_pull=0): held, CUTASK, his walk-in, released at his plan, linked, skip (71 steps)
+20261207-161116-two-games-newgame-together-auto      # PASS (GitHub issue #5): no pages on the guest, her label follows his steps, his difficulty Hard (96 steps)
+20261207-161410-two-games-newgame-together           # FAIL only at the issue #6 pick line (a hologram guest keeps no pick): the check moved
+20261207-161632-two-games-newgame-together           # PASS (GitHub issue #5, newgame_together_auto=0): the v1.0.2 dialog and pages (97 steps)
+20261207-161948-two-games-start-suit                 # PASS (GitHub issue #6 run A): sam_mule, Fragile row 5, the hoods, gold stand-in row 9, porter and back (96 steps)
+20261207-162332-two-games-start-suit-story           # FAIL at the scenario (GitHub issue #6 run B): a load respawns the body, no live swap line
+20261207-162602-two-games-start-suit-story           # FAIL at the scenario (GitHub issue #6 run B): no textures folder, her gold look never made
+20261207-162915-two-games-start-suit-story           # PASS (GitHub issue #6 run B): story 11 -> 13, sam_mule -> sam, her pick 16 in the porter suit (48 steps)
+20261207-165221-two-games-chars-swap                 # PASS (character choice): host Fragile + self view, guest Sam; textures host -> guest (50 steps)
+20261207-165416-two-games-chars-same                 # PASS (character choice): both Fragile; textures both ways, gold guest -> host only (55 steps)
+# Character choice D5: cutscenes never show Fragile in place of Sam (docs/real-partner-body.md sections 43.4-43.5)
+20261207-172155-two-games-cutscene-fragile           # FAIL (scenario waitnew window, boot false alarm; both fixed): the immediate hides and the pull's forced line
+20261207-172347-two-games-cutscene-fragile           # PASS: both Fragile, guest walks in, host pulled: Sam shown + partner hidden at once on both; Sams only mid-cut (75 steps)
+20261207-172546-self-view-edges                      # PASS: no cutscene edge in gameplay with the bound signal on for Fragile (79 steps)
+20261207-173330-two-games-cutscene-fragile-host      # PASS: host Fragile walks in, Sam guest pulled: Sam shown + partner hidden at once on both; Sams only mid-cut
+# Review fixes (issue #2 pull: the host's area gate from her up DOWN, the new-link reset; D5 hide fixes): docs/coop-session.md "Status of the pull"
+20261207-180955-two-games-cutscene-pull-guest-first  # PASS: guest first, host pulled 105 m, his trigger fired after 0.1 s, linked (79 steps)

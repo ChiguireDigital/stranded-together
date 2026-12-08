@@ -15,6 +15,9 @@ role host
 graphics low
 timeout 480
 ini host_save=1
+# GitHub issue #5: this scenario proves the v1.0.2 page path (the guest walks the game's own dialog and pages);
+# two-games-newgame-together-auto proves the default start with the host's difficulty
+@guest ini newgame_together_auto=0
 waitready 90
 @guest waitready 120
 waitlog 120 \[overlay\] input attached
@@ -65,6 +68,8 @@ wait 800
 wait 2500
 @guest pad A 150
 @guest waitlog 30 \[coop\] guest: New Game together #1: her own new world starts in the sandbox
+# (GitHub issue #6's forgotten pick is checked in two-games-newgame-together-auto: this guest is a hologram partner, not
+# Fragile, so she keeps no suit colour pick)
 waitlog 30 \[ngt\] host: the partner's own New Game #1 runs
 # ---- the host's prompts: the settings page (a hold first, the test action if it stays), then the birthday, decided and held
 waitlog 90 \[ngt\] page: (HDR|SDR) on

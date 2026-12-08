@@ -321,6 +321,14 @@ void Install(const Config& cfg) noexcept {
 
 bool Takes() noexcept { return g_on.load(); }
 
+int ProfileDifficulty() noexcept {
+    if (!g_read_ok) return -1;
+    const std::uintptr_t at = DifficultyByte();
+    std::uint8_t raw = 0xFF;
+    if (!at || !mem::Rd(at, raw) || raw > 4) return -1;
+    return raw;
+}
+
 void OnPartnerSets(const scenerules::SetsMsg& m, std::uint32_t gen, double now_ms) noexcept {
     (void)now_ms;
     if (!g_on.load()) return;

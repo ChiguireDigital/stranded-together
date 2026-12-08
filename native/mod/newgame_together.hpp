@@ -1,3 +1,7 @@
+// GitHub issue #5 (newgame_together_auto=1, the default): the guest walks none of the title's New Game pages. The host's title menu is
+// watched read only (title_wait::InstallHostWatch) and HOST_TITLE tells her title label where he is (dialog, difficulty, confirm, text
+// size); his INVITE carries his difficulty and starts her new world with it (title_wait: the text-size accept's own start, her text
+// size kept).
 // GitHub issue #3 (docs/coop-session.md "New Game together"): when the host of a host_save=1 session starts a New Game, a guest whose
 // scene CAPS say kCap2NewGameTogether starts her own New Game in her sandbox (the game's own "start a new game?" dialog opens on her
 // title: title_wait.cpp), both games play the in-world first-run prompts (HDR / SDR settings, birthday), and whoever decides the
@@ -49,8 +53,15 @@ void HostStoryCrc(std::uint32_t crc) noexcept;
 std::uint32_t HostActive() noexcept;
 
 // ---- the guest
-// The host's open invite (0: none, or she co-started already).
+// The host's open invite (0: none, or she co-started already). GitHub issue #5: also for 10 s after her auto-start, whatever an ABORT
+// or the lapse rule did meanwhile (her fade's H_flow and the ticket must still find it).
 std::uint32_t GuestInvite() noexcept;
+// GitHub issue #5 (the title label): her New Game starts with the host's difficulty: the invite can start it (at most 5 s, then the
+// "select to join" fallback) or it started less than 10 s ago.
+bool GuestAutoStarting() noexcept;
+// GitHub issue #5 (the title label): the host's step in his New Game pages (stx::NgtTitleStep, 0 when none came for 10 s) and his
+// chosen difficulty (-1 none).
+void GuestHostStep(std::uint8_t* step, int* diff) noexcept;
 // H_flow passed the title's New Game start for the invite (game thread).
 void GuestFlowPassed() noexcept;
 // H_newworld (game thread): the invite's ticket, taken once: her own new world starts. local_serial: coop::LocalWorldSerial.

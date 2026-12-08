@@ -41,8 +41,11 @@ On start the launcher checks, in this order:
   (`76561197960265728 + ActiveUser`), formats the code
   `DST1-SSSSS-SSSSS-SSSSS-SSSSS-CC@<SteamID64>` with st_net's
   `stcoop::steam_code::Format`, copies it to the clipboard, writes
-  `session.ini` (role=host) and opens `steam://rungameid/1850570`. The card says
-  "You appear as: Sam (the host is always Sam)": a host always writes `my_character=sam`.
+  `session.ini` (role=host) and opens `steam://rungameid/1850570`. Under the card, **Your
+  character** (Host tab): the character the guest sees the host as, Sam (the default) or Fragile
+  (porter suit), the same list as Join's (below); written as `my_character=<key>` (a host always gets
+  the key, `sam` when nothing was picked) and remembered in `launcher-settings.json` `"host_character"`
+  (screenshot `47-play-host-fragile`).
 * **Join**: the field accepts a pasted code or a Steam invite string
   (`+stranded_join <code>`), validated live with the same parser the mod uses
   (`stcoop::steam_code::Parse`: blanks, case, dashes, O->0, I/L->1 tolerated;
@@ -97,27 +100,35 @@ On start the launcher checks, in this order:
   `retrying` reads "Waiting for Steam"; a refusal by the host's game names the reason in plain words.
 * **Your character** (Join tab): the character the host sees you as, written as
   `my_character=<key>` (the mod sends it as STJ1 `body_id`; see
-  [real-partner-body.md](real-partner-body.md)). **A guest plays Fragile in her porter suit
-  (`fragile_suit`), and only her**: the row shows her as a fixed field (a person icon and "Fragile
-  (porter suit)", screenshot `05-play-join-valid`; dimmed like the list while it cannot change, connected or a
-  local test running), with no list (`core::kGuestCharacter`,
-  `core::GuestCharacter`). The list comes back with the Debug option **Allow other characters**
+  [real-partner-body.md](real-partner-body.md)). **Each player, host or guest, plays Sam or Fragile in
+  her porter suit (`sam` / `fragile_suit`), and both may pick the same one**: the Host and Join rows
+  (and the local test's two rows) list exactly those two (`core::CharacterChoices`, `core::PickCharacter`;
+  dimmed while they cannot change, connected or a local test running). The defaults: the host Sam
+  (`core::kHostCharacter`), the guest Fragile (porter suit) (`core::kGuestCharacter`, screenshot
+  `05-play-join-valid`), so nothing changes until a player picks. Under every row: "Cutscenes always show
+  Sam on both screens." (the mod's rule, whatever either player picked: neither the self view nor the
+  partner body is ever drawn in place of Sam in a cutscene). The rows need Debug > Partner body = Real
+  character (Hologram installs no pose hook, so no character is sent and there is no self view): with
+  Hologram they are greyed out with the note "Needs Real partner body (Debug)." (screenshot
+  `39-play-join-hologram`). Every other body comes with the Debug option **Allow other characters**
   (below; screenshot `38-play-join-characters`). With it on, the list is exactly the bodies marked `offered`
   in `native/mod/body_table.cpp` (proven in game; all 16 ids now: Sam, Bridges porter, Fragile,
   Die-Hardman, Cliff Unger, Bridges porter (no suit), Deadman, Heartman, Mama, Lockne, Amelie, Higgs,
   Bridges guard, Bridges medic, Sam (MULE suit), Fragile (porter suit)), which the launcher compiles in (`core::OfferedCharacters`), so the
   mod and the launcher share one list. The note beside it: your partner sees you as this
   character, and so do you on your own screen (the self view, Debug > "See yourself as your
-  character", default on; with it off: "On your own screen you stay Sam"; with Debug > Partner body =
-  Hologram it says instead that your partner sees you as a hologram). The pick is remembered in
-  `launcher-settings.json` `"my_character"` and counts only while other characters are allowed (turning
-  the option off and on again brings it back); a missing, unknown or no longer offered key is Fragile
-  (porter suit). **Saved choices from before** (no `"character_defaults": 2` in the file): the old default
+  character", default on; with it off: "On your own screen you stay Sam"). The Join pick is remembered in
+  `launcher-settings.json` `"my_character"`, the Host pick in `"host_character"`; Sam and Fragile (porter
+  suit) always count, any other body only while other characters are allowed (turning the option off and
+  on again brings it back; with it off a setter does not take another body). A missing, unknown or no
+  longer offered key is the default (Fragile (porter suit) for Join, Sam for Host). **Saved choices from
+  before** (no `"character_defaults": 2` in the file): the old default
   `"sam"` (or nothing; compared without case, as the mod finds keys, so a hand-edited `"Sam"` too) becomes
   `fragile_suit`, both for `"my_character"` and the local test's
   `"test_save"` `"guest_character"`; any other pick is kept as it was (`core::GuestPickFromSettings`). The
-  marker is written with the next save, so `"sam"` picked later with the option on stays `"sam"`. Echo
-  (Solo test) and solo sessions carry the same character (`BaseIni`), and so does `--write-session`.
+  marker is written with the next save, so `"sam"` picked later stays `"sam"`. The host's picks are newer and
+  need no migration. Echo (Solo test) and solo sessions carry the Join character (`BaseIni`), and so does
+  `--write-session` (`host` takes `"host_character"`).
 * **Solo test**: role=echo. The mod spawns a clone of the player that replays
   their movement `echo_delay_s` behind (Debug page). The launcher writes it with
   `transport=udp`, `udp_peer=127.0.0.1`, ports 27555/27556 (loopback only, no
@@ -168,11 +179,12 @@ Three tabs (`ui::DebugTab`):
   partner is drawn on your screen; the mod falls back to the hologram when the real body
   fails). Hologram also means this game sends no joint frames (no pose hook), so the partner
   sees you as a hologram whatever character you picked: the option's text says so, and with
-  Hologram set the Join, Host and local-test character rows show "Partner body is Hologram
-  (Debug page): your partner sees you as a hologram" (screenshot `39-play-join-hologram`); **See yourself as your
+  Hologram set the Host, Join and local-test character rows are greyed out with "Needs Real partner body
+  (Debug)." (screenshot `39-play-join-hologram`); **See yourself as your
   character** (`self_character=1`, default on, needs Real character: on your own screen Sam is replaced by the
-  character picked on Join; written only for a guest, echo or solo session whose character is not Sam; Sam
-  comes back whenever the game hides him itself, the character is not ready or the mod stops, see
+  character you picked on Host or Join; written for any role (host, guest, echo, solo) whose character is not Sam;
+  cutscenes always show Sam on both screens; Sam comes back whenever the game hides him itself, the character is not
+  ready or the mod stops, see
   docs/real-partner-body.md section 8.3; untick it to stay Sam on your own screen); **Show player names above heads** (`name_tags`, default on:
   your partner's name floats above their body and yours is sent to them, docs/real-partner-body.md section 10;
   unticked writes `name_tags=0`: nothing is drawn or sent); **Mute Sam's voice when you are not Sam** (`self_voice`,
@@ -202,8 +214,9 @@ Three tabs (`ui::DebugTab`):
   `"partner_vehicle_damage": true|false`); **Show my partner's gunfire** (`shots_sync`, default on: your partner's shots on
   your screen with the game's muzzle flash, tracer and impacts, visual only; each player decides for their own screen;
   docs/enemy-sync.md 7.5; unticked writes `shots_sync=0`; saved as `"partner_gunfire": true|false`); **Allow other characters** (launcher-only, default off,
-  `"debug"` `"allow_other_characters"`, never written to session.ini: off, a guest plays Fragile (porter suit)
-  on Join and in the local test; on, both offer every offered character); **CO-OP SAVE**: **Host holds the save**
+  `"debug"` `"allow_other_characters"`, never written to session.ini: off, each player, host or guest, picks Sam
+  or Fragile (porter suit) on Host, Join and in the local test; on, all of them offer every offered character);
+  **CO-OP SAVE**: **Host holds the save**
   (`"debug"` `"host_save"`, default on: Host and the Local test write `host_save=1`, see Play above; off = the old mode
   for the host and the Local test; Join always writes `host_save=1`), **Back up my saves before co-op** (`"backup_host_saves"`, default on, only with the first) and **Share
   structures, ladders, ropes and ziplines** (`"share_world"`, default on, only with the first: `world_sync=1` / `0` for Host, Join
@@ -238,9 +251,11 @@ Three tabs (`ui::DebugTab`):
   loopback UDP, each on its own sandbox; **Pads on the host too**; **Frame rate** (v0.23: 30, **60** (the default), 120
   or Uncapped (240 fps, the game's own maximum), remembered in `"test_save"` `"fps"`: each sandbox's `settings.cfg` gets
   `"fps"` / `"limit_fps"` at that rate (the game's own limiter; it turns 0 into 15, so the maximum is written as 240) and
-  both `session.ini` `frame_cap=<rate>` (0 for Uncapped); v0.22 ran at 30); **Guest appears
-  as**: the guest game's `my_character`, Fragile (porter suit) as a fixed field unless Debug > Allow other
-  characters is on, the host game is always Sam; remembered in `"test_save"` `"guest_character"`) with both
+  both `session.ini` `frame_cap=<rate>` (0 for Uncapped); v0.22 ran at 30); **Host appears as** and **Guest appears
+  as**: each game's `my_character`, Sam or Fragile (porter suit) for either game (the same one for both if you like;
+  every offered body with Debug > Allow other characters), Sam for the host and Fragile (porter suit) for the guest by
+  default, greyed out with Hologram; remembered in `"test_save"` `"host_character"` and `"guest_character"`;
+  "Cutscenes always show Sam on both screens." under them) with both
   games' link state. Since v0.19 it plays the online session: with **Host holds the save** (the default) both
   files carry `host_save=1` (`core::MakeLocalTestInis`, the one place that builds them), so the guest window shows the
   waiting screen, gets the host's save over the link, and the shared vehicles, riding together and vehicle hits run as
@@ -525,10 +540,12 @@ textures_dir=<folder>           Fragile's textures (docs/textures.md): the Tools
                                 its own <run>\textures instead)
 frame_cap=60                    local test: at most that many frames per second (the Frame rate choice: 30 / 60 (default) /
                                 120; not written for Uncapped, where the game's own limit of 240 in settings.cfg holds)
-my_character=<key>              the character the other player sees you as: an offered body_table key; always sam for a host,
-                                fragile_suit for every other role unless Debug > Allow other characters is on
+my_character=<key>              the character the other player sees you as: an offered body_table key, the player's pick on
+                                Host or Join (sam or fragile_suit; any offered body with Debug > Allow other characters);
+                                always written for a host (sam when nothing was picked); both players may pick the same.
+                                Cutscenes always show Sam on both screens, whatever it says
 partner_body=real|holo          how the partner is drawn on this screen (Debug page; default real)
-self_character=1                you see yourself as my_character too (Debug page; not for a host or sam)
+self_character=1                you see yourself as my_character too (Debug page; any role, never for sam)
 self_voice=auto|sam             auto: Sam's voice is muted on your game when your character is not Sam (Debug page "Mute Sam's
                                 voice when you are not Sam", default on; unticked writes sam; always written). The mod also
                                 takes mute (a test value); a missing key keeps Sam's voice. docs/audio-research.md Phase 1
@@ -591,11 +608,11 @@ vehicle_sound=0                 the partner's vehicle sounds (engine, road noise
                                 default on, with sound_sync=1; section 22.9)
 ```
 
-`my_character` is written for every host as `sam` (whatever was asked) and otherwise only when
-set; `MakeSessionIniText` refuses a key that is not an offered body (exact spelling) and a
-`partner_body` other than `real` or `holo`. `self_character=1` is written only for a non-host whose
-`my_character` is set and is not `sam`, and only when the Debug option is on and Partner body is Real
-character (`core::ApplyDebugOptions`); the mod treats a missing key as off.
+`my_character` is written for every host (his pick, `sam` when none) and otherwise only when
+set; `MakeSessionIniText` refuses a key that is not an offered body (exact spelling), for the host
+too, and a `partner_body` other than `real` or `holo`. `self_character=1` is written for any role
+(host or guest) whose `my_character` is set and is not `sam`, and only when the Debug option is on and
+Partner body is Real character (`core::ApplyDebugOptions`); the mod treats a missing key as off.
 
 `host_save=1` is written only for a host or a guest; a guest's needs `sandbox_saves=coop-guest` (or `local-guest`,
 the local test's guest game: `core::IsHostSaveGuestSandbox`) and `sandbox_foreign_saves=1` in the same file
@@ -781,7 +798,7 @@ launcher's defaults without one (`core::RunWriteLocalTestIni`). The hidden test 
 * `st_imgui` (static): Dear ImGui 1.92.6 + Win32/DX11 backends, `third_party/imgui` (MIT, see `UPSTREAM.txt`).
 * `st_launcher_core` (static): the launcher core (with `core_update`), join code, UI logic, mock model and entries. Links `st_net` for the DST1 code (only `steam_join_code` and `link_crypto` objects are pulled in); never `winhttp.lib`.
 * `st_launcher` (WIN32 exe, `OUTPUT_NAME StrandedTogether`), `/W4 /WX /utf-8 /permissive-`.
-* Tests: `st_launcher_core_tests` (join code round trip, session.ini text incl. `one_shot`/debug keys/`solo`/`my_character` (host always sam)/`partner_body`/`voice_sync`/`sound_sync`/`partner_volume` (0..100, written only with sound_sync below 100)/`self_voice`
+* Tests: `st_launcher_core_tests` (join code round trip, session.ini text incl. `one_shot`/debug keys/`solo`/`my_character` (either role picks Sam or Fragile (porter suit): a Fragile host with the self view, a Sam guest, both the same)/`partner_body`/`voice_sync`/`sound_sync`/`partner_volume` (0..100, written only with sound_sync below 100)/`self_voice`
  (auto, sam, mute; anything else refused), the offered character list, status parse and view, Steam library parsing and game-folder discovery from a fake `SteamPath`, `package.json` parsing and every mod state, disable/enable, Debug options persistence, redaction, UI logic, a session activate/cleanup round trip and the real model on a temporary fake game folder with a fake Env: Debug tools only, Clear session, live log, crash report, package ok/mismatch/foreign, a window reopened after the mod consumed `session.ini`), `st_launcher_update_tests` (SemVer incl. prerelease order; the feed: drafts, prereleases, source-only releases, foreign or query URLs, two matching assets, digests, `/releases/latest`, loopback feeds; `VerifyUpdateZip`: wrong version, missing or unlisted files, hash mismatch, game or runtime files, a foreign DLL; `ApplyUpdate`: success, ds.exe running before and during, foreign DLL, a failed move half way, a failed restart, a fresh folder, a switched-off mod, leftovers; the real model on a fake feed and fake HTTP: once per launch, the setting, refused while the game runs, digest mismatch, offline, success with `--after-update <pid>`, the new window's cleanup, rollback, `--update-feed`/`--update-now`; the banner logic, command line and mock; the real WinHTTP client against an HTTP server on 127.0.0.1), `st_launcher_no_winhttp_import`, `st_launcher_selftest`, `st_launcher_screens` (fails on `imgui-error|FAIL:`), `st_launcher_assets_current` (`make_launcher_assets.py --check`).
 
 ```
@@ -823,9 +840,10 @@ with faint drip lines, like the logo. `--check` compares pixels (tolerance 2).
 
 ### Screenshots
 
-`st_launcher_screens` renders 42 scenes into `build-launcher\launcher-shots\`
-(`01-play-host` ... `42-debug-local-test-off`), among them `36-debug-test-saves`, `37-debug-local-test`,
-`38-play-join-characters` (the character list open), `39-play-join-hologram`, `40-debug-options-characters`
+`st_launcher_screens` renders 47 scenes into `build-launcher\launcher-shots\`
+(`01-play-host` ... `47-play-host-fragile`), among them `36-debug-test-saves`, `37-debug-local-test`,
+`38-play-join-characters` (the character list open), `39-play-join-hologram` (the character row greyed out),
+`47-play-host-fragile` (the Host tab with Fragile (porter suit) picked), `40-debug-options-characters`
 (Debug > Options scrolled to PARTNER BODY with "Allow other characters" ticked), `41-debug-options-coop`
 (Debug > Options scrolled to CO-OP SAVE: "Host holds the save" and "Dev tools" ticked), `42-debug-local-test-off`
 (the Local test card with "Host holds the save" off: its warning), `10-play-dev-build`,

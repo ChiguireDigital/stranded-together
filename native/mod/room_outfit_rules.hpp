@@ -58,6 +58,34 @@ inline std::uint8_t EffectiveVariant(std::uint8_t cur, std::uint8_t wanted, int 
     return state == kStateWait ? cur : wanted;
 }
 
+// ---------------------------------------------------------------- GitHub issue #6: Sam's story suit
+// Which suit Sam wears in the story (docs/real-partner-body.md section 9.4): the starting suit (variant 2, suit_mule,
+// DSPlayerBodyVariant d888897b-...: the prologue and Episode 1) or the porter suit (variant 0, 80279532-...: from story
+// point 13 on). `unknown`: not readable (no player, the byte checks failed). The caller identifies the variant by its GUID
+// when it is loaded and idle, else by the index the switch is heading for (EffectiveVariant).
+enum class SuitKind : std::uint8_t { unknown = 0, porter = 1, start = 2, other = 3 };
+inline constexpr std::uint8_t kVariantStart = 2;
+inline SuitKind SuitKindForVariant(std::uint8_t v) {
+    if (v == kVariantUnknown) return SuitKind::unknown;
+    return v == kVariantSuit ? SuitKind::porter : v == kVariantStart ? SuitKind::start : SuitKind::other;
+}
+inline const char* SuitKindName(SuitKind k) {
+    return k == SuitKind::porter ? "porter" : k == SuitKind::start ? "start" : k == SuitKind::other ? "other" : "unknown";
+}
+
+// Body table ids of Sam's two suits.
+inline constexpr std::uint8_t kBodySam = 1;      // demo_sam_clean: the porter suit
+inline constexpr std::uint8_t kBodySamMule = 15; // demo_sam_body_suitmule_demo_new: the starting (MULE) suit
+// The body id a sender whose character is `base_id` sends while its Sam wears `kind` (session.ini partner_sam_variant=1):
+// a Sam in the starting suit is the sam_mule body; every other character, and Sam in any other suit, keeps its id.
+// `prev_id` is what was sent last: an unreadable suit keeps it (no respawn on the receiver while a load runs).
+inline std::uint8_t SamSuitBodyId(std::uint8_t base_id, SuitKind kind, std::uint8_t prev_id) {
+    if (base_id != kBodySam) return base_id;
+    if (kind == SuitKind::start) return kBodySamMule;
+    if (kind == SuitKind::unknown) return prev_id == kBodySamMule ? kBodySamMule : kBodySam;
+    return kBodySam;
+}
+
 enum class Look : std::uint8_t { base = 0, room = 1, keep = 2 };
 // Outside the room: the private clothes and the casual wear are the room look; the suits are the base look; naked
 // (the onsen), skeleton only (init) and unknown keep whatever is worn.
@@ -166,12 +194,14 @@ inline bool CutsceneState(std::uint64_t gs) {
     return (gs & kGsCutscene) != 0 && !((gs & kGsPrivateRoom) && (gs & kGsStayRoom));
 }
 
-// session.ini self_cutscene (`self_view 24 <mode>`): 0 off (v0.45: Fragile through every cutscene), 1 the state rule
-// (default), 2 the state rule or Sam bound to a sequence (ControlledEntity_ExportedIsBoundToSequence, polled at most every
-// 20 ms). The partner body's removal (player_sync, partner_cutscene_hide) uses the same detection, the state rule even
-// with 0.
+// session.ini self_cutscene (`self_view 24 <mode>`): 1 the state rule (default), 2 the state rule or Sam bound to a
+// sequence for every body (ControlledEntity_ExportedIsBoundToSequence, polled at most every 20 ms). 0 (v0.45: Fragile through
+// every cutscene) is parsed but never applied since the character choice: either player may be Fragile, and cutscenes never
+// show her in place of Sam (ClampSelfCutscene). The partner body's removal (player_sync) uses the same detection.
 inline constexpr int kSelfCutOff = 0, kSelfCutState = 1, kSelfCutBound = 2;
 inline constexpr int kSelfCutDefault = kSelfCutState;
+// The mode in force for a parsed or asked value: 0 (and anything below) becomes 1, anything above 2 becomes 2.
+inline int ClampSelfCutscene(int m) { return m < kSelfCutState ? kSelfCutState : m > kSelfCutBound ? kSelfCutBound : m; }
 // "0" / "off", "1" / "state" / "on", "2" / "bound". `keep` for anything else.
 inline int ParseSelfCutscene(const char* s, int keep) {
     if (!s) return keep;
@@ -183,10 +213,57 @@ inline int ParseSelfCutscene(const char* s, int keep) {
 }
 inline const char* SelfCutsceneName(int m) { return m == kSelfCutOff ? "off" : m == kSelfCutState ? "state" : m == kSelfCutBound ? "state+bound" : "?"; }
 
-// The edges: the rising one at once (no Fragile frame in the cutscene's first shot), the falling one only after
-// kCutHoldMs with neither signal (back-to-back sequences and the camera blend after one do not flip her in and out).
+// The cutscene invariant (character choice D5): either player may be Fragile, and no cutscene shows her in place of Sam, on
+// either screen (the self view and the partner body). A body "shows Sam" when it is one of Sam's two suits; every other
+// body (Fragile in either suit, her black room suit, a debug character) is held to the stricter rules below.
+inline bool ShowsSam(std::uint8_t body_id) { return body_id == kBodySam || body_id == kBodySamMule; }
+
+// One tick's inputs of the cutscene rule.
+struct CutInput {
+    bool read_ok = true;   // the DSGameState read worked (game::ReadGameState: false when its byte check failed)
+    std::uint64_t gs = 0;  // current | requested
+    bool bound = false;    // the local Sam is bound to a sequence (polled only where it can count: CutPollBound)
+    bool riding = false;   // the local Sam has a parent entity (a vehicle) or the partner carries him: the game binds him there
+    bool non_sam = false;  // our own body or the partner's body on this screen is not Sam
+    bool forced = false;   // the mod has just started or pulled this game into a cutscene (realbody::ForceCutscene)
+};
+enum class CutWhy : std::uint8_t { none = 0, state = 1, bound = 2, forced = 3, unreadable = 4 };
+// Why this tick is a cutscene, or none. The run logs (docs/real-partner-body.md section 43.5) saw every story scene and
+// in-game cutscene raise Cutscene or InGameCutscene, never InGameActing, and Sam bound to a sequence only inside them; the
+// bound signal still counts for a non-Sam body (a scene that binds Sam without the flags, also in the playable private room),
+// but not while Sam rides (a vehicle or the partner's carry bind him too). The state unreadable fails closed for a non-Sam
+// body: Sam shown, her body hidden (a game update that moved the state must not let Fragile act out every cutscene).
+inline CutWhy CutRaw(const CutInput& in, int mode) {
+    if (in.forced) return CutWhy::forced;
+    if (!in.read_ok) return in.non_sam ? CutWhy::unreadable : CutWhy::none;
+    if (CutsceneState(in.gs)) return CutWhy::state;
+    if (in.bound && (mode >= kSelfCutBound || (in.non_sam && !in.riding))) return CutWhy::bound;
+    return CutWhy::none;
+}
+// Whether the bound poll is needed this tick (it takes Sam's entity lock with TryEnterCriticalSection).
+inline bool CutPollBound(int mode, bool non_sam) { return mode >= kSelfCutBound || non_sam; }
+inline const char* CutWhyName(CutWhy w) {
+    return w == CutWhy::state        ? "the game's cutscene flags"
+           : w == CutWhy::bound      ? "Sam bound to a sequence"
+           : w == CutWhy::forced     ? "the mod started this game's copy of a cutscene"
+           : w == CutWhy::unreadable ? "the game state is unreadable (fails closed)"
+                                     : "none";
+}
+
+// The edges: the rising one at once (no Fragile frame in the cutscene's first shot), the falling one only after the hold
+// with neither signal (back-to-back sequences and the camera blend after one do not flip her in and out). The hold is
+// kCutHoldMs with Sam on both bodies, kCutHoldNonSamMs otherwise: coming back late is invisible, coming back early inside a
+// chain of shots breaks the invariant.
 inline constexpr double kCutHoldMs = 300;
-inline constexpr double kCutBoundPollMs = 20;  // self_cutscene=2: the bound check at most this often (it takes a lock)
+inline constexpr double kCutHoldNonSamMs = 1000;
+inline double CutHoldMs(bool non_sam) { return non_sam ? kCutHoldNonSamMs : kCutHoldMs; }
+inline constexpr double kCutBoundPollMs = 20;  // the bound check at most this often (it takes a lock)
+// Review fix: a poll with no answer (the entity's lock busy, or no player) keeps the last answer for up to kCutBoundKeepMs, then
+// reads "not bound" (fails open only after that: a check that never answers is logged once by the caller).
+inline constexpr double kCutBoundKeepMs = 100;
+constexpr bool CutBoundNow(bool answered, bool bound, bool last, double now_ms, double last_answer_ms) {
+    return answered ? bound : last && now_ms - last_answer_ms <= kCutBoundKeepMs;
+}
 struct CutWatch {
     bool on = false;
     double from_ms = 0;        // the rising edge
@@ -194,7 +271,7 @@ struct CutWatch {
     double last_len_ms = 0;    // the last cutscene's length (rising edge to the end of the hold)
 };
 enum class CutEvent : std::uint8_t { none = 0, start = 1, end = 2 };
-inline CutEvent CutStep(CutWatch& w, bool raw, double now_ms) {
+inline CutEvent CutStep(CutWatch& w, bool raw, double now_ms, double hold_ms = kCutHoldMs) {
     if (raw) {
         w.last_ms = now_ms;
         if (w.on) return CutEvent::none;
@@ -202,11 +279,28 @@ inline CutEvent CutStep(CutWatch& w, bool raw, double now_ms) {
         w.from_ms = now_ms;
         return CutEvent::start;
     }
-    if (!w.on || now_ms - w.last_ms < kCutHoldMs) return CutEvent::none;
+    if (!w.on || now_ms - w.last_ms < hold_ms) return CutEvent::none;
     w.on = false;
     w.last_len_ms = now_ms - w.from_ms;
     return CutEvent::end;
 }
+
+// The partner body on this screen while a cutscene runs here, or while the partner's hidden poses come (D5 a, b). It is
+// hidden (SetVisible false) at once, so it never stands in the cutscene's first shots, and removed only after the spike
+// guard (kPartnerCutRemoveMs here; the receiver's 200 ms of hidden poses); when the cutscene ends before that, the body we
+// hid is shown again (no respawn, no flicker). `hidden_by_us`: the live body is the one we hid and is still hidden.
+inline constexpr double kPartnerCutRemoveMs = 300;
+enum class PartnerCut : std::uint8_t { none = 0, hide = 1, show = 2 };
+inline PartnerCut PartnerCutStep(bool want_hidden, bool body, bool hidden_by_us) {
+    if (!body) return PartnerCut::none;
+    if (want_hidden) return hidden_by_us ? PartnerCut::none : PartnerCut::hide;
+    return hidden_by_us ? PartnerCut::show : PartnerCut::none;
+}
+// The sender: hidden poses from the cutscene's rising edge when our own body is not Sam (the partner must never show our
+// Fragile in it), else after kPartnerCutRemoveMs (v1.0.2: a one-tick state spike never takes a Sam away on the other screen).
+inline bool SendCutHidden(bool cut, double in_ms, bool own_non_sam) { return cut && (own_non_sam || in_ms >= kPartnerCutRemoveMs); }
+// session.ini partner_cutscene_hide=0 is a debug switch for Sam only: it never applies to a body that is not Sam.
+inline bool CutHideOn(bool setting, bool body_non_sam) { return setting || body_non_sam; }
 
 // ---------------------------------------------------------------- `self_view 17 <mask>` (before / after runs)
 // bit 1 the load rule and the fresh show (section 33), bit 2 the private room's close-up hold and the stall guard

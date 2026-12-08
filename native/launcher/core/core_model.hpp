@@ -35,24 +35,27 @@ DebugOptions DebugOptionsFromSettings(const json::Value& settings);
 void DebugOptionsToSettings(const DebugOptions& options, json::Value& settings);
 void ApplyDebugOptions(const DebugOptions& options, SessionIni& ini);
 
-// launcher-settings.json "character_defaults": 2 since Fragile (porter suit) is the guest's
+// launcher-settings.json "character_defaults": 2 since Fragile (porter suit) is the guest's default
 // character. A stored guest pick ("my_character", "test_save"."guest_character") from before it
 // that is empty or "sam" (the old default) reads as kGuestCharacter; any other pick is kept
-// (GuestPickOrDefault) and counts only with the Debug option "Allow other characters".
+// (CharacterPickOrDefault) and counts when it is Sam or Fragile (porter suit), or with the Debug
+// option "Allow other characters". The host's picks ("host_character", "test_save"."host_character")
+// are newer and need no migration (default kHostCharacter).
 inline constexpr int kCharacterDefaults = 2;
 std::string GuestPickFromSettings(const json::Value& settings, const std::string& stored);
 
 // The local two-player test's two session.ini (Debug > Test saves > Local test; docs/launcher.md): one place for the
 // launcher (start_local_test) and the testenv (--write-session local-test, Start-TestRun.ps1 -LauncherIni), so a hidden
-// run plays exactly what the button writes. The host game (Sam, left, keyboard + mouse) on sandbox local-host, the guest
-// game (the guest's character, right, pads) on sandbox local-guest; loopback UDP between them; the Debug page's options.
+// run plays exactly what the button writes. The host game (the host's character, left, keyboard + mouse) on sandbox
+// local-host, the guest game (the guest's character, right, pads) on sandbox local-guest; loopback UDP between them; the Debug page's options.
 // With options.host_save (default on) both carry host_save=1: the host-held save session (the guest's waiting screen,
 // the save transfer) and on it the shared vehicles, riding together and vehicle hits (docs/coop-session.md). Its guest
 // folder is then prepared like coop-guest (SeedSessionGuest(local-guest)); the host plays its test-save copy, never the
 // real saves, so no host backup is made.
 struct LocalTestChoices {
     std::string name;              // the player name ("" = none)
-    std::string guest_character;   // the stored pick (GuestCharacter applies the Debug option)
+    std::string host_character;    // the stored host pick (PickCharacter(.., kHostCharacter) applies the Debug option)
+    std::string guest_character;   // the stored guest pick (PickCharacter(.., kGuestCharacter) applies the Debug option)
     bool host_pad = false;         // "Pads on the host too"
     int fps = 60;                  // "Frame rate" (v0.23): 30, 60 (default), 120 or 0 = the game's maximum (LocalTestFps)
     std::string secret;            // "" = a new one

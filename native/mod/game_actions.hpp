@@ -186,6 +186,9 @@ const char* LoadOrSetup(std::uint64_t* state, std::uint32_t* mask) noexcept;
 // ControlledEntity_ExportedIsBoundToSequence (byte-checked with Entity::IsBoundToSequence, SEH-wrapped; it takes the
 // entity's lock at +0x288). False (and *bound false) when it cannot tell: no player, a byte check failed, the call faulted.
 bool LocalBoundToSequence(bool* bound) noexcept;
+// Game thread. Whether LocalBoundToSequence can answer at all (its export's byte checks passed): false means it never will
+// this session (a busy lock is a one-poll miss, not this).
+bool BoundCheckAvailable() noexcept;
 // Game thread. Reads only. Round 32 B (scene_sync.cpp): the DSGameState flags, current (+8) and requested (+0x10); false (both 0)
 // when its byte check failed or the global is not set. And the current area (the area-change state's fast path, as
 // GetCurrentArea): false (0) during an area change, before the first, or when its byte check failed.

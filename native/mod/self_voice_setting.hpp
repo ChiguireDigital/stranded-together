@@ -45,7 +45,7 @@ inline bool IsSamCharacter(const char* key) noexcept {
 }
 
 // The setting in force: true = mute Sam's voice for this player. `character` is the body key this
-// player is shown as (bodies::ChooseOwn: the host is always sam).
+// player is shown as (bodies::ChooseOwn, the same for the host and the guest).
 inline bool ResolveMute(Mode m, const char* character) noexcept {
     if (m == Mode::mute) return true;
     if (m == Mode::sam) return false;

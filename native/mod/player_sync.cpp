@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -67,6 +68,7 @@
 #include "presence_rules.hpp"
 #include "npc_double.hpp"
 #include "real_body.hpp"
+#include "room_outfit_rules.hpp"
 #include "room_rules.hpp"
 #include "status.hpp"
 #include "steam_owner.hpp"
@@ -220,6 +222,8 @@ std::uint32_t g_generation = 0;
 // STJ1 body_id, and the peer's body_id after the stable-for-30-frames debounce.
 const bodies::Body* g_own_body = nullptr;
 bodies::StableId g_peer_body;  // Known() also means: the peer sent playable STJ1 in this link session
+// The partner's shown body id (0 = none yet), for log wording in other modules' ticks (PartnerCharacterWord).
+std::atomic<std::uint8_t> g_peer_word_id{0};
 
 // Joint-frame starvation (docs/real-partner-body.md "Fallback when the peer sends no STJ1").
 // A peer behind a pause or a notice sends positions but no joints (its animate never runs), so
@@ -262,6 +266,13 @@ double g_local_asleep_since_ms = 0;  // 0 while Sam is awake
 // The partner's: its poses carry kPoseHidden (no kPoseValid) while it is in one or its Sam has slept for 1 s.
 bool g_local_cut = false;
 double g_local_cut_since_ms = 0;
+// Character choice D5 (room_outfit_rules.hpp PartnerCutStep): the partner body (and its voice entity) hidden at once, at a
+// cutscene's rising edge here or at the partner's first hidden pose, before the removal after the spike guard. The entities
+// we hid, to show them again when the cutscene ends before the removal (never one somebody else hid).
+game::Entity* g_cut_hid[2] = {};
+std::uint32_t g_cut_hides = 0, g_cut_reshows = 0;
+bool g_cut_hide_on = true;          // partner_cutscene_hide, or forced on by a body that is not Sam (CutHideOn)
+bool g_cut_hide_forced_logged = false;
 bool g_rx_hidden = false;          // the newest pose from the partner is a hidden one
 bool g_rx_hidden_asleep = false;   // ... with kPoseAsleep (its Sam sleeps, not a cutscene: the log's words only)
 double g_rx_hidden_since_ms = 0;   // our clock at the first hidden pose of this run of them
@@ -582,6 +593,16 @@ const bodies::Body* RealBodyToShow() {
     return !realbody::Refused(bodies::Default().id) ? &bodies::Default() : nullptr;
 }
 
+// Character choice D5: the bodies the cutscene invariant watches. Ours: the character the partner's screen shows for us and
+// our own self view. The partner's: the real body this screen shows for it (the hologram, the marker and the echo are no
+// character, so none counts).
+bool OwnNotSam() { return g_own_body && !roomoutfit::ShowsSam(g_own_body->id); }
+bool PartnerNotSam() {
+    if (g_cfg.partner_body != PartnerBody::real) return false;
+    const bodies::Body* b = RealBodyToShow();
+    return b && !roomoutfit::ShowsSam(b->id);
+}
+
 // Every received (or echoed) STJ1 frame the body can play (realbody::PushFrame accepted it):
 // the body_id debounce, the joint-starvation state, and a log line when the raw id changes (the
 // first few times only, so a flapping peer cannot flood the log) and when the shown character
@@ -602,6 +623,7 @@ void PeerBodyId(std::uint8_t id) {
     const bool first = !g_peer_body.Known();
     if (!g_peer_body.Push(id)) return;
     const bodies::PartnerChoice c = bodies::ChoosePartner(g_cfg.partner_character.c_str(), true, id);
+    g_peer_word_id.store(c.body->id);
     char when[48];
     if (first) std::snprintf(when, sizeof(when), "first frame");
     else std::snprintf(when, sizeof(when), "stable for %u frames", bodies::kStableFrames);
@@ -1052,6 +1074,81 @@ void RoomTick(double now) {
     }
 }
 
+// Character choice D5 a, b (room_outfit_rules.hpp PartnerCutStep): while a cutscene runs here, or while the partner's hidden
+// poses come, the partner body and its voice entity are hidden at once; TeardownTriggers removes them after the spike guard
+// (0.3 s here, 0.2 s of hidden poses). Before this the body stood in the cutscene's first 0.3-0.6 s: in a 1:1 cutscene both
+// Sams stand at the same place, so a Fragile partner body acted the cutscene out over Sam. When the cutscene ends before the
+// removal, the entities hidden here are shown again: no respawn, no flicker (runs saw no cutscene shorter than 5 s). After the
+// body spawns again it is shown by its own spawn, as before. Runs after DriveReal, so a body that went live this tick is
+// hidden before its first frame.
+void CutHideTick(double now) {
+    const bool want = (g_local_cut || g_rx_hidden) && g_local;
+    game::Entity* ents[2] = {BodyEntity(), SlotAlive(g_voice) ? g_voice.e : nullptr};
+    for (int k = 0; k < 2; ++k) {
+        game::Entity* e = ents[k];
+        if (g_cut_hid[k] && g_cut_hid[k] != e) g_cut_hid[k] = nullptr;  // removed or replaced: nothing of ours to undo
+        std::uint64_t f = 0;
+        const bool hidden_by_us = e && g_cut_hid[k] == e && partner::ReadFlags(e, &f) && !(f & 0x2);
+        switch (roomoutfit::PartnerCutStep(want, e != nullptr, hidden_by_us)) {
+            case roomoutfit::PartnerCut::hide: {
+                // review fix: a body somebody else hid (the debug menu's Hide) is not ours: never recorded, so never shown by us
+                std::uint64_t f0 = 0;
+                if (!partner::ReadFlags(e, &f0) || !(f0 & 0x2)) break;
+                if (!partner::SetVisible(e, false)) {
+                    // review fix (D5 f, as the self body): a body that is not Sam and cannot be hidden is removed now, not
+                    // after the 0.3 s spike guard (a Sam body keeps the guard: it may stand in a cutscene's first shots)
+                    if (!(OwnNotSam() || PartnerNotSam())) break;
+                    if (k == 0) {
+                        Log("[sync] a cutscene: the partner body could not be hidden (a body that is not Sam): removed now");
+                        RemoveBody("a cutscene: the body could not be hidden");
+                        if (g_next_spawn_ms < now + 1000) g_next_spawn_ms = now + 1000;
+                        return;  // RemoveBody took the voice entity too: ents[1] is gone
+                    } else {
+                        SlotRemove(g_voice, "a cutscene: the voice entity could not be hidden");
+                    }
+                    break;
+                }
+                g_cut_hid[k] = e;
+                if (k == 0 && ++g_cut_hides <= 200) {
+                    if (g_local_cut)
+                        Log("[sync] a cutscene here: the partner body hidden at once (%.2f s in; removed %.1f s in unless the cutscene ends first) (#%u)",
+                            (now - g_local_cut_since_ms) / 1000.0, roomoutfit::kPartnerCutRemoveMs / 1000.0, g_cut_hides);
+                    else
+                        Log("[sync] %s: its body hidden at once (hidden poses for %.2f s; removed after 0.2 s of them unless they stop first) (#%u)",
+                            g_rx_hidden_room ? "partner in the private room" : g_rx_hidden_asleep ? "partner asleep" : "partner in a cutscene",
+                            (now - g_rx_hidden_since_ms) / 1000.0, g_cut_hides);
+                }
+                break;
+            }
+            case roomoutfit::PartnerCut::show:
+                g_cut_hid[k] = nullptr;
+                if (!partner::SetVisible(e, true)) break;
+                if (k == 0 && ++g_cut_reshows <= 200)
+                    Log("[sync] the cutscene ended before the partner body's removal: shown again (#%u)", g_cut_reshows);
+                break;
+            case roomoutfit::PartnerCut::none: break;
+        }
+    }
+}
+
+// Section 43: a cutscene here (realbody's rule: on at once, off 0.3 s after it, 1 s with a body that is not Sam). The partner
+// body comes back 1 s after. D5 e: partner_cutscene_hide=0 never applies to a body that is not Sam.
+void LocalCutUpdate(double now, bool own_not_sam, bool partner_not_sam) {
+    g_cut_hide_on = roomoutfit::CutHideOn(g_cfg.partner_cutscene_hide, own_not_sam || partner_not_sam);
+    if (g_cut_hide_on && !g_cfg.partner_cutscene_hide && !g_cut_hide_forced_logged) {
+        g_cut_hide_forced_logged = true;
+        Log("[sync] partner_cutscene_hide=0 ignored: %s not Sam, and cutscenes always show Sam (the partner body still goes in them)",
+            own_not_sam ? "our body is" : "the partner's body is");
+    }
+    const bool cut = g_cut_hide_on && g_local && realbody::LocalCutscene();
+    if (cut && !g_local_cut) g_local_cut_since_ms = now;
+    if (!cut && g_local_cut) {
+        if (g_next_spawn_ms < now + 1000) g_next_spawn_ms = now + 1000;
+        Log("[sync] the cutscene here is over after %.1f s: the partner body may come back in 1 s", (now - g_local_cut_since_ms) / 1000.0);
+    }
+    g_local_cut = cut;
+}
+
 // Tear the body down whenever the world it lives in may be going away.
 void TeardownTriggers(double now) {
     // Loads, cutscenes and knot space put Sam to sleep first: take the partner
@@ -1063,7 +1160,7 @@ void TeardownTriggers(double now) {
     }
     // Section 43: a cutscene here (Sam awake in it: the asleep rule above never sees it). The partner's body would stand in
     // our cutscene's shots; it comes back 1 s after the cutscene ends (TrySpawn waits; the end sets g_next_spawn_ms).
-    if (BodyPresent() && g_local_cut && now - g_local_cut_since_ms >= 300) {
+    if (BodyPresent() && g_local_cut && now - g_local_cut_since_ms >= roomoutfit::kPartnerCutRemoveMs) {
         Log("[sync] a cutscene here: the partner body removed (%.1f s in)", (now - g_local_cut_since_ms) / 1000.0);
         RemoveBody("a cutscene (local)");
         g_next_spawn_ms = now + 1000;
@@ -1153,7 +1250,10 @@ void ConfigureTextures(const Config& config, const std::wstring& mod_dir) noexce
     s.free_unused = config.textures_free;
     s.send = config.textures_send;
     s.receive = config.textures_receive;
-    s.guest = config.role == Role::guest || config.role == Role::solo;
+    // the folder is read by the player who wears Fragile (host or guest; solo for its debug partner). Needs ChooseOwn
+    // (Init calls this after it).
+    const bool own_fragile = g_own_body && std::strcmp(g_own_body->key, "fragile_suit") == 0;
+    s.own_fragile = own_fragile || config.role == Role::solo;
     s.dir = dir;
     s.defaults = config.textures_defaults;
     // the built textures' cache: never inside the textures folder (it may be synced to the cloud, and its watch would see
@@ -1163,13 +1263,25 @@ void ConfigureTextures(const Config& config, const std::wstring& mod_dir) noexce
     ftex::Configure(s);
     texshare::Settings t;
     t.on = on && (config.role == Role::guest || config.role == Role::host);
-    t.guest = config.role == Role::guest;
+    // Character choice: the Fragile player sends her look, whatever the role; every game shows a look the partner sends
+    // (a Sam partner sends none). Both Fragile: both directions at once (texture_share.hpp).
+    t.sender = own_fragile;
+    t.receiver = true;
+    t.host = config.role == Role::host;
     t.send = config.textures_send;
     t.receive = config.textures_receive;
     t.tint = config.fragile_suit_colour;
     t.logo = config.fragile_logo;
     t.cache = (automation::Enabled() ? automation::OutDir() : mod_dir) + L"\\cache\\partner-textures";
     texshare::Configure(t);
+}
+
+const char* OwnCharacterWord() noexcept { return bodies::CharacterWord(g_own_body ? g_own_body->key : nullptr); }
+
+const char* PartnerCharacterWord(bool partner_is_host) noexcept {
+    const std::uint8_t id = g_peer_word_id.load();
+    if (const bodies::Body* b = id ? bodies::FindById(id) : nullptr) return bodies::CharacterWord(b->key);
+    return partner_is_host ? "Sam" : "Fragile";  // nothing received yet: the launcher's default for that role
 }
 
 void Init(const Config& config, const std::wstring& mod_dir) noexcept {
@@ -1195,11 +1307,10 @@ void Init(const Config& config, const std::wstring& mod_dir) noexcept {
     // partner_body=real (or pose_hook=1) game installs at start-up: a hologram game sends no
     // joint frames, so a real-body peer shows it as the hologram (player_sync's starvation fallback).
     g_peer_body.Reset();
-    const bodies::OwnChoice own = bodies::ChooseOwn(config.role == Role::host, config.my_character.c_str());
+    g_peer_word_id.store(0);
+    const bodies::OwnChoice own = bodies::ChooseOwn(config.my_character.c_str());
     g_own_body = own.body;
-    if (own.host_forced)
-        Log("[sync] my_character=%s ignored: the host is always sam", config.my_character.c_str());
-    else if (own.unknown_key)
+    if (own.unknown_key)
         Log("[sync] my_character=%s is not a known character: sending sam", config.my_character.c_str());
     Log("[sync] my character: '%s' (body_id %u%s); joint frames (STJ1) %s", g_own_body->key, g_own_body->id,
         bodies::IsOffered(g_own_body->id) ? "" : ", not offered: the partner shows sam",
@@ -1208,7 +1319,7 @@ void Init(const Config& config, const std::wstring& mod_dir) noexcept {
         : config.partner_body == PartnerBody::real || config.pose_hook    ? "not sent (the pose hook is unavailable)"
                                                                            : "not sent (no pose hook: partner_body is not real)");
     // Self view (docs/real-partner-body.md section 8): this player sees themself as their own
-    // character too. Only for a character other than Sam (ChooseOwn already made the host Sam).
+    // character too, host or guest. Only for a character other than Sam.
     realbody::ConfigureRoomOutfit(config.room_outfit_black);  // section 34: also with the self view off (STJ1 body_id)
     realbody::ConfigureCutscene(config.self_cutscene);         // section 43: also with the self view off (the partner rule)
     Log("[sync] partner_cutscene_hide=%d: %s", config.partner_cutscene_hide ? 1 : 0,
@@ -1225,7 +1336,7 @@ void Init(const Config& config, const std::wstring& mod_dir) noexcept {
     if (config.self_character) {
         const bool sam = !g_own_body || g_own_body->id == bodies::Default().id;
         if (sam)
-            Log("[sync] self view: not needed (your character is sam%s)", own.host_forced || config.role == Role::host ? ", the host" : "");
+            Log("[sync] self view: not needed (your character is sam)");
         else if (!realbody::HookInstalled())
             Log("[sync] self view unavailable: the pose hook is not installed (partner_body=real or pose_hook=1 at start)");
         else {
@@ -1237,8 +1348,20 @@ void Init(const Config& config, const std::wstring& mod_dir) noexcept {
         }
     }
     if (realbody::HookInstalled()) suitcol::Configure(config.fragile_suit_colour);
-    // round 5: the guest's own suit colour pick outlives the host's loads (her sandboxed copy of the host's save is never saved)
-    suitcol::ConfigureGuestPick(realbody::HookInstalled() && (config.fragile_suit_colour || config.fragile_textures) && config.role == Role::guest && config.host_save, mod_dir);
+    // round 5: the guest's own suit colour pick outlives the host's loads (her sandboxed copy of the host's save is never saved).
+    // Only for a Fragile guest: the pick rewrites her Sam's suit colour byte to follow Fragile's colour, which a Sam guest
+    // must keep as the game has it. A Fragile host needs nothing: his own save keeps his pick (FragileColour follows his
+    // Sam's byte), and the issue #6 starting-suit row goes by the body, not the role.
+    const bool fragile_self = g_own_body && std::strcmp(g_own_body->key, "fragile_suit") == 0;
+    suitcol::ConfigureGuestPick(realbody::HookInstalled() && (config.fragile_suit_colour || config.fragile_textures) && config.role == Role::guest &&
+                                    config.host_save && fragile_self,
+                                mod_dir);
+    if (config.role == Role::guest && config.host_save && !fragile_self)
+        Log("[suit] guest: her character is '%s', not Fragile: no remembered suit colour pick (her Sam's suit colour stays the game's own)",
+            g_own_body ? g_own_body->key : "sam");
+    // GitHub issue #6: Sam's story suit on both screens (the sam_mule body for the starting suit; Fragile's start row)
+    realbody::ConfigureSamVariant(config.partner_sam_variant);
+    suitcol::ConfigureStory(realbody::HookInstalled() && g_own_body && std::strcmp(g_own_body->key, "fragile_suit") == 0, config.fragile_start_colour);
     // round 6 T2: Fragile's edited textures (fragile_textures.hpp, texture_looks.hpp, texture_share.hpp; docs/textures.md)
     ConfigureTextures(config, mod_dir);
     if (realbody::HookInstalled())
@@ -1308,19 +1431,13 @@ void Tick() noexcept {
     }
     g_local_valid = g_local && game::TryGetTransform(g_local, &g_local_wt);
     g_local_active = g_local && (Flags(g_local) & game::kEntityFlagSleeping) == 0;
+    // D5: the cutscene rule is stricter with a body that is not Sam on this screen (ours or the partner's), before its tick
+    const bool own_not_sam = OwnNotSam(), partner_not_sam = PartnerNotSam();
+    realbody::SetCutsceneBodies(own_not_sam, partner_not_sam);
     realbody::Tick(g_local, g_local_active && g_local_valid, now);  // pose capture publication, debug bodies
     if (g_local_active || !g_local) g_local_asleep_since_ms = 0;
     else if (g_local_asleep_since_ms == 0) g_local_asleep_since_ms = now;
-    {
-        // Section 43: a cutscene here (realbody's rule: on at once, off 0.3 s after it). The partner body comes back 1 s after.
-        const bool cut = g_cfg.partner_cutscene_hide && g_local && realbody::LocalCutscene();
-        if (cut && !g_local_cut) g_local_cut_since_ms = now;
-        if (!cut && g_local_cut) {
-            if (g_next_spawn_ms < now + 1000) g_next_spawn_ms = now + 1000;
-            Log("[sync] the cutscene here is over after %.1f s: the partner body may come back in 1 s", (now - g_local_cut_since_ms) / 1000.0);
-        }
-        g_local_cut = cut;
-    }
+    LocalCutUpdate(now, own_not_sam, partner_not_sam);
     {
         // Round 42 (M8 G65): the private room here (PrivateRoom / DirectIntoPrivateRoom / StayPrivateRoom, current or
         // requested; not a fast travel): hidden poses with kPoseRoom while it lasts.
@@ -1437,12 +1554,13 @@ void Tick() noexcept {
         // frozen as before, never a teardown and a respawn for every menu opened. And a cutscene counts after 300 ms of it (the
         // local teardown's threshold): a one-tick state spike here (realbody's 0.3 s fall hold) is never a teardown on the
         // partner's game, which needs 200 ms of hidden poses.
-        const bool asleep_hide = g_cfg.partner_cutscene_hide && g_local && !g_local_active && g_local_asleep_since_ms > 0 &&
+        const bool asleep_hide = g_cut_hide_on && g_local && !g_local_active && g_local_asleep_since_ms > 0 &&
                                  now - g_local_asleep_since_ms >= 1000 && AsleepWorldGoing();
-        const bool cut_hide = g_local_cut && now - g_local_cut_since_ms >= 300;
+        // D5 b: with our body not Sam, from the cutscene's rising edge (the partner hides our body at the first one)
+        const bool cut_hide = roomoutfit::SendCutHidden(g_local_cut, now - g_local_cut_since_ms, OwnNotSam());
         // round 42 (G65): at once (the receiver waits 200 ms); round 48 (G121): and while the lift hold is on
         const bool room_hide = g_cfg.partner_room_hide && g_local && (g_local_room || g_lift.on);
-        const bool hide = (g_cfg.partner_cutscene_hide && g_local && (cut_hide || asleep_hide)) || room_hide;
+        const bool hide = (g_cut_hide_on && g_local && (cut_hide || asleep_hide)) || room_hide;
         auto hidden_pose = [&]() {
             wire::Pose h = g_last_good;
             h.seq = ++g_seq;
@@ -1687,6 +1805,7 @@ void Tick() noexcept {
                 g_ring.Reset();
                 realbody::ResetFrames();
                 g_peer_body.Reset();  // a new session may be another player with another character
+                g_peer_word_id.store(0);
                 realbody::SetPartnerOutfit(nullptr);
                 facesync::SetPartnerFace(nullptr);
                 gear::SetPartnerGear(nullptr);
@@ -1703,7 +1822,7 @@ void Tick() noexcept {
                 psound::NewSession();
                 vsync::NewSession();
                 vdrive::NewSession();
-                texshare::NewSession(gen);  // the host forgets the previous guest's textures look
+                texshare::NewSession(gen);  // the receiver forgets the previous partner's textures look
                 Log("[sync] new link session (#%u): interpolation reset", gen);
                 if (BodyPresent()) RemoveBody("new link session");  // session end of the previous partner
             }
@@ -1732,7 +1851,7 @@ void Tick() noexcept {
             // transform is the last good one). With partner_cutscene_hide=0 it is dropped, as every older build does.
             if ((p.flags & wire::kPoseHidden) && !(p.flags & wire::kPoseValid)) {
                 const bool room = (p.flags & wire::kPoseRoom) != 0;
-                if (!g_cfg.partner_cutscene_hide && !(room && g_cfg.partner_room_hide)) continue;
+                if (!g_cut_hide_on && !(room && g_cfg.partner_room_hide)) continue;
                 // round 42 (G65): its private room (a visit: one info-log line; the body back 0.3 s after its first live pose)
                 if (g_cfg.partner_room_hide &&
                     roomrules::OnPose(g_room_visit, static_cast<double>(recv), true, room, false) == roomrules::Event::entered)
@@ -1853,6 +1972,7 @@ void Tick() noexcept {
     DriveReal(now);
     FollowPeerCharacter(now);
     ReturnToReal(now);
+    CutHideTick(now);  // D5: after the spawns of this tick (a body gone live in a cutscene is hidden before its first frame)
     const double delay = g_net ? static_cast<double>(g_cfg.interp_delay_ms) : g_cfg.echo_delay_s * 1000.0;
     const bool remote_fresh = g_last_remote_ms > 0 && now - g_last_remote_ms < 10000;
     // round 45 (M11 G94): a partner whose stop keepalive comes is not silent: its body stays (frozen where it stood)
@@ -2233,6 +2353,15 @@ bool DebugRemovePartner() noexcept {
     RemoveBody("debug menu");
     g_spawn_held = true;
     return had;
+}
+
+void ForceCutscene(double ms, const char* why) noexcept {
+    // D5 i: the self view's rule at once (realbody), then this screen's partner body hidden in the same frame (cut_follow runs
+    // after this frame's Tick, right after it moved Sam or started the network)
+    realbody::ForceCutscene(ms, why);
+    const double now = link::NowMsPrecise();
+    LocalCutUpdate(now, OwnNotSam(), PartnerNotSam());
+    CutHideTick(now);
 }
 
 bool DebugSetPartnerVisible(bool visible) noexcept {

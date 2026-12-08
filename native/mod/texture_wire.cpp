@@ -99,7 +99,7 @@ const char* CodeName(std::uint8_t code) {
 
 Kind PeekKind(const std::uint8_t* p, std::size_t n) {
     if (!p || n < 6 || n > kMaxMessage || std::memcmp(p, "STT1", 4) != 0 || p[4] != kVersion) return Kind::none;
-    if (p[5] < 1 || p[5] > 7) return Kind::none;
+    if (p[5] < 1 || p[5] > 8) return Kind::none;
     return static_cast<Kind>(p[5]);
 }
 
@@ -200,6 +200,40 @@ bool DecodeResult(const std::uint8_t* p, std::size_t n, Result& out) {
     if (!Head(r, p, n, Kind::result)) return false;
     if (!r.Bytes(out.id, 32) || !r.U8(out.code) || out.code > kBudget) return false;
     return r.End();
+}
+
+std::size_t EncodePause(const Result& m, std::uint8_t* out, std::size_t cap) {
+    if (m.code != kBudget) return 0;
+    W w(out, cap);
+    w.Head(Kind::pause);
+    w.Bytes(m.id, 32);
+    w.U8(m.code);
+    return w.Done();
+}
+
+bool DecodePause(const std::uint8_t* p, std::size_t n, Result& out) {
+    R r(p, n);
+    out = Result{};
+    if (!Head(r, p, n, Kind::pause)) return false;
+    if (!r.Bytes(out.id, 32) || !r.U8(out.code) || out.code != kBudget) return false;
+    return r.End();
+}
+
+Side Route(Kind kind, std::uint8_t result_code, bool sending, bool receiving, bool partner_id) {
+    switch (kind) {
+    case Kind::look:
+    case Kind::chunk:
+    case Kind::recipe:
+    case Kind::pause: return receiving ? Side::receiver : Side::none;
+    case Kind::have:
+    case Kind::want: return sending ? Side::sender : Side::none;
+    case Kind::result:
+        // a v1.0.2 sender's pause (a new sender's pause is PAUSE, never RESULT): from a game that does not send, or (review fix)
+        // with both Fragile, a RESULT kBudget naming a blob of the partner's look, not one of ours
+        if (receiving && result_code == kBudget && (!sending || partner_id)) return Side::receiver;
+        return sending ? Side::sender : Side::none;  // a receiver's answer
+    default: return Side::none;
+    }
 }
 
 std::size_t EncodeCancel(std::uint32_t epoch, std::uint8_t* out, std::size_t cap) {

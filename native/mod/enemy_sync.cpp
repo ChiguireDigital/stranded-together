@@ -2444,6 +2444,7 @@ struct DownStats {
 } g_ds;
 bool DownOn() { return g_ecfg.enemy_down_hold && g_peer_down != 0; }
 unsigned DownResume(const char* why);  // (below: shows every copy the hold hid)
+const char* DownWho(bool ours);        // (below: "host Sam" / "guest Fragile", the character from each player's pick)
 bool DownFreeze() { return erules::DownFreezesOwnership(g_ecfg.enemy_down_hold, g_our_down != 0, g_peer_down != 0); }
 void DownHideMirror(std::uint32_t id, std::uintptr_t actor, const char* why) {
     if (g_down_hid.count(id)) return;
@@ -4649,8 +4650,9 @@ void HostFollow(double now, const double* hs) {
                     g_fhid[m.id] = h;
                     g_down_fhid.insert(m.id);
                     ++g_ds.hides;
-                    Log("[enemy] down hold id=%05X: the host's follower hidden here, kept frozen (%s while her Fragile is down; a88 0x%X%s)", m.id,
-                        d.dist_m > d.radius_m ? "far and down there" : "never posed", a.a88, ok ? "" : ", the call FAULTED");
+                    Log("[enemy] down hold id=%05X: the host's follower hidden here, kept frozen (%s while her %s is down; a88 0x%X%s)", m.id,
+                        d.dist_m > d.radius_m ? "far and down there" : "never posed", sync::PartnerCharacterWord(false), a.a88,
+                        ok ? "" : ", the call FAULTED");
                 }
                 continue;
             }
@@ -5047,7 +5049,7 @@ void CampHostTick(double now, const double (&guest_in)[3], bool have_guest_in, c
         g_down_own_next = now + 10000;
         g_ds.no_change += down_kept;
         Log("[enemy] down hold: %u ownership change(s) not made (%s down: no hand-over until both are back; every 10 s)", down_kept,
-            g_our_down && g_peer_down ? "both players" : g_our_down ? "our Sam" : "her Fragile");
+            g_our_down && g_peer_down ? "both players" : g_our_down ? "our Sam" : DownWho(false));
     }
     // the nearest blocked camp's reason (changed, or every 10 s while one is within its engage distance)
     if (near_key && near_why && (near_key != g_cnt_key || near_why != g_cnt_why || now >= g_cnt_next)) {
@@ -5875,9 +5877,18 @@ void Stop(const char* step) {
 // ---- round 23 C (enemy_down_hold; docs/enemy-sync.md 14.9): a player down (death or KnotSpace). Ours read from the game state
 // (GameOver or KnotSpace; a faint never counts), latched (back after 1 s of not down), told to the partner in our SEH1 beacon
 // (byte 22: only to a partner that advertises kPartRestrain). The partner's from its beacon, or the enemy_sync 9 fake (hidden runs).
+// "host Sam" / "guest Fragile" with the launcher's default picks: the role word, then that player's
+// character (either role may be Sam or Fragile). Two rotating buffers: a log line may name both.
+const char* WhoWord(bool host, bool ours) {
+    static thread_local char buf[2][40];
+    static thread_local unsigned n = 0;
+    char* b = buf[n++ & 1u];
+    std::snprintf(b, sizeof(buf[0]), "%s %s", host ? "host" : "guest", ours ? sync::OwnCharacterWord() : sync::PartnerCharacterWord(host));
+    return b;
+}
 const char* DownWho(bool ours) {
     const int role = g_role.load();
-    return (role == 1) == ours ? "host Sam" : "guest Fragile";
+    return WhoWord((role == 1) == ours, ours);
 }
 const char* DownNoun() { return g_role.load() == 1 ? "followers" : "mirrors"; }
 unsigned DownHiddenNow() {
@@ -6001,7 +6012,9 @@ void DownTick(double now, bool have_peer, const shotw::Beacon& peer) {
     g_down_src = g_peer_fake >= 0 ? "enemy_sync 9 fake" : have_peer ? "its beacon" : "no beacon";
     if (ch == erules::DownChange::back) {
         const unsigned held = static_cast<unsigned>(g_down_held.size());
-        const unsigned shown = DownResume(role == 1 ? "her Fragile is back" : "the host's Sam is back");
+        char why[64];
+        std::snprintf(why, sizeof(why), role == 1 ? "her %s is back" : "the host's %s is back", sync::PartnerCharacterWord(role != 1));
+        const unsigned shown = DownResume(why);
         g_peer_down = 0;
         g_down_announce = false;
         ++g_ds.resumed;
@@ -7147,7 +7160,7 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             const int code = what == 0 ? -1 : what == 1 ? static_cast<int>(erules::PlayerDown::test_down) : static_cast<int>(erules::PlayerDown::test_limbo);
             const bool ours = who == role;
             (ours ? g_our_fake : g_peer_fake) = code;
-            Log("[enemy] enemy_sync 9: %s %s (%s; applied at the next tick)", who == 1 ? "host Sam" : "guest Fragile",
+            Log("[enemy] enemy_sync 9: %s %s (%s; applied at the next tick)", WhoWord(who == 1, ours),
                 code < 0 ? "fake cleared" : erules::PlayerDownText(static_cast<std::uint8_t>(code)), ours ? "ours: also sent in our beacon" : "the partner's: here only");
             return std::snprintf(msg, cap, "%s %s", who == 1 ? "host" : "guest", code < 0 ? "clear" : what == 1 ? "down" : "limbo"), true;
         }

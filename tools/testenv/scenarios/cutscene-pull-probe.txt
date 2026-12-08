@@ -1,0 +1,43 @@
+# GitHub issue #2, the pull's step 0 (docs/coop-session.md "Cutscenes together", "The pull"): does a PLACEMENT inside the
+# prologue's rain-shelter trigger fire it, or only a walk across its edge? One game, the story pack's point 15 (prologue-rain).
+# A goto to prologue-rain-cargo alone starts nothing (run 20261207-093236); the walk-ins of runs 093814 / 110514 put the
+# trigger's edge 4.4-5.1 m from the goto's settle point (203.85, 167.32) along the walk heading (-0.78, 0.62).
+#   B: placed 5.5 m in, C: placed 6.5 m in (pure placements, Sam still);
+#   D: placed 3.5 m along (about 1 m before the edge), then a 1 s walk forward (the virtual pad).
+# The scene probe's state line names each cutscene begin ("kind 2 in-game cutscene"). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios cutscene-pull-probe -SeedSaves story-pack -Id i2-pull-probe
+# covers: cutscene story
+# select: probe
+role solo
+timeout 360
+start story 15 control 200
+wait 3000
+action scene 1 1
+waitlog 5 \[scene\] probe on
+action log_positions
+log A: THE GOTO PLACE (nothing starts there)
+?goto prologue-rain-cargo
+wait 4000
+action log_positions
+screenshot 01-goto
+?nolog \[scene\] probe .*\(kind 2 in-game cutscene\)
+log B: PLACED 5.5 M ALONG THE WALK HEADING
+?goto 199.56 170.73 189.5
+?waitlog 8 \[scene\] probe .*\(kind 2 in-game cutscene\)
+action log_positions
+screenshot 02-placed-5-5
+log C: PLACED 6.5 M ALONG THE WALK HEADING
+?goto 198.79 171.35 189.5
+?waitlog 8 \[scene\] probe .*\(kind 2 in-game cutscene\)
+action log_positions
+screenshot 03-placed-6-5
+log D: PLACED 3.5 M ALONG, THEN A 1 S WALK FORWARD
+?goto 201.12 169.49 189.5
+wait 1000
+?pad none 1000 ly=32767
+?waitlog 8 \[scene\] probe .*\(kind 2 in-game cutscene\)
+action log_positions
+screenshot 04-walked
+wait 3000
+action scene 1 0
+quit

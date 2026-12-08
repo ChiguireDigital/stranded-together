@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <string>
 
+#include "room_outfit_rules.hpp"
+
 namespace st::suitcol {
 
 bool Available() noexcept;       // byte checks (lazy, once, logged)
@@ -26,12 +28,24 @@ bool Enabled() noexcept;         // configured on and available
 // session with fragile_suit_colour on. GuestColour(her Sam's colour) -> the colour Fragile wears (game thread).
 void ConfigureGuestPick(bool on, const std::wstring& dir) noexcept;
 std::uint8_t GuestColour(std::uint8_t cur) noexcept;
+// GitHub issue #6 (docs/real-partner-body.md section 27.2): Fragile follows Sam's story suit. `fragile_player`: this game's
+// character is fragile_suit; `start_colour` session.ini fragile_start_colour (-1: kStartSuitRow, 0..16 a forced row).
+void ConfigureStory(bool fragile_player, int start_colour) noexcept;
+// The colour this game's Fragile wears (her self body, the look she sends) for her Sam's colour byte `cur` while her Sam
+// wears `kind`: the start row in the starting suit, GuestColour(cur) in the porter suit, what she wore last in another suit
+// (suit_colour_math.hpp StoryColour). Not a fragile_suit player: GuestColour(cur). On a host-held save guest, the first
+// ready tick of a world (its own serial) in the starting suit forgets her remembered pick (ForgetPick). Logged on change.
+std::uint8_t FragileColour(std::uint8_t cur, roomoutfit::SuitKind kind) noexcept;
+// The guest's remembered pick dropped (memory and fragile_suit_colour.txt, emptied), `why` for the log. Nothing when the
+// pick rule is off (not a host-held save guest). Never touches a save or the game server.
+void ForgetPick(const char* why) noexcept;
 // Round 15 (docs/real-partner-body.md section 40), game thread, every tick with the local player (`player` 0 when none):
 // her Sam's suit colour byte (inventory +0x4BE1) at `byte_addr`, read now as `byte_now` (-1 unreadable); `kind6` the
 // subspace kind this tick (1 kind 6, 0 other, -1 unreadable). The wardrobe's close is her pick (the colour shown counts
 // too); with `real_outfit 9` bit 1 her Sam's byte is set to her pick 1.5 s into a ready world while the wardrobe is
 // closed (at most 5 writes in 10 s, logged), on a sandboxed (redirected) save only.
-void GuestTick(std::uintptr_t player, std::uintptr_t byte_addr, int byte_now, int kind6, double now_ms) noexcept;
+// GitHub issue #6: `start_suit` her Sam wears the starting suit now: no alignment write (the pick is for the porter suit).
+void GuestTick(std::uintptr_t player, std::uintptr_t byte_addr, int byte_now, int kind6, double now_ms, bool start_suit = false) noexcept;
 void NotePick(std::uint8_t c) noexcept;     // the test action `real_outfit 4 c`: a pick
 // The test action `real_outfit 12` (hidden runs): the open wardrobe counts as if a suit colour had been previewed (a save
 // without suit colours unlocked shows none). False when the wardrobe is not open.

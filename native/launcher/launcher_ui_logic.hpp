@@ -158,6 +158,7 @@ enum class Scene {
     tools_textures_extracting, // ... extracting (progress bar, Cancel)
     tools_textures_done,       // ... extracted, edited folders listed, Check my edits report
     tools_save_backups,        // round 49 (M15 G133): Tools > Save backups, a backup picked, Restore... asked
+    play_host_fragile,         // Host: YOUR CHARACTER = Fragile (porter suit) (either player picks Sam or Fragile)
     count
 };
 int SceneCount();

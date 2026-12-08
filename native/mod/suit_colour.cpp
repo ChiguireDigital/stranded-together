@@ -469,6 +469,97 @@ std::uint8_t GuestColour(std::uint8_t cur) noexcept {
     return out;
 }
 
+// ---------------------------------------------------------------- GitHub issue #6: Fragile follows Sam's story suit
+namespace {
+struct Story {
+    bool fragile = false;                       // this game's character is fragile_suit
+    std::uint8_t start_row = kStartSuitRow;     // session.ini fragile_start_colour
+    std::uint8_t last_out = 0xFF;               // what she wore in the last start / porter / other tick of a ready world
+    bool forgot = false;                        // the session's one forget of her pick is used (ForgetPickNow)
+    std::uint8_t logged_kind = 0xFE, logged_pick = 0xFE, logged_out = 0xFE;
+} g_story;
+}  // namespace
+
+void ConfigureStory(bool fragile_player, int start_colour) noexcept {
+    AcquireSRWLockExclusive(&g_pick_lock);
+    g_story = Story{};
+    g_story.fragile = fragile_player;
+    g_story.start_row = StartRow(start_colour);
+    const std::uint8_t row = g_story.start_row;
+    ReleaseSRWLockExclusive(&g_pick_lock);
+    if (fragile_player)
+        Log("[suit] Fragile follows Sam's story suit: row %u while her Sam wears the starting suit (session.ini fragile_start_colour=%d%s), "
+            "Sam's colour or her pick in the porter suit",
+            row, start_colour, start_colour < 0 || start_colour > kGold ? ": the measured light grey" : "");
+}
+
+void ForgetPick(const char* why) noexcept {
+    AcquireSRWLockExclusive(&g_pick_lock);
+    if (!g_pick_on) {
+        ReleaseSRWLockExclusive(&g_pick_lock);
+        return;
+    }
+    const std::uint8_t was = g_pick.saved;
+    g_pick.Forget();
+    g_story.forgot = true;  // review fix: once per session (a New Game together's forget counts as it)
+    g_pick_last_out = 0xFF;
+    const std::wstring path = g_pick_path;
+    ReleaseSRWLockExclusive(&g_pick_lock);
+    bool emptied = false;
+    if (was <= kGold && !path.empty()) {
+        // her own folder (a hidden run's own output folder): emptied, so the next session starts without a pick too
+        const HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        emptied = h != INVALID_HANDLE_VALUE;
+        if (emptied) CloseHandle(h);
+    }
+    if (was <= kGold)
+        Log("[suit] guest: %s: her remembered pick %u forgotten (Fragile follows Sam's suit; the file %s)", why, was,
+            path.empty() ? "is not kept" : emptied ? "emptied" : "NOT emptied");
+    else
+        Log("[suit] guest: %s: no remembered pick (Fragile follows Sam's suit)", why);
+}
+
+std::uint8_t FragileColour(std::uint8_t cur, roomoutfit::SuitKind kind) noexcept {
+    std::uint32_t world = 0;
+    const bool ready = coop::WorldReady(&world);
+    bool forget = false;
+    AcquireSRWLockExclusive(&g_pick_lock);
+    const bool fragile = g_story.fragile;
+    // the session's first world that becomes ready with her Sam in the starting suit is a new playthrough (or its Continue):
+    // the pick she made on another save is not for it (before GuestColour, so that world does not announce the old pick
+    // first). Review fix: once per session (ForgetPickNow), not once per world: the host's reloads in Episode 1 keep her pick.
+    if (ForgetPickNow(fragile, g_pick_on, ready, kind, g_story.forgot)) {
+        g_story.forgot = true;
+        forget = true;
+    }
+    ReleaseSRWLockExclusive(&g_pick_lock);
+    if (forget) ForgetPick("her Sam wears the starting suit in this world");
+    const std::uint8_t by_rule = GuestColour(cur);
+    if (!fragile) return by_rule;
+    AcquireSRWLockExclusive(&g_pick_lock);
+    const std::uint8_t out = StoryColour(kind, by_rule, g_story.start_row, g_story.last_out);
+    if (ready) g_story.last_out = out;
+    const std::uint8_t pick = g_pick_on ? g_pick.saved : std::uint8_t{0xFF};
+    const std::uint8_t kb = static_cast<std::uint8_t>(kind);
+    const bool log = kind != roomoutfit::SuitKind::unknown &&
+                     (kb != g_story.logged_kind || out != g_story.logged_out || (kind == roomoutfit::SuitKind::start && pick != g_story.logged_pick));
+    if (log) g_story.logged_kind = kb, g_story.logged_out = out, g_story.logged_pick = pick;
+    ReleaseSRWLockExclusive(&g_pick_lock);
+    if (log) {
+        if (kind == roomoutfit::SuitKind::start) {
+            char p[48] = "no pick";
+            if (pick <= kGold) std::snprintf(p, sizeof(p), "pick %u kept for the porter suit", pick);
+            Log("[suit] her Sam wears the starting suit: Fragile in row %u (%s; her Sam's colour byte %u)", out, p, cur);
+        } else if (kind == roomoutfit::SuitKind::porter) {
+            Log("[suit] her Sam wears the porter suit: Fragile in colour %u (%s)", out,
+                pick <= kGold && out == pick ? "her pick" : "her Sam's suit colour");
+        } else {
+            Log("[suit] her Sam wears another suit: Fragile keeps colour %u", out);
+        }
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------- round 15 (section 40): the wardrobe's close is the pick,
 // her Sam's byte follows her pick
 namespace {
@@ -494,7 +585,7 @@ bool WriteByte(std::uintptr_t addr, std::uint8_t v) {
 }
 }  // namespace
 
-void GuestTick(std::uintptr_t player, std::uintptr_t byte_addr, int byte_now, int kind6, double now_ms) noexcept {
+void GuestTick(std::uintptr_t player, std::uintptr_t byte_addr, int byte_now, int kind6, double now_ms, bool start_suit) noexcept {
     if (!g_pick_on) return;
     wardrobe::State ws;
     const bool wr = wardrobe::Read(&ws);
@@ -535,7 +626,7 @@ void GuestTick(std::uintptr_t player, std::uintptr_t byte_addr, int byte_now, in
     if (ready && byte_addr && byte_addr == g_al.addr && byte_now >= 0) g_al.seen_tick = GetTickCount64();
     bool cap_now = false;
     if (g_align_on && g_pick.menu_rule && sandbox && ready && ws.open == 0 && byte_addr == g_al.addr && byte_now >= 0 && now_ms - g_al.ready_ms >= 1500) {
-        const std::uint8_t a = g_pick.Align(static_cast<std::uint8_t>(byte_now));
+        const std::uint8_t a = g_pick.Align(static_cast<std::uint8_t>(byte_now), start_suit);
         if (a != 0xFF) {
             if (g_cap.Allow(now_ms)) write = a;
             else if (!g_al.cap_logged) cap_now = g_al.cap_logged = true;

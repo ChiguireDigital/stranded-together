@@ -49,6 +49,7 @@
 #include "notice_rules.hpp"
 #include "order_timers.hpp"
 #include "story_state.hpp"
+#include "suit_colour.hpp"
 #include "title_wait.hpp"
 #include "vehicle_drive.hpp"
 #include "world_share.hpp"
@@ -719,6 +720,8 @@ void H_newworld(std::uintptr_t app, std::uintptr_t world) {
             Log("[coop] guest: New Game together #%u: her own new world starts in the sandbox (saves redirected, her saves refused, the "
                 "game server gated); she loads the host's first save once it comes",
                 ng);
+            // GitHub issue #6: a new playthrough starts in the starting suit: a pick she remembered from another save is not for it
+            suitcol::ForgetPick("New Game together");
             o_newworld(app, world);
             return;
         }
@@ -3088,6 +3091,8 @@ void BuildView(double now, bool at_title, bool in_world) {
             tl.host_phase = ui.host_state.phase;
             tl.new_game_pending = ui.have_host_state && ui.host_state.new_game_pending;
             tl.ngt_invited = ngt::GuestInvite() != 0;   // GitHub issue #3
+            tl.ngt_autostarting = ngt::GuestAutoStarting();   // GitHub issue #5
+            ngt::GuestHostStep(&tl.ngt_host_step, &tl.ngt_host_diff);
             // Kept through our own title load until the world is there: the title page fades out under it (never a flash
             // of the game's own items).
             // (A version mismatch: the label says "Game versions differ: update both games"; both builds are in the log.)

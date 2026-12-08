@@ -195,6 +195,84 @@ void Shown() {
     CHECK(WardrobeShown(true, 200, -1, 14) == 14);  // not a colour
 }
 
+// GitHub issue #6: Fragile follows her Sam's story suit; the pick is for the porter suit.
+void StorySuit() {
+    using st::roomoutfit::SuitKind;
+    // the measured start row is a neutral grey ("05 Light grey"), and the setting forces 0..16 or falls back to it
+    CHECK(kStartSuitRow == 5 && kLut[kStartSuitRow].r == kLut[kStartSuitRow].g + 2 && kLut[kStartSuitRow].g == kLut[kStartSuitRow].b);
+    CHECK(StartRow(-1) == kStartSuitRow && StartRow(17) == kStartSuitRow && StartRow(-5) == kStartSuitRow);
+    CHECK(StartRow(0) == 0 && StartRow(16) == 16 && StartRow(11) == 11);
+    // starting suit: the start row whatever her Sam's colour or her pick says
+    CHECK(StoryColour(SuitKind::start, 16, 5, 0xFF) == 5);
+    CHECK(StoryColour(SuitKind::start, 0, 11, 3) == 11);
+    // porter suit: the rule's colour (her pick, or Sam's)
+    CHECK(StoryColour(SuitKind::porter, 16, 5, 5) == 16);
+    CHECK(StoryColour(SuitKind::porter, 0, 5, 5) == 0);
+    // another suit (the private room's clothes, a switch not readable yet): what she wore last, else the rule's colour
+    CHECK(StoryColour(SuitKind::other, 16, 5, 5) == 5);
+    CHECK(StoryColour(SuitKind::unknown, 16, 5, 5) == 5);
+    CHECK(StoryColour(SuitKind::other, 7, 5, 0xFF) == 7);
+    CHECK(StoryColour(SuitKind::unknown, 7, 5, 0xFF) == 7);
+}
+
+void PickPorterOnly() {
+    GuestPick p;
+    p.menu_rule = true;
+    p.See(1, 0);
+    CHECK(p.Pick(16));
+    // the alignment writes her pick into a porter-suit Sam's byte only (the guest.log:1099 case: a MULE-suit Sam's 0 -> 16)
+    CHECK(p.Align(0) == 16);
+    CHECK(p.Align(0, false) == 16);
+    CHECK(p.Align(0, true) == 0xFF);
+    CHECK(p.Align(16, false) == 0xFF);
+    // Forget: the pick is gone (Effective then gives Sam's own colour), and says whether there was one
+    CHECK(p.Forget() && p.saved == 0xFF);
+    CHECK(p.Effective(3) == 3 && p.Align(3) == 0xFF);
+    CHECK(!p.Forget());
+    // a pick after the forget counts again
+    CHECK(p.Pick(9) && p.Effective(0) == 9);
+}
+
+// GitHub issue #6 (review fix): her pick is forgotten once per session, at its first ready starting-suit world, not at every
+// world: a pick made at story point 11 (Episode 1, the starting suit) outlives the host's reload there and reaches the porter suit
+void PickForgetOncePerSession() {
+    using st::roomoutfit::SuitKind;
+    GuestPick p;
+    p.menu_rule = true;
+    bool forgot = false;
+    // the session's first ready world, her Sam in the starting suit: forgotten (an old pick from another save)
+    CHECK(ForgetPickNow(true, true, true, SuitKind::start, forgot));
+    forgot = true;
+    p.See(1, 0);
+    CHECK(p.Pick(16));
+    // the host reloads (a new world here, still the starting suit): the pick is kept
+    CHECK(!ForgetPickNow(true, true, true, SuitKind::start, forgot));
+    p.See(2, 0);
+    CHECK(p.saved == 16);
+    // the porter suit later: her pick
+    CHECK(StoryColour(SuitKind::porter, p.Effective(0), kStartSuitRow, kStartSuitRow) == 16);
+    // not yet ready, not the starting suit, not Fragile, no pick feature: never
+    CHECK(!ForgetPickNow(true, true, false, SuitKind::start, false));
+    CHECK(!ForgetPickNow(true, true, true, SuitKind::porter, false));
+    CHECK(!ForgetPickNow(true, true, true, SuitKind::unknown, false));
+    CHECK(!ForgetPickNow(false, true, true, SuitKind::start, false));
+    CHECK(!ForgetPickNow(true, false, true, SuitKind::start, false));
+}
+
+void BodyRow() {
+    // 0..14 pass through whatever the exos does (before GitHub issue #6 a failed exos kept them off as well)
+    for (int c = 0; c <= 14; ++c) {
+        CHECK(BodyColourRow(static_cast<std::uint8_t>(c), false) == c);
+        CHECK(BodyColourRow(static_cast<std::uint8_t>(c), true) == c);
+    }
+    // silver / gold: the variable stays under the metal set (the game's rule), else the stand-in rows
+    CHECK(BodyColourRow(kSilver, true) == 0xFF && BodyColourRow(kGold, true) == 0xFF);
+    CHECK(BodyColourRow(kSilver, false) == 5 && BodyColourRow(kGold, false) == 9);
+    CHECK(MetalRow(kSilver) == 5 && MetalRow(kGold) == 9 && MetalRow(3) == 0xFF);
+    // not a colour: nothing
+    CHECK(BodyColourRow(17, false) == 0xFF && BodyColourRow(0xFF, false) == 0xFF && BodyColourRow(0xFF, true) == 0xFF);
+}
+
 void ChannelTypes() {
     // ETextureSetType values her own set's packing uses (fgl_body_suiti_v00_set: Color 1, Reflectance 4, Roughness 6 in the
     // Color texture's alpha).
@@ -269,6 +347,10 @@ int main() {
     WardrobeClose();
     Cap();
     Shown();
+    StorySuit();
+    PickPorterOnly();
+    PickForgetOncePerSession();
+    BodyRow();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

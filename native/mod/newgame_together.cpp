@@ -16,6 +16,8 @@
 #include "partner_source.hpp"
 #include "room_outfit_rules.hpp"
 #include "scene_sync.hpp"
+#include "settings_match.hpp"
+#include "settings_rules.hpp"
 #include "title_wait.hpp"
 
 namespace st::ngt {
@@ -106,6 +108,9 @@ struct State {
     bool joined = false;             // a save of the host's reached her world since (host: her RESULT ok)
     // guest
     bool invited = false;            // the invite is open (her title)
+    int invite_diff = -1;            // GitHub issue #5: the host's difficulty in the INVITE (-1: none, a v1.0.2 host)
+    double invite_ms = 0;            // when the INVITE came
+    double autostart_ms = 0;         // GitHub issue #5: her auto-start ran (0: not): the claim on the invite (R::kAutoClaimMs)
     bool flow_passed = false;
     double flow_ms = 0;
     bool costart = false;            // her world is the co-started New Game
@@ -123,6 +128,26 @@ struct State {
 };
 State g_s;
 std::uint32_t g_next_id = 0;   // host: the New Game together numbers
+// GitHub issue #5, kept outside g_s (an INVITE's ResetLocked must not wipe them). Under g_mx.
+// The guest: the host's last HOST_TITLE.
+struct HostTitleRx {
+    std::uint8_t step = 0;
+    int diff = -1;
+    double ms = -1e18;
+};
+HostTitleRx g_host_title;
+// The host: what HOST_TITLE said last on this link, and whether the partner has sent any NGT on it (a v1.0.2 partner drops HOST_TITLE
+// with a shared, 5-line decode-failure log budget: no repeats to a partner that never answered).
+struct HostTitleTx {
+    std::uint32_t gen = 0;
+    int step = 0, diff = -1;
+    double ms = 0;
+    unsigned n = 0;
+};
+HostTitleTx g_ht;
+std::uint32_t g_peer_ngt_gen = 0;
+bool g_host_watch = false;     // the host: title_wait::InstallHostWatch went in
+int g_host_last_diff = -1;     // the host: the difficulty his pages showed last (the INVITE's fallback)
 std::atomic<double> g_bday_seen_ms{-1e18};   // the birthday page's last update (menu thread)
 std::atomic<std::uintptr_t> g_bday_self{0};
 
@@ -153,6 +178,30 @@ void StageLocked(stx::NgtStage s, std::uint8_t flags = 0) noexcept { SendLocked(
 
 // Under g_mx: a New Game together runs for this game's world (the host invited for it; the guest co-started it).
 bool ActiveLocked() noexcept { return g_s.id && (g_role == 1 ? g_s.host_invited : g_s.costart); }
+
+// Under g_mx (GitHub issue #5). The guest's claim on the invite after her auto-start: H_flow and the ticket still find it, even after
+// an ABORT or the lapse rule cleared `invited` during her fade (else her title would stay faded with the start's input lock held).
+bool ClaimLocked(double now) noexcept { return g_role == 2 && g_s.autostart_ms > 0 && now - g_s.autostart_ms < R::kAutoClaimMs && !g_s.costart; }
+// The invite starts her world with the host's difficulty (her label says "Starting ..." until then, at most kAutoWaitMs).
+bool AutoCapableLocked() noexcept {
+    return g_role == 2 && g_s.invited && g_s.invite_diff >= 0 && g_cfg.newgame_together_auto && title_wait::AutoStartOk();
+}
+
+// Under g_mx (GitHub issue #5, the host): HOST_TITLE with the number his next INVITE carries.
+void SendHostTitleLocked(int step, int diff) noexcept {
+    stx::Ngt n;
+    n.op = stx::NgtOp::host_title;
+    n.ng_id = g_next_id + 1;
+    n.stage = static_cast<std::uint8_t>(stx::NgtStage::title);
+    n.reason = static_cast<std::uint8_t>(step);
+    if (diff >= 0 && diff <= 4) {
+        n.flags = stx::kNgtFlagDifficulty;
+        n.story_crc = static_cast<std::uint32_t>(diff);
+    }
+    std::uint8_t buf[stx::kHeaderSize + stx::kNgtBody];
+    const std::size_t len = stx::EncodeNgt(n, buf, sizeof(buf));
+    if (!len || !link::SendSave(buf, len)) Log("[ngt] host: NGT HOST_TITLE (%s) NOT sent (the link or its window)", stx::NgtTitleStepName(n.reason));
+}
 
 void ResetLocked() noexcept {
     const double down = g_s.link_down_since;
@@ -348,6 +397,16 @@ void Install(const Config& cfg, int role) noexcept {
         "Update slot of the birthday, HDR and SDR pages); a held birthday page waits at most %d s; adoption of the first save %s",
         Role(), static_cast<unsigned>(sizeof(kSites) / sizeof(kSites[0])) + 4, cfg.newgame_together_wait_s,
         cfg.newgame_together_adopt ? "ON (newgame_together_adopt=1)" : "off (the first save is loaded)");
+    // GitHub issue #5: the host's progress through his New Game pages goes to the guest's title (read only on his side).
+    if (role == 1) {
+        char w[160] = "";
+        g_host_watch = title_wait::InstallHostWatch(w, sizeof(w));
+        if (!g_host_watch) Log("[ngt] host: the New Game page progress for the partner's title is OFF (%s): the rest of New Game together is on", w);
+    } else {
+        Log("[ngt] guest: newgame_together_auto=%d: %s", cfg.newgame_together_auto ? 1 : 0,
+            cfg.newgame_together_auto ? "the host's INVITE starts your New Game with his difficulty (no pages)"
+                                      : "the game's own New Game dialog and pages open on your title (the v1.0.2 way)");
+    }
 }
 
 bool Takes() noexcept { return g_on.load(); }
@@ -355,6 +414,19 @@ bool Takes() noexcept { return g_on.load(); }
 void OnMessage(const stx::Ngt& m, double now) noexcept {
     if (!g_on.load()) return;
     Lock l;
+    if (g_role == 1) g_peer_ngt_gen = link::Generation();   // GitHub issue #5: the partner speaks NGT on this link
+    // GitHub issue #5: the host's progress through his New Game pages (before the id check: it never names the guest's invite)
+    if (m.op == stx::NgtOp::host_title) {
+        if (g_role != 2) return;
+        const int diff = (m.flags & stx::kNgtFlagDifficulty) && m.story_crc <= 4 ? static_cast<int>(m.story_crc) : -1;
+        if (m.reason != g_host_title.step || diff != g_host_title.diff)
+            Log("[ngt] guest: the host's New Game page: %s (difficulty %s)", stx::NgtTitleStepName(m.reason),
+                diff >= 0 ? setrules::DifficultyName(diff) : "not chosen");
+        g_host_title.step = m.reason;
+        g_host_title.diff = diff;
+        g_host_title.ms = now;
+        return;
+    }
     if (m.op == stx::NgtOp::invite) {
         if (g_role != 2) return;
         if (g_s.costart && g_s.id == m.ng_id) return;
@@ -363,8 +435,19 @@ void OnMessage(const stx::Ngt& m, double now) noexcept {
         g_s.invited = true;
         g_s.partner_stage = m.stage;
         g_s.partner_ms = now;
-        Log("[ngt] guest: the host started a New Game together (#%u, his load #%u): the game's own New Game dialog opens on your title", m.ng_id,
-            m.load_counter);
+        g_s.invite_ms = now;
+        g_s.invite_diff = (m.flags & stx::kNgtFlagDifficulty) && m.story_crc <= 4 ? static_cast<int>(m.story_crc) : -1;
+        g_host_title = HostTitleRx{};   // the pages are done: the invite's label takes over
+        if (AutoCapableLocked())
+            Log("[ngt] guest: the host started a New Game together (#%u, his load #%u, difficulty %s): your New Game starts with his "
+                "difficulty (no pages)",
+                m.ng_id, m.load_counter, setrules::DifficultyName(g_s.invite_diff));
+        else
+            Log("[ngt] guest: the host started a New Game together (#%u, his load #%u%s%s): the game's own New Game dialog opens on your title",
+                m.ng_id, m.load_counter, g_s.invite_diff < 0 ? ", no difficulty in it" : "",
+                g_s.invite_diff >= 0 && !g_cfg.newgame_together_auto ? ", newgame_together_auto=0"
+                : g_s.invite_diff >= 0                              ? ", the start's byte checks failed"
+                                                                    : "");
         return;
     }
     if (!g_s.id || m.ng_id != g_s.id) {
@@ -416,11 +499,18 @@ void Tick(double now, bool session, bool in_world) noexcept {
     const bool gs_ok = game::ReadGameState(&cur, &req);
     const bool cut = gs_ok && roomoutfit::CutsceneState(cur);
     std::uint32_t show_invite = 0;
+    int show_diff = -1;
     {
         Lock l;
         if (!up && !g_s.link_down_since) g_s.link_down_since = now;
         if (up) g_s.link_down_since = 0;
         if (g_role == 2) {
+            // GitHub issue #5: her new world started with the host's difficulty (the claim holds even if an ABORT came meanwhile)
+            if ((ev & title_wait::kInviteAutoStarted) && g_s.id && !g_s.costart) {
+                g_s.autostart_ms = now;
+                StageLocked(stx::NgtStage::title);
+                Log("[ngt] guest: auto-started for #%u: stage title (no pages; the new world comes at the fade's end)", g_s.id);
+            }
             if (g_s.invited && !g_s.costart) {
                 if (ev & title_wait::kInviteOpened) {
                     StageLocked(stx::NgtStage::title);
@@ -446,7 +536,35 @@ void Tick(double now, bool session, bool in_world) noexcept {
                 StageLocked(stx::NgtStage::declined);
                 Log("[ngt] guest: back at the title: the New Game together #%u is over", g_s.id);
             }
-            show_invite = g_s.invited && !g_s.costart ? g_s.id : 0;
+            show_invite = (g_s.invited || ClaimLocked(now)) && !g_s.costart ? g_s.id : 0;
+            show_diff = g_s.invite_diff;
+        }
+        // GitHub issue #5 (the host, at his title): HOST_TITLE on every change of his page step, repeated while on a page.
+        if (g_role == 1 && g_host_watch) {
+            int step = 0, diff = -1;
+            title_wait::HostStep(&step, &diff);
+            if (diff >= 0) g_host_last_diff = diff;
+            const std::uint32_t gen = link::Generation();
+            if (gen != g_ht.gen) {
+                g_ht = HostTitleTx{};
+                g_ht.gen = gen;
+            }
+            // Not after his INVITE (the title fades into the new world: the INVITE has told her everything) until he is back at the title.
+            if (up && !session && !g_s.host_invited && scene::PeerTakesNewGameTogether()) {
+                const bool changed = step != g_ht.step || diff != g_ht.diff;
+                const bool talks = g_peer_ngt_gen != 0 && g_peer_ngt_gen == gen;
+                const bool repeat = step != 0 && now - g_ht.ms >= R::kHostTitleRepeatMs && (talks || g_ht.n < R::kHostTitleQuietAfter);
+                if (changed || repeat) {
+                    SendHostTitleLocked(step, diff);
+                    if (changed)
+                        Log("[ngt] host: HOST_TITLE %s (difficulty %s) to the partner's title", stx::NgtTitleStepName(static_cast<std::uint8_t>(step)),
+                            diff >= 0 ? setrules::DifficultyName(diff) : "not chosen");
+                    g_ht.step = step;
+                    g_ht.diff = diff;
+                    g_ht.ms = now;
+                    ++g_ht.n;
+                }
+            }
         }
         if (g_s.id && g_s.my_stage >= 1 && g_s.my_stage <= 4 && now - g_s.my_sent_ms >= R::kHeartbeatMs)
             StageLocked(static_cast<stx::NgtStage>(g_s.my_stage));
@@ -466,11 +584,14 @@ void Tick(double now, bool session, bool in_world) noexcept {
             Log("[ngt] %s: the birthday page stopped updating while held: the hold ends (no call into the game; a press goes through)", Role());
         }
     }
-    if (g_role == 2) title_wait::SetInvite(show_invite);
+    if (g_role == 2) title_wait::SetInvite(show_invite, show_diff, g_cfg.newgame_together_auto);
 }
 
 bool HostInvite(std::uint32_t load_counter, const char** why) noexcept {
     *why = nullptr;
+    // GitHub issue #5: his difficulty for her start. His text-size accept committed profile byte 6 before this new world; the
+    // difficulty his pages showed last is the fallback (the profile read's byte checks failed).
+    const int profile = setmatch::ProfileDifficulty();
     Lock l;
     ResetLocked();
     if (g_role != 1) return *why = "not the host", false;
@@ -478,9 +599,16 @@ bool HostInvite(std::uint32_t load_counter, const char** why) noexcept {
     if (!link::GetInfo().connected) return *why = "the partner is not linked", false;
     if (!scene::PeerTakesNewGameTogether())
         return *why = "the partner does not take it (an older build, newgame_together=0 or a byte check failed there)", false;
+    const int diff = profile >= 0 ? profile : g_host_last_diff;
     g_s.id = ++g_next_id;
     g_s.host_invited = true;
-    SendLocked(stx::NgtOp::invite, static_cast<std::uint8_t>(stx::NgtStage::loading), 0, load_counter);
+    SendLocked(stx::NgtOp::invite, static_cast<std::uint8_t>(stx::NgtStage::loading), diff >= 0 ? stx::kNgtFlagDifficulty : 0, load_counter,
+               diff >= 0 ? static_cast<std::uint32_t>(diff) : 0);
+    g_host_last_diff = -1;
+    g_ht.step = 0;   // the pages are over: no step-0 message for them (the INVITE ends them on her side)
+    g_ht.diff = -1;
+    Log("[ngt] host: INVITE #%u carries your difficulty %s%s", g_s.id, diff >= 0 ? setrules::DifficultyName(diff) : "(none: she walks her own pages)",
+        diff < 0 ? "" : profile >= 0 ? " (your profile)" : " (your difficulty page)");
     return true;
 }
 
@@ -519,7 +647,22 @@ std::uint32_t HostActive() noexcept {
 
 std::uint32_t GuestInvite() noexcept {
     Lock l;
-    return g_role == 2 && g_s.invited && !g_s.costart ? g_s.id : 0;
+    return g_role == 2 && (g_s.invited || ClaimLocked(link::NowMsPrecise())) && !g_s.costart ? g_s.id : 0;
+}
+
+bool GuestAutoStarting() noexcept {
+    Lock l;
+    if (g_role != 2) return false;
+    const double now = link::NowMsPrecise();
+    if (g_s.autostart_ms > 0 && now - g_s.autostart_ms < R::kAutoClaimMs) return true;   // her fade and the new world's load
+    return !g_s.costart && AutoCapableLocked() && now - g_s.invite_ms < R::kAutoWaitMs;
+}
+
+void GuestHostStep(std::uint8_t* step, int* diff) noexcept {
+    Lock l;
+    const bool fresh = g_role == 2 && link::NowMsPrecise() - g_host_title.ms < R::kFreshMs;
+    *step = fresh ? g_host_title.step : 0;
+    *diff = fresh ? g_host_title.diff : -1;
 }
 
 void GuestFlowPassed() noexcept {
@@ -530,8 +673,9 @@ void GuestFlowPassed() noexcept {
 
 bool GuestTakeTicket(std::uint32_t* id, std::uint32_t local_serial) noexcept {
     Lock l;
-    if (g_role != 2 || !g_s.invited || g_s.costart || !g_s.flow_passed || link::NowMsPrecise() - g_s.flow_ms > 10000) return false;
-    g_s.invited = false;
+    const double now = link::NowMsPrecise();
+    if (g_role != 2 || !(g_s.invited || ClaimLocked(now)) || g_s.costart || !g_s.flow_passed || now - g_s.flow_ms > 10000) return false;
+    g_s.invited = false;   // (autostart_ms stays: the "Starting ..." label lasts through the new world's load; the claim ends with costart)
     g_s.flow_passed = false;
     g_s.costart = true;
     g_s.costart_world = false;

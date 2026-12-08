@@ -623,7 +623,7 @@ void PushMade(const Made& m) {
         lost = true;
     }
     ReleaseSRWLockExclusive(&g_lock);
-    if (lost) Log("[tex] host: a make result was lost (out of memory): the partner's look waits until the guest sends it again");
+    if (lost) Log("[tex] a make result was lost (out of memory): the partner's look waits until the partner sends it again");
 }
 
 // Host: one guest blob made here from this game's own Original pictures (never a cache), checked against its id.
@@ -1312,7 +1312,7 @@ void Worker() {
             if (pat && pat != g_pattern_built) BuildPattern(pat);
             DrainMakeQueue();   // host: the guest's ready-made blobs, made here (round 8)
             LogoTick();         // round 20: host and guest, once wanted
-            if (!g_cfg.dir.empty() && g_cfg.guest) {
+            if (!g_cfg.dir.empty() && g_cfg.own_fragile) {
                 if (watch == INVALID_HANDLE_VALUE && g_cfg.hot_reload)
                     watch = FindFirstChangeNotificationW(g_cfg.dir.c_str(), TRUE,
                                                          FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE |
@@ -1578,7 +1578,7 @@ int Variant() noexcept { return g_variant.load(); }
 
 bool OwnLook(int colour, int boots_key, Look* out) noexcept {
     if (colour < 0 || colour > 16) return false;
-    if (g_cfg.dir.empty() || !g_cfg.guest) {  // no folder (or the host: Sam's player): her own look
+    if (g_cfg.dir.empty() || !g_cfg.own_fragile) {  // no folder (or a Sam player: the folder is the Fragile player's): her own look
         *out = Look{};
         out->colour = colour;
         return true;

@@ -1,0 +1,120 @@
+# GitHub issue #5, New Game together without the guest's title pages (docs/coop-session.md "The guest's New Game pages"), on the
+# launcher's own Local test ini (newgame_together_auto=1 is the default; the launcher writes no newgame_together key), hidden:
+#   pwsh -File tools\testenv\Start-TestRun.ps1 -Scenario two-games-newgame-together-auto -SeedSaves complete-100 -GuestSeed profile-only
+# The host's difficulty is set to Hard and the guest's to Very Easy first (settings_match 1, test only), so her start with his
+# difficulty shows. The host walks his New Game pages (dialog, difficulty, a cancel back to the plain title and in again, confirm,
+# text size); after each step the guest's NEW GAME label says where he is (HOST_TITLE). His text-size accept starts his world and
+# his INVITE (with his difficulty) starts hers: no dialog, no difficulty or text-size page on her title, her difficulty becomes
+# Hard, her text size stays hers. Then the in-world prompts and the birthday hold of two-games-newgame-together (HDR / SDR and the
+# birthday stay on both games: GitHub issue #3), the opening on both. No first-save block (two-games-newgame-together has it).
+# Check enlarged: 02-guest-label-difficulty, 03-guest-label-textsize, 04-*-opening.
+# covers: launcher host-save new-game-together
+role host
+graphics low
+timeout 420
+launcherini local-test
+waitready 90
+@guest waitready 120
+waitlog 120 \[overlay\] input attached
+@guest waitlog 120 \[overlay\] input attached
+waitlog 10 \[coop\] host-held save session ON \(host
+@guest waitlog 10 \[coop\] host-held save session ON \(guest
+waitlog 10 \[config\] newgame_together=1 .*newgame_together_auto=1
+@guest waitlog 10 \[config\] newgame_together=1 .*newgame_together_auto=1
+waitlog 10 \[ngt\] New Game together ON \(host
+@guest waitlog 10 \[ngt\] New Game together ON \(guest
+waitlog 10 \[title\] host: New Game watch on
+@guest waitlog 10 \[title\] New Game together: the start with the host's difficulty is armed
+@guest waitlog 60 \[title\] boot logos skipped
+wait 22000
+waitlog 30 \[coop\] this game: build
+@guest waitlog 30 \[coop\] this game: build
+@guest pad A 150
+wait 2500
+@guest pad A 150
+wait 2500
+waitlog 30 \[link\] CONNECTED
+# ---- the difficulties before: the host Hard, the guest Very Easy (test writes of each game's own sandboxed profile)
+action settings_match 1 3
+@guest action settings_match 1 0
+waitlog 10 \[settings\] host: test: our difficulty .* -> Hard
+@guest waitlog 10 \[settings\] guest: test: our difficulty .* -> Very Easy
+wait 2000
+# ---- the host's New Game pages; the guest's label follows each step
+pad DPAD_DOWN 150
+wait 800
+pad A 150
+@guest waitnew 10 \[title\] label: .* is starting a New Game
+wait 1200
+pad DPAD_LEFT 150
+wait 800
+pad A 150
+@guest waitnew 10 \[title\] label: .* is choosing the difficulty
+wait 1500
+@guest screenshot 02-guest-label-difficulty
+# the difficulty page's cancel: the plain title, her label back to waiting; then in again
+pad B 150
+@guest waitnew 10 \[title\] label: Waiting for .* to start the game
+wait 2000
+pad A 150
+wait 2000
+pad DPAD_LEFT 150
+wait 800
+pad A 150
+@guest waitnew 10 \[title\] label: .* is choosing the difficulty
+wait 2000
+# his list opens on his profile's Hard: accepted
+pad A 150
+@guest waitnew 10 \[title\] label: .* chose Hard: confirming
+wait 1500
+pad DPAD_LEFT 150
+wait 800
+pad A 150
+@guest waitnew 10 \[title\] label: .* chose Hard; text size
+wait 1500
+@guest screenshot 03-guest-label-textsize
+pad A 150
+waitlog 30 \[coop\] host: New Game together #1: the partner is invited
+waitlog 5 \[ngt\] host: INVITE #1 carries your difficulty Hard
+@guest waitlog 15 \[title\] New Game together #1: started with .*difficulty Hard .*was Very Easy.*text size kept
+@guest waitlog 10 \[coop\] guest: New Game together #1: the title's New Game start passes the gate
+@guest waitlog 10 \[coop\] guest: New Game together #1: her own new world starts in the sandbox
+# GitHub issue #6: her remembered suit colour pick from another save is not for the new playthrough (the launcher's guest
+# is Fragile, so the pick memory is on)
+@guest waitlog 5 \[suit\] guest: New Game together: (her remembered pick [0-9]+ forgotten|no remembered pick)
+@guest nolog \[title\] New Game together #1: the game's own .*dialog is open
+@guest nolog \[ngt\] guest: the New Game together #1 declined
+@guest waitlog 30 \[settings\] guest: our difficulty changed #[0-9]+: Very Easy -> Hard
+waitlog 30 \[ngt\] host: the partner's own New Game #1 runs
+waitlog 60 \[settings\] host: difficulty compare: ours Hard, the partner's Hard: the same
+# ---- the host's prompts: the settings page (a hold first, the test action if it stays), then the birthday, decided and held
+waitlog 90 \[ngt\] page: (HDR|SDR) on
+wait 1500
+pad A 3000
+wait 2500
+until 40 6000 \[ngt\] page: Birthday on => action coop_session 10 1
+wait 2000
+until 40 2500 \[ngt\] host: the birthday page is done => pad A 150
+waitlog 5 \[ngt\] host: the birthday page is done: held for the partner
+wait 5000
+nolog \[mission\] cutscene start
+# ---- the guest's prompts
+@guest waitlog 120 \[ngt\] page: (HDR|SDR) on
+wait 1500
+@guest pad A 3000
+wait 2500
+@guest until 40 6000 \[ngt\] page: Birthday on => action coop_session 10 1
+wait 2000
+@guest until 40 2500 \[ngt\] guest: the birthday page is done => pad A 150
+@guest waitlog 5 \[ngt\] guest: the birthday page is done: not held .*together
+waitlog 10 \[ngt\] host: released \(together\)
+waitlog 30 \[mission\] cutscene start
+@guest waitlog 30 \[mission\] cutscene start
+wait 3000
+screenshot 04-host-opening
+@guest screenshot 04-guest-opening
+action coop_session 10 0
+@guest action coop_session 10 0
+@guest quit
+wait 3000
+quit

@@ -1,0 +1,66 @@
+# GitHub issue #6, run B (docs/real-partner-body.md section 9.5): the story's own suit change. The story pack's point 11
+# (Episode 1, both Sams in the starting suit, variant 2) on the launcher's own Local test files (host Sam, guest Fragile);
+# the guest picks gold (real_outfit 4 16: kept for the porter suit, Fragile stays in row 5). The host loads point 13
+# (Episode 2, the porter suit) with story_load and the guest follows (the template of two-games-story): the host sends
+# 'sam' again, the guest's partner body follows, her Fragile wears her pick 16 and the host's copy of her look says 16.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-start-suit-story -SeedSaves story-pack -GuestSeed profile-only -Id i6-start-suit-story
+# Check enlarged: 01-*-point11, 02-*-point13.
+# covers: outfit suit-colour partner-body host-save story
+role host
+graphics low
+timeout 480
+launcherini local-test
+# the extracted textures, as the launcher's textures_dir gives them: without them her gold look is never made
+# (the shared look would stay on row 5)
+textures extract
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitplayer 60
+# ---- point 11: the starting suit on both
+waitlog 30 \[outfit\] our Sam's suit: start
+waitlog 30 \[sync\] Sam's suit \(self view off\): sending 'sam_mule'
+@guest waitlog 60 \[sync\] (partner body: real 'sam_mule'|partner character now 'sam_mule')
+@guest waitlog 30 \[suit\] her Sam wears the starting suit: Fragile in row 5 \(no pick
+waitlog 60 \[sync\] partner body: real 'fragile_suit'
+@guest action real_outfit 4 16
+@guest waitlog 10 \[suit\] her Sam wears the starting suit: Fragile in row 5 \(pick 16 kept for the porter suit
+wait 3000
+action collision 3 2.5
+@guest action collision 3 2.5
+wait 2500
+screenshot 01-host-sees-guest-point11
+@guest screenshot 01-guest-sees-host-point11
+action collision 3 0
+@guest action collision 3 0
+# ---- the host loads point 13 (the porter suit); the guest follows through M1
+action story 2
+action story_load 13
+waitlog 20 \[coop\] host: in-world Load \(type 0x1, index 13
+waitlog 150 \[story\] load of manualsave13: in the world after
+@guest waitlog 180 \[coop\] guest: in the world after .* save #[2-9]
+waitlog 30 \[outfit\] our Sam's suit: porter
+waitlog 30 \[sync\] Sam's suit \(self view off\): sending 'sam' \(was 'sam_mule'\)
+# (a load drops the partner body and spawns it again for the new world: 'partner body: real' rather than a live swap)
+@guest waitlog 60 \[sync\] partner (character now 'sam' \(was 'sam_mule'\)|body: real 'sam')
+@guest waitlog 60 \[suit\] her Sam wears the porter suit: Fragile in colour 16 \(her pick\)
+waitlog 90 \[tex\] partner look #[0-9]+: colour 16,
+# the pick is kept: a porter-suit world forgets nothing
+@guest nolog \[suit\] guest: .*remembered pick 16 forgotten
+wait 3000
+action collision 3 2.5
+@guest action collision 3 2.5
+wait 3000
+screenshot 02-host-sees-guest-point13
+@guest screenshot 02-guest-sees-host-point13
+action collision 3 0
+@guest action collision 3 0
+nolog \[outfit\] .*FAULTED
+@guest nolog \[outfit\] .*FAULTED
+nolog \[suit\] .*FAULTED
+@guest nolog \[suit\] .*FAULTED
+@guest quit
+wait 3000
+quit

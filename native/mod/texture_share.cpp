@@ -38,7 +38,12 @@ constexpr std::uint64_t kRxBudgetBytes = 160ull << 20;
 
 Settings g_cfg;
 
-// ---------------------------------------------------------------- guest (sender)
+// Log wording: this game's role and the partner's ("host" / "guest"). Either one may send, receive, or both (character
+// choice: whoever plays Fragile in the porter suit sends).
+const char* Me() { return g_cfg.host ? "host" : "guest"; }
+const char* Peer() { return g_cfg.host ? "guest" : "host"; }
+
+// ---------------------------------------------------------------- the sender (this game plays Fragile)
 struct Own {
     bool have = false;
     ftex::Look look;
@@ -64,22 +69,22 @@ std::uint8_t g_out_bytes_id[32] = {};
 twire::Bucket g_bucket;
 std::uint64_t g_window_bytes = 0;      // sent in the current budget window
 double g_window_start_ms = -1;
-bool g_budget_told = false;            // the host was told (RESULT kBudget) in this window
+bool g_budget_told = false;            // the receiver was told (PAUSE) in this window
 std::uint64_t g_chunks_sent = 0, g_blobs_sent = 0;
 std::map<std::string, int> g_mismatch_retries;
 
-// ---------------------------------------------------------------- host (receiver)
+// ---------------------------------------------------------------- the receiver (the partner plays Fragile)
 SRWLOCK g_lock = SRWLOCK_INIT;  // g_partner (read by real_body on the same thread; kept for safety)
 ftex::Look g_partner;
 int g_partner_boots_style = -1;  // the newest LOOK's flags bit 0 (-1 none yet)
 int g_partner_tint = -1;         // the newest LOOK's flags bit 1 (-1 none yet)
 std::atomic<int> g_partner_logo{-1};   // the newest LOOK's flags bit 2 (-1 none yet; round 20): the link writes, the game reads
-volatile long g_own_logo = 1;    // guest: fragile_logo now (Configure, `gear 39`)
+volatile long g_own_logo = 1;    // sender: fragile_logo now (Configure, `gear 39`)
 twire::Look g_pending;
 bool g_have_pending = false;
 twire::Look g_last_look;         // the newest LOOK (tex 7 shows it again)
 bool g_have_last_look = false;
-std::uint32_t g_host_gen = 0;    // the link session the host's state belongs to
+std::uint32_t g_gen = 0;         // the link session both sides' state belongs to (older messages are dropped)
 std::uint64_t g_rx_window_bytes = 0;
 double g_rx_window_start_ms = -1;
 bool g_rx_budget_logged = false;
@@ -92,15 +97,15 @@ struct Incoming {
 std::map<std::string, Incoming> g_in;  // key: blob id hex
 std::uint64_t g_chunks_rx = 0, g_blobs_rx = 0, g_refused = 0, g_cache_hits = 0;
 bool g_table_logged = false;
-// round 8: the guest's newest RECIPE (its ready-made blobs), the blobs this game is making itself, and counters
+// round 8: the sender's newest RECIPE (its ready-made blobs), the blobs this game is making itself, and counters
 twire::Recipe g_recipe;
 bool g_have_recipe = false;
 std::map<std::string, int> g_making;   // blob id hex -> slot (only the newest LOOK's: an older look's are dropped)
 unsigned g_made_for_pending = 0;       // made here for the pending look
 std::uint64_t g_recipes_rx = 0, g_made_here = 0, g_made_fail = 0;
 std::string g_no_make_logged;
-bool g_extract_told = false;           // the host player was told once to press Extract textures
-double g_budget_rx_post_ms = -1e300;   // round 40: the host's info-log line for the guest's budget pause (once per budget window)
+bool g_extract_told = false;           // the receiving player was told once to press Extract textures
+double g_budget_rx_post_ms = -1e300;   // round 40: the receiver's info-log line for the sender's budget pause (once per budget window)
 
 std::string Hex8(const std::uint8_t* id) { return tx::Hex(id, 4); }
 
@@ -211,8 +216,8 @@ bool RxBudgetRoom(double now_ms) {
     return g_rx_window_bytes <= kRxBudgetBytes;
 }
 
-// The host's state of one guest: forgotten on a new link session (another guest may send nothing).
-void ResetHost(const char* why) {
+// The receiver's state of one partner: forgotten on a new link session (another partner may send nothing).
+void ResetReceiver(const char* why) {
     const bool had = !g_partner.Empty() || g_have_pending || g_partner_boots_style >= 0 || !g_in.empty();
     AcquireSRWLockExclusive(&g_lock);
     g_partner = ftex::Look{};
@@ -231,7 +236,7 @@ void ResetHost(const char* why) {
     }
     g_rx_window_start_ms = -1;
     g_table_logged = false;
-    if (had) Log("[tex] host: the previous guest's look, boots style and half-received textures forgotten (%s)", why);
+    if (had) Log("[tex] %s: the previous %s's look, boots style and half-received textures forgotten (%s)", Me(), Peer(), why);
 }
 
 void SendResult(const std::uint8_t id[32], std::uint8_t code) {
@@ -275,7 +280,7 @@ bool PendingMaking() {
     return false;
 }
 
-// The host player can fix "made here" failures by extracting the textures (the launcher's Extract textures): told once
+// The receiving player can fix "made here" failures by extracting the textures (the launcher's Extract textures): told once
 // per session, in the log and on the screen.
 void TellExtract(const char* why) {
     if (g_extract_told || !why) return;
@@ -285,7 +290,7 @@ void TellExtract(const char* why) {
     g_extract_told = true;
     // round 9: the launcher extracts by itself once the game is closed (its button refuses while the game runs); a game
     // update or changed Original pictures stay the player's call
-    Log("[tex] host: the partner's ready-made colours come over the link (about a minute each) because %s: %s", why,
+    Log("[tex] %s: the partner's ready-made colours come over the link (about a minute each) because %s: %s", Me(), why,
         not_extracted ? "the launcher on this PC extracts the textures by itself once the game is closed, then they are made here in about a second"
                       : "quit the game and press Extract textures in the launcher on this PC, then they are made here in about a second");
     coop::SetVehicleNotice(not_extracted ? "Fragile's colours arrive slowly until your textures are extracted: the launcher does it when the game is closed"
@@ -299,14 +304,15 @@ void TellExtract(const char* why) {
 void OnLook(const twire::Look& m) {
     const int style = (m.flags & 1u) ? 1 : 0;  // bit 0: her own boots (bootslook::Style::own)
     if (style != g_partner_boots_style)
-        Log("[tex] partner boots: %s (boot type %u%s)", style ? "her own boots (no prop), painted with the guest's boot pictures" : "Sam's boots on her feet (the prop)",
-            m.boots, m.worn ? ", worn" : "");
+        Log("[tex] partner boots: %s%s%s (boot type %u%s)", style ? "her own boots (no prop), painted with the " : "Sam's boots on her feet (the prop)",
+            style ? Peer() : "", style ? "'s boot pictures" : "", m.boots, m.worn ? ", worn" : "");
     g_partner_boots_style = style;
-    const int tint = (m.flags & 2u) ? 1 : 0;  // bit 1: the guest's v0.23 tint (for her own look: both screens the same)
-    if (tint != g_partner_tint) Log("[tex] partner tint (fragile_suit_colour on the guest): %s", tint ? "on" : "off");
+    const int tint = (m.flags & 2u) ? 1 : 0;  // bit 1: the sender's v0.23 tint (for her own look: both screens the same)
+    if (tint != g_partner_tint) Log("[tex] partner tint (fragile_suit_colour on the %s): %s", Peer(), tint ? "on" : "off");
     g_partner_tint = tint;
-    const int logo = (m.flags & 4u) ? 1 : 0;  // bit 2: the guest's fragile_logo (round 20; an older guest sends 0: BRIDGES)
-    if (logo != g_partner_logo.load(std::memory_order_relaxed)) Log("[tex] partner logo (fragile_logo on the guest): %s", logo ? "the Fragile Express logo" : "BRIDGES");
+    const int logo = (m.flags & 4u) ? 1 : 0;  // bit 2: the sender's fragile_logo (round 20; an older sender sends 0: BRIDGES)
+    if (logo != g_partner_logo.load(std::memory_order_relaxed))
+        Log("[tex] partner logo (fragile_logo on the %s): %s", Peer(), logo ? "the Fragile Express logo" : "BRIDGES");
     g_partner_logo.store(logo, std::memory_order_relaxed);
     g_last_look = m;
     g_have_last_look = true;
@@ -317,7 +323,7 @@ void OnLook(const twire::Look& m) {
         if (in_look) ++it;
         else it = g_in.erase(it);
     }
-    // and only its blobs are made here: an older look's queued makes are dropped (the guest left that colour), and the
+    // and only its blobs are made here: an older look's queued makes are dropped (the sender left that colour), and the
     // newest look never waits for them
     {
         std::uint8_t keep[twire::kMaxEntries][32];
@@ -366,8 +372,8 @@ void OnLook(const twire::Look& m) {
             std::memcpy(have.id[have.n++], e.id, 32);
             continue;
         }
-        // round 8: a ready-made blob the guest's RECIPE names is made here from this game's own Original pictures (the
-        // worker checks their identity and the SHA-256; a failure asks the guest for the blob after all)
+        // round 8: a ready-made blob the sender's RECIPE names is made here from this game's own Original pictures (the
+        // worker checks their identity and the SHA-256; a failure asks the sender for the blob after all)
         const std::string key = tx::Hex(e.id, 32);
         if (g_making.count(key)) {
             ++making;
@@ -436,7 +442,7 @@ void OnLook(const twire::Look& m) {
     if (!want.n && !making) Promote(m, static_cast<unsigned>(g_cache_hits - hits0) + in_ram);
 }
 
-// Round 8: the blobs the worker made here (MakeForPartner): stored when they matched; otherwise the guest is asked.
+// Round 8: the blobs the worker made here (MakeForPartner): stored when they matched; otherwise the sender is asked.
 // After every result the pending look is promoted once it is complete and none of ITS blobs is still being made.
 void DrainMade() {
     ftex::looks::Made d;
@@ -455,7 +461,7 @@ void DrainMade() {
         const char* sid = s >= 0 && s < static_cast<int>(tx::kSlotCount) ? tx::kSlots[s].id : "?";
         if (d.ok) {
             ++g_made_here;
-            Log("[tex] partner ready-made %s %s made here in %u ms: the same as the guest's (no transfer)%s", sid, Hex8(d.id).c_str(), d.ms,
+            Log("[tex] partner ready-made %s %s made here in %u ms: the same as the %s's (no transfer)%s", sid, Hex8(d.id).c_str(), d.ms, Peer(),
                 pending ? "" : "; no longer wanted (kept in the cache)");
             if (!pending) continue;
             ++g_made_for_pending;
@@ -482,7 +488,7 @@ void DrainMade() {
             g_have_pending = false;
             continue;
         }
-        Log("[tex] partner ready-made %s %s not made here (%s): asking the guest for it", sid, Hex8(d.id).c_str(), d.why);
+        Log("[tex] partner ready-made %s %s not made here (%s): asking the %s for it", sid, Hex8(d.id).c_str(), d.why, Peer());
         for (unsigned i = 0; i < g_pending.n; ++i) {
             const twire::LookEntry& e = g_pending.e[i];
             if (std::memcmp(e.id, d.id, 32) != 0) continue;
@@ -560,80 +566,78 @@ void OnChunk(const twire::Chunk& c) {
     if (g_have_pending && !PendingMaking() && PendingComplete()) Promote(g_pending, 0, g_made_for_pending);
 }
 
-void HostTick(double now_ms) {
-    std::uint8_t buf[twire::kMaxMessage];
-    std::size_t n = 0;
-    std::uint32_t gen = 0;
-    for (int k = 0; k < 64 && link::PopAsset(buf, sizeof(buf), n, gen); ++k) {
-        if (gen > g_host_gen) {  // a new link session: maybe another guest (player_sync's NewSession may come first)
-            if (g_host_gen) ResetHost("new link session");
-            g_host_gen = gen;
-        } else if (gen < g_host_gen) {
-            continue;  // from before the session change
-        }
-        switch (twire::PeekKind(buf, n)) {
-        case twire::Kind::look: {
-            twire::Look m;
-            if (twire::DecodeLook(buf, n, m)) OnLook(m);
-            else Log("[tex] a malformed LOOK was dropped (%zu B)", n);
-            break;
-        }
-        case twire::Kind::chunk: {
-            twire::Chunk c;
-            if (twire::DecodeChunk(buf, n, c)) OnChunk(c);
-            break;
-        }
-        case twire::Kind::recipe: {  // round 8: the LOOK that follows names ready-made blobs
-            twire::Recipe r;
-            if (twire::DecodeRecipe(buf, n, r)) {
-                g_recipe = r;
-                g_have_recipe = true;
-                ++g_recipes_rx;
-            } else {
-                Log("[tex] a malformed RECIPE was dropped (%zu B)", n);
-            }
-            break;
-        }
-        case twire::Kind::result: {  // the guest paused its sending (its budget): the previous look stays meanwhile
-            twire::Result r;
-            if (twire::DecodeResult(buf, n, r) && r.code == twire::kBudget) {
-                Log("[tex] the guest paused sending its textures (%s, %s): the previous look stays until it resumes (within 10 min)", Hex8(r.id).c_str(),
-                    twire::CodeName(r.code));
-                coop::SetVehicleNotice("Fragile's textures: your partner's newest edits arrive in a few minutes (texture budget)", false, now_ms + 8000.0);
-                if (now_ms - g_budget_rx_post_ms >= kBudgetWindowMs) {   // one RESULT per paused texture: one line a window
-                    g_budget_rx_post_ms = now_ms;
-                    nativeui::Post("Co-op: your partner's newest Fragile texture edits arrive in a few minutes");
-                }
-            }
-            break;
-        }
-        default:
-            break;
-        }
+// One message the dispatcher (Tick) routed to the receiver side.
+void OnReceiverMessage(const std::uint8_t* buf, std::size_t n, double now_ms) {
+    switch (twire::PeekKind(buf, n)) {
+    case twire::Kind::look: {
+        twire::Look m;
+        if (twire::DecodeLook(buf, n, m)) OnLook(m);
+        else Log("[tex] a malformed LOOK was dropped (%zu B)", n);
+        break;
     }
+    case twire::Kind::chunk: {
+        twire::Chunk c;
+        if (twire::DecodeChunk(buf, n, c)) OnChunk(c);
+        break;
+    }
+    case twire::Kind::recipe: {  // round 8: the LOOK that follows names ready-made blobs
+        twire::Recipe r;
+        if (twire::DecodeRecipe(buf, n, r)) {
+            g_recipe = r;
+            g_have_recipe = true;
+            ++g_recipes_rx;
+        } else {
+            Log("[tex] a malformed RECIPE was dropped (%zu B)", n);
+        }
+        break;
+    }
+    case twire::Kind::pause:     // the sender paused its sending (its budget): the previous look stays meanwhile
+    case twire::Kind::result: {  // (a v1.0.2 sender's pause: twire::Route sends a RESULT here only when this game does not send or it names the partner's blob)
+        twire::Result r;
+        const bool ok = twire::PeekKind(buf, n) == twire::Kind::pause ? twire::DecodePause(buf, n, r) : twire::DecodeResult(buf, n, r);
+        if (ok && r.code == twire::kBudget) {
+            Log("[tex] the %s paused sending its textures (%s, %s): the previous look stays until it resumes (within 10 min)", Peer(), Hex8(r.id).c_str(),
+                twire::CodeName(r.code));
+            coop::SetVehicleNotice("Fragile's textures: your partner's newest edits arrive in a few minutes (texture budget)", false, now_ms + 8000.0);
+            if (now_ms - g_budget_rx_post_ms >= kBudgetWindowMs) {   // one RESULT per paused texture: one line a window
+                g_budget_rx_post_ms = now_ms;
+                nativeui::Post("Co-op: your partner's newest Fragile texture edits arrive in a few minutes");
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+// The receiver's own work each tick, after the dispatcher. resend: `tex 7` (ftex::looks::TakeResend, taken once by Tick).
+void ReceiverTick(double now_ms, bool resend) {
     DrainMade();
     // incomplete blobs are kept 5 min for a resume, then dropped
     for (auto it = g_in.begin(); it != g_in.end();) {
         if (now_ms - it->second.last_ms > 300000) it = g_in.erase(it);
         else ++it;
     }
-    if (ftex::looks::TakeResend()) {
+    if (resend) {
         // tex 7: lets go of the partner look's RAM copies and shows the newest LOOK again: its blobs come from the disk cache
         if (!g_have_last_look) {
-            Log("[tex] host: tex 7: no look from the guest yet");
+            Log("[tex] %s: tex 7: no look from the %s yet", Me(), Peer());
         } else {
             std::vector<const std::uint8_t*> ids;
             for (unsigned i = 0; i < g_last_look.n; ++i) ids.push_back(g_last_look.e[i].id);
+            // with both players Fragile in the same ready-made colour the blobs are the same as our own (content ids):
+            // DropRam lets go of RAM copies only; our own look is built or read from the cache again when needed
             const unsigned dropped = ftex::DropRam(ids);
-            Log("[tex] host: tex 7: %u of the guest's %u blob(s) let go of from RAM (read again from the disk cache when needed); look #%u shown again",
-                dropped, g_last_look.n, g_last_look.epoch);
+            Log("[tex] %s: tex 7: %u of the %s's %u blob(s) let go of from RAM (read again from the disk cache when needed); look #%u shown again",
+                Me(), dropped, Peer(), g_last_look.n, g_last_look.epoch);
             const twire::Look again = g_last_look;
             OnLook(again);
         }
     }
 }
 
-// ---------------------------------------------------------------- guest
+// ---------------------------------------------------------------- the sender
 bool SendLook() {
     twire::Look m;
     m.epoch = ++g_epoch;
@@ -654,7 +658,7 @@ bool SendLook() {
         }
     }
     std::uint8_t buf[twire::kMaxMessage];
-    // round 8: the ready-made blobs of the look, as a RECIPE just before it (the host makes them from its own copy of
+    // round 8: the ready-made blobs of the look, as a RECIPE just before it (the receiver makes them from its own copy of
     // her Original pictures; the blobs stay here for a WANT)
     twire::Recipe rc;
     rc.epoch = m.epoch;
@@ -685,63 +689,63 @@ bool SendLook() {
     return true;
 }
 
-void GuestTick(double now_ms, bool in_world) {
-    std::uint8_t buf[twire::kMaxMessage];
-    std::size_t n = 0;
-    std::uint32_t gen = 0;
-    for (int k = 0; k < 64 && link::PopAsset(buf, sizeof(buf), n, gen); ++k) {
-        switch (twire::PeekKind(buf, n)) {
-        case twire::Kind::want: {
-            twire::IdList w;
-            if (!twire::DecodeIds(buf, n, twire::Kind::want, w) || w.epoch != g_epoch) break;
-            for (unsigned i = 0; i < w.n; ++i) {
-                bool ours = false;
-                for (std::size_t s = 0; s < g_own.look.slots.size(); ++s)
-                    if (std::memcmp(g_own.look.blob_ids.data() + 32 * s, w.id[i], 32) == 0) ours = true;
-                std::vector<std::uint8_t> b;
-                if (!ours || !ftex::BlobBytes(w.id[i], &b)) continue;
+// One message the dispatcher (Tick) routed to the sender side.
+void OnSenderMessage(const std::uint8_t* buf, std::size_t n, double now_ms) {
+    switch (twire::PeekKind(buf, n)) {
+    case twire::Kind::want: {
+        twire::IdList w;
+        if (!twire::DecodeIds(buf, n, twire::Kind::want, w) || w.epoch != g_epoch) break;
+        for (unsigned i = 0; i < w.n; ++i) {
+            bool ours = false;
+            for (std::size_t s = 0; s < g_own.look.slots.size(); ++s)
+                if (std::memcmp(g_own.look.blob_ids.data() + 32 * s, w.id[i], 32) == 0) ours = true;
+            std::vector<std::uint8_t> b;
+            if (!ours || !ftex::BlobBytes(w.id[i], &b)) continue;
+            Outgoing o;
+            std::memcpy(o.id, w.id[i], 32);
+            o.size = static_cast<std::uint32_t>(b.size());
+            o.offset = w.offset[i] < o.size ? (w.offset[i] / twire::kChunkData) * static_cast<std::uint32_t>(twire::kChunkData) : 0;
+            o.start_ms = now_ms;
+            g_out.push_back(o);
+            Log("[tex] %s wants %s (%u B from %u)", Peer(), Hex8(o.id).c_str(), o.size, o.offset);
+        }
+        break;
+    }
+    case twire::Kind::have: {
+        twire::IdList h;
+        if (twire::DecodeIds(buf, n, twire::Kind::have, h) && h.n) Log("[tex] %s has %u of the look's blob(s) cached", Peer(), h.n);
+        break;
+    }
+    case twire::Kind::result: {
+        twire::Result r;
+        if (!twire::DecodeResult(buf, n, r)) break;
+        if (r.code == twire::kOk) {
+            Log("[tex] %s: %s valid", Peer(), Hex8(r.id).c_str());
+            break;
+        }
+        Log("[tex] %s refused %s: %s", Peer(), Hex8(r.id).c_str(), twire::CodeName(r.code));
+        if (r.code == twire::kHashMismatch && g_mismatch_retries[tx::Hex(r.id, 32)]++ < 1) {
+            std::vector<std::uint8_t> b;
+            if (ftex::BlobBytes(r.id, &b)) {
                 Outgoing o;
-                std::memcpy(o.id, w.id[i], 32);
+                std::memcpy(o.id, r.id, 32);
                 o.size = static_cast<std::uint32_t>(b.size());
-                o.offset = w.offset[i] < o.size ? (w.offset[i] / twire::kChunkData) * static_cast<std::uint32_t>(twire::kChunkData) : 0;
                 o.start_ms = now_ms;
                 g_out.push_back(o);
-                Log("[tex] host wants %s (%u B from %u)", Hex8(o.id).c_str(), o.size, o.offset);
             }
-            break;
         }
-        case twire::Kind::have: {
-            twire::IdList h;
-            if (twire::DecodeIds(buf, n, twire::Kind::have, h) && h.n) Log("[tex] host has %u of the look's blob(s) cached", h.n);
-            break;
-        }
-        case twire::Kind::result: {
-            twire::Result r;
-            if (!twire::DecodeResult(buf, n, r)) break;
-            if (r.code == twire::kOk) {
-                Log("[tex] host: %s valid", Hex8(r.id).c_str());
-                break;
-            }
-            Log("[tex] host refused %s: %s", Hex8(r.id).c_str(), twire::CodeName(r.code));
-            if (r.code == twire::kHashMismatch && g_mismatch_retries[tx::Hex(r.id, 32)]++ < 1) {
-                std::vector<std::uint8_t> b;
-                if (ftex::BlobBytes(r.id, &b)) {
-                    Outgoing o;
-                    std::memcpy(o.id, r.id, 32);
-                    o.size = static_cast<std::uint32_t>(b.size());
-                    o.start_ms = now_ms;
-                    g_out.push_back(o);
-                }
-            }
-            break;
-        }
-        default:
-            break;
-        }
+        break;
     }
+    default:
+        break;
+    }
+}
+
+// The sender's own work each tick, after the dispatcher: the look and the paced pieces. resend: `tex 7`.
+void SenderTick(double now_ms, bool in_world, bool resend) {
+    std::uint8_t buf[twire::kMaxMessage];
     // the look: on every change and on each new link session
     const std::uint32_t generation = link::Generation();
-    const bool resend = ftex::looks::TakeResend();
     const bool boots_changed = (g_sent_flags & 1u) != (g_own.own_boots ? 1u : 0u) || g_sent_worn != (g_own.worn ? 1u : 0u) ||
                                g_sent_boots != static_cast<std::uint8_t>(g_own.boots < 0 || g_own.boots > 10 ? 0xFF : g_own.boots) ||
                                ((g_sent_flags & 4u) != 0) != (InterlockedCompareExchange(&g_own_logo, 0, 0) != 0);
@@ -764,16 +768,17 @@ void GuestTick(double now_ms, bool in_world) {
         g_window_bytes = 0;
         g_budget_told = false;
     }
-    if (g_window_bytes > kBudgetBytes) {  // paused (not dropped) until the next window; the host is told once
+    if (g_window_bytes > kBudgetBytes) {  // paused (not dropped) until the next window; the receiver is told once
         if (!g_budget_told) {
             g_budget_told = true;
-            Log("[tex] the texture budget (%llu MB per 10 min) is used up: sending paused for %.0f s, the host keeps the previous look",
-                static_cast<unsigned long long>(kBudgetBytes >> 20), (kBudgetWindowMs - (now_ms - g_window_start_ms)) / 1000.0);
+            Log("[tex] the texture budget (%llu MB per 10 min) is used up: sending paused for %.0f s, the %s keeps the previous look",
+                static_cast<unsigned long long>(kBudgetBytes >> 20), (kBudgetWindowMs - (now_ms - g_window_start_ms)) / 1000.0, Peer());
             for (const Outgoing& o : g_out) {
                 twire::Result r;
                 std::memcpy(r.id, o.id, 32);
                 r.code = twire::kBudget;
-                Send(buf, twire::EncodeResult(r, buf, sizeof(buf)));
+                // PAUSE, not RESULT: with both players Fragile the partner's sender side takes every RESULT (twire::Route)
+                Send(buf, twire::EncodePause(r, buf, sizeof(buf)));
             }
             coop::SetVehicleNotice("Fragile's textures: your newest edits reach your partner in a few minutes (texture budget)", false, now_ms + 8000.0);
             nativeui::Post("Co-op: your newest Fragile texture edits reach your partner in a few minutes");   // once a window (g_budget_told)
@@ -818,14 +823,68 @@ void GuestTick(double now_ms, bool in_world) {
 void Configure(const Settings& s) noexcept {
     g_cfg = s;
     InterlockedExchange(&g_own_logo, s.logo ? 1 : 0);
-    if (s.on) Log("[tex] texture sharing: %s (%s)", s.guest ? "guest: sends its look" : "host: shows the guest's look", s.guest ? (s.send ? "send on" : "textures_send=0")
-                                                                                                                                : (s.receive ? "receive on" : "textures_receive=0"));
+    if (!s.on) return;
+    Log("[tex] texture sharing (%s): %s; %s", Me(),
+        !s.sender ? "this game's character is not Fragile (porter suit): no look sent"
+        : s.send  ? "sends this game's Fragile look (send on)"
+                  : "sends this game's Fragile look without its textures (textures_send=0)",
+        !s.receiver ? "the partner's look is not shown"
+        : s.receive ? "shows the partner's Fragile look when it sends one (receive on)"
+                    : "the partner's Fragile look is refused (textures_receive=0)");
 }
+
+namespace {
+// Review fix (twire::Route's partner_id): whether a blob id belongs to our own look (sent or being sent) ...
+bool OwnBlobId(const std::uint8_t* id) {
+    for (std::size_t i = 0; i < g_own.look.slots.size() && 32 * (i + 1) <= g_own.look.blob_ids.size(); ++i)
+        if (std::memcmp(g_own.look.blob_ids.data() + 32 * i, id, 32) == 0) return true;
+    for (const Outgoing& o : g_out)
+        if (std::memcmp(o.id, id, 32) == 0) return true;
+    return false;
+}
+// ... or to the partner's (its newest LOOK, the pending one, a blob being received)
+bool PartnerBlobId(const std::uint8_t* id) {
+    for (unsigned i = 0; g_have_pending && i < g_pending.n; ++i)
+        if (std::memcmp(g_pending.e[i].id, id, 32) == 0) return true;
+    for (unsigned i = 0; g_have_last_look && i < g_last_look.n; ++i)
+        if (std::memcmp(g_last_look.e[i].id, id, 32) == 0) return true;
+    return g_in.count(tx::Hex(id, 32)) != 0;
+}
+}  // namespace
 
 void Tick(double now_ms, bool in_world) noexcept {
     if (!g_cfg.on) return;
-    if (g_cfg.guest) GuestTick(now_ms, in_world);
-    else HostTick(now_ms);
+    // ONE pop loop for both directions: the asset queue is shared, so a second loop would swallow the other side's
+    // messages. twire::Route names the side of each kind (RESULT for the sender, PAUSE for the receiver).
+    std::uint8_t buf[twire::kMaxMessage];
+    std::size_t n = 0;
+    std::uint32_t gen = 0;
+    for (int k = 0; k < 64 && link::PopAsset(buf, sizeof(buf), n, gen); ++k) {
+        if (gen > g_gen) {  // a new link session: maybe another partner (player_sync's NewSession may come first)
+            if (g_gen && g_cfg.receiver) ResetReceiver("new link session");
+            g_gen = gen;
+        } else if (gen < g_gen) {
+            continue;  // from before the session change
+        }
+        const twire::Kind kind = twire::PeekKind(buf, n);
+        std::uint8_t code = 0;
+        bool partner_id = false;
+        if (kind == twire::Kind::result) {
+            twire::Result r;
+            if (!twire::DecodeResult(buf, n, r)) continue;
+            code = r.code;
+            // review fix: with both Fragile, a v1.0.2 partner's pause (RESULT kBudget) names a blob of its own look
+            partner_id = code == twire::kBudget && g_cfg.sender && g_cfg.receiver && PartnerBlobId(r.id) && !OwnBlobId(r.id);
+        }
+        switch (twire::Route(kind, code, g_cfg.sender, g_cfg.receiver, partner_id)) {
+        case twire::Side::sender: OnSenderMessage(buf, n, now_ms); break;
+        case twire::Side::receiver: OnReceiverMessage(buf, n, now_ms); break;
+        default: break;
+        }
+    }
+    const bool resend = ftex::looks::TakeResend();  // `tex 7`: both sides act on the one request
+    if (g_cfg.receiver) ReceiverTick(now_ms, resend);
+    if (g_cfg.sender) SenderTick(now_ms, in_world, resend);
 }
 
 void SetOwnLook(bool have, const ftex::Look& look, int colour) noexcept {
@@ -847,9 +906,9 @@ void SetOwnLogo(bool on) noexcept { InterlockedExchange(&g_own_logo, on ? 1 : 0)
 int PartnerLogo() noexcept { return g_partner_logo.load(std::memory_order_relaxed); }
 
 void NewSession(std::uint32_t generation) noexcept {
-    if (!g_cfg.on || g_cfg.guest || generation <= g_host_gen) return;
-    if (g_host_gen) ResetHost("new link session");
-    g_host_gen = generation;
+    if (!g_cfg.on || generation <= g_gen) return;
+    if (g_gen && g_cfg.receiver) ResetReceiver("new link session");
+    g_gen = generation;  // the sender sends its look again on its own (link::Generation changed)
 }
 
 bool PartnerLook(ftex::Look* out) noexcept {
@@ -864,7 +923,8 @@ void LogStatus() noexcept {
     link::AssetCounts(&sent, &rx);
     Log("[tex] link: %s; messages sent %llu received %llu; chunks sent %llu (blobs %llu), chunks received %llu (blobs %llu), refused %llu, cache hits %llu, "
         "incoming %zu, outgoing %zu; recipes received %llu, made here %llu, made-here failures %llu",
-        !g_cfg.on ? "off" : g_cfg.guest ? "guest" : "host", static_cast<unsigned long long>(sent), static_cast<unsigned long long>(rx),
+        !g_cfg.on ? "off" : g_cfg.sender && g_cfg.receiver ? "sends and receives" : g_cfg.sender ? "sends" : g_cfg.receiver ? "receives" : "idle",
+        static_cast<unsigned long long>(sent), static_cast<unsigned long long>(rx),
         static_cast<unsigned long long>(g_chunks_sent), static_cast<unsigned long long>(g_blobs_sent), static_cast<unsigned long long>(g_chunks_rx),
         static_cast<unsigned long long>(g_blobs_rx), static_cast<unsigned long long>(g_refused), static_cast<unsigned long long>(g_cache_hits), g_in.size(),
         g_out.size(), static_cast<unsigned long long>(g_recipes_rx), static_cast<unsigned long long>(g_made_here), static_cast<unsigned long long>(g_made_fail));

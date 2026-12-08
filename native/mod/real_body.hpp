@@ -216,14 +216,27 @@ const bodies::Body* SelfBody() noexcept;  // the body the self view wears now (e
 void ConfigureRoomOutfit(bool black) noexcept;
 // STJ1 body_id for this player's character `base` (game thread): the room body when the room-outfit rule wants it (the
 // self view's own choice when it is on, else the same rule from the game state and Sam's variant), else base->id.
+// GitHub issue #6: a Sam whose suit is the starting suit sends the sam_mule body (session.ini partner_sam_variant=1).
 std::uint8_t LookBodyId(const bodies::Body* base, game::Entity* local) noexcept;
+void ConfigureSamVariant(bool on) noexcept;  // session.ini partner_sam_variant (default 1; 0: always the porter body, v1.0.2)
 bool SelfShown() noexcept;           // the body is shown and Sam hidden right now
 // Round 32 (docs/real-partner-body.md section 43): the local game plays a cutscene now (the state rule: Cutscene outside the
 // playable private room, InGameCutscene, Movie; with self_cutscene=2 also Sam bound to a sequence), the rising edge at
-// once, the falling one 300 ms after. Computed in Tick whether the self view is on or not. Game thread.
+// once, the falling one 300 ms after (1 s with a body that is not Sam, SetCutsceneBodies). Character choice D5: with a body
+// that is not Sam on this screen, also Sam bound to a sequence (not while riding), an unreadable game state (fails closed) and
+// a ForceCutscene window. Computed in Tick whether the self view is on or not. Any thread (an atomic copy: self_voice's job
+// threads read it).
 bool LocalCutscene() noexcept;
-// session.ini self_cutscene: 0 off, 1 the state rule (default), 2 the state rule or Sam bound to a sequence.
+// session.ini self_cutscene: 1 the state rule (default), 2 the state rule or Sam bound to a sequence for any body. 0 is
+// refused with a log line (cutscenes always show Sam).
 void ConfigureCutscene(int mode) noexcept;
+// D5 (game thread, every tick before Tick): whether our own body (the character the partner sees, and the self view) and the
+// partner's body on this screen are not Sam. Either one makes the cutscene rule stricter (see LocalCutscene).
+void SetCutsceneBodies(bool own_non_sam, bool partner_non_sam) noexcept;
+// D5 i (game thread): the mod has just committed this game to a cutscene the game has not flagged yet (cut_follow's start of
+// the host's network, a pull to the partner's trigger place): LocalCutscene is on from now for up to `ms`, so the self view
+// shows Sam and the partner body goes before the game's flags rise. `why` must be a string literal (kept, logged).
+void ForceCutscene(double ms, const char* why) noexcept;
 game::Entity* SelfEntity() noexcept;  // the self body (loading or live), nullptr when none
 // The cargo menu's Sam figure (DSPlayerAKukanEntity) while the self body stands in for it (Manage Cargo open, the
 // self view on; from the opening frames, before the body is shown), else 0. Game thread (self_voice.cpp mutes its voice).

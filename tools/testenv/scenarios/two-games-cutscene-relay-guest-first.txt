@@ -5,19 +5,25 @@
 # ~80 m away at the spawn, answers from a read-only probe of his registry (his copy: present / absent / never: the probe for a
 # phase 2) and gets one info-log line; nothing is written to his save. 15 s later the host walks in the same way: his own
 # in-game cutscene and demo, his CUTPLAN (path A), and her held set is made at that plan: both play the demo linked; after it
-# her mission goes on (node 0x77258230). Seed and run as two-games-cutscene-follow-prologue:
+# her mission goes on (node 0x77258230). With the pull on (its default) the host is pulled at her begin instead
+# (two-games-cutscene-pull-guest-first), so this run turns it off (cut_pull=0 on both): phase 1 stays covered as the path of a
+# session with the pull off, and the 3c / 3d changes of the cut relay must leave it as it was. Seed and run as
+# two-games-cutscene-follow-prologue:
 #   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-relay-guest-first -SeedSaves story-pack -GuestSeed profile-only -Id i2-relay
 # covers: cut-follow cutscene story host-save
 role host
 graphics low
 timeout 480
 launcherini local-test
+ini cut_pull=0
 start story 15 control 200
 waitlog 60 \[coop\] host: the title load returned 1
 @guest waitlog 120 \[coop\] guest: in the world after
 waitlog 60 \[vshare\] host: world ready
 @guest waitlog 60 \[vshare\] guest: world ready
 @guest waitlog 5 \[config\] cut_relay=1 cut_relay_wait_s=120
+waitlog 5 \[scene\] cut pull off \(cut_pull=0\)
+@guest waitlog 5 \[scene\] cut pull off \(cut_pull=0\)
 waitlog 5 \[scene\] cut follow on \(host: .*cut relay on
 @guest waitlog 5 \[scene\] cut relay on \(guest: the FactDatabase bool set detour in
 waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
@@ -73,6 +79,8 @@ screenshot 04-host-after
 @guest nolog \[scene\] cut relay: dropped
 @guest nolog \[scene\] cut follow: held:
 nolog \[scene\] cut follow: held:
+nolog \[scene\] cut pull: .*teleported
+@guest nolog \[scene\] cut pull: .*teleported
 nolog \[story\] jump byte check FAILED
 nolog \[story\].*FAULT
 @guest nolog \[story\].*FAULT

@@ -13,7 +13,8 @@
 //   - demo_sam_clean carries one variation of its own (apv_sam_body_suiti_v01, a darker suit
 //     texture set) that the player's suit does not: it is removed first (the game's component
 //     removal puts the original texture set back).
-// Not matched: the body variant (MULE suit, private-room wear: the body stays the porter suit),
+// Not matched here: the body variant (the sender's starting suit is another body, sam_mule, chosen by the sender's STJ1
+// body_id: GitHub issue #6; private-room wear: the body stays the porter suit),
 // the cap and glasses (separate entities), the exoskeleton / glove meshes, backpack and cargo.
 //
 // Fault-free reads (partner::mem) everywhere; every game function and offset is byte-checked once
@@ -24,6 +25,7 @@
 #include <cstdint>
 
 #include "pose_wire.hpp"
+#include "room_outfit_rules.hpp"
 
 namespace st::outfit {
 
@@ -37,6 +39,11 @@ bool ReadLocal(std::uintptr_t player, wire::Outfit* out) noexcept;
 // The local player wears the porter suit (its body variant's GUID when loaded, else its index): the
 // suit whose ArtParts (part_sam_body_suiti) demo_sam_clean also has. False when unsure.
 bool LocalWearsPorter(std::uintptr_t player) noexcept;
+// GitHub issue #6: which story suit the local player's Sam wears (room_outfit_rules.hpp SuitKind): during a clothes switch the
+// variant it is heading for (EffectiveVariant), else the loaded variant's GUID (porter 80279532-..., starting suit
+// d888897b-...), else its index. `unknown` when the player or its streaming control does not check out. A change between
+// known kinds is logged once ("[outfit] our Sam's suit: start (...)").
+roomoutfit::SuitKind LocalSuitKind(std::uintptr_t player) noexcept;
 
 // What has been done to one body (game thread). Reset (Forget) when the body goes.
 struct Dress {
@@ -48,6 +55,9 @@ struct Dress {
     std::uint8_t pending_exos = 0xFE; // the exos index wanted since pending_ms (a change waits until it holds)
     double pending_ms = 0;
     std::uint8_t want_logged_exos = 0xFE, want_logged_colour = 0xFE;
+    std::uint8_t exos_failed = 0xFE;  // the exos index our player could not give (its last try failed)
+    double exos_retry_ms = 0;         // an exos index our player cannot give is tried again after this (the colour goes on meanwhile)
+    std::uint8_t metal_logged = 0xFE; // the silver / gold stand-in row logged for this colour (GitHub issue #6)
     unsigned applies = 0;             // game calls made on this body
     unsigned colour_sets = 0;         // suit colour calls on this body (logged: a test can tell a repeat)
     double next_ms = 0;               // rate limit between changes

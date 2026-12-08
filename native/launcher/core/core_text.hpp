@@ -114,13 +114,14 @@ struct SessionIni {
     bool story_follow_quicksave = true;
     // The real partner body (docs/real-partner-body.md). my_character: the character THIS player
     // appears as on the other player's screen, an offered native/mod/body_table.cpp key; the mod
-    // sends it as STJ1 body_id. The host is always Sam: the writer puts my_character=sam for a host
-    // whatever this says (the mod does the same). "" = not written (the mod uses sam).
+    // sends it as STJ1 body_id. Either role picks (host and guest alike; both may pick the same).
+    // A host always gets the key (my_character=sam when this is ""); another role gets it only when
+    // set ("" = not written, the mod uses sam). Cutscenes show Sam whatever this says (the mod's rule).
     std::string my_character;
     std::string partner_body;         // real | holo: how the partner is drawn ("" = not written, the mod's default)
     // Self view: on this player's own screen the local Sam is shown as my_character too. Written
-    // (self_character=1) only for a non-host whose my_character is set and is not sam; the mod
-    // treats a missing key as off.
+    // (self_character=1) for any role whose my_character is set and is not sam; the mod treats a
+    // missing key as off.
     bool self_character = false;
     // Self voice (docs/audio-research.md section 9, Phase 1): auto | sam | mute (self_voice_setting.hpp). auto =
     // the mod mutes Sam's voice on this player's game when their character is not Sam. Written whenever set;
@@ -152,7 +153,7 @@ struct SessionIni {
     // on: only shots_sync=0 is written.
     bool shots_sync = true;
     // Fragile's textures (docs/textures.md): the folder of the player's edited PNGs (UTF-8, absolute; "" = not written).
-    // The launcher writes it for every session; the guest's mod reads its .manifest.txt (the host ignores it).
+    // The launcher writes it for every session; the mod of the player who is Fragile (porter suit) reads its .manifest.txt.
     std::string textures_dir;
     // Her boots (docs/textures.md, docs/real-partner-body.md section 30): "own" (her own boots, painted with the boot
     // pictures; the mod's default) or "prop" (Sam's boots on her feet). Written for host and guest; "" = not written.
@@ -181,7 +182,7 @@ std::vector<std::pair<std::string, std::string>> ParseIni(const std::string& tex
 // ---- Characters ------------------------------------------------------------------
 // The list comes from native/mod/body_table.cpp (compiled into the launcher): the bodies
 // with `offered` set, i.e. proven in game. One source of truth for the mod and the launcher.
-inline constexpr char kHostCharacter[] = "sam";   // the host is always Sam
+inline constexpr char kHostCharacter[] = "sam";   // the host's default pick (Host tab, the local test's host)
 struct CharacterChoice {
     std::string key;     // session.ini my_character (body_table key, lower case)
     std::string label;   // body_table label, shown in the launcher
@@ -192,16 +193,21 @@ bool IsOfferedCharacter(const std::string& key);    // exactly the key of an off
 std::string CharacterKeyOrSam(const std::string& key);
 std::string CharacterLabel(const std::string& key);   // CharacterKeyOrSam's label
 
-// The guest's character. A guest (Join, the local test's guest, echo and solo) plays Fragile in her
-// porter suit, and only her; every offered character comes back with the Debug option "Allow other
+// The pick, the same for every role. Each player (the host on Host and the local test's host; the
+// guest on Join, the local test's guest, echo and solo) plays Sam or Fragile in her porter suit; both
+// may pick the same one. Every other offered body comes only with the Debug option "Allow other
 // characters" (DebugOptions::allow_other_characters, launcher-only, never in session.ini).
-inline constexpr char kGuestCharacter[] = "fragile_suit";
-// The stored pick (any case) -> an offered key, or kGuestCharacter for anything else.
-std::string GuestPickOrDefault(const std::string& key);
-// The character the guest plays: kGuestCharacter with the option off, else GuestPickOrDefault(key).
-std::string GuestCharacter(const std::string& key, bool allow_others);
-// The list the launcher shows: kGuestCharacter alone, or every offered body (Sam first).
-std::vector<CharacterChoice> GuestCharacterChoices(bool allow_others);
+// Cutscenes always show Sam on both screens (the mod's rule, whatever the pick).
+inline constexpr char kGuestCharacter[] = "fragile_suit";   // the guest's default pick (Join, the local test's guest)
+// Sam or Fragile (porter suit), exactly the key: selectable without the Debug option.
+bool IsBasicCharacter(const std::string& key);
+// The stored pick (any case) -> an offered key, or `fallback` for anything else.
+std::string CharacterPickOrDefault(const std::string& key, const std::string& fallback);
+// The character a player plays: CharacterPickOrDefault(key, fallback) when that is Sam or Fragile
+// (porter suit) or the option is on; `fallback` otherwise.
+std::string PickCharacter(const std::string& key, bool allow_others, const std::string& fallback);
+// The list the launcher shows: Sam and Fragile (porter suit), or every offered body (Sam first).
+std::vector<CharacterChoice> CharacterChoices(bool allow_others);
 
 // ---- link-status.json -----------------------------------------------------------
 // link-status.json -> object, or null when it is not v1, has no state or

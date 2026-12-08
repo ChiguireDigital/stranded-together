@@ -187,6 +187,34 @@ void TestCrc() {
     CHECK(Crc32c(nullptr) == 0);
     CHECK(Crc32c("\x01") == 0xF26B8303u);
 }
+// GitHub issue #6: Sam's story suit and the body a sender sends for it.
+void TestSamSuit() {
+    CHECK(SuitKindForVariant(0) == SuitKind::porter);
+    CHECK(SuitKindForVariant(2) == SuitKind::start);
+    CHECK(SuitKindForVariant(1) == SuitKind::other && SuitKindForVariant(5) == SuitKind::other && SuitKindForVariant(7) == SuitKind::other);
+    CHECK(SuitKindForVariant(kVariantUnknown) == SuitKind::unknown);
+    // the switch's own index rule feeds it: state 1 heads for the wanted variant, state 3 already shows it
+    CHECK(SuitKindForVariant(EffectiveVariant(2, 0, kStateStream)) == SuitKind::porter);
+    CHECK(SuitKindForVariant(EffectiveVariant(0, 0, kStateWait)) == SuitKind::porter);
+    CHECK(SuitKindForVariant(EffectiveVariant(0, 2, -1)) == SuitKind::unknown);
+    // Sam (1) in the starting suit -> sam_mule (15); every other suit -> 1
+    CHECK(SamSuitBodyId(1, SuitKind::start, 0) == 15);
+    CHECK(SamSuitBodyId(1, SuitKind::porter, 15) == 1);
+    CHECK(SamSuitBodyId(1, SuitKind::other, 15) == 1);
+    // unreadable: what was sent last (no respawn on the other screen during a load)
+    CHECK(SamSuitBodyId(1, SuitKind::unknown, 15) == 15);
+    CHECK(SamSuitBodyId(1, SuitKind::unknown, 1) == 1);
+    CHECK(SamSuitBodyId(1, SuitKind::unknown, 0) == 1);
+    // other characters never change: her porter suit (16), her black suit (3), a Bridges porter (2)
+    const SuitKind kinds[] = {SuitKind::unknown, SuitKind::porter, SuitKind::start, SuitKind::other};
+    for (SuitKind k : kinds) {
+        CHECK(SamSuitBodyId(16, k, 15) == 16);
+        CHECK(SamSuitBodyId(3, k, 0) == 3);
+        CHECK(SamSuitBodyId(2, k, 1) == 2);
+    }
+    static_assert(kBodySam == 1 && kBodySamMule == 15 && kBodyFragileSuit == 16, "body table ids");
+}
+
 void TestCutscene() {
     // the state rule: Cutscene, Movie, InGameCutscene; the playable private room (PrivateRoom|Cutscene|bit39) is not one
     CHECK(!CutsceneState(0));
@@ -225,6 +253,82 @@ void TestCutscene() {
     CHECK(CutStep(w, false, 3549) == CutEvent::none && w.on);
     CHECK(CutStep(w, false, 3550) == CutEvent::end && w.last_len_ms == 550);
 }
+
+// D5 of the character choice: cutscenes never show Fragile in place of Sam, for either player, on either screen.
+void TestCutInvariant() {
+    // which bodies show Sam: his two suits only
+    CHECK(ShowsSam(kBodySam) && ShowsSam(kBodySamMule));
+    CHECK(!ShowsSam(kBodyFragileSuit) && !ShowsSam(kBodyFragile) && !ShowsSam(2) && !ShowsSam(0));
+    // the clamp: self_cutscene=0 (and a stray value) never turns the rule off
+    CHECK(ClampSelfCutscene(kSelfCutOff) == kSelfCutState && ClampSelfCutscene(-3) == kSelfCutState);
+    CHECK(ClampSelfCutscene(1) == 1 && ClampSelfCutscene(2) == 2 && ClampSelfCutscene(7) == kSelfCutBound);
+    CHECK(ClampSelfCutscene(ParseSelfCutscene("off", 1)) == kSelfCutState);
+    // the raw signal
+    CutInput in;
+    CHECK(CutRaw(in, kSelfCutState) == CutWhy::none);
+    in.gs = kGsCutscene;
+    CHECK(CutRaw(in, kSelfCutState) == CutWhy::state);
+    in.gs = kGsInGameCut | (1ull << 35);  // the prologue rain's lead-in (run 20261207-155359)
+    CHECK(CutRaw(in, kSelfCutState) == CutWhy::state);
+    in.gs = 0x8000000048ull;  // the playable private room: not a cutscene by the flags
+    CHECK(CutRaw(in, kSelfCutState) == CutWhy::none);
+    in.gs = 1ull << 20;  // InGameActing: never seen in a story scene, not in the rule
+    CHECK(CutRaw(in, kSelfCutState) == CutWhy::none);
+    // bound: counts for a non-Sam body in the default mode (also in the playable room), not while riding; any body in mode 2
+    in.gs = 0;
+    in.bound = true;
+    CHECK(CutRaw(in, kSelfCutState) == CutWhy::none);  // Sam on both bodies: the v1.0.2 rule
+    CHECK(CutRaw(in, kSelfCutBound) == CutWhy::bound);
+    in.non_sam = true;
+    CHECK(CutRaw(in, kSelfCutState) == CutWhy::bound);
+    in.gs = 0x8000000048ull;
+    CHECK(CutRaw(in, kSelfCutState) == CutWhy::bound);  // a scene in the playable room binds Sam
+    in.riding = true;
+    CHECK(CutRaw(in, kSelfCutState) == CutWhy::none);   // a vehicle or the carry binds him too
+    CHECK(CutRaw(in, kSelfCutBound) == CutWhy::bound);  // mode 2 asks for it anyway
+    in.riding = in.bound = false;
+    in.gs = kGsCutscene;
+    // forced (the mod's follow start or pull) wins, before the flags rise
+    in.forced = true;
+    CHECK(CutRaw(in, kSelfCutState) == CutWhy::forced);
+    in.gs = 0;
+    CHECK(CutRaw(in, kSelfCutState) == CutWhy::forced);
+    in.forced = false;
+    // fail closed: an unreadable state is a cutscene for a non-Sam body, nothing for Sam
+    in.read_ok = false;
+    CHECK(CutRaw(in, kSelfCutState) == CutWhy::unreadable);
+    in.non_sam = false;
+    CHECK(CutRaw(in, kSelfCutState) == CutWhy::none);
+    CHECK(CutPollBound(kSelfCutState, true) && CutPollBound(kSelfCutBound, false) && !CutPollBound(kSelfCutState, false));
+    // review fix: a poll with no answer keeps the last one for kCutBoundKeepMs, then reads not bound
+    CHECK(CutBoundNow(true, true, false, 1000, -1e18) && !CutBoundNow(true, false, true, 1000, 980));
+    CHECK(CutBoundNow(false, false, true, 1000, 980));                    // the lock busy one poll: still bound
+    CHECK(CutBoundNow(false, false, true, 1000 + kCutBoundKeepMs, 1000)); // up to the keep
+    CHECK(!CutBoundNow(false, false, true, 1001 + kCutBoundKeepMs, 1000)); // then not bound
+    CHECK(!CutBoundNow(false, true, false, 1000, 980));                   // no answer never makes a "bound"
+    CHECK(CutWhyName(CutWhy::state)[0] && CutWhyName(CutWhy::unreadable)[0]);
+    // the release hold: 1 s with a non-Sam body, 0.3 s with Sam on both
+    CHECK(CutHoldMs(false) == kCutHoldMs && CutHoldMs(true) == kCutHoldNonSamMs && kCutHoldNonSamMs >= 800);
+    CutWatch w;
+    const double h = CutHoldMs(true);
+    CHECK(CutStep(w, true, 0, h) == CutEvent::start);
+    CHECK(CutStep(w, false, 500, h) == CutEvent::none && w.on);   // a gap of 0.5 s between shots: she stays away
+    CHECK(CutStep(w, true, 700, h) == CutEvent::none && w.on);
+    CHECK(CutStep(w, false, 1699, h) == CutEvent::none && w.on);
+    CHECK(CutStep(w, false, 1700, h) == CutEvent::end && !w.on && w.last_len_ms == 1700);
+    // the partner body: hidden at once, shown again only if we hid it and the cutscene ended first
+    CHECK(PartnerCutStep(true, true, false) == PartnerCut::hide);
+    CHECK(PartnerCutStep(true, true, true) == PartnerCut::none);
+    CHECK(PartnerCutStep(false, true, true) == PartnerCut::show);
+    CHECK(PartnerCutStep(false, true, false) == PartnerCut::none);  // never shows a body somebody else hid
+    CHECK(PartnerCutStep(true, false, false) == PartnerCut::none && PartnerCutStep(false, false, true) == PartnerCut::none);
+    // the sender: a non-Sam body hides from the rising edge, Sam after the spike guard
+    CHECK(SendCutHidden(true, 0, true) && !SendCutHidden(true, 0, false));
+    CHECK(!SendCutHidden(true, 299, false) && SendCutHidden(true, kPartnerCutRemoveMs, false));
+    CHECK(!SendCutHidden(false, 5000, true));
+    // partner_cutscene_hide=0 applies to Sam only
+    CHECK(CutHideOn(true, false) && CutHideOn(false, true) && CutHideOn(true, true) && !CutHideOn(false, false));
+}
 }  // namespace
 
 int main() {
@@ -236,6 +340,8 @@ int main() {
     TestRules();
     TestCrc();
     TestCutscene();
+    TestCutInvariant();
+    TestSamSuit();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

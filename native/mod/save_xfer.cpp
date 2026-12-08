@@ -158,6 +158,7 @@ const char* NgtOpName(NgtOp o) noexcept {
         case NgtOp::stage: return "STAGE";
         case NgtOp::abort: return "ABORT";
         case NgtOp::first_save: return "FIRST_SAVE";
+        case NgtOp::host_title: return "HOST_TITLE";
     }
     return "?";
 }
@@ -172,6 +173,18 @@ const char* NgtStageName(std::uint8_t stage) noexcept {
         case NgtStage::released: return "released";
         case NgtStage::declined: return "declined";
         case NgtStage::passed: return "passed";
+    }
+    return "?";
+}
+
+const char* NgtTitleStepName(std::uint8_t step) noexcept {
+    switch (static_cast<NgtTitleStep>(step)) {
+        case NgtTitleStep::none: return "none";
+        case NgtTitleStep::dialog: return "dialog";
+        case NgtTitleStep::difficulty: return "difficulty";
+        case NgtTitleStep::confirm: return "confirm";
+        case NgtTitleStep::text_size: return "text size";
+        case NgtTitleStep::starting: return "starting";
     }
     return "?";
 }
@@ -463,9 +476,18 @@ std::size_t EncodeStory(std::uint32_t xfer_id, const Story& s, std::uint8_t* out
     return w.Done();
 }
 
+namespace {
+// GitHub issue #5: HOST_TITLE is stage 1 (the host is at his title) and carries a known title step.
+bool NgtFieldsOk(std::uint8_t op, const Ngt& n) noexcept {
+    if (op < 1 || op > kNgtOpMax || n.stage > kNgtStageMax || !n.ng_id) return false;
+    if (op == static_cast<std::uint8_t>(NgtOp::host_title) && (n.stage != 1 || n.reason > kNgtTitleStepMax)) return false;
+    return true;
+}
+}  // namespace
+
 std::size_t EncodeNgt(const Ngt& n, std::uint8_t* out, std::size_t cap) noexcept {
     const std::uint8_t op = static_cast<std::uint8_t>(n.op);
-    if (op < 1 || op > 4 || n.stage > kNgtStageMax || !n.ng_id) return 0;
+    if (!NgtFieldsOk(op, n)) return 0;
     Writer w(out, cap);
     Head(w, Kind::ngt, 0);
     w.U8(op);
@@ -594,7 +616,7 @@ bool Decode(const std::uint8_t* data, std::size_t size, Message& out) noexcept {
             n.load_counter = r.U32();
             n.flags = r.U8();
             n.story_crc = r.U32();
-            if (op < 1 || op > 4 || n.stage > kNgtStageMax || n.ng_id == 0) return false;
+            if (!NgtFieldsOk(op, n)) return false;
             n.op = static_cast<NgtOp>(op);
             break;
         }

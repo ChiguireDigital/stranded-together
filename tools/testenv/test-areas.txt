@@ -139,6 +139,8 @@ cmake/*                                none
 third_party/*                          boot
 tools/devdash/*                        none
 tools/re/*                             none
+tools/discord-setup/*                  none
+tools/voicelines/*                     none
 tools/fakepeer/*                       none
 tools/launcher/*                       none
 tools/release.ps1                      none

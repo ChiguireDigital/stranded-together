@@ -427,4 +427,22 @@ inline bool BootsRate(double percent, float* rate) noexcept {
     return true;
 }
 
+// ---------------------------------------------------------------- the teleport check (game_actions.cpp RunVerify, +0.5 s / +2 s)
+// GitHub issue #2: run 20261207-093814's snap from the ray's centre (z 500) found no ground and left Sam at z 502.59, and the
+// check said ok (it compared only the horizontal distance in mode 2). Now: within kTpCheckHorizM horizontally, and in mode 1
+// (place: a known height) within kTpCheckDzM of it; in mode 2 (snap) aimed from the ray's centre, NOT still within kTpCheckDzM of
+// that centre (in the air: the ray hit nothing). A mode 2 aimed from another height is judged horizontally only.
+inline constexpr double kTpCheckHorizM = 3.0, kTpCheckDzM = 5.0;
+enum class TpCheck : std::uint8_t { ok, off_target, in_air };
+inline TpCheck TeleportCheck(int mode, double dh, double target_z, double z, double ray_centre_z) noexcept {
+    if (!(dh < kTpCheckHorizM)) return TpCheck::off_target;
+    const double dz = z - target_z;
+    if (mode == 2) return target_z == ray_centre_z && std::fabs(dz) < kTpCheckDzM ? TpCheck::in_air : TpCheck::ok;
+    if (!(std::fabs(dz) < kTpCheckDzM)) return dz > 0 ? TpCheck::in_air : TpCheck::off_target;
+    return TpCheck::ok;
+}
+inline const char* TpCheckName(TpCheck c) noexcept {
+    return c == TpCheck::ok ? "ok" : c == TpCheck::in_air ? "NOT AT TARGET (in the air)" : "NOT AT TARGET";
+}
+
 }  // namespace st::devrules

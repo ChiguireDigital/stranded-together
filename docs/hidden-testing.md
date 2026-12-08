@@ -419,6 +419,8 @@ ini <key>=<value>            an extra session.ini line, for every game of the ru
                              cutscene_guest_skip, the story follow keys story_follow, story_follow_wait_s,
                              story_guest_lock, story_warn (round 32 D), the section keys section_follow,
                              section_hold (round 32 E), section_follow_area (round 33 S2), cut_follow (round 33 S3),
+                             the pull keys cut_pull, cut_pull_fire_s, cut_pull_lead_m, cut_pull_max_m,
+                             cut_follow_stream_s (GitHub issue #2 part A; launcher ini overrides too),
                              guest_save_refuse (round 33 S1: 0 lets a host-save guest's game save into
                              its scratch copy again; the save guard's guest scenarios set @guest ini
                              guest_save_refuse=0), the boss probe key boss_probe (round 34 P0a: needs
@@ -429,7 +431,11 @@ ini <key>=<value>            an extra session.ini line, for every game of the ru
                              the buff, dev_tools=1 or a hidden run only), the notice keys native_notices,
                              overlay_banners, startup_hint (round 40: the info-log notices, the dev banner
                              box, the start-up hint), the orders keys order_relay (round 39 G40) and
-                             order_track_mirror (round 40: her order list's show / hide follows his)
+                             order_track_mirror (round 40: her order list's show / hide follows his), the
+                             New Game together keys newgame_together, newgame_together_wait_s,
+                             newgame_together_adopt (GitHub issue #3) and newgame_together_auto (GitHub
+                             issue #5: 0 gives the guest the v1.0.2 title pages), the story suit keys
+                             partner_sam_variant and fragile_start_colour (GitHub issue #6)
                              (bt_test_real_save=1, usually as @guest ini: a hidden-run guest counts as on
                              her own real save for the BT sync, the host_save=0 legs' stand-in)
                              (testenv_core ScenarioIniKeyAllowed; a scenario
@@ -2134,6 +2140,32 @@ the checker). All three use `launcherini local-test`, `-SeedSaves complete-100 -
   screens; round 5's rule keeps pink 14). Proved in part as a held session (run `20261123-195909-tg`, steps 1-3 after
   `start story 12 control 10`); this file is not run. Note: `start story 12` cannot be a scenario's start into the private
   room: its waitworld never accepts the room (PrivateRoom counts as a scripted scene).
+
+## Sam's starting suit (GitHub issue #6)
+
+- `two-games-start-suit` (`launcherini local-test`, `textures extract`, `-SeedSaves story-pack -GuestSeed profile-only`;
+  docs/real-partner-body.md sections 9.5, 27.2, 37.5): the story pack's point 15 (prologue-rain), both Sams in the starting
+  suit, the defaults. (1) The host's `our Sam's suit: start` and `sending 'sam_mule'`, the guest's `partner body: real
+  'sam_mule'`, her `Fragile in row 5 (no pick`, her look sent and the host's copy in colour 5, both raised hoods
+  (`gear 32 6 0` on both) tinted (`dressed for her colour 5`, row 5 on her carrier, row 0 on his); stills of both screens.
+  (2) `real_outfit 4 16` (a pick) in the starting suit: `pick 16 kept for the porter suit`; her Sam's byte back to 0
+  without a pick (`real_outfit 4 0 1`) and no alignment write of 16. (3) `real_outfit 5 16` (gold on her, the shared look
+  follows): the host's `gold (16) has no exos here ...: palette row 9 instead` and `suit colour 9 set`. (4) `self_view 19
+  0` on both (the porter suit): `sending 'sam' (was 'sam_mule')`, the guest's `partner character now 'sam'`, her Fragile in
+  her pick 16, the host's carrier of her hood with the real gold exos (`exos variation 29 ... added`); `self_view 19 2`
+  back to the starting suit and `sam_mule`.
+
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-start-suit -SeedSaves story-pack -GuestSeed profile-only -Id i6-start-suit
+
+  PASS `20261207-161948-two-games-start-suit` (96 steps; the colours seen: docs/real-partner-body.md section 9.5).
+- `two-games-start-suit-story` (`launcherini local-test`, `textures extract`, the same seeds): story point 11 (both Sams in
+  the starting suit, `sam_mule`, her row 5), a gold pick kept for the porter suit, then the host's `story_load 13`: his
+  `sending 'sam' (was 'sam_mule')`, her partner body respawned as `sam` with the new world (`partner body: real 'sam'`:
+  a load respawns it, no live swap line), her `porter suit: Fragile in colour 16 (her pick)`, the host's copy of her look
+  `colour 16`, no pick forgotten. PASS `20261207-162915-two-games-start-suit-story` (48 steps). Without `textures
+  extract` her gold look is never made and the shared look stays on row 5 (`20261207-162602`).
+
+    pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-start-suit-story -SeedSaves story-pack -GuestSeed profile-only -Id i6-start-suit-story
 
 ## Her boots (round 6 T3)
 
@@ -5133,3 +5165,84 @@ The M15 review's seven fixes (docs/coop-roadmap.md M14 "Status (round 49, M15 re
 | `20261206-213232-two-games-link-stats` | steam_owner.cpp's acquisition (the fault latch on the faulted paths) through the Steam selftest, the UDP link stats | PASS, 30 steps, 71 s |
 
 Also: `tools\Test-Package.ps1` on a scratch package (`tools\package.ps1 -NoBuild -OutputRoot <scratch>`) with `-OldZip dist\StrandedTogether-0.50.0.zip`: 21/21, including the new check that neither Collect logs zip holds a fake account number (in a mod log line, a `DeathStrandingDC/<n>` path and launcher-settings.json) and the update test with a settings file the launcher accepts. The acquisition-fault restart limit is not provable in a hidden run (steamclient cannot be made to fault). Unrelated to these fixes: `st_road_rules_tests` (an untracked file of later work) fails one check on a name string.
+
+## GitHub issue #2 part A: the pull (`cutscene-pull-probe`, `two-games-cutscene-follow-prologue`; [coop-session.md](coop-session.md) "Cutscenes together")
+
+* The probe (solo, story pack point 15): `goto prologue-rain-cargo`, then place-mode `goto`s A..D across the rain
+  shelter's trigger. **`20261207-152347-cutscene-pull-probe`**: B (199.56 170.73) starts the in-game cutscene; the later
+  optional steps fail only because that cutscene runs (`goto refused: a menu, cutscene or scripted scene is running`). So
+  a placement fires the trigger: the pull uses place mode, no virtual walk.
+* Host first (two games, launcher inis, the guest stays at her spawn):
+  `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-follow-prologue -SeedSaves story-pack
+  -GuestSeed profile-only -Id i2-pull-host-first`. Checks: the guest's `cut pull: the host's cut #1 (kind 2) began`,
+  `teleported to its trigger place`, `this game's own trigger fired`; the host's CUTPLAN; her set held for his plan or made
+  into it at once (no CUTASK); linked on both; his skip; nologs: the host pulled, CUTASK sent, the host's "guest waits",
+  `did not land`, `Sam is in the air`, the usual held / released / dropped / FAULT lines.
+* **`20261207-152803`** FAIL at line 58 (`made into his plan at once`): pulled 105 m, fired after 0.1 s, but her set came
+  1 s before his plan and sent CUTASK #1 (the host answered wait); linked all the same. Fixed: no CUTASK when the pull put
+  her into his running cut; the step takes either order.
+* **`20261207-153649`** PASS (84 steps, 190 s): pulled, fired after 0.1 s, `held here for the host's plan (the pull put her
+  into his cut #1: he leads; no CUTASK)`, linked on both, `skipped here too`; the host logged `not for the guest's cut #1:
+  the partner's cutscene follows this game's own`; saves UNCHANGED, 0 game server writes, 0 Steam Cloud uploads.
+* Not run: guest first (the host pulled to her), the put-back, the far pull, the CUTASK fallback, 3a with his plan first.
+
+## GitHub issue #2 part B: guest first (`two-games-cutscene-pull-guest-first`, `two-games-cutscene-relay-guest-first`; [coop-session.md](coop-session.md) "Cutscenes together")
+
+* Guest first (two games, launcher inis, the host stays at his spawn):
+  `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-pull-guest-first,two-games-cutscene-relay-guest-first
+  -SeedSaves story-pack -GuestSeed profile-only -Id i2-pull-guest-first` (two parts: `-From 1 -Count 1`, then `-From 2
+  -Count 1`). Checks: the host's `cut pull: the guest's cut #1 (kind 2) began`, `teleported to its trigger place`, `this
+  game's own trigger fired`; her set held with CUTASK #1 or made into his plan at once (no CUTASK); his CUTPLAN; her held set
+  released at his plan; linked on both; his skip; nologs: she is pulled, his reply refused, a put-back, `did not land`,
+  `Sam is in the air`, the usual held / released / dropped / FAULT lines.
+* **`20261207-155138`** FAIL only at two optional steps (the host's `reply wait: his copy runs for his own cutscene: he
+  leads` and her answer line): his lead-in was 0.6 s shorter than hers, so his plan came first and she sent no CUTASK. A
+  failed optional step fails the run, so those steps are gone; 3b is covered by `st_scene_rules_tests` (`TestCutRelayLead`).
+* **`20261207-155359`** PASS (79 steps): the host pulled 105 m at her begin, fired after 0.1 s, his CUTPLAN, her set `made
+  into his plan at once (no CUTASK)` (the plan 0.6 s old: she waited 0 s), linked on both, `skipped here too`; saves
+  UNCHANGED, 0 game server writes, 0 Steam Cloud uploads.
+* `two-games-cutscene-relay-guest-first` now runs with `ini cut_pull=0` (phase 1 stays covered as the path with the pull
+  off; with it on the host is pulled first, which the scenario above covers). **`20261207-155533`** PASS (71 steps): held,
+  CUTASK #1, `wait (his copy: absent)`, his own walk-in 32 s later, her held set released at his plan, linked, the skip.
+* Not run: the CUTASK order after a pull (3b's `he leads` on the wire), the 3c extension past `cut_relay_wait_s`, the 3d
+  drop, the put-back, the far pull, the CUTASK fallback (and its take-over of a waiting begin pull).
+
+## Character choice: either player Sam or Fragile (`two-games-chars-swap`, `two-games-chars-same`; [real-partner-body.md](real-partner-body.md) section 5)
+
+* Two games on the launcher's own Local test files, story pack point 15 (the prologue rain, the starting suit), the picks
+  named in the scenario (`@host ini my_character=...`, `self_character=1` for a Fragile pick: the Local test's pickers
+  live in the launcher's settings, which a hidden run only reads; `LauncherIniOverrideAllowed` takes both keys):
+  `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-chars-swap,two-games-chars-same -SeedSaves
+  story-pack -GuestSeed profile-only -Id chars-mod` (two parts: `-From 1 -Count 1`, then `-From 2 -Count 1`).
+* **`20261207-165221-two-games-chars-swap`** PASS (50 steps): host Fragile with the self view, guest Sam. Each game sends
+  its pick (`'fragile_suit' (body_id 16)` / `'sam' (body_id 1)`), no `my_character=... ignored`; the host is the texture
+  sender (`look #1 sent: colour 5`, `guest has 1 of the look's blob(s) cached`), the guest the receiver (`partner look
+  ca322fc6: complete for colour 5 (... made here 1)`); the Sam guest has no remembered suit colour pick; his voice is
+  muted, hers plays. Screens: the host sees his own Fragile (light grey, blue piping) and the guest's Sam in the
+  starting suit; the guest sees her own Sam and the host's Fragile.
+* **`20261207-165416-two-games-chars-same`** PASS (55 steps): both Fragile with the self view; textures both ways at once
+  (texture_share's one dispatcher), no refusal or malformed message; gold on the guest reaches the host as colour 16
+  while his own look stays colour 5. Screens: two Fragiles on each; after the gold her Fragile is gold and his light
+  grey on both screens.
+* Both: saves unchanged, 0 game server writes, no violation, both games exit 0.
+
+## Character choice D5: cutscenes never show Fragile in place of Sam (`two-games-cutscene-fragile`; [real-partner-body.md](real-partner-body.md) sections 43.4-43.5)
+
+* `two-games-cutscene-pull-guest-first`'s route on the launcher's Local test files with both players `fragile_suit` and the
+  self view: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-fragile -SeedSaves story-pack
+  -GuestSeed profile-only -Id d5`. Both games wait for `[self] cutscene: Sam shown` and the immediate partner hide
+  (`[sync] a cutscene here: the partner body hidden at once` or `[sync] partner in a cutscene: its body hidden at once`); the
+  host's line is the pull's forced one. `nolog` has no window, so "no `[self] showing` while the cut runs" is read from the
+  logs after the run.
+* **`20261207-172347-two-games-cutscene-fragile`** PASS (75 steps): Sam shown and the partner hidden in the cutscene's first
+  tick on both games, no `[self] showing` after either cut began; screenshots `02*` / `03*` of both windows show one Sam each
+  and no Fragile. `20261207-172155` failed first (the host's `waitnew` window opened after the pull had already happened, and a
+  boot-time "state cannot be read" false alarm): both fixed.
+* **`20261207-172546-self-view-edges`** PASS (79 steps, the gameplay regression with the bound signal on for Fragile): no
+  cutscene edge in play, Fragile shown throughout. The trike was not mounted on this route, ladders and ziplines not run.
+* All: saves unchanged, 0 game server writes, no violation, every game exit 0.
+* **`20261207-173330-two-games-cutscene-fragile-host`** PASS (`two-games-cutscene-fragile-host`: the host Fragile with the
+  self view walks in, the Sam guest is pulled; `two-games-cutscene-follow-prologue`'s route): host `[self] cutscene: Sam shown
+  (state 0x800080000 ...)` and the guest's Sam body hidden at once in the same tick; guest: his Fragile body hidden at his first
+  hidden pose, then the pull's forced rule (`... the self view is off (the mod started this game's copy of a cutscene: the pull
+  ...)`). Screenshots `02` / `03` of both windows: Sams only. The host's self_voice let a cutscene talk through (`passed 1`).

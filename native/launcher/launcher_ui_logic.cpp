@@ -248,7 +248,7 @@ const char* const kSceneNames[static_cast<int>(Scene::count)] = {
     "33-play-update-failed",  "34-play-updated",        "35-about-updates",       "36-debug-test-saves",
     "37-debug-local-test",    "38-play-join-characters", "39-play-join-hologram",   "40-debug-options-characters",
     "41-debug-options-coop",  "42-debug-local-test-off", "43-tools-textures",     "44-tools-textures-extracting",
-    "45-tools-textures-done", "46-tools-save-backups",
+    "45-tools-textures-done", "46-tools-save-backups",   "47-play-host-fragile",
 };
 }  // namespace
 

@@ -1322,6 +1322,10 @@ void TestEndToEnd() {
           "wrong code: bad_code hint (verified=0), no session");
     Check(g_host_end.link.Peer().address == sn::AccountOf(kGuest) && g_host_end.link.Connected(), "host unchanged");
     wrong_end.transport.stop();
+    // The host's 4 Hz poll of the live peer must have answered true at least twice before the
+    // transports stop: wait for it, as the poll test below does. On an idle PC the steps above
+    // can finish inside one poll period, and counting at once failed with accepts_existing=1.
+    const bool polled = WaitFor([&] { return net.GetStats().accepts_existing >= 2; }, 3000);
     const lab::SteamTransportStats hs = g_host_end.transport.steam_stats(), gs = g_guest_end.transport.steam_stats();
     g_host_end.transport.stop();
     g_guest_end.transport.stop();
@@ -1329,7 +1333,7 @@ void TestEndToEnd() {
     Check(hs.faults == 0 && gs.faults == 0 && hs.bad_identity == 0, "no fault, no bad identity");
     // Accepts: the guest, its restarted session and the second guest (1251
     // each); the 4 Hz polls of the live peer (true every time) add none.
-    Check(g_accept_lines >= 2 && g_accept_lines <= 4 && net.GetStats().accepts_existing >= 2, "steam=accept logged per new session, not per poll");
+    Check(g_accept_lines >= 2 && g_accept_lines <= 4 && polled, "steam=accept logged per new session, not per poll");
     net.Drain();
     g_net = nullptr;
 }

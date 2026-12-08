@@ -2500,10 +2500,12 @@ inline CutFollowVerdict CutFollowGate(const CutFollowIn& in) {
     if (in.local_cut) return {CutFollowStep::wait, "this game plays a cutscene of its own"};
     return {CutFollowStep::start, "start"};
 }
-// The start window: kCutFollowStartMs from the plan's arrival, or from the teleport when one was made after it.
-inline bool CutFollowExpired(double rx_ms, double teleport_ms, double now) {
+// The start window: kCutFollowStartMs from the plan's arrival, or from the teleport when one was made after it. Issue #2:
+// window_ms cut_follow_stream_s instead while this game's own copy of the host's cut runs its lead-in (the pull fired for it:
+// her mission's play fact set comes seconds later and is made into the plan, CutRelayMerge).
+inline bool CutFollowExpired(double rx_ms, double teleport_ms, double now, double window_ms = kCutFollowStartMs) {
     const double from = teleport_ms > rx_ms ? teleport_ms : rx_ms;
-    return now - from > kCutFollowStartMs;
+    return now - from > window_ms;
 }
 // Review fix: what the guest does with a plan, from its own registry first (storyjump::FollowCutsceneHere, read only): the
 // network startable here -> start (no teleport); here but never startable (it runs, it has played, its wait loop without
@@ -2620,7 +2622,9 @@ inline void BossFightCutText(const char* name, int mission, char* out, std::size
 // the demo state at 243.25, the play fact at 243.44). PlanReopen opens the decision again, once per demo segment, for (a) a
 // new demo segment (a kind change into kind 1 inside the cut; never a root GUID change: sub-sequences churn inside one demo)
 // or (b) a catalogued play fact start stamped after the decision; (c) one retry of a plan whose CUTPLAN the link refused.
-// Never once a plan went out for the cut: a chained second demo stays the guest's own (its follow would wait on the first).
+// Once a plan went out for the cut, only (d) (issue #2, 3e): a catalogued play fact start after the decision of a network no plan
+// of this cut named yet (a chained second demo: cs00_s00200 runs on into the prologue's next one): at most one plan per network
+// per cut.
 enum class Reopen : std::uint8_t { none, segment, fact, retry };
 struct PlanReopenIn {
     bool decided = true;           // this cut's decision is made
@@ -2636,6 +2640,7 @@ struct PlanReopenIn {
     double begin_ms = 0;           // the decision's begin (the retry keeps it)
     bool send_failed = false;      // the last decision picked a start but its CUTPLAN did not go
     bool retried = false;          // the one retry was made this cut
+    bool fact_new_net = false;     // fact_at is the start of a network no plan of this cut named (3e)
 };
 struct PlanReopenOut {
     Reopen why = Reopen::none;
@@ -2644,7 +2649,14 @@ struct PlanReopenOut {
 };
 inline PlanReopenOut PlanReopen(const PlanReopenIn& in) {
     PlanReopenOut o;
-    if (!in.decided || !in.cut_on || in.plan_sent) return o;
+    if (!in.decided || !in.cut_on) return o;
+    if (in.plan_sent) {  // 3e: a chained demo of another network only
+        if (!in.fact_new_net || in.fact_at <= 0 || in.fact_at <= in.decided_ms) return o;
+        o.why = Reopen::fact;
+        o.begin_ms = in.fact_at;
+        o.after_s = (in.fact_at - in.decided_ms) / 1000.0;
+        return o;
+    }
     if (in.send_failed && !in.retried) return o.why = Reopen::retry, o.begin_ms = in.begin_ms, o;
     if (in.reopened && in.reopen_seg == in.seg_no) return o;  // at most one re-open per segment
     if (in.seg_no != in.decided_seg && in.seg_ms > 0) {
@@ -2682,7 +2694,8 @@ inline const char* ReopenName(Reopen r) {
 // Sam. 60 B. CUTANS (host -> guest): u32 ask_no, u8 verdict (CutAnsVerdict), u8 reason (CutAnsReason), u8 his copy
 // (CutNetHere), u8 0. 16 B.
 enum CutAnsVerdict : std::uint8_t { kAnsWait = 1, kAnsRefused = 2 };
-enum CutAnsReason : std::uint8_t { kAnsWhyNone = 0, kAnsWhyPlayed = 1, kAnsWhyArea = 2, kAnsWhyBoss = 3, kAnsWhyRow = 4, kAnsWhyOff = 5 };
+// kAnsWhyLeads (issue #2, 3b): a wait too: his copy runs for his own cut (his plan for it went out or follows)
+enum CutAnsReason : std::uint8_t { kAnsWhyNone = 0, kAnsWhyPlayed = 1, kAnsWhyArea = 2, kAnsWhyBoss = 3, kAnsWhyRow = 4, kAnsWhyOff = 5, kAnsWhyLeads = 6 };
 struct CutAskMsg {
     std::uint32_t ask_no = 0;
     std::int16_t row = -1;
@@ -2733,7 +2746,7 @@ inline bool DecodeCutAsk(const std::uint8_t* d, std::size_t size, CutAskMsg& m) 
     return CutAskOk(m);
 }
 inline std::size_t EncodeCutAns(std::uint16_t seq, const CutAnsMsg& m, std::uint8_t* out, std::size_t cap) {
-    if (!out || cap < kScnCutAnsSize || m.ask_no == 0 || (m.verdict != kAnsWait && m.verdict != kAnsRefused) || m.reason > kAnsWhyOff || m.here > 3)
+    if (!out || cap < kScnCutAnsSize || m.ask_no == 0 || (m.verdict != kAnsWait && m.verdict != kAnsRefused) || m.reason > kAnsWhyLeads || m.here > 3)
         return 0;
     std::size_t at = detail::Head(out, kScnCutAns, seq);
     detail::P32(out, at, m.ask_no);
@@ -2752,7 +2765,7 @@ inline bool DecodeCutAns(const std::uint8_t* d, std::size_t size, CutAnsMsg& m) 
     m.reason = detail::G8(d, at);
     m.here = detail::G8(d, at);
     const std::uint8_t pad = detail::G8(d, at);
-    return pad == 0 && m.ask_no != 0 && (m.verdict == kAnsWait || m.verdict == kAnsRefused) && m.reason <= kAnsWhyOff && m.here <= 3;
+    return pad == 0 && m.ask_no != 0 && (m.verdict == kAnsWait || m.verdict == kAnsRefused) && m.reason <= kAnsWhyLeads && m.here <= 3;
 }
 inline const char* CutHereName(std::uint8_t h) {
     switch (h) {
@@ -2770,6 +2783,7 @@ inline const char* CutAnsReasonText(std::uint8_t r) {
         case kAnsWhyBoss: return "a boss-fight mission's cutscene (never followed)";
         case kAnsWhyRow: return "not a catalogued demo scene on the host";
         case kAnsWhyOff: return "the host's cut follow or cut relay is off";
+        case kAnsWhyLeads: return "his copy runs for his own cutscene: he leads, his plan follows";
     }
     return "?";
 }
@@ -2811,6 +2825,13 @@ struct CutRelayReleaseIn {
     bool refused = false;          // the host's CUTANS said refused
     bool host_down = false;        // the host is down (his AREA's Knot Space / Game Over)
     int host_area = -1, local_area = -1;  // -1 unknown
+    // issue #2 (3c): the host's cutscene runs (his CUT fresh, kind != 0, same area): the timeout waits for it, up to extra_s more.
+    // A late pull's lead-in on his side (run 20261207-110514: 6.5 s from his kind 2 to his CUTPLAN) must not release her alone
+    // just before his plan comes.
+    bool host_cut = false;
+    int extra_s = 60;
+    // issue #2 (3d): she already watched this network with the host in this world (a followed run of it): never made again
+    bool followed_here = false;
 };
 struct RelayOut {
     RelayAct act = RelayAct::keep;
@@ -2820,13 +2841,40 @@ inline RelayOut CutRelayRelease(const CutRelayReleaseIn& in) {
     if (in.world_changed) return {RelayAct::drop, "her world changed under the hold (a load)"};
     if (in.host_save_coming) return {RelayAct::drop, "the host's save is on its way (a load)"};
     if (!in.session) return {RelayAct::drop, "the co-op save session ended"};
+    if (in.followed_here) return {RelayAct::drop, "she already watched it with the host in this world"};
     if (!in.link_up) return {RelayAct::replay, "the link is down"};
     if (in.refused) return {RelayAct::replay, "the host refused"};
     if (in.host_down) return {RelayAct::replay, "the host is down"};
     if (in.host_area >= 0 && in.local_area >= 0 && in.host_area != in.local_area) return {RelayAct::replay, "the host is in another area"};
-    if (in.wait_s > 0 && in.now - in.held_at > in.wait_s * 1000.0) return {RelayAct::replay, "the host did not reach it within cut_relay_wait_s"};
+    if (in.wait_s > 0 && in.now - in.held_at > in.wait_s * 1000.0) {
+        if (!in.host_cut) return {RelayAct::replay, "the host did not reach it within cut_relay_wait_s"};
+        if (in.now - in.held_at > (in.wait_s + (in.extra_s > 0 ? in.extra_s : 0)) * 1000.0)
+            return {RelayAct::replay, "the host did not reach it within cut_relay_wait_s and the extra time his cutscene got"};
+        return {RelayAct::keep, "held: the host's cutscene runs (past cut_relay_wait_s)"};
+    }
     return {RelayAct::keep, "held"};
 }
+
+// issue #2 (3d): the networks she followed (started with the host's plan) in each world (coop::LocalWorldSerial), newest kept.
+struct FollowedNets {
+    static constexpr int kMax = 8;
+    int row[kMax] = {};
+    std::uint32_t world[kMax] = {};
+    int n = 0;
+    void Add(int r, std::uint32_t w) {
+        if (r < 0 || Has(r, w)) return;
+        if (n == kMax) {
+            for (int i = 1; i < kMax; ++i) row[i - 1] = row[i], world[i - 1] = world[i];
+            --n;
+        }
+        row[n] = r, world[n] = w, ++n;
+    }
+    bool Has(int r, std::uint32_t w) const {
+        for (int i = 0; i < n; ++i)
+            if (row[i] == r && world[i] == w) return true;
+        return false;
+    }
+};
 
 // The host's answer to a CUTASK (read only: his registry probe, his area, the row).
 struct CutAskIn {
@@ -2835,6 +2883,9 @@ struct CutAskIn {
     bool boss = false;                // BossFightCutMission of the row's play fact
     CutNetHere here = CutNetHere::unknown;
     int host_area = -1, ask_area = -1;  // -1 unknown
+    // issue #2 (3b): his own cutscene runs for this network: his plan for it went out in this cut, a start of it waits for his
+    // plan, or the pull put him into her cutscene (his own copy's lead-in runs): he leads, never 'refused (his copy runs)'
+    bool leads = false;
 };
 inline CutAnsMsg CutAskVerdict(const CutAskIn& in, std::uint32_t ask_no) {
     CutAnsMsg a;
@@ -2845,10 +2896,197 @@ inline CutAnsMsg CutAskVerdict(const CutAskIn& in, std::uint32_t ask_no) {
     if (in.row < 0) return a.reason = kAnsWhyRow, a;
     if (in.boss) return a.reason = kAnsWhyBoss, a;
     if (in.host_area >= 0 && in.ask_area >= 0 && in.host_area != in.ask_area) return a.reason = kAnsWhyArea, a;
+    if (in.leads) {
+        a.verdict = kAnsWait;
+        a.reason = kAnsWhyLeads;
+        return a;
+    }
     if (in.here == CutNetHere::never) return a.reason = kAnsWhyPlayed, a;
     a.verdict = kAnsWait;
     a.reason = kAnsWhyNone;
     return a;
+}
+
+// ---------------------------------------------------------------- GitHub issue #2: the pull (1:1 cutscenes, whoever triggers)
+// (cut_follow.cpp, docs/coop-session.md "Cutscenes together", "The pull")
+//
+// A story cutscene in DS is started by a positional walk-in trigger that the trigger's own scene script runs (no mission handler
+// starts it): the in-game lead-in (kind 2), then the mission's nodes, then the demo's play fact. So when the partner's cutscene
+// begins and this game plays none, this game's Sam is put where the partner's Sam stood at that begin, kCutPullLead (0.75 m by
+// default) on along its heading (it was crossing the trigger's edge there), facing the same way: this game's own trigger fires
+// its own copy (its own mission, exactly as on a walk-in; a trigger this game's story has not armed does not fire, and nothing is
+// written but Sam's position). If no cutscene of its own begins within cut_pull_fire_s, Sam goes back where he was. The two
+// copies are then linked by the cut follow (the host's CUTPLAN; the guest's held play fact set made into it at once).
+inline constexpr double kCutPullTryMs = 1000;        // a transient refusal is tried again at 1 Hz ...
+inline constexpr double kCutPullRetryMs = 10000;     // ... for the partner's lead-in at most (from its begin), then given up
+inline constexpr double kCutPullNearM = 2.0;         // this close to the place already: its own trigger fires by itself
+inline constexpr double kCutPullPoseMs = 1500;       // the partner's pose used must be this close to its cut's begin
+inline constexpr double kCutPullHeadingMs = 1000;    // its heading: its move over the last second before the begin
+inline constexpr double kCutPullMinMoveM = 0.2;      // a smaller move has no heading (its facing is taken)
+inline constexpr double kCutPullFollowMs = 10000;    // the partner's cut began this soon after ours ended: it follows ours
+inline constexpr double kCutPullFarM = 300;          // a pull farther than this gets kCutPullFarExtraMs more to fire
+inline constexpr double kCutPullFarExtraMs = 10000;  //   (the trigger's scene streams in around the new place first)
+inline constexpr double kCutPullLandDzM = 5.0;       // the landing check: Sam within this of the place's height
+
+// The mission of a demo's play fact name: "ldf_" / "ldfn_" / "ldfp_", five digits, '_' ("ldf_00010_Cs00S00200_play": 10,
+// "ldfn_00615_demo_playing_Cs07s00800": 615). 0: not parsed (BossFightCutMission takes only ldfn_ / ldfp_).
+inline int DemoMissionId(const char* play_name) noexcept {
+    if (!play_name || std::strncmp(play_name, "ldf", 3) != 0) return 0;
+    int at = 3;
+    if (play_name[at] == 'n' || play_name[at] == 'p') ++at;
+    if (play_name[at] != '_') return 0;
+    ++at;
+    int id = 0;
+    for (int i = 0; i < 5; ++i, ++at) {
+        const char c = play_name[at];
+        if (c < '0' || c > '9') return 0;
+        id = id * 10 + (c - '0');
+    }
+    return play_name[at] == '_' ? id : 0;
+}
+// Is mission `id` in progress on this game's summary? 1 yes, 0 no, -1 unknown (id 0, no valid summary, or a full list: the
+// summary keeps at most `max` missions, so a missing one may have been cut off).
+inline int MissionInProgress(int id, bool valid, const std::uint64_t* ids, int count, int max) noexcept {
+    if (id <= 0 || !valid || !ids || count < 0 || count >= max) return -1;
+    for (int i = 0; i < count; ++i)
+        if (ids[i] == static_cast<std::uint64_t>(id)) return 1;
+    return 0;
+}
+
+enum class PullStep : std::uint8_t { go, wait, no };
+struct CutPullIn {
+    bool enabled = false;          // cut_pull=1 with the cut follow on (host_save=1, cutscene_sync=1) for this role
+    bool session = false;          // a co-op save session, this game its host or guest, in the world
+    bool link_up = false;
+    bool from_ask = false;         // the host's fallback: the guest's CUTASK (her trigger is held), not her cut's begin
+    int partner_kind = 0;          // the partner's cut: 2 an in-game cutscene (the story triggers' lead-in) pulls; 1 a cutscene
+                                   // with no lead-in does not (a death's is one too, and its root GUID names no catalogue row:
+                                   // the demo's runtime root 23495c0d is not cs00_s00200's catalogued f5f9c19d), 3 a movie, 0 none
+    bool partner_follows = false;  // the partner's cut follows ours: ours ran when it began or ended under kCutPullFollowMs before
+    bool released = false;         // from_ask: the partner's demo began after the ask (her hold ended: she plays it alone)
+    bool partner_down = false;     // the partner is down, dead, in Game Over, the Seam, Knot Space or a faint
+    bool partner_boss = false;     // the partner is in a boss battle (or the cut is a boss-fight mission's)
+    bool partner_room = false;     // the partner is in its private room
+    int partner_area = -1, local_area = -1;  // -1 unknown
+    bool place_ok = false;         // the trigger place is known (a pose of the partner's within kCutPullPoseMs of its begin)
+    double dist_m = -1;            // this game's Sam to that place (-1 unknown)
+    double max_m = 0;              // cut_pull_max_m (0: no limit)
+    int mission = -1;              // from_ask: the row's mission in progress here (MissionInProgress: 1 / 0 / -1 unknown)
+    bool local_cut = false;        // this game plays a cutscene of its own
+    bool relay_held = false;       // this game holds a demo trigger for the host (the cut relay), or follows his plan
+    bool local_boss = false;       // this game is in a boss battle
+    bool local_down = false;       // this game is down: Game Over, Knot Space, a faint (transient)
+    bool area_change = false;      // an area change or a load is under way here (transient)
+    bool carried = false;          // this game's Sam rides as a passenger (transient)
+    int placement = 0;             // game::PlacementGate: 0 yes, 1 not yet (a menu, asleep, a save), 2 the game has Sam, 3 off
+    double age_ms = 0;             // since the partner's begin (from_ask: since the ask)
+    double give_up_ms = kCutPullRetryMs;  // a transient refusal is given up after this
+};
+struct CutPullVerdict {
+    PullStep step = PullStep::no;
+    const char* why = "";
+};
+// The partner's area for the pull's gate (CutPullIn::partner_area; -1 unknown: the gate does not refuse for it). The guest
+// (role 2): the host's fresh AREA. The host: a CUTASK's area (hers at the hold), else her fresh DOWN's (review fix: an up DOWN
+// names her area, so a pull at her cut's begin is refused while she is in another area: the host is never put at her
+// coordinates in his own area), else unknown (an older guest while up).
+inline int CutPullPartnerArea(int role, std::uint16_t host_area, bool from_ask, int ask_area, std::uint16_t guest_area) {
+    if (role == 2) return host_area == kNoArea ? -1 : host_area;
+    if (from_ask && ask_area >= 0) return ask_area;
+    return guest_area == kNoArea ? -1 : guest_area;
+}
+// The pull's gate: no (final, logged once), wait (transient: tried again at 1 Hz until give_up_ms, then no), go.
+inline CutPullVerdict CutPullGate(const CutPullIn& in) {
+    if (!in.enabled) return {PullStep::no, "cut_pull is off"};
+    if (!in.session) return {PullStep::no, "no co-op save session in the world"};
+    if (!in.link_up) return {PullStep::no, "no link"};
+    if (!in.from_ask) {
+        if (in.partner_follows) return {PullStep::no, "the partner's cutscene follows this game's own"};
+        if (in.partner_kind == 1)
+            return {PullStep::no, "a cutscene with no in-game lead-in (a death's is one too; a story demo of this kind is linked by the plan or the held trigger)"};
+        if (in.partner_kind != 2) return {PullStep::no, "not an in-game cutscene (a movie, or none)"};
+    } else if (in.mission == 0) {
+        return {PullStep::no, "its mission is not in progress here (this game's story is elsewhere)"};
+    } else if (in.released) {
+        return {PullStep::no, "the partner plays it alone now (its hold ended)"};
+    }
+    if (in.partner_down) return {PullStep::no, "the partner is down (death, Game Over, the Seam, Knot Space or a faint)"};
+    if (in.partner_boss) return {PullStep::no, "the partner is in a boss battle"};
+    if (in.partner_room) return {PullStep::no, "the partner is in its private room"};
+    if (in.partner_area >= 0 && in.local_area >= 0 && in.partner_area != in.local_area) return {PullStep::no, "the partner is in another area"};
+    if (!in.place_ok) return {PullStep::no, "the partner's place at its cutscene's begin is not known"};
+    if (in.local_cut) return {PullStep::no, "this game plays a cutscene of its own"};
+    if (in.relay_held) return {PullStep::no, "this game holds a cutscene for the partner or follows its plan"};
+    if (in.local_boss) return {PullStep::no, "this game is in a boss battle"};
+    if (in.placement == 3) return {PullStep::no, "the teleport is off (a byte check)"};
+    if (in.dist_m >= 0 && in.dist_m < kCutPullNearM) return {PullStep::no, "Sam is at the place already (his own trigger decides)"};
+    if (in.max_m > 0 && in.dist_m > in.max_m) return {PullStep::no, "the place is farther than cut_pull_max_m"};
+    const char* wait = in.dist_m < 0       ? "Sam's position is not known"
+                       : in.area_change    ? "an area change or a load is under way"
+                       : in.local_down     ? "this game is down (Game Over, Knot Space or a faint)"
+                       : in.carried        ? "Sam rides as a passenger"
+                       : in.placement == 1 ? "Sam cannot be placed yet (a menu, asleep, or a save)"
+                       : in.placement == 2 ? "the game has Sam (a load, a vehicle, a sequence or a warp)"
+                                           : nullptr;
+    if (!wait) return {PullStep::go, "go"};
+    if (in.age_ms > in.give_up_ms) return {PullStep::no, wait};
+    return {PullStep::wait, wait};
+}
+
+// Where the pull puts Sam: the partner's pose at its cut's begin, lead_m on along its heading (its move over the second before;
+// a move under kCutPullMinMoveM: its facing, yaw being its right row's angle, so forward is (-sin, cos)), facing that way, at
+// its height (TeleportMode::place probes the ground 2 m around it).
+struct CutPullPlaceOut {
+    double pos[3] = {};
+    double face[2] = {0, 1};
+    bool from_move = false;
+};
+inline CutPullPlaceOut CutPullPlace(const double (&begin)[3], const double (&before)[3], bool have_before, float yaw, double lead_m) {
+    CutPullPlaceOut o;
+    double fx = -std::sin(static_cast<double>(yaw)), fy = std::cos(static_cast<double>(yaw));
+    if (have_before) {
+        const double dx = begin[0] - before[0], dy = begin[1] - before[1];
+        const double d = std::sqrt(dx * dx + dy * dy);
+        if (d >= kCutPullMinMoveM && std::isfinite(d)) fx = dx / d, fy = dy / d, o.from_move = true;
+    }
+    if (!(lead_m > 0) || !std::isfinite(lead_m)) lead_m = 0;
+    o.pos[0] = begin[0] + fx * lead_m;
+    o.pos[1] = begin[1] + fy * lead_m;
+    o.pos[2] = begin[2];
+    o.face[0] = fx, o.face[1] = fy;
+    return o;
+}
+// The host's fallback: does a CUTASK that arrived at ask_ms belong to the partner's cut that began at begin_ms (and ended at
+// end_ms, 0 still on)? Yes when it came while that cut ran or at most 2 s after it ended, and that cut began at most 30 s before
+// (run 20261207-110514: her cut began at 46.250, CUTASK at 52.813, her cut over at 53.157). Else CUTASK's own position is used.
+inline bool CutPullLink(double ask_ms, double begin_ms, double end_ms, bool on) {
+    if (begin_ms <= 0 || ask_ms < begin_ms || ask_ms - begin_ms > 30000) return false;
+    if (on) return true;
+    return end_ms > 0 && ask_ms <= end_ms + 2000;
+}
+// After the placement: fired (a cutscene of this game's own began), back (none within fire_s, +kCutPullFarExtraMs for a far
+// pull: Sam goes back where he was), or wait.
+enum class PullWatch : std::uint8_t { wait, fired, back };
+inline PullWatch CutPullWatch(double now, double placed_ms, int fire_s, double dist_m, bool local_cut_began) {
+    if (local_cut_began) return PullWatch::fired;
+    const double window = fire_s * 1000.0 + (dist_m > kCutPullFarM ? kCutPullFarExtraMs : 0);
+    return now - placed_ms > window ? PullWatch::back : PullWatch::wait;
+}
+// The landing (the pull's and the cut follow's teleport, place mode at a known height): Sam within kCutPullLandDzM of it.
+inline bool LandedOk(double target_z, double z) { return std::isfinite(z) && std::fabs(z - target_z) <= kCutPullLandDzM; }
+
+// 3a (the guest): her mission's set of a demo's play fact while the host's plan for that network is open (received within
+// cut_follow_stream_s, not started here yet) is made into that follow at once: no CUTASK (the host leads, his plan is here).
+struct CutRelayMergeIn {
+    bool plan = false;             // a plan of the host's was received (the newest)
+    bool same_net = false;         // for the held set's network and play fact
+    bool started = false;          // its follow already started here (its own fact set is the mod's)
+    double plan_rx_ms = 0, now = 0;
+    int stream_s = 15;             // cut_follow_stream_s
+    bool plan_cut_on = false;      // 3b: the plan's cut still runs on the host (his CUT fresh with that number): no age limit
+};
+inline bool CutRelayMerge(const CutRelayMergeIn& in) {
+    return in.plan && in.same_net && !in.started && (in.plan_cut_on || in.now - in.plan_rx_ms <= in.stream_s * 1000.0);
 }
 
 }  // namespace st::scenerules

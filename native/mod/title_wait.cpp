@@ -13,6 +13,7 @@
 #include "link.hpp"
 #include "log.hpp"
 #include "partner_source.hpp"
+#include "settings_rules.hpp"
 
 namespace st::title_wait {
 namespace {
@@ -47,6 +48,25 @@ constexpr std::uintptr_t kUiTitleState = 0x2D0, kTitleLabelsDirty = 0x81;   // s
 constexpr std::uintptr_t kOpenDialog = 0x14327B4A0;
 constexpr std::uintptr_t kDialogOkBranch = 0x14327B0D0;
 constexpr std::uintptr_t kTmfMenuPanel = 0xA8, kTmfDifficultyPanel = 0xB0, kTmfDialogPanel = 0xC0;
+// GitHub issue #5 (docs/coop-session.md "New Game together"): the rest of the New Game pages, all panels of this one title menu.
+// The dialog's OK 0x14327A370: kind 1|3 -> 0x14327B0D0 (the difficulty list +0xE8, selected at profile byte 6); kind 2 (the
+// difficulty's confirm) -> the text-size panel +0xB8 and its list +0xF0. The difficulty accept 0x143279DA0 opens confirm kind 2 and
+// keeps the list index (= the difficulty 0..4) at +0x131. The text-size accept 0x143279DD0 is the New Game start: a cue
+// 0x143284870(this, [this+0x110]), the root fade 0x141B56940([this+0xA0], [[this+0x50]+0xD0], 1), start type +0x130 = 1, the
+// UI input lock 0x14300E240(UI, 0x63ED7512), profile byte 6 = +0x131 (0x142DCF930), the text size (profile byte 0x23), then a
+// tail jump to the settings save 0x142DCDAB0. The fade's end calls OnStartGameFlowImpl (coop_session H_flow): the lock released,
+// _l000_area00 / ds_world with +0x130 == 1. The dialog kind is in the title state +0x83 (0x14327B4A0's write).
+constexpr std::uintptr_t kOnDialogOk = 0x14327A370;
+constexpr std::uintptr_t kOnAcceptDifficulty = 0x143279DA0;
+constexpr std::uintptr_t kOnAcceptFontSize = 0x143279DD0;
+constexpr std::uintptr_t kStartCue = 0x143284870, kRootFade = 0x141B56940, kGetUi = 0x1430125A0, kInputLock = 0x14300E240;
+constexpr std::uintptr_t kProfileGetter = 0x142DD4170, kProfileSet = 0x142DCF930, kSettingsSave = 0x142DCDAB0;
+constexpr std::uintptr_t kProfileGlobal = 0x147BE6A48, kProfileOff = 0x260, kProfileBytes = 0xA0;
+constexpr std::uint32_t kStartLockId = 0x63ED7512;
+constexpr std::uint8_t kProfileDifficulty = 6, kProfileTextSize = 0x23;
+constexpr std::uintptr_t kTmfTextPanel = 0xB8, kTmfStartType = 0x130, kTmfChosenDifficulty = 0x131;
+constexpr std::uintptr_t kTmfStartCueArg = 0x110, kTmfRoot = 0xA0, kResFadeArg = 0xD0;
+constexpr std::uintptr_t kStateDialogKind = 0x83;
 
 // The boot logos (DSUISplashScreenMenuFunction, the page before the title page; docs/coop-session.md "The guest's title
 // screen"): its Update's state 0 holds the game's own "skip the whole splash" branch (0x1432787CC: a platform check that
@@ -113,6 +133,37 @@ constexpr Site kInviteSites[] = {
     {kOpenDialog,     "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 0F B6 F2 48 8B D9", "open the title dialog"},
     {kDialogOkBranch, "40 53 48 83 EC 20 48 8B D9 33 D2 48 8B 89 A8 00 00 00 E8 69 B7 8D FE 48 8B 8B B0 00 00 00 B2 01", "the dialog's OK branch (panel offsets)"},
 };
+// GitHub issue #5, the host's watch of his own New Game pages (read only): the panel offsets, the dialog kind's field, +0x130 / +0x131.
+// A mismatch leaves only the HOST_TITLE progress off.
+constexpr Site kHostSites[] = {
+    {kOpenDialog,         "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 0F B6 F2 48 8B D9 E8 DB 70 D9 FF B2 01 "
+                          "4C 8B 80 D0 02 00 00 41 88 B0 83 00 00 00 41 C6 80 82 00 00 00 01 48 8B 8B C0 00 00 00", "open the title dialog (kind -> state +0x83)"},
+    {kOnDialogOk,         "48 89 5C 24 08 57 48 83 EC 20 48 8B F9 E8 1E 82 D9 FF 48 8B 98 D0 02 00 00 0F B6 93 83 00 00 00 8D 42 FF A8 FD "
+                          "0F 84 8F 01 00 00 80 FA 02 75 6B 48 8B 8F B0 00 00 00 33 D2 E8 A2 C4 8D FE 48 8B 8F B8 00 00 00 B2 01", "the dialog's OK (kinds, panels)"},
+    {kOnAcceptDifficulty, "40 53 48 83 EC 20 B2 02 48 8B D9 E8 F0 16 00 00 48 8B 8B E8 00 00 00 E8 34 CF 8C FE 88 83 31 01 00 00 48 83 C4 20 5B C3",
+                          "the difficulty accept (+0x131)"},
+    {kOnAcceptFontSize,   "48 89 5C 24 10 57 48 83 EC 20 48 8B 91 10 01 00 00 48 8B F9 E8 87 AA 00 00 48 8B 57 50 41 B0 01 48 8B 8F A0 00 00 00 "
+                          "48 8B 92 D0 00 00 00 E8 3D CB 8D FE C6 87 30 01 00 00 01 E8 91 87 D9 FF BA 12 75 ED 63 48 8B C8 E8 24 44 D9 FF "
+                          "E8 4F A3 B5 FF 44 0F B6 87 31 01 00 00", "the text-size accept (+0x130 / +0x131)"},
+    {kUiGlobalsRead,      "48 8B 05 68 DB BE 04 48 85 C0 75 1B", "UI globals (title menu state)"},
+};
+// GitHub issue #5, the guest's start with the host's difficulty: the text-size accept's own start without its text-size lines. Every
+// call target is taken from these checked bytes (RipTarget below). A mismatch leaves the v1.0.2 dialog path.
+constexpr Site kAutoSites[] = {
+    {kOnAcceptFontSize, "48 89 5C 24 10 57 48 83 EC 20 48 8B 91 10 01 00 00 48 8B F9 E8 87 AA 00 00 48 8B 57 50 41 B0 01 48 8B 8F A0 00 00 00 "
+                        "48 8B 92 D0 00 00 00 E8 3D CB 8D FE C6 87 30 01 00 00 01 E8 91 87 D9 FF BA 12 75 ED 63 48 8B C8 E8 24 44 D9 FF "
+                        "E8 4F A3 B5 FF 44 0F B6 87 31 01 00 00 B2 06 48 8B C8 48 8B D8 E8 FA 5A B5 FF 48 8B 8F F0 00 00 00 E8 AE CE 8C FE "
+                        "44 0F B6 C0 B2 23 48 8B CB E8 E0 5A B5 FF B2 23 48 8B CB E8 A6 15 B5 FF 48 8B CB 48 8B 5C 24 38 48 83 C4 20 5F "
+                        "E9 44 3C B5 FF", "the text-size accept 0x143279DD0 (the New Game start)"},
+    {kStartCue,         "48 8B 05 81 1D 51 02 48 8B 88 E0 00 00 00 48 89 51 40 C6 41 48 01 C3", "the start cue 0x143284870"},
+    {kRootFade,         "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 30 48 8B", "the root fade 0x141B56940"},
+    {kInputLock,        "48 89 5C 24 08 57 48 83 EC 20 8B DA 48 8B F9 E8", "the UI input lock 0x14300E240"},
+    {kProfileGetter,    "48 8B 05 ?? ?? ?? ?? 48 05 60 02 00 00 C3", "the profile getter 0x142DD4170"},
+    {kProfileSet,       "48 8B 81 A0 00 00 00 0F B6 D2 44 38 04 10 74 12 44 88 04 10 48 8B 05 FD 70 E1 04 C6 80 9D 06 00 00 01 C3",
+                        "the profile byte set 0x142DCF930"},
+    {kSettingsSave,     "48 83 EC 28 48 8B 0D 8D 8F E1 04 E8 60 A2 7B 00 48 8B 0D 81 8F E1 04", "the settings save 0x142DCDAB0"},
+    {kUiGlobalsRead,    "48 8B 05 68 DB BE 04 48 85 C0 75 1B", "UI globals"},
+};
 // clang-format on
 
 // ---------------------------------------------------------------- function types and state
@@ -134,6 +185,12 @@ FnHandler o_continue = nullptr, o_newgame = nullptr, o_loadslot = nullptr;
 FnSplashUpdate o_splash = nullptr;
 bool g_installed = false;
 bool g_observing = false;                  // InstallObserver: the title menu's Update hook only watches (hidden runs' quickstart)
+bool g_tmf_hooked = false;                 // the title menu's Update hook is in (Install, InstallObserver or InstallHostWatch: one hook)
+bool g_skip_tried = false;                 // InstallSkip ran (once per game, whoever asked first)
+bool g_host_watch = false;                 // GitHub issue #5: the host's own New Game pages are watched (InstallHostWatch)
+std::atomic<int> g_host_step{0};           // ... the step (stx::NgtTitleStep) and the chosen difficulty (-1 none): menu -> game thread
+std::atomic<int> g_host_diff{-1};
+int g_host_logged_step = -1, g_host_logged_diff = -2;   // menu thread: the last step logged
 std::atomic<double> g_page_since_ms{0};    // the current title page's first update (link::NowMsPrecise; 0 = none yet)
 std::atomic<bool> g_skip_armed{false};     // the boot-logo skip is in and not used yet
 std::atomic<int> g_skip_result{0};         // 0 not tried, 1 skipped, -1 faulted, -2 not taken (the splash not in its first state)
@@ -183,11 +240,28 @@ std::atomic<unsigned> g_ignored{0};       // presses on the label ignored
 std::atomic<unsigned> g_hidden_count{0};
 std::atomic<unsigned> g_faults{0};
 // GitHub issue #3 (New Game together). g_invite: game thread -> menu thread; g_inv_events: menu thread -> game thread (bits).
-std::atomic<std::uint32_t> g_invite{0};
+// GitHub issue #5: g_invite packs the id (low 32 bits), the host's difficulty + 1 (bits 32..39, 0 = none) and newgame_together_auto
+// (bit 40), so the menu thread never sees an id with another invite's difficulty.
+std::atomic<std::uint64_t> g_invite{0};
 std::atomic<unsigned> g_inv_events{0};
 bool g_dialog_ok = false;            // kInviteSites passed (Install)
+bool g_auto_ok = false;              // GitHub issue #5: kAutoSites passed (Install)
+struct Invite {
+    std::uint32_t id = 0;
+    int diff = -1;
+    bool key = false;
+};
+Invite LoadInvite() noexcept {
+    const std::uint64_t v = g_invite.load();
+    Invite i;
+    i.id = static_cast<std::uint32_t>(v);
+    i.diff = static_cast<int>((v >> 32) & 0xFF) - 1;
+    i.key = ((v >> 40) & 1) != 0;
+    return i;
+}
 // Menu thread only:
-std::uint32_t g_dialog_for = 0;      // the invite our dialog was opened for (once per invite)
+std::uint32_t g_dialog_for = 0;      // the invite our dialog was opened (or the auto-start ran) for (once per invite)
+std::uint32_t g_auto_for = 0;        // GitHub issue #5: the invite her auto-start ran for (a later NEW GAME press is ignored)
 bool g_inv_open = false;             // the dialog (or the pages after it) is up for the invite, not back on the plain title yet
 double g_plain_since = 0;            // since when the plain title has been on screen again (0: not now)
 
@@ -417,11 +491,12 @@ void Revalidate(std::uintptr_t self, std::uintptr_t list, TmfState& s, double ga
 }
 
 void InviteStep(std::uintptr_t self, double now) noexcept;   // GitHub issue #3 (below)
+void HostWatchStep(std::uintptr_t self) noexcept;            // GitHub issue #5 (below)
 
 void H_tmf(std::uintptr_t self, float dt) {
     o_tmf(self, dt);
     std::uintptr_t vt = 0;
-    if (!(g_installed || g_observing) || !mem::Rd(self, vt) || vt != A(kTmfVtable)) return;
+    if (!(g_installed || g_observing || g_host_watch) || !mem::Rd(self, vt) || vt != A(kTmfVtable)) return;
     const std::uintptr_t list = mem::Q(self + kTmfList);
     if (!list) return;
     const double now = link::NowMsPrecise();
@@ -442,7 +517,8 @@ void H_tmf(std::uintptr_t self, float dt) {
         Revalidate(self, list, s, gap);
     }
     if (gap > kPageGapMs) g_page_since_ms.store(now);  // the page came back (another menu was in front): its time starts again
-    if (!g_installed) return;  // InstallObserver: watching only
+    if (g_host_watch) HostWatchStep(self);               // GitHub issue #5: the host's pages, read only
+    if (!g_installed) return;  // InstallObserver / InstallHostWatch: watching only
     const bool want = Want();
     if (want) {
         InviteStep(self, now);   // GitHub issue #3
@@ -502,10 +578,75 @@ bool CallOpenDialog(std::uintptr_t self) noexcept {
         return false;
     }
 }
+
+// ---------------------------------------------------------------- GitHub issue #5: the guest's start with the host's difficulty
+// A profile byte read structurally ([0x147BE6A48] + 0x260, its bytes at +0xA0): -1 unreadable.
+int ProfileByte(std::uint8_t type) noexcept {
+    const std::uintptr_t g = mem::Q(A(kProfileGlobal));
+    const std::uintptr_t bytes = g ? mem::Q(g + kProfileOff + kProfileBytes) : 0;
+    std::uint8_t v = 0;
+    return bytes && mem::Rd(bytes + type, v) ? v : -1;
+}
+// What the text-size accept 0x143279DD0 does, in its order, without its two text-size lines (her text size stays hers) and with the
+// host's difficulty d in place of her list's +0x131. Every pointer it passes is read structurally first: a null one calls nothing.
+// Returns how far it got: 0 nothing called, 1 the cue, 2 the fade queued and +0x130 = 1 (the start is under way from here: the
+// fade's end runs OnStartGameFlowImpl), 3 the input lock, 4 the difficulty, 5 the settings save. *fault: an exception stopped it.
+int AutoStartSeh(std::uintptr_t self, std::uint8_t d, std::uintptr_t cue_arg, std::uintptr_t root, std::uintptr_t fade_arg, bool* fault) noexcept {
+    int reached = 0;
+    *fault = false;
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t)>(mem::RipTarget(A(kOnAcceptFontSize) + 0x14, 1, 5))(self, cue_arg);
+        reached = 1;
+        reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t, std::uint8_t)>(mem::RipTarget(A(kOnAcceptFontSize) + 0x2E, 1, 5))(root, fade_arg, 1);
+        *reinterpret_cast<volatile std::uint8_t*>(self + kTmfStartType) = 1;
+        reached = 2;
+        const std::uintptr_t ui = reinterpret_cast<std::uintptr_t (*)()>(mem::RipTarget(A(kOnAcceptFontSize) + 0x3A, 1, 5))();
+        reinterpret_cast<void (*)(std::uintptr_t, std::uint32_t)>(mem::RipTarget(A(kOnAcceptFontSize) + 0x47, 1, 5))(ui, kStartLockId);
+        reached = 3;
+        const std::uintptr_t profile = reinterpret_cast<std::uintptr_t (*)()>(mem::RipTarget(A(kOnAcceptFontSize) + 0x4C, 1, 5))();
+        reinterpret_cast<void (*)(std::uintptr_t, std::uint8_t, std::uint8_t)>(mem::RipTarget(A(kOnAcceptFontSize) + 0x61, 1, 5))(profile, kProfileDifficulty, d);
+        reached = 4;
+        reinterpret_cast<void (*)()>(mem::RipTarget(A(kOnAcceptFontSize) + 0x97, 1, 5))();
+        reached = 5;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *fault = true;
+    }
+    return reached;
+}
+// 1 started, 0 not started (nothing called: the caller may open the dialog instead), -1 started but a later step faulted.
+int TryAutoStart(std::uintptr_t self, const Invite& iv) noexcept {
+    std::uintptr_t cue_arg = 0, root = 0, res = 0, fade_arg = 0;
+    if (!mem::Rd(self + kTmfStartCueArg, cue_arg) || !mem::Rd(self + kTmfRoot, root) || !root || !mem::Rd(self + kTmfRes, res) || !res ||
+        !mem::Rd(res + kResFadeArg, fade_arg)) {
+        Log("[title] New Game together #%u: the title menu's start fields are unreadable: no auto-start, the game's own dialog instead", iv.id);
+        return 0;
+    }
+    const int was = ProfileByte(kProfileDifficulty), text = ProfileByte(kProfileTextSize);
+    bool fault = false;
+    const int reached = AutoStartSeh(self, static_cast<std::uint8_t>(iv.diff), cue_arg, root, fade_arg, &fault);
+    if (reached < 2) {
+        Log("[title] FAULT in the New Game together #%u auto-start before the start (step %d): the game's own dialog instead", iv.id, reached);
+        return 0;
+    }
+    if (fault) {
+        Log("[title] FAULT in the New Game together #%u auto-start after the start was under way (step %d of 5): the fade runs; the "
+            "difficulty may be her own",
+            iv.id, reached);
+        return -1;
+    }
+    Log("[title] New Game together #%u: started with the host's difficulty %s (was %s; text size kept %d): the text-size accept's own "
+        "start, no pages",
+        iv.id, setrules::DifficultyName(iv.diff), was >= 0 ? setrules::DifficultyName(was) : "unknown", text);
+    return 1;
+}
+bool AutoCapable(const Invite& iv) noexcept { return g_auto_ok && iv.key && iv.diff >= 0 && iv.diff <= 4; }
+
 // The title menu's Update post-hook (menu thread), the label in the page: the dialog once per invite on the plain title; back on
-// the plain title for 1.5 s after it (her Cancel on the dialog or the difficulty page): declined.
+// the plain title for 1.5 s after it (her Cancel on the dialog or the difficulty page): declined. GitHub issue #5: an invite with the
+// host's difficulty starts her new world at once instead (no dialog, no pages; the decline rule never arms: g_inv_open stays false).
 void InviteStep(std::uintptr_t self, double now) noexcept {
-    const std::uint32_t inv = g_invite.load();
+    const Invite iv = LoadInvite();
+    const std::uint32_t inv = iv.id;
     if (!inv) {
         g_inv_open = false;
         g_plain_since = 0;
@@ -527,6 +668,26 @@ void InviteStep(std::uintptr_t self, double now) noexcept {
         }
         return;
     }
+    coop::rules::ngt::AutoStartIn a;
+    a.invite_has_diff = iv.diff >= 0;
+    a.diff = iv.diff;
+    a.key = iv.key;
+    a.sites_ok = g_auto_ok;
+    a.plain_title = plain;
+    a.label_on = g_label_on.load();
+    a.done_for_id = g_dialog_for == inv;
+    if (coop::rules::ngt::AutoStart(a)) {
+        g_dialog_for = inv;
+        const int r = TryAutoStart(self, iv);
+        if (r != 0) {
+            g_auto_for = inv;
+            g_inv_events.fetch_or(kInviteAutoStarted);
+            return;
+        }
+        // nothing was started: the v1.0.2 dialog below. Review fix: without the dialog's byte checks nothing opens it, so the
+        // invite stays marked (no new try, no new log line, every frame); NEW GAME still tries once per press.
+        if (g_dialog_ok) g_dialog_for = 0;
+    }
     if (g_dialog_for == inv || !g_dialog_ok || plain != 1 || !g_label_on.load()) return;
     g_dialog_for = inv;
     if (!CallOpenDialog(self)) {
@@ -537,6 +698,33 @@ void InviteStep(std::uintptr_t self, double now) noexcept {
     g_plain_since = 0;
     g_inv_events.fetch_or(kInviteOpened);
     Log("[title] New Game together #%u: the game's own \"start a new game?\" dialog is open (0x14327B4A0, kind 1)", inv);
+}
+
+// GitHub issue #5, the host (menu thread, after the title menu's own update): where he is in the New Game pages, read only (the
+// panels' visible bytes, the dialog kind, +0x130 / +0x131). An unreadable field leaves the last step.
+void HostWatchStep(std::uintptr_t self) noexcept {
+    const std::uintptr_t offs[4] = {kTmfMenuPanel, kTmfDifficultyPanel, kTmfTextPanel, kTmfDialogPanel};
+    std::uint8_t vis[4] = {};
+    for (int i = 0; i < 4; ++i) {
+        std::uintptr_t tag = 0;
+        if (!mem::Rd(self + offs[i], tag) || !tag || !mem::Rd(tag + kTagVisible, vis[i])) return;
+    }
+    const std::uintptr_t ui = mem::Q(A(kUiGlobals));
+    const std::uintptr_t state = ui ? mem::Q(ui + kUiTitleState) : 0;
+    std::uint8_t kind = 0, start = 0xFF, chosen = 0xFF;
+    if (!state || !mem::Rd(state + kStateDialogKind, kind) || !mem::Rd(self + kTmfStartType, start) || !mem::Rd(self + kTmfChosenDifficulty, chosen))
+        return;
+    const auto step = coop::rules::ngt::TitleStep(vis[0] != 0, vis[1] != 0, vis[2] != 0, vis[3] != 0, kind, start);
+    const int s = static_cast<int>(step);
+    const int d = s >= static_cast<int>(stx::NgtTitleStep::confirm) && chosen <= 4 ? chosen : -1;
+    g_host_diff.store(d);
+    g_host_step.store(s);
+    if (s != g_host_logged_step || d != g_host_logged_diff) {
+        g_host_logged_step = s;
+        g_host_logged_diff = d;
+        Log("[title] host: New Game step %s (difficulty %s)", stx::NgtTitleStepName(static_cast<std::uint8_t>(s)),
+            d >= 0 ? setrules::DifficultyName(d) : "not chosen");
+    }
 }
 
 // ---------------------------------------------------------------- the boot logos: the splash's own skip-all branch
@@ -587,9 +775,24 @@ void Ignored(const char* what) noexcept {
     if (n <= 20 || n % 50 == 0) Log("[title] %s pressed on the waiting title: ignored #%u (the guest waits for the host)", what, n);
 }
 void H_newgame(std::uintptr_t self) {
-    if (Want() && g_invite.load()) {
+    const Invite iv = LoadInvite();
+    if (Want() && iv.id) {
+        // GitHub issue #5: her start already runs for this invite (the fade): nothing more
+        if (g_auto_for == iv.id) return Ignored("NEW GAME (her New Game together start runs)");
+        // GitHub issue #5: an invite with the host's difficulty starts her new world from the press too (she was not on the plain
+        // title when it came)
+        if (AutoCapable(iv)) {
+            Log("[title] NEW GAME pressed while the host's New Game together #%u invite is open: started with the host's difficulty", iv.id);
+            g_dialog_for = iv.id;
+            const int r = TryAutoStart(self, iv);
+            if (r != 0) {
+                g_auto_for = iv.id;
+                g_inv_events.fetch_or(kInviteAutoStarted);
+                return;
+            }
+        }
         // GitHub issue #3: the host's New Game together invite is open: the game's own dialog (the start flow passes the gate once)
-        Log("[title] NEW GAME pressed while the host's New Game together #%u invite is open: the game's own dialog", g_invite.load());
+        Log("[title] NEW GAME pressed while the host's New Game together #%u invite is open: the game's own dialog", iv.id);
         o_newgame(self);
         g_inv_open = true;
         g_plain_since = 0;
@@ -621,6 +824,8 @@ bool Hook(std::uintptr_t va, void* detour, void** orig, const char* name, char* 
 
 // The boot-logo skip (Install, after the title's own hooks): its own byte checks; a mismatch leaves only the skip off.
 void InstallSkip() noexcept {
+    if (g_skip_tried) return;
+    g_skip_tried = true;
     const char* bad = nullptr;
     for (const Site& s : kSkipSites)
         if (!mem::CodeMatches(A(s.va), s.sig)) {
@@ -643,6 +848,40 @@ void InstallSkip() noexcept {
     g_skip_armed.store(true);
     Log("[title] boot-logo skip armed: %u byte checks ok (the splash page's own skip-all path at its first update)",
         static_cast<unsigned>(sizeof(kSkipSites) / sizeof(kSkipSites[0])));
+}
+
+// The title menu's Update hook, once per game whoever needs it first (Install, InstallObserver, InstallHostWatch): its byte check and
+// vtable slot, then the hook.
+bool HookTmfOnce(char* why, std::size_t cap) noexcept {
+    if (g_tmf_hooked) return true;
+    if (!mem::CodeMatches(A(kTmfUpdate), "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 40 C5 F8 29 74 24 30")) {
+        std::snprintf(why, cap, "this game build differs (title menu Update byte check failed)");
+        return false;
+    }
+    if (mem::Q(A(kTmfVtable) + 14 * 8) != A(kTmfUpdate)) {
+        std::snprintf(why, cap, "this game build differs (the title menu's vtable)");
+        return false;
+    }
+    if (!Hook(kTmfUpdate, reinterpret_cast<void*>(&H_tmf), reinterpret_cast<void**>(&o_tmf), "title menu Update", why, cap)) return false;
+    g_tmf_hooked = true;
+    return true;
+}
+
+const char* CheckAutoSites() noexcept {
+    for (const Site& s : kAutoSites)
+        if (!mem::CodeMatches(A(s.va), s.sig)) return s.name;
+    const std::uintptr_t f = A(kOnAcceptFontSize);
+    struct Call {
+        std::uintptr_t at, to;
+    };
+    const Call calls[] = {{0x14, kStartCue}, {0x2E, kRootFade}, {0x3A, kGetUi}, {0x47, kInputLock}, {0x4C, kProfileGetter}, {0x61, kProfileSet}, {0x97, kSettingsSave}};
+    for (const Call& c : calls)
+        if (mem::RipTarget(f + c.at, 1, 5) != A(c.to)) return "a call target of the text-size accept";
+    if (mem::RipTarget(A(kStartCue), 3, 7) != A(kMenuSysGlobal)) return "the start cue's menu system";
+    if (mem::RipTarget(A(kProfileGetter), 3, 7) != A(kProfileGlobal)) return "the profile getter's global";
+    if (mem::RipTarget(A(kSettingsSave) + 4, 3, 7) != A(kProfileGlobal)) return "the settings save's global";
+    if (mem::RipTarget(A(kUiGlobalsRead), 3, 7) != A(kUiGlobals)) return "the UI globals";
+    return nullptr;
 }
 
 }  // namespace
@@ -678,7 +917,7 @@ bool Install(char* why, std::size_t cap, bool skip_logos) noexcept {
         !Hook(kOnContinue, reinterpret_cast<void*>(&H_continue), reinterpret_cast<void**>(&o_continue), "OnContinueGame", why, cap) ||
         !Hook(kOnLoadSlot, reinterpret_cast<void*>(&H_loadslot), reinterpret_cast<void**>(&o_loadslot), "OnSelectLoadSlot", why, cap) ||
         !Hook(kDsUpdate, reinterpret_cast<void*>(&H_ds), reinterpret_cast<void**>(&o_ds), "title data source Update", why, cap) ||
-        !Hook(kTmfUpdate, reinterpret_cast<void*>(&H_tmf), reinterpret_cast<void**>(&o_tmf), "title menu Update", why, cap)) {
+        !HookTmfOnce(why, cap)) {
         // A hook that is in stays harmless: g_installed is false, every detour passes through.
         Log("[title] the guest's title in the game's own menu is OFF (%s): the full-screen waiting panel is used", why);
         return false;
@@ -693,6 +932,11 @@ bool Install(char* why, std::size_t cap, bool skip_logos) noexcept {
             if (!mem::CodeMatches(A(s.va), s.sig)) bad = s.name;
         g_dialog_ok = !bad;
         if (bad) Log("[title] New Game together: the automatic dialog is OFF (%s byte check failed): NEW GAME opens it when pressed", bad);
+        const char* abad = CheckAutoSites();   // GitHub issue #5
+        g_auto_ok = !abad;
+        if (abad) Log("[title] New Game together: the start with the host's difficulty is OFF (%s byte check failed): the game's own dialog and pages", abad);
+        else Log("[title] New Game together: the start with the host's difficulty is armed (%u byte checks ok, every call target checked)",
+                 static_cast<unsigned>(sizeof(kAutoSites) / sizeof(kAutoSites[0])));
     }
     if (skip_logos) InstallSkip();
     else Log("[title] boot-logo skip off (guest_skip_logos=0): the logos play");
@@ -703,20 +947,42 @@ bool Installed() noexcept { return g_installed; }
 
 bool InstallObserver(bool skip_logos, char* why, std::size_t cap) noexcept {
     why[0] = 0;
-    if (g_installed || g_observing) return true;
-    if (!mem::CodeMatches(A(kTmfUpdate), "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 40 C5 F8 29 74 24 30")) {
-        std::snprintf(why, cap, "this game build differs (title menu Update byte check failed)");
-        return false;
+    if (g_installed) return true;
+    // The hook may be in already (the host's New Game watch goes in first, from coop::Install): the skip is still armed here.
+    if (!HookTmfOnce(why, cap)) return false;
+    if (!g_observing) {
+        g_observing = true;
+        Log("[title] title page watch on (the title menu's Update, observe only: hidden runs' quickstart)");
     }
-    if (mem::Q(A(kTmfVtable) + 14 * 8) != A(kTmfUpdate)) {
-        std::snprintf(why, cap, "this game build differs (the title menu's vtable)");
-        return false;
-    }
-    if (!Hook(kTmfUpdate, reinterpret_cast<void*>(&H_tmf), reinterpret_cast<void**>(&o_tmf), "title menu Update", why, cap)) return false;
-    g_observing = true;
-    Log("[title] title page watch on (the title menu's Update, observe only: hidden runs' quickstart)");
     if (skip_logos) InstallSkip();
     return true;
+}
+
+bool InstallHostWatch(char* why, std::size_t cap) noexcept {
+    why[0] = 0;
+    if (g_host_watch) return true;
+    for (const Site& s : kHostSites)
+        if (!mem::CodeMatches(A(s.va), s.sig)) {
+            std::snprintf(why, cap, "this game build differs (%s byte check failed)", s.name);
+            return false;
+        }
+    if (mem::RipTarget(A(kOpenDialog) + 0x20, 1, 5) != A(kGetUi) || mem::RipTarget(A(kUiGlobalsRead), 3, 7) != A(kUiGlobals)) {
+        std::snprintf(why, cap, "this game build differs (the UI globals)");
+        return false;
+    }
+    if (!HookTmfOnce(why, cap)) return false;
+    g_host_watch = true;
+    Log("[title] host: New Game watch on (%u byte checks ok; the title menu's Update reads the New Game panels, read only): the partner's "
+        "title shows your progress",
+        static_cast<unsigned>(sizeof(kHostSites) / sizeof(kHostSites[0])));
+    return true;
+}
+
+void HostStep(int* step, int* diff) noexcept {
+    // Only while the title menu updates: a page gone (the new world, another menu in front) has no step.
+    const bool live = g_host_watch && link::NowMsPrecise() - g_tmf_seen_ms.load() < 2000;
+    *step = live ? g_host_step.load() : 0;
+    *diff = live ? g_host_diff.load() : -1;
 }
 
 double TitlePageUpMs(double now_ms) noexcept {
@@ -764,7 +1030,12 @@ bool LabelMissing(double now_ms) noexcept {
 
 unsigned Faults() noexcept { return g_faults.load(); }
 
-void SetInvite(std::uint32_t ng_id) noexcept { g_invite.store(g_installed ? ng_id : 0); }
+void SetInvite(std::uint32_t ng_id, int diff, bool auto_key) noexcept {
+    if (!g_installed || !ng_id) return g_invite.store(0);
+    const std::uint64_t d = diff >= 0 && diff <= 4 ? static_cast<std::uint64_t>(diff + 1) : 0;
+    g_invite.store(static_cast<std::uint64_t>(ng_id) | (d << 32) | (static_cast<std::uint64_t>(auto_key ? 1 : 0) << 40));
+}
+bool AutoStartOk() noexcept { return g_installed && g_auto_ok; }
 unsigned TakeInviteEvents() noexcept { return g_inv_events.exchange(0); }
 
 void Describe(char* out, std::size_t cap) noexcept {

@@ -474,15 +474,35 @@ The mod and the launcher (docs/launcher.md) both follow these rules:
 | Rule | Mod (`body_choice.cpp`, `player_sync.cpp`) |
 |---|---|
 | `session.ini my_character=<body key>` is the character THIS player appears as on the other player's screen. | `ChooseOwn`. It is sent as STJ1 `body_id`. A missing or unknown key is `sam`. A known key that is not offered is sent as asked, and the receiver shows Sam for it. |
-| The guest is Fragile in her porter suit (`fragile_suit`, id 16). | Launcher only: Join, the local test's guest, echo and solo write `my_character=fragile_suit`; the other characters are offered only with the launcher's Debug option "Allow other characters" (docs/launcher.md). The mod is unchanged: it plays whatever key it is given (a hand-written session.ini without the key still sends `sam`). |
-| The host is always Sam. | With `role=host` the mod sends `sam` whatever `my_character` says, and logs `[sync] my_character=<key> ignored: the host is always sam`. The launcher's Host screen says "You appear as: Sam (the host is always Sam)" and writes `my_character=sam`. |
+| Each player, host or guest, picks Sam (`sam`, id 1) or Fragile in her porter suit (`fragile_suit`, id 16); both may pick the same one. By default the host is Sam and the guest Fragile. | Launcher: the Host tab's and the Join tab's "Your character", and the local test's two pickers, always offer Sam and Fragile; the other characters only with the Debug option "Allow other characters" (docs/launcher.md). The writer writes `my_character` for every role. Mod: `ChooseOwn(my_character)` has no role test (since the character choice, 2026-12-07; before, a host was forced to Sam and logged `my_character=<key> ignored`). A hand-written session.ini without the key still sends `sam`. |
+| The host keeps every host job whichever character he plays. | The host save, the story follow, CUTPLAN, the pull and the New Game co-start follow `role`, never the body. Everything keyed on the character follows `ChooseOwn`'s key: the self view, the partner body, the hood, boots and Odradek, the Hey and the partner voice, `self_voice=auto` (section 8), Fragile's textures (section 29.3: the sender is whoever plays Fragile) and the remembered suit colour pick (only a Fragile guest has one: a Sam guest's own suit colour byte is never rewritten). |
+| Cutscenes always show Sam, on both screens. | The self view and the partner hide share one detector (section 43; room_outfit_rules.hpp `CutsceneState`), keyed on the body, so a Fragile host is handled like a Fragile guest. |
 | The receiver shows the peer's `body_id`, not its own config. | `ChoosePartner`. The peer's id is shown if it is offered. Otherwise (unknown, 0, not offered, or no STJ1 frame yet) Sam is shown. |
 | A change of the peer's `body_id` respawns the body only after it has been stable for about 30 frames. | `StableId`, `kStableFrames = 30` received STJ1 frames (about 1 s at `send_hz=30`). The first id is taken at once. Going back to the shown id restarts the count, so a flapping id never respawns the body. `FollowPeerCharacter` then removes the real body and the next spawn uses the new character. A new link session resets it. |
 | `partner_character` is a debug override. | If it names any body in the table (offered or not, for debug tours), it wins over the peer's `body_id`. An unknown key is logged and ignored. |
 | The `offered` flag is the one list. | `body_table.cpp` has no Windows or game includes, and the launcher compiles it directly. The launcher's Join screen offers exactly the bodies for which `IsOffered` is true (`OfferedCount`/`OfferedAt`). |
 | `partner_body=real\|holo` decides how the partner is drawn on this screen, and whether this game sends its character at all (only `real` installs the pose hook, see "Who sends joint frames"). | Unchanged. The launcher writes it from a Debug option, "Partner body: Real character (experimental) / Hologram", default Real character. |
 | The player is told plainly: your partner sees you as the chosen character, and so do you on your own screen (the self view, section 8; Debug option "See yourself as your character", default on; with it off the note says you stay Sam). With Hologram, your partner sees you as a hologram. | Launcher text: the Join note; with Hologram set, a warning on Join, Host and the local test's "Guest appears as" ("Partner body is Hologram (Debug page): your partner sees you as a hologram"), and the Debug option's own text says so. |
-| `session.ini self_character=1`: this player sees themself as `my_character` too. | `ConfigureSelf` from `player_sync` init, only when the own character (after `ChooseOwn`) is not Sam and the pose hook is installed. The launcher writes it for a non-host whose character is not Sam, with Partner body = Real character and the Debug option on; a missing key is off. |
+| `session.ini self_character=1`: this player sees themself as `my_character` too. | `ConfigureSelf` from `player_sync` init, only when the own character (after `ChooseOwn`) is not Sam and the pose hook is installed. The launcher writes it for any player (host or guest) whose character is not Sam, with Partner body = Real character and the Debug option on; a missing key is off. |
+
+**Proof (2026-12-07, hidden two-game runs on the launcher's own Local test files with the picks named in the scenario,
+story pack point 15, the starting suit):**
+- `two-games-chars-swap`, `build-testenv/runs/20261207-165221-two-games-chars-swap` (PASS, 50 steps): the host sends
+  `'fragile_suit' (body_id 16)` and shows his self view (`[self] showing 'fragile_suit' in place of Sam`), the guest
+  sends `'sam' (body_id 1)` ("self view: not needed"), no `my_character=... ignored` line on either game. The host is
+  the texture sender (`look #1 sent: colour 5`), the guest the receiver (`partner look ca322fc6: complete for colour 5
+  (... made here 1)`). The Sam guest logs "her character is 'sam', not Fragile: no remembered suit colour pick"; his
+  Sam voice is muted (`character 'fragile_suit'`), hers plays. Screenshots: on the host's screen his own Fragile (light
+  grey, blue piping, row 5) in front of the guest's Sam in the starting suit (`sam_mule`); on the guest's screen her own
+  Sam (no self body) and the host's Fragile behind.
+- `two-games-chars-same`, `build-testenv/runs/20261207-165416-two-games-chars-same` (PASS, 55 steps): both send
+  `'fragile_suit'` with the self view on; textures go both ways at once (each game: `look #N sent: colour 5` and
+  `partner look ...: complete for colour 5`), no refusal, no malformed message. Gold on the guest (`real_outfit 5 16`)
+  reaches the host as `partner look #4: colour 16` (made here 2) while his own look stays colour 5. Screenshots: two
+  Fragiles on each screen; after the gold, on the host's screen her Fragile is gold and his own light grey, and on her
+  screen her own Fragile is gold and his light grey.
+Both runs: saves unchanged, 0 game server writes, no violation, both games exit 0. The cutscene rule for a Fragile host
+is unchanged code (section 43); a two-game cutscene run with a Fragile host is the next stage's.
 
 **Who sends joint frames.** Sending STJ1 needs the pose hook. The hook is installed at start-up only when
 `partner_body=real` or `pose_hook=1`, and never mid-game (section 3.2). The decisions:
@@ -618,12 +638,13 @@ See [debug-actions.md](debug-actions.md) "Real partner body". Scenarios:
 ## 8. Self view: you see yourself as your character
 
 **Status (2026-11-17): works in hidden solo runs (Fragile); behind `session.ini self_character=1`, which the
-launcher writes by default for a guest whose character is not Sam (Debug option "See yourself as your
-character", needs Partner body = Real character).** On this player's own screen the local Sam is replaced
+launcher writes by default for a player (host or guest, since 2026-12-07) whose character is not Sam (Debug option
+"See yourself as your character", needs Partner body = Real character).** On this player's own screen the local Sam is replaced
 by the chosen character: a second real body (its own slot in `real_body.cpp`, log prefix `[self]`) stands
-at Sam's world transform and plays Sam's live pose, and Sam's own model is hidden. The host is always Sam
-and a guest who picked Sam keeps Sam, so neither gets a self body (`player_sync` init calls
-`realbody::ConfigureSelf` only for a non-Sam own character, and only with the pose hook installed).
+at Sam's world transform and plays Sam's live pose, and Sam's own model is hidden. A player who picked Sam (host
+or guest) keeps Sam and gets no self body; a host who picked Fragile gets one exactly as a Fragile guest does
+(`player_sync` init calls `realbody::ConfigureSelf` only for a non-Sam own character, and only with the pose hook
+installed; two-games-chars-swap, section 5).
 
 ### 8.1 Hiding the local Sam: his mesh controller, reason 63
 
@@ -1031,10 +1052,9 @@ unchanged and 0 uploads.
 
 ### 9.4 Not matched
 
-- **The body variant.** A player in the MULE suit, the private-room clothes or any other non-porter
-  variant is still shown in the porter suit (plain: no exos variation, only the colour). The variant byte
-  is sent, and `demo_sam_body_suitmule_demo_new` exists as id 15, but the body is not respawned by
-  variant. Not run in a game: the 100% save's Sam wears the porter suit.
+- **The body variant.** Since GitHub issue #6 (section 9.5) a Sam in the starting suit (variant 2, the prologue and
+  Episode 1) is the `sam_mule` body (id 15) on the other screen. The private-room clothes and the other story suits
+  (suit_cdt, beach, wear, naked) are still shown in the porter suit (plain: no exos variation, only the colour).
 - **Boots.** The player's boots are a separate model (gold in the 100% save); the body keeps its own.
 - **Cap and glasses.** They are separate accessory entities; their colours come with section 13's looks
   (the STJ1 bytes are still not used).
@@ -1043,7 +1063,8 @@ unchanged and 0 uploads.
   not).
 - **Backpack and cargo:** section 12 (props, not the player's own backpack variation).
 - **A receiver not in the porter suit.** It cannot take the exos resource, so the remote player's
-  silver or gold suit and tints are not shown. The colour still is.
+  silver or gold suit and tints are not shown. The colour still is: rows 0..14 as sent, silver and gold as a stand-in
+  palette row (GitHub issue #6, section 9.5).
 - **The uniform menu.** The runs changed the outfit through the inventory byte (`real_outfit 4`, hidden
   tests only), not through the game's uniform menu. The game re-dressed its own Sam from that byte at
   once (run `075230`), so the menu path uses the same data [I].
@@ -1051,6 +1072,65 @@ unchanged and 0 uploads.
   resource belongs to our own porter variant; the +1 reference keeps the object, but whether its
   streamed data stay loaded is unproven); a self-view body that is Sam (not needed: the self view is
   only for other characters).
+
+### 9.5 Sam's starting suit (GitHub issue #6; `session.ini partner_sam_variant`, default 1)
+
+The user's report (v1.0.2): in a new game neither Sam nor Fragile showed the right suit colour on the other screen;
+both should wear the grey starting suit and change when Sam changes suits in the story; Fragile's hood was uncoloured and
+her suit gold. The user's logs (a Continue of the New Game together's autosave, Order No. 1): both Sams in variant 2
+(`suit_mule`, DSPlayerBodyVariant `d888897b-ccba-2a40-b0bf-d31b2b7bb2df`), sent as `variant 2 exos 255 suit colour 0`.
+
+**Causes** [V: the logs, the code]:
+- The sender always sent body_id 1 (`demo_sam_clean`, the porter suit): `LookBodyId` passed only the room rule, which
+  gives a second body only to her porter suit. The receiver drew his starting suit as the porter suit.
+- The guest's remembered pick (section 27.2, round 5; `fragile_suit_colour.txt`) won in every world: a 16 picked on the
+  100% save made Fragile gold in the new playthrough, and the alignment (section 40.2) wrote 16 into her MULE-suit Sam.
+- The hood carrier's colour (section 37.5) came from the receiver's own porter-suit variant: in the starting suit there
+  is none, so the gold exos failed, and the failure returned before the colour step (rows 0..14 were blocked too). The
+  hood stayed untinted.
+- Fragile had no rule for Sam's starting suit.
+
+**What the mod does now:**
+- **The sender's suit** (`partner_outfit.cpp LocalSuitKind`, `room_outfit_rules.hpp SuitKind / SamSuitBodyId`, ctest
+  `st_room_outfit_tests` TestSamSuit): during a clothes switch the variant it is heading for (`EffectiveVariant` of
+  section 34), else the loaded variant's GUID (porter `80279532-...`, starting suit `d888897b-...`), else the index
+  (0 porter, 2 start). Logged once per change: `[outfit] our Sam's suit: start (variant 2, by its GUID): the starting
+  suit (d888897b-ccba-2a40-b0bf-d31b2b7bb2df)`. No new game address: the variant reads are the byte-checked ones of
+  sections 9 and 34.
+- **The body** (`real_body.cpp LookBodyId`): the room rule's answer, then a Sam (id 1) in the starting suit is sent as
+  `sam_mule` (15). An unreadable suit keeps what was sent last (no respawn during a load). The room rule's own state is
+  kept apart (the mapped id fed back into it would flap every tick). Logged: `[sync] Sam's suit (self view off): sending
+  'sam_mule' (was 'sam'): our Sam wears the starting suit`. The receiver needs nothing new: the body_id debounce and
+  `FollowPeerCharacter` respawn the body (`[sync] partner character now 'sam_mule' (was 'sam'): respawning the real
+  body`), and its respawn already waits for cutscenes, loads and link drops. Id 15 passed the solo tour (runs
+  `20261116-194441`, `-200116`). The body is dressed only as the porter body is not: `DressPartner` dresses id 1 only (the
+  MULE suit has no exos list and its colour byte is 0 in every run seen). `partner_sam_variant=0`: always the porter body
+  (v1.0.2).
+- **His raised hood on the MULE body:** `BodyIsSam` is unchanged, so a `sam_mule` body (not the porter suit's 107 parts)
+  gets the exo carrier for the sender's raised hood only (a variant-2 sender sends no skeleton bits), dressed like the
+  sender's Sam (row 0).
+- **Fragile** (section 27.2 "Sam's story suit"): the start row in the starting suit; her pick or Sam's colour in the porter
+  suit.
+- **Silver and gold without a porter suit** (section 37.5): the stand-in rows.
+
+**Proof:** ctest `st_room_outfit_tests` (TestSamSuit) and `st_suit_colour_tests` (StorySuit, PickPorterOnly, BodyRow) pass.
+Hidden runs (docs/hidden-testing.md "Sam's starting suit"), 2026-12-07, the launcher's Local test inis:
+- `20261207-161948-two-games-start-suit` PASS (96 steps, story point 15): the host sends `sam_mule`, the guest shows it;
+  stills `01-*`: on the guest's screen the host's Sam in the light grey starting suit (not the dark porter suit), on the
+  host's screen her Fragile light grey with blue piping (row 5), no gold; `02-*` the raised hoods tinted (hers grey on
+  the host's carrier, his dark on hers); `03-*` after her gold pick she stays light grey; `04-host-sees-guest-gold-hood`
+  gold on her with the hood in the stand-in row 9 (yellow, not untinted); `05-*` both in the porter suit: his Sam dark
+  navy, her Fragile gold with the gold exos hood; `06-*` back to the starting suit, both light grey again.
+- `20261207-162915-two-games-start-suit-story` PASS (48 steps): point 11 (Episode 1, both in the starting suit, stills
+  `01-*-point11` light grey on both screens), the pick 16 kept; the host's `story_load 13` (Episode 2): his `our Sam's
+  suit: porter`, `sending 'sam' (was 'sam_mule')`, her partner body respawned as `sam` with the new world, `her Sam
+  wears the porter suit: Fragile in colour 16 (her pick)`, the host's copy of her look `colour 16`; stills `02-*-point13`
+  her gold on both screens, his Sam in the porter suit. Two tries before it failed on the scenario: `20261207-162332`
+  expected a live swap line (a load respawns the body instead), `20261207-162602` had no textures folder. Without one
+  her gold look is never made, so the shared look stays on row 5 (`SetOwnLook` keeps the last look it had); the
+  launcher normally writes `textures_dir`.
+Not proven: a Continue or late join into a starting-suit world with an old pick in her file (the forget rule's second
+trigger; its New Game together trigger logged `no remembered pick` in `20261207-161116-two-games-newgame-together-auto`).
 
 
 ## 10. Name tags: the partner's name above their head
@@ -2196,8 +2276,8 @@ The 100% save wears the cyphead accessory and the otter hood. So Sam already dif
 Manage Cargo (kind 0), `self_view 3 <0/1>` to switch it at run time.** The user's request (v0.8): "if we can change the menu sam to the players character lets
 try it". A guest who plays as another character and sees themself as that character in the field now also sees
 that character in the on-foot cargo menu ("Cargo Management", opened from the cuff map's "Sam" entry with A,
-"Manage Cargo"), carrying Sam's real backpack and cargo, as in the field. The host (always Sam) and a guest who
-chose Sam have no self view, so their menu is unchanged. Code: `native/mod/menu_figure.cpp` (the subspace work
+"Manage Cargo"), carrying Sam's real backpack and cargo, as in the field. A player (host or guest) who
+chose Sam has no self view, so their menu is unchanged. Code: `native/mod/menu_figure.cpp` (the subspace work
 object, the figure's parts) and `real_body.cpp` (`MenuTick`, the detour's figure branch).
 
 ### 15.1 The menu's Sam figure [V: decompiles, byte checks, run logs below]
@@ -6032,6 +6112,30 @@ asset is edited, copied or shipped. Code: `native/mod/suit_colour.{hpp,cpp}` (ga
   colour n: remembered ...`). Her Sam in the sandboxed copy is not changed. Between worlds (a load) Fragile keeps what she wore.
   Scenario `two-games-fragile-suit-remember` (pick 9, the host saves and loads, the guest follows: both screens stay 9):
   run `20261121-224427-two-games-fragile-suit-remember`.
+- **Sam's story suit** (GitHub issue #6, section 9.5; `suit_colour.cpp FragileColour`, `suit_colour_math.hpp StoryColour`,
+  ctest `st_suit_colour_tests` StorySuit / PickPorterOnly). For a `fragile_suit` player (her self body, the look and the
+  STJ1 colour she sends, so both screens), from what her own Sam wears (`outfit::LocalSuitKind`):
+  - the starting suit: the start row, `kStartSuitRow` = 5 ("05 Light grey"; `session.ini fragile_start_colour`, -1 the
+    default, 0..16 forces a row). Measured once from the game data, read-only: the MULE suit's Colour texture
+    (`ds/models/characters/sam_sam/core/sam_textures/textures/sam_body_suitmule`, decoded with the launcher's own
+    extractor) averages sRGB (106, 102, 98) over the whole 2048x2048 map and (121, 117, 112) over its left three quarters
+    (the cloth; the right quarter is the straps' and buckles' atlas): a light warm grey. On her suit row 5 is LUT
+    (146, 144, 144) scaled to her navy, (122, 115, 111): squared distance 6 to the cloth average; row 11 "Grey" would be
+    (78, 74, 72), far darker. The user asked for both in "the gray starting suit", so a neutral row, not her navy;
+  - the porter suit: as before (her remembered pick, else her Sam's byte);
+  - another suit (the private room's clothes, a switch not yet readable): what she wore last, so the room and a clothes
+    change do not flip her colour.
+  `g_suit_override` (`real_outfit 5`) still wins. Logged on change: `[suit] her Sam wears the starting suit: Fragile in
+  row 5 (pick 16 kept for the porter suit; her Sam's colour byte 0)`, `[suit] her Sam wears the porter suit: Fragile in
+  colour 16 (her pick)`. A Sam player's own colour is sent unchanged.
+- **The pick's scope** (section 40): on a host-held save guest, the session's first ready world in which her Sam wears the
+  starting suit forgets her remembered pick (memory and file: `[suit] guest: her Sam wears the starting suit in this world:
+  her remembered pick 16 forgotten (Fragile follows Sam's suit; the file emptied)`), and so does the New Game together's
+  co-start (`[suit] guest: New Game together: ...`, coop_session.cpp). Once per session (`ForgetPickNow`, review fix: it was
+  once per world, and every host reload, death reload or story follow in Episode 1 is a new world here): the New Game
+  together's forget uses the session's one up. That covers the user's case (a Continue of a new playthrough), a late join
+  and a host who started the New Game alone. A pick made in the starting suit is kept for the porter suit, through the
+  host's reloads in the starting suit too. Nothing touches a save or the game server.
 
 ### 27.3 Byte checks (at the first use, one log line; off with the reason on any mismatch)
 
@@ -6213,7 +6317,8 @@ sharing, T3 boots on her own model).
 ### 29.3 T2 (done): her suit in the user's edited pictures, on both screens [V: decompiles, byte checks, runs below]
 
 **What the player sees.** The guest's Fragile (`fragile_suit`) wears the pictures the user edited in the folder of the
-guest's Sam suit colour (`Fragile porter suit\NN ...`, matched by the number; the round 5 remembered pick counts); an
+guest's Sam suit colour (`Fragile porter suit\NN ...`, matched by the number; the round 5 remembered pick counts; while
+her Sam wears the starting suit the start row, `05 Light grey`: GitHub issue #6, section 27.2); an
 untouched folder is her own navy suit; the v0.23 tint (section 27) is only the fallback for colours without edits and
 now off by default (`fragile_suit_colour=0`). Her own screen (self view) and the host's (partner Fragile, over the link)
 show the same. Saving a picture while the game runs shows it a few seconds later. Sam and every other model keep the
@@ -6282,12 +6387,27 @@ boots, neck, badge, parts) all bind `inSampler_Main_TextureSet...` (the v0.23 ti
   partner slot (host) the look from the link; a debug slot body the local look. One owner per body: the edited textures
   when the look has any (the tint is taken off first), else the tint when `fragile_suit_colour=1`, else nothing.
 
+**Who sends (the character choice, 2026-12-07).** Below, "the guest" is the SENDER and "the host" the RECEIVER, as
+in v1.0.2. Since the character choice the sender is whoever plays Fragile in the porter suit, host or guest
+(`texshare::Settings::sender`, from `ChooseOwn`'s key), and every game receives a look its partner sends (a Sam
+partner sends none); `ftex::Settings::own_fragile` (was `guest`) lets only the Fragile player (or a solo game, for
+its debug partner) build looks from the folder. With both players Fragile each game is both at once: `texshare::Tick`
+pops the one asset queue in ONE loop and `twire::Route` hands each kind to its side (LOOK, CHUNK, RECIPE and the new
+PAUSE to the receiver; HAVE, WANT and RESULT to the sender), so a second loop never swallows the other side's
+messages. RESULT was used both ways before (the receiver's answers, and the sender's budget pause as `kBudget`); the
+sender's pause is now STT1 kind 8 PAUSE, and a RESULT `kBudget` goes to the receiver only in a game that does not send
+(an older v1.0.2 sender's pause), or (review fix) in one that also sends when its blob id is one of the partner's look and
+none of ours (a v1.0.2 Fragile guest's pause to a Fragile host). Each side keeps its own epoch, budget window and session state; a new link session
+resets the receiver (`texshare::NewSession`) and makes the sender send its look again. Log lines name the partner by
+role ("[tex] guest wants ...", "[tex] host refused ..."), so the old lines read the same with the default picks.
+Unit-tested in `st_texture_wire_tests` (`TestPauseAndRoute`); proven both ways in two-games-chars-same (section 5).
+
 **Link (STT1, `texture_wire.hpp`, the reliable channel 5 "assets", `link_protocol.hpp kReliableChannels` 5 -> 6).**
 The guest sends LOOK (epoch, slot table, colour, n x {slot, blob SHA-256, size}) on every change and new link session;
 the host answers HAVE (its RAM or disk cache, validated again) and WANT (with a resume offset); the guest sends 980-byte
 CHUNKs, paced by a token bucket (128 KB/s in the world, 400 KB/s at the title or loading, at most 8 / 24 messages
 queued, nothing while the save channel has data, at most 64 MB per 10 minutes: past it the sending pauses, the host is
-told once (RESULT `kBudget` from the guest, a notice on both screens) and keeps the previous look, and it resumes
+told once (PAUSE `kBudget` from the sender, RESULT `kBudget` up to v1.0.2; a notice on both screens) and keeps the previous look, and it resumes
 with the next window); the host reassembles (fixed pieces: out of
 range, misaligned or duplicate pieces are dropped), runs `ValidateBlob` against **its own** slot row (every header
 byte, the sizes, the views, the recomputed GUID, the SHA-256) before anything else, answers RESULT, caches it
@@ -7318,6 +7438,16 @@ a pink suit, on both screens.
 - **Not matched exactly:** a painted suit gets the nearest of Sam's 15 palette rows, not its own colour (an exact match
   would need a texture override on the carrier's hood mesh, under the colour table). Row 0 is Sam's grey-blue
   (80, 89, 105), about 20 % lighter than her navy (66, 71, 81).
+- **A receiver not in the porter suit** (GitHub issue #6, section 9.5; `outfit::Apply`, `suit_colour_math.hpp
+  BodyColourRow / MetalRow`, ctest `st_suit_colour_tests` BodyRow). The carrier's exos variation comes from the receiver's
+  own porter-suit variant (`ExosResource`); in the starting suit there is none. Before, that failure returned before the
+  colour step, so the hood stayed untinted and any exos index the receiver could not give (Sam's glove or skeleton kind
+  kept by `ExosForColour`) kept rows 0..14 off as well. Now the failure is retried every 2 s for the exos only and the
+  colour step runs: rows 0..14 as wanted; silver / gold while their variation is not on (and not on its way) a stand-in
+  row, silver 5 (light grey), gold 9 (mustard): `[outfit] body <p>: gold (16) has no exos here (our player does not wear
+  the porter suit): palette row 9 instead`. Once the variation is on, the variable keeps that row under it, as the game
+  keeps whatever row was there for 15 / 16 (harmless: the metal set replaces the tinted texture). No new game address:
+  the existing colour call `0x14284CDA0` and its checks.
 
 ### 37.6 Her folded hood hidden while the raised hood shows (round 12: no visible effect, 37.7; replaced in round 13, 37.8)
 
@@ -8029,6 +8159,8 @@ colors would be nice". Their guest.log: `Fragile wears the remembered pick 14 un
 
 **Her Sam's byte follows her pick** (`real_outfit 9` bit 1, on by default).
 - When:
+  - never while her Sam wears the starting suit (GitHub issue #6, section 9.5: the pick is for the porter suit;
+    `GuestPick::Align(cur, start_suit)`);
   - 1.5 s after the world is ready;
   - while the menu is closed;
   - when her pick (0..16) differs from her Sam's byte.
@@ -8331,12 +8463,13 @@ the same on the other screen, and stood frozen up to 10 s while the other Sam sl
   the playable private room (`PrivateRoom` | `StayPrivateRoom`, 0x8 | 1 << 39: the room keeps the `Cutscene` bit while it
   is playable). The room's bed close-ups (0x48, no bit 39) are cutscenes. `roomoutfit::CutsceneState`, unit-tested.
 - **The hold.** A cutscene starts at once and ends 0.3 s after the last tick that read one (`roomoutfit::CutStep`,
-  `kCutHoldMs`): the game drops the bits for a frame between shots.
+  `kCutHoldMs`; 1 s with a body that is not Sam, section 43.5): the game drops the bits for a frame between shots.
 - **Mode 2** (`self_cutscene=2`, `self_view 24 2`): also while Sam is bound to a sequence
   (`ControlledEntity_ExportedIsBoundToSequence`, already byte-checked for the teleport; asked at most every 20 ms while
   Sam is awake, his entity lock (+0x288) taken with `TryEnterCriticalSection` first: the poll is skipped while another
   thread holds it, so the game thread never waits in the game's `EnterCriticalSection` fallback). Off by default: ladders,
-  the vehicles and some animations bind him too.
+  the vehicles and some animations bind him too. Since the character choice the bound signal also counts in mode 1 with a
+  body that is not Sam, except while Sam rides (section 43.5); `0` (off) is refused.
 - **What it does.** While the rule holds, the self view's reason is `kSelfCutsceneWhy` (in the not_ready chain after
   the clothes rule): `SelfUnshow` shows Sam (reason 63 off his mask after the fit off wait), without the Teardown, so
   Fragile is back the moment it ends (no new body, no new paint). `realbody::LocalCutscene()` is the rule's edge for the
@@ -8370,6 +8503,109 @@ the same on the other screen, and stood frozen up to 10 s while the other Sam sl
 
 Scenarios: `self-view-cutscene-load` (the load straight into the room's close-up), `self-view-cutscene-field` (the bed
 scene from South Knot's pad).
+
+### 43.4 What the existing runs say about the detector (character choice D5, 2026-12-07)
+
+Before widening the rule for D5 (43.6), every `[self] cutscene` line and every `[scene] probe` line in the run folders under
+`build-testenv/runs` was counted (the `cutscene-signals-probe` / `story-cut-census` runs themselves are no longer on disk; the
+probe also runs in every cut-follow scenario with `scene 1 1`):
+
+- **The flags.** Every story scene and in-game cutscene raised `Cutscene` (0x40) or `InGameCutscene` (1 << 19), current or
+  requested: the prologue rain's lead-in `0x800080000` [InGameCutscene|bit35], its demo `0x800000040` [Cutscene|bit35], the
+  bed close-ups `0x800000048` [PrivateRoom|Cutscene|bit35], knot space `0x40000000240` [Cutscene|KnotSpace|bit42], the
+  terminal `0x1000000010400142`. No line in any run showed `InGameActing` (bit 20), `AfterBeatBoss`, `Annihilation`,
+  `HeartmanRoom` or `Onsen` with a cutscene, so InGameActing is **not** added to the rule (its unit test pins that).
+- **Sam bound to a sequence.** 131 probe lines had `bound 1`, all of them in kind 1 (the `Cutscene` flag set: runs
+  `20261207-152347-cutscene-pull-probe`, `-155359-two-games-cutscene-pull-guest-first`, `-153649-two-games-cutscene-follow-prologue`
+  and the relay runs of the same day); the in-game cutscenes (kind 2) had `bound 0`. Nothing in the logs shows bound in plain
+  play (the poll ran only in the off-by-default mode 2, so no run asked it there).
+- **No spikes.** The shortest cutscene in any run lasted 5.3 s, and every `[sync] a cutscene here: the partner body removed` came
+  0.3 s in: no one-tick state spike ever started the rule.
+- **The mod's own starts come before the flags.** After a pull the game raised its flags 0.11 s later (guest game of
+  `20261207-153649`: teleport 37.453, `[self] cutscene` 37.563); after a follow start 0.03 s later (44.063 / 44.094).
+
+### 43.5 The invariant: cutscenes never show Fragile in place of Sam, for either player (character choice D5)
+
+Either player, host or guest, may be Fragile now (section 5). The rule above stays the base; with a body that is not Sam
+on this screen (our own character or the partner's body shown here; `roomoutfit::ShowsSam`: `sam` and `sam_mule` are Sam,
+everything else is not) it is stricter. `roomoutfit::CutRaw`, `CutHoldMs`, `PartnerCutStep`, `SendCutHidden` and `CutHideOn`
+in `room_outfit_rules.hpp`, unit-tested in `st_room_outfit_tests` (`TestCutInvariant`).
+
+- **Bound counts** (`CutWhy::bound`): Sam bound to a sequence is polled (every 20 ms, `TryEnterCriticalSection` only) and counts
+  in the default mode too, also in the playable private room, but not while Sam rides (his parent entity is set: a vehicle; or
+  the partner carries him: `ride::Carried`). Mode 2 still counts it for every body. Review fix: a poll with no answer (the
+  lock busy, no player) keeps the last answer for 100 ms (`CutBoundNow`, `kCutBoundKeepMs`) instead of reading "not bound";
+  when the check cannot answer at all (its byte check failed), one line with a body that is not Sam: `[self] the
+  bound-to-sequence check is unavailable (a byte check failed): only the game's cutscene flags count`.
+- **Fails closed** (`CutWhy::unreadable`): when `game::ReadGameState` fails (a byte check, no state object) while a player
+  exists, it is a cutscene: Sam shown, the partner's body hidden. One line: `[self] the game state cannot be read ...: the
+  cutscene rule fails closed`. No player (the title, the boot) is not a failure (run `20261207-172155` logged a false alarm at
+  boot before this).
+- **The hold is 1 s** (`kCutHoldNonSamMs`; Sam on both bodies keeps 0.3 s): coming back late is invisible, coming back early
+  inside a chain of shots is not.
+- **The mod's own start** (`CutWhy::forced`, `sync::ForceCutscene` -> `realbody::ForceCutscene`, 1.5 s): `cut_follow` calls it
+  the moment it pulls this game's Sam to the partner's trigger place (either role) and the moment the guest starts the host's
+  network (`FollowCutscene` started, also for a held set released at his plan), and (review fix) the moment her held set is
+  released for her to play alone (a timeout, a refusal, a plan that could not start: `ReleaseHeld` makes the set). It acts
+  in the same frame (cut_follow runs
+  after the frame's realbody tick): the self body unshown, the partner body hidden. The game's flags then hold it.
+- **The partner body is hidden at once** (`player_sync` `CutHideTick`, after this tick's spawns): at a cutscene's rising edge
+  here, or at the partner's first hidden pose, the partner body and its voice entity get `SetVisible(false)`; the removal still
+  comes after the spike guard (0.3 s here, 0.2 s of hidden poses). When the cutscene ends first, the entities hidden here are
+  shown again (never one somebody else hid: review fix, a body already hidden, by the debug menu's Hide say, is not recorded).
+  When the hide fails with a body that is not Sam on this screen (D5 f, as the self body), the partner body is removed at
+  once (`[sync] a cutscene: the partner body could not be hidden (a body that is not Sam): removed now`; the voice entity
+  likewise) instead of standing in the shots until the spike guard. The gear props follow the body's visible flag
+  (partner_gear `DriveSet`).
+- **The sender** (`SendCutHidden`): with our body not Sam, hidden poses go from the rising edge (Sam: after 0.3 s, as before).
+- **No escape hatch.** `self_cutscene=0` and `self_view 24 0` are refused (`ClampSelfCutscene`, logged); `partner_cutscene_hide=0`
+  applies only while both bodies are Sam (`CutHideOn`, logged once).
+- **Never a visible body beside Sam:** when `SelfUnshow` cannot hide the self body, it is torn down at once (the self view loads
+  it again later). A cutscene that starts while the cargo menu's figure is held ends the figure (`MenuEnd`), and the room
+  outfit swap waits through `Movie` and `InGameCutscene` too. Review fix: the self body is drawn only while it stands in for
+  Sam or for the menu's figure. A menu whose figure could not be put back leaves the body visible while the menu shows it;
+  `MenuEnd` (and every cutscene tick) now hides a body still drawn then (`[self] the body was still drawn while not shown
+  (<why>): hidden`), or tears it down when it cannot be hidden. A debug body (`real_body` 2) that is not Sam makes the rule
+  strict like the partner's and is torn down at a cutscene's start (`a cutscene (a debug body that is not Sam: cutscenes
+  always show Sam)`).
+- **Voice:** while the rule holds, the self_voice mute is lifted (`FilterTalk` / `PrePost` read `realbody::LocalCutscene`, an
+  atomic): Sam is drawn, so Sam's own lines and subtitles play.
+
+Log lines: `[self] cutscene rule: our body is (not) Sam, the partner's body is (not Sam|Sam or none)...`,
+`[self] cutscene rule: <why>: a cutscene from now for up to 1.5 s, before the game's flags rise`, the start line with a reason
+after its number when it is not the flags (`... #N (Sam bound to a sequence)`, `(the mod started this game's copy of a
+cutscene: the pull to the partner's cutscene)`), `[self] cutscene over after N.N s ... (a body that is not Sam: held 1 s)`,
+`[sync] a cutscene here: the partner body hidden at once (N.NN s in; removed 0.3 s in unless the cutscene ends first) (#N)`,
+`[sync] partner in a cutscene|partner asleep|partner in the private room: its body hidden at once (hidden poses for N.NN s; ...)`,
+`[sync] the cutscene ended before the partner body's removal: shown again (#N)`,
+`[sync] partner_cutscene_hide=0 ignored: ... not Sam, and cutscenes always show Sam ...`,
+`[config] self_cutscene=0 ignored: cutscenes always show Sam (the rule stays 1)`.
+
+Evidence (hidden, both games exit 0, saves unchanged, 0 game server writes, no violation):
+
+- `20261207-172347-two-games-cutscene-fragile` (PASS, 75 steps): both players `fragile_suit` with the self view, the prologue
+  rain (story pack point 15), the guest walks in, the host is pulled. Guest: `[self] cutscene: Sam shown (state 0x800080000,
+  bound 0) [InGameCutscene|bit35] #1`, in the same tick `Sam shown again ... body hidden`, hidden poses sent and `a cutscene here:
+  the partner body hidden at once (0.00 s in ...)`; removed 0.27 s later. Host: `partner in a cutscene: its body hidden at once
+  (hidden poses for 0.01 s ...)` at her first hidden pose, then the pull: `[self] cutscene: Sam shown (state 0x800000000 ...)
+  #1 (the mod started this game's copy of a cutscene: the pull to the partner's cutscene)` and his self body hidden in the
+  same tick as the teleport, his own trigger 0.11 s later. No `[self] showing` after either cutscene began (both ran until
+  the quit). Screenshots `02*`, `03*` of both windows: one Sam on each screen (his porter suit with the cargo, her starting suit
+  with the hood up; the cave shots; the "SAM / NORMAN REEDUS" close-up on both), no Fragile anywhere.
+- `20261207-172155-two-games-cutscene-fragile` (FAIL, the scenario's `waitnew` window and the boot false alarm, both fixed
+  since; the same immediate hides and the pull's forced line as above).
+- `20261207-173330-two-games-cutscene-fragile-host` (PASS): the host `fragile_suit` with the self view walks in, the guest
+  `sam` is pulled. Host: `[self] cutscene: Sam shown (state 0x800080000 ...) #1`, his self body hidden and the guest's Sam body
+  `hidden at once (0.00 s in ...)` in the same tick. Guest: the host's Fragile body `hidden at once` at his first hidden pose
+  (0.01 s), the pull's forced line 16 ms later in the same frame as the teleport, her own trigger 0.14 s after. Screenshots
+  `02`, `03` of both windows: Sams only. The host's self_voice count went from `passed 0` to `passed 1` during the cutscene (a
+  cutscene talk played); one more talk was muted in the count's second that ends 0.2 s into the cutscene, so from the
+  once-a-second count it cannot be told whether it came just before or just after the start (not proven either way).
+- `20261207-172546-self-view-edges` (PASS, solo `fragile`, `complete-100`): no `[self] cutscene` edge at all through the
+  walk to the trike, the private-room button, sitting ("let's just sit here for a second and meditate") and the rest menu;
+  one `[self] showing` for the whole run, Fragile on every screenshot. The route did not mount the trike in this run, so the
+  vehicle filter was not exercised; ladders and ziplines were not run (no detector of their own: if the game binds Sam to a
+  sequence on them, the 1 s hold shows Sam there).
 
 ## 44. The cutscene presence: the banner and the guest's hold (round 32 stage B; `session.ini cutscene_sync`, default 1, and `cutscene_hold`, default 1)
 
@@ -8873,6 +9109,37 @@ The report (Local test, the prologue): neither player's cutscene reached the oth
   B's hold, CUTASK / CUTANS (`absent`, wait) and the release at the host's plan seen in `20261207-094126` / `-094552`, the
   replayed set read 0 -> 0. The GUID value compare and `MakeHeldSet` are built and unit-tested but not run yet.
 - Not built (phase 2): starting the host's copy at her request (a fact set in his real save outside his mission's flow could
-  soft-lock it if his network waits before his mission reaches the trigger) and moving the host. Not held: an idle-start
+  soft-lock it if his network waits before his mission reaches the trigger). Moving the host is built since: the pull
+  (below) puts his Sam at her trigger so that his own trigger starts his copy. Not held: an idle-start
   network of hers. A set made and dropped again within one 250 ms pass before the watch first sees its network waiting passes
   through as before.
+- **The pull** (GitHub issue #2 part A, both roles; `cut_pull` 1, `cut_pull_fire_s` 5, `cut_pull_lead_m` 0.75,
+  `cut_pull_max_m` 0, `cut_follow_stream_s` 15; docs/coop-session.md "Cutscenes together"). cut_follow.cpp `PullTick` (game
+  thread, both roles): a 96-entry trail of the partner's newest pose; when the partner's cut state (SCN1) turns on with kind 2
+  and this game plays none, `scenerules::CutPullGate` (go / wait / no, its reason logged once) and `CutPullPlace` (the pose at
+  the begin plus lead along the heading: his move over the last second when it is 0.2 m or more, else his facing row), then
+  `game::TeleportLocalPlayerFacing(place)`; `CutPullWatch` sees this game's own cut begin (fired) or puts Sam back after
+  fire_s (`LandedOk` re-places once when the landing is more than 5 m off in z). The host's fallback: `PullFromAsk` on a
+  CUTASK answered wait (`CutPullLink`: the ask within 30 s of his view of her cut). Guest: `MergeHeldIntoPlan` (3a) makes a
+  held set of a network the host's last CUTPLAN names (`CutRelayMerge`: same network, not started, the plan at most
+  `cut_follow_stream_s` old); `NewHold` sends no CUTASK when the pull fired for the host's running cut. Host: `planned[4]`
+  per cut (3e: `PlanReopen` re-opens a sent plan only for a not-yet-planned network's play fact start). The guest's follow
+  teleport: place mode 4 m behind the host's trigger place, a landing check at +0.6 s (`TeleportCheck`: in the air when a
+  mode 2 landing is still within 5 m of its ray centre), one re-place, else held.
+- Pull runs: probe `20261207-152347` (a place-mode `goto` fires the rain shelter's trigger), host-first `20261207-152803`
+  (FAIL: pulled and fired, she sent CUTASK because her set came before his plan) and `20261207-153649` (PASS: pulled 105 m,
+  fired after 0.1 s, held for his plan without CUTASK, linked, skip mirrored). Kind 1 is never pulled:
+  `storycat::CutName` is keyed on the catalogue's CutRow GUIDs, and a demo's runtime root (cs00_s00200: 23495c0d...) is
+  not one of them.
+- **Linking after a pull** (GitHub issue #2 part B). 3b: the host's `OnAsk` sets `CutAskIn::leads` when his own cut runs
+  and his plan for the row went out in it (`PlannedThisCut`), a start of the row waits in `g_host.starts`, or the pull fired
+  his cut (`g_pull.fired_own_cut`); `CutAskVerdict` then answers wait with CUTANS reason 6 (`kAnsWhyLeads`, after the
+  area / boss / row refusals, before 'his copy runs'), and no waiting line or fallback pull follows. The guest's `OnAns` on
+  reason 6 tries `MergeHeldIntoPlan` at once; `CutRelayMerge` takes a plan of any age while its cut is the host's fresh CUT
+  (`plan_cut_on`). 3c: `RelayTick` sets `CutRelayReleaseIn::host_cut` (his CUT fresh with a kind, same area) and `extra_s`
+  60: the timeout keeps the hold while it holds, up to wait_s + 60 s (logged once). 3d: `g_followed`
+  (`scenerules::FollowedNets`, the newest 8 rows per `coop::LocalWorldSerial`) gets the row of each started follow;
+  `NewHold` drops her own later set of such a row (`CutRelayRelease`'s `followed_here` says the same). The host's fallback
+  `PullFromAsk` now takes over a begin pull still in its gate. Runs: guest first `20261207-155359` (PASS: the host pulled
+  105 m, fired after 0.1 s, his plan 0.6 s before her set, made into it at once, linked, skip mirrored) and phase 1 with
+  `cut_pull=0` `20261207-155533` (PASS).

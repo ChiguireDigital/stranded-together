@@ -448,21 +448,38 @@ bool MockModel::clear_session(std::string& error_out) {
     return true;
 }
 
-// Like the real model: the stored pick is an offered character or Fragile (porter suit), set only
-// with the Debug option "Allow other characters"; without it the guest is always Fragile (porter suit).
+// Like the real model: each pick (host and guest alike) is Sam or Fragile (porter suit), or any offered
+// character with the Debug option "Allow other characters"; without it another key is not taken.
+namespace {
+bool Selectable(const std::string& key, bool allow_others) {
+    return allow_others || core::IsBasicCharacter(core::CharacterPickOrDefault(key, std::string()));
+}
+}  // namespace
 void MockModel::set_my_character(const std::string& key) {
-    if (debug_.allow_other_characters) my_character_ = core::GuestPickOrDefault(key);
+    if (Selectable(key, debug_.allow_other_characters)) my_character_ = core::CharacterPickOrDefault(key, core::kGuestCharacter);
+}
+void MockModel::set_host_character(const std::string& key) {
+    if (Selectable(key, debug_.allow_other_characters)) host_character_ = core::CharacterPickOrDefault(key, core::kHostCharacter);
+}
+void MockModel::set_local_test_host_character(const std::string& key) {
+    if (Selectable(key, debug_.allow_other_characters)) local_host_character_ = core::CharacterPickOrDefault(key, core::kHostCharacter);
 }
 void MockModel::set_local_test_guest_character(const std::string& key) {
-    if (debug_.allow_other_characters) guest_character_ = core::GuestPickOrDefault(key);
+    if (Selectable(key, debug_.allow_other_characters)) guest_character_ = core::CharacterPickOrDefault(key, core::kGuestCharacter);
 }
-std::string MockModel::my_character() const { return core::GuestCharacter(my_character_, debug_.allow_other_characters); }
+std::string MockModel::my_character() const {
+    return core::PickCharacter(my_character_, debug_.allow_other_characters, core::kGuestCharacter);
+}
+std::string MockModel::host_character() const {
+    return core::PickCharacter(host_character_, debug_.allow_other_characters, core::kHostCharacter);
+}
 
 LocalTestView MockModel::local_test() const {
     LocalTestView v;
     v.host_pad = host_pad_;
     v.fps = fps_;
-    v.guest_character = core::GuestCharacter(guest_character_, debug_.allow_other_characters);
+    v.host_character = core::PickCharacter(local_host_character_, debug_.allow_other_characters, core::kHostCharacter);
+    v.guest_character = core::PickCharacter(guest_character_, debug_.allow_other_characters, core::kGuestCharacter);
     if (local_start_ < 0.0) return v;
     const double t = now() - local_start_;
     v.running = true;

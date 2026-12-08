@@ -22,12 +22,23 @@ namespace st::sync {
 void Init(const Config& config, const std::wstring& mod_dir) noexcept;
 void Tick() noexcept;  // game thread, every frame
 
+// Log wording only (bodies::CharacterWord): "Sam", "Fragile", ... for this player's own character
+// (my_character, either role) and for the partner's (the body shown for its STJ1 body_id). Before
+// the partner's first joint frame (or from a hologram game) the launcher's default for its role
+// is named: Sam for a host, Fragile for a guest. Any thread.
+const char* OwnCharacterWord() noexcept;
+const char* PartnerCharacterWord(bool partner_is_host) noexcept;
+
 // ---- In-game debug menu (debug_actions.cpp). Game thread only: the menu
 // queues requests and Tick drains them (debug::OnTick) at the end of a frame.
 void FillDebugSnapshot(debug::Snapshot& s) noexcept;
 void DebugRespawnPartner() noexcept;                 // what F7 does; also lifts a Remove hold
 bool DebugRemovePartner() noexcept;                  // remove + hold spawning; true if there was one
 bool DebugSetPartnerVisible(bool visible) noexcept;  // false: no live partner / SetVisible missing
+// Character choice D5 i (cut_follow.cpp; game thread): the mod has just committed this game to a cutscene the game has not
+// flagged yet (the follow start of the host's network, a pull to the partner's trigger place). The cutscene rule is on at once
+// for up to `ms` (realbody::ForceCutscene): Sam shown, the partner body hidden, in this frame. `why`: a string literal.
+void ForceCutscene(double ms, const char* why) noexcept;
 void DebugSetEchoTuning(float delay_s, float offset_m) noexcept;
 void DebugSetVerbose(bool on) noexcept;
 void DebugLogPositions() noexcept;                   // what F6 does

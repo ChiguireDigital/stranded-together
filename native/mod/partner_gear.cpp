@@ -6283,7 +6283,7 @@ void OdraPoseSummary(double now) {
 void Init(const Config& config) noexcept {
     g_enabled = config.partner_gear;
     {
-        const bodies::OwnChoice own = bodies::ChooseOwn(config.role == Role::host, config.my_character.c_str());
+        const bodies::OwnChoice own = bodies::ChooseOwn(config.my_character.c_str());
         g_own_hoodless = own.body && std::strncmp(own.body->key, "fragile", 7) == 0;  // fragile, fragile_suit: no hood
         g_own_fragile = g_own_hoodless;
     }

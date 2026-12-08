@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 
@@ -9,6 +10,7 @@
 #include "log.hpp"
 #include "partner_source.hpp"
 #include "room_outfit_rules.hpp"
+#include "suit_colour_math.hpp"
 
 namespace st::outfit {
 namespace {
@@ -54,12 +56,14 @@ constexpr double kExosSettleMs = 500;  // a wanted exos index must hold this lon
 // ds/entities/player: the porter-suit DSPlayerBodyVariant; ds/entities/cinematics/demo_sam_clean's
 // own variation apv_sam_body_suiti_v01 (game data, tools/re/ds_archive.py).
 constexpr const char* kPorterVariantGuid = "80279532-dbc2-d745-a04b-14d90ec09fe3";
+// ds/entities/player/variant/ds_player_variant_sam_body_suit_mule: the starting suit (docs/game-data-index.md)
+constexpr const char* kStartVariantGuid = "d888897b-ccba-2a40-b0bf-d31b2b7bb2df";
 constexpr const char* kSamCleanV01Guid = "ad5fea32-5260-2649-8305-825ba6253234";
 
 struct State {
     bool checked = false, ok = false, off = false;
     char why[160] = "not checked";
-    std::uint8_t porter[16] = {}, v01[16] = {};
+    std::uint8_t porter[16] = {}, v01[16] = {}, start[16] = {};
 } g;
 
 bool Check(const char* name, std::uintptr_t rva, const char* sig) {
@@ -221,7 +225,8 @@ bool Available() noexcept {
         std::snprintf(g.why, sizeof(g.why), "suit colour hash / limit constants differ");
         ok = false;
     }
-    if (ok && (!bodies::ParseGuid(kPorterVariantGuid, g.porter) || !bodies::ParseGuid(kSamCleanV01Guid, g.v01))) {
+    if (ok && (!bodies::ParseGuid(kPorterVariantGuid, g.porter) || !bodies::ParseGuid(kSamCleanV01Guid, g.v01) ||
+               !bodies::ParseGuid(kStartVariantGuid, g.start))) {
         std::snprintf(g.why, sizeof(g.why), "internal: bad GUID text");
         ok = false;
     }
@@ -307,7 +312,8 @@ void Apply(Dress& d, std::uintptr_t e, const wire::Outfit& want, std::uintptr_t 
         d.pending_exos = want_exos;
         d.pending_ms = first ? now_ms - kExosSettleMs : now_ms;
     }
-    if (want_exos != d.exos && now_ms - d.pending_ms >= kExosSettleMs) {
+    const bool exos_due = want_exos != d.exos && now_ms - d.pending_ms >= kExosSettleMs;
+    if (exos_due && (d.exos_res || want_exos == 0xFF || now_ms >= d.exos_retry_ms)) {
         if (d.exos_res) {
             const std::uintptr_t c = FindVariation(e, d.exos_res, nullptr);
             if (c && !CallRemove(c)) return Fault("removing the exos variation");
@@ -325,38 +331,53 @@ void Apply(Dress& d, std::uintptr_t e, const wire::Outfit& want, std::uintptr_t 
         std::uintptr_t variant = 0;
         const char* why = "";
         const std::uintptr_t res = ExosResource(local, want_exos, &variant, &why);
-        if (!res) {
-            if (d.want_logged_exos != want_exos) {
-                d.want_logged_exos = want_exos;
-                Log("[outfit] body %p: exos variation %u not applied: %s", reinterpret_cast<void*>(e), want_exos, why);
-            }
-            d.next_ms = now_ms + 2000;  // retry later (our player may put the suit back on)
+        if (res) {
+            std::int32_t refs0 = 0, refs1 = 0;
+            Rd(res + kObjRefs, refs0);
+            if (!CallApply(e, res)) return Fault("ApplyArtPartsVariation");
+            ++d.applies;
+            Rd(res + kObjRefs, refs1);
+            const std::uintptr_t c = FindVariation(e, res, nullptr);
+            std::uint8_t applied = 0;
+            if (c) Rd(c + kApvCompApplied, applied);
+            std::uint8_t gd[16] = {};
+            mem::Read(res + kObjGuid, gd, 16);
+            char gt[40];
+            GuidText(gd, gt, sizeof(gt));
+            Log("[outfit] body %p: exos variation %u (resource %p guid %s, from our porter suit %p) added: component %p applied %u; "
+                "resource refs %d -> %d",
+                reinterpret_cast<void*>(e), want_exos, reinterpret_cast<void*>(res), gt, reinterpret_cast<void*>(variant),
+                reinterpret_cast<void*>(c), applied, refs0, refs1);
+            d.exos = want_exos;
+            d.exos_res = res;
+            d.exos_failed = 0xFE;
+            d.colour = 0xFF;
             return;
         }
-        std::int32_t refs0 = 0, refs1 = 0;
-        Rd(res + kObjRefs, refs0);
-        if (!CallApply(e, res)) return Fault("ApplyArtPartsVariation");
-        ++d.applies;
-        Rd(res + kObjRefs, refs1);
-        const std::uintptr_t c = FindVariation(e, res, nullptr);
-        std::uint8_t applied = 0;
-        if (c) Rd(c + kApvCompApplied, applied);
-        std::uint8_t gd[16] = {};
-        mem::Read(res + kObjGuid, gd, 16);
-        char gt[40];
-        GuidText(gd, gt, sizeof(gt));
-        Log("[outfit] body %p: exos variation %u (resource %p guid %s, from our porter suit %p) added: component %p applied %u; "
-            "resource refs %d -> %d",
-            reinterpret_cast<void*>(e), want_exos, reinterpret_cast<void*>(res), gt, reinterpret_cast<void*>(variant),
-            reinterpret_cast<void*>(c), applied, refs0, refs1);
-        d.exos = want_exos;
-        d.exos_res = res;
-        d.colour = 0xFF;
-        return;
+        if (d.want_logged_exos != want_exos) {
+            d.want_logged_exos = want_exos;
+            Log("[outfit] body %p: exos variation %u not applied: %s", reinterpret_cast<void*>(e), want_exos, why);
+        }
+        // Tried again in 2 s (our player may put the porter suit back on). GitHub issue #6: the colour step below still runs
+        // (before, this returned, so an exos index we cannot give also kept rows 0..14 off and left a silver / gold hood
+        // untinted).
+        d.exos_failed = want_exos;
+        d.exos_retry_ms = now_ms + 2000;
     }
     // 3. The suit colour 0..14. Like the game's own inventory update (0x1427F2ED3), 15 / 16 (silver,
-    // gold: the exos textures) leave the shader variable as it was, on the player and here alike.
-    const std::uint8_t want_colour = want.suit_colour <= 14 ? want.suit_colour : 0xFF;
+    // gold: the exos textures) leave the shader variable as it was while their exos variation is on, on the player and
+    // here alike. GitHub issue #6: without it (our player is not in the porter suit, so there is none to take) the
+    // metal's stand-in row (suit_colour_math.hpp BodyColourRow: silver 5, gold 9). Once the variation is on, the
+    // variable keeps that row under it, as the game keeps whatever row was there.
+    // (the metal set is on, or on its way: the settle wait or a first try; a failed try or no index at all is not)
+    const bool metal_set = want_exos != 0xFF && (d.exos == want_exos ? d.exos_res != 0 : d.exos_failed != want_exos);
+    const std::uint8_t want_colour = suitcol::BodyColourRow(want.suit_colour, metal_set);
+    if (want_colour != 0xFF && want.suit_colour > 14 && d.metal_logged != want.suit_colour && want_colour != d.colour) {
+        d.metal_logged = want.suit_colour;
+        Log("[outfit] body %p: %s (%u) has no exos here (%s): palette row %u instead", reinterpret_cast<void*>(e),
+            want.suit_colour == suitcol::kGold ? "gold" : "silver", want.suit_colour,
+            want_exos == 0xFF ? "the sender's Sam is not in the porter suit" : "our player does not wear the porter suit", want_colour);
+    }
     if (want_colour != 0xFF && want_colour != d.colour) {
         const std::uintptr_t apd = Q(e + kEntArtPartsData);
         if (!apd || !mem::DerivesFrom(mem::RttiOf(apd), "ArtPartsData") || Q(apd + kCompOwner) != e) {
@@ -553,6 +574,39 @@ bool TestRequestVariant(std::uintptr_t p, std::uint8_t request, char* msg, std::
                   ok ? "written" : "NOT written", d);
     Log("[clothes] %s", msg);
     return ok;
+}
+
+roomoutfit::SuitKind LocalSuitKind(std::uintptr_t p) noexcept {
+    using roomoutfit::SuitKind;
+    if (!Available()) return SuitKind::unknown;
+    std::uintptr_t inv = 0, sc = 0;
+    std::uint8_t idx = 0xFF;
+    if (!PlayerParts(p, &inv, &sc) || !Rd(sc + kScVariantIdx, idx)) return SuitKind::unknown;
+    SuitKind k = SuitKind::unknown;
+    const char* how = "";
+    std::int32_t state = 0;
+    std::uint8_t b[2] = {};
+    // a switch running or wanted: the suit it is heading for (the loaded variant is still the old one)
+    if (ClothesAvailable() && Rd(sc + kScState, state) && mem::Read(sc + kScVariantIdx, b, sizeof(b)) && roomoutfit::ClothesBusy(state, b[0], b[1])) {
+        k = roomoutfit::SuitKindForVariant(roomoutfit::EffectiveVariant(b[0], b[1], state));
+        how = "a clothes switch, by index";
+    } else if (const std::uintptr_t v = CurrentVariant(sc)) {
+        std::uint8_t guid[16] = {};
+        if (mem::Read(v + kObjGuid, guid, 16)) {
+            k = std::memcmp(guid, g.porter, 16) == 0 ? SuitKind::porter : std::memcmp(guid, g.start, 16) == 0 ? SuitKind::start : SuitKind::other;
+            how = "by its GUID";
+        }
+    }
+    if (k == SuitKind::unknown) {
+        k = roomoutfit::SuitKindForVariant(idx);
+        how = "by index (the variant not loaded)";
+    }
+    static std::atomic<std::uint8_t> s_logged{0};
+    const std::uint8_t kb = static_cast<std::uint8_t>(k);
+    if (k != SuitKind::unknown && s_logged.exchange(kb) != kb)
+        Log("[outfit] our Sam's suit: %s (variant %u, %s)%s", roomoutfit::SuitKindName(k), idx, how,
+            k == SuitKind::start ? ": the starting suit (d888897b-ccba-2a40-b0bf-d31b2b7bb2df)" : k == SuitKind::porter ? ": the porter suit" : "");
+    return k;
 }
 
 void LogLocal(std::uintptr_t p) noexcept {

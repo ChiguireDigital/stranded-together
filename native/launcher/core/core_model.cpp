@@ -186,7 +186,7 @@ void DebugOptionsToSettings(const DebugOptions& o, json::Value& settings) {
 
 std::string GuestPickFromSettings(const json::Value& settings, const std::string& stored) {
     // (The keys compare as the mod finds them, without case: a hand-edited "Sam" is the old default too.)
-    const std::string pick = GuestPickOrDefault(stored);
+    const std::string pick = CharacterPickOrDefault(stored, kGuestCharacter);
     if (settings.Int("character_defaults", 0) < kCharacterDefaults && (stored.empty() || pick == kHostCharacter)) return kGuestCharacter;
     return pick;
 }
@@ -203,7 +203,7 @@ void MakeLocalTestInis(const DebugOptions& options, const LocalTestChoices& choi
     host = SessionIni{};
     host.role = "host";
     host.name = choices.name;
-    host.my_character = kHostCharacter;   // the host game stays Sam
+    host.my_character = PickCharacter(choices.host_character, options.allow_other_characters, kHostCharacter);
     ApplyDebugOptions(options, host);
     host.secret = choices.secret.empty() ? NewSecret() : choices.secret;
     host.transport = "udp";
@@ -225,7 +225,7 @@ void MakeLocalTestInis(const DebugOptions& options, const LocalTestChoices& choi
     host.mouse_lock = options.mouse_lock;
     // Shared structures, ladders and ropes (docs/world-sync.md): the Debug option (default on), as for the online sessions.
     host.world_sync = options.share_world;
-    // Fragile's textures (docs/textures.md): both games get the folder; only the guest's Fragile uses it.
+    // Fragile's textures (docs/textures.md): both games get the folder; the game whose own character is Fragile (porter suit) uses it.
     host.textures_dir = choices.textures_dir;
     host.boots_look = choices.boots_look;
     host.room_outfit = choices.room_outfit;
@@ -238,7 +238,7 @@ void MakeLocalTestInis(const DebugOptions& options, const LocalTestChoices& choi
     guest.second_instance = true;
     guest.local_input = "guest";
     guest.local_window = "right";
-    guest.my_character = GuestCharacter(choices.guest_character, options.allow_other_characters);
+    guest.my_character = PickCharacter(choices.guest_character, options.allow_other_characters, kGuestCharacter);
     guest.story_guest_lock = options.guest_orders_lock ? 3 : 0;   // round 39 G41 (written with host_save)
     guest.strip_order_cargo = options.strip_order_cargo ? 1 : 0;  // round 40 G50 (written with host_save)
     guest.guest_kit = options.guest_kit ? 1 : 0;                  // round 42 G62 (written with host_save)
@@ -256,9 +256,9 @@ void ApplyDebugOptions(const DebugOptions& o, SessionIni& ini) {
     ini.dev_tools = o.dev_tools;
     ini.partner_body = o.real_partner_body ? "real" : "holo";
     // The self view needs the pose hook, which only partner_body=real installs; the writer adds
-    // the key only for a non-host whose character is not Sam.
+    // the key only for a player (host or guest) whose character is not Sam.
     ini.self_character = o.self_character && o.real_partner_body;
-    // auto: the mod mutes Sam's voice only when this player's character is not Sam (never for a host).
+    // auto: the mod mutes Sam's voice only when this player's character is not Sam (host or guest).
     ini.self_voice = o.mute_sam_voice ? "auto" : "sam";
     ini.voice_sync = o.partner_voice_sync;
     ini.voice_subtitles = o.partner_voice_sync && o.partner_subtitles;  // round 48 (M14 G124): only with the voice
@@ -340,13 +340,21 @@ public:
         settings_["name"] = name;
         SaveChoices();
     }
-    // The stored pick is kept as it is; the guest plays GuestCharacter(pick, option). With other
-    // characters off the choice is fixed: nothing to set.
-    std::string my_character() const override { return GuestCharacter(my_character_, debug_.allow_other_characters); }
+    // The stored picks are kept as they are; each player plays PickCharacter(pick, option, default):
+    // Sam or Fragile (porter suit) always, any other offered body only with "Allow other characters"
+    // (without it such a key is not taken: the pick stays as it was).
+    std::string my_character() const override { return PickCharacter(my_character_, debug_.allow_other_characters, kGuestCharacter); }
     void set_my_character(const std::string& key) override {
-        if (!debug_.allow_other_characters) return;
-        my_character_ = GuestPickOrDefault(key);
+        if (!Selectable(key)) return;
+        my_character_ = CharacterPickOrDefault(key, kGuestCharacter);
         settings_["my_character"] = my_character_;
+        SaveChoices();
+    }
+    std::string host_character() const override { return PickCharacter(host_character_, debug_.allow_other_characters, kHostCharacter); }
+    void set_host_character(const std::string& key) override {
+        if (!Selectable(key)) return;
+        host_character_ = CharacterPickOrDefault(key, kHostCharacter);
+        settings_["host_character"] = host_character_;
         SaveChoices();
     }
 
@@ -785,7 +793,8 @@ public:
         v.tone = local_.tone;
         v.host_pad = local_host_pad_;
         v.fps = local_fps_;
-        v.guest_character = GuestCharacter(local_guest_character_, debug_.allow_other_characters);
+        v.host_character = PickCharacter(local_host_character_, debug_.allow_other_characters, kHostCharacter);
+        v.guest_character = PickCharacter(local_guest_character_, debug_.allow_other_characters, kGuestCharacter);
         return v;
     }
 
@@ -797,9 +806,14 @@ public:
         local_fps_ = LocalTestFps(fps);
         SaveTestChoices();
     }
+    void set_local_test_host_character(const std::string& key) override {
+        if (!Selectable(key)) return;
+        local_host_character_ = CharacterPickOrDefault(key, kHostCharacter);
+        SaveTestChoices();
+    }
     void set_local_test_guest_character(const std::string& key) override {
-        if (!debug_.allow_other_characters) return;   // fixed: Fragile (porter suit)
-        local_guest_character_ = GuestPickOrDefault(key);
+        if (!Selectable(key)) return;
+        local_guest_character_ = CharacterPickOrDefault(key, kGuestCharacter);
         SaveTestChoices();
     }
 
@@ -842,6 +856,7 @@ public:
         }
         LocalTestChoices choices;
         choices.name = name_;
+        choices.host_character = local_host_character_;
         choices.guest_character = local_guest_character_;
         choices.host_pad = local_host_pad_;
         choices.fps = local_fps_;
@@ -1592,12 +1607,14 @@ private:
         // from before Fragile (porter suit) became the guest's character, become kGuestCharacter
         // (GuestPickFromSettings). The marker goes into the next save.
         my_character_ = GuestPickFromSettings(settings_, settings_.Str("my_character"));
+        host_character_ = CharacterPickOrDefault(settings_.Str("host_character"), kHostCharacter);
         if (const json::Value* t = settings_.Find("test_save"); t && t->is_object()) {
             test_folder_ = t->Str("folder");
             test_use_ = t->Bool("use", false);
             local_host_pad_ = t->Bool("host_pad", false);
             local_fps_ = LocalTestFps(static_cast<int>(t->Int("fps", kLocalTestFpsDefault)));
             local_guest_character_ = GuestPickFromSettings(settings_, t->Str("guest_character"));
+            local_host_character_ = CharacterPickOrDefault(t->Str("host_character"), kHostCharacter);
         }
         if (settings_.Int("character_defaults", 0) < kCharacterDefaults) {
             // Migrated: the picks as read go back with the marker on the next save.
@@ -1615,6 +1632,7 @@ private:
         t["use"] = test_use_;
         t["host_pad"] = local_host_pad_;
         t["fps"] = local_fps_;
+        t["host_character"] = local_host_character_;
         t["guest_character"] = local_guest_character_;
         settings_["test_save"] = t;
         SaveChoices();
@@ -1983,6 +2001,12 @@ private:
     }
     static constexpr char kUpdateRunningText[] = "An update is being installed. Wait until the launcher restarts, then try again.";
 
+    // A pick a setter takes: Sam or Fragile (porter suit) always; anything else (an offered body, or an unknown key that
+    // falls back to the default) only with the Debug option "Allow other characters".
+    bool Selectable(const std::string& key) const {
+        return debug_.allow_other_characters || IsBasicCharacter(CharacterPickOrDefault(key, std::string()));
+    }
+
     bool ReadyFor(std::string& error) {
         if (UpdateRunning()) {
             error = kUpdateRunningText;
@@ -2010,14 +2034,13 @@ private:
         SessionIni ini;
         ini.role = role;
         ini.name = name_;
-        // The host is always Sam; every other role carries the Join tab's choice (the writer
-        // puts sam for a host anyway).
-        ini.my_character = std::string(role) == "host" ? std::string(kHostCharacter) : my_character();
+        // The host carries the Host tab's pick; every other role the Join tab's.
+        ini.my_character = std::string(role) == "host" ? host_character() : my_character();
         ApplyDebugOptions(debug_, ini);
-        ini.textures_dir = TexturesDirForSession(settings_, paths_.game);   // Fragile's textures (read by the guest's mod; "" when not usable)
-        ini.boots_look = BootsLookFromSettings(settings_);             // her boots (the guest's choice is sent to the host)
-        ini.room_outfit = RoomOutfitFromSettings(settings_);           // Fragile in the private room (read by the guest's mod)
-        ini.textures_defaults = ReadyMadeFromSettings(settings_);      // ready-made colours (read by the guest's mod)
+        ini.textures_dir = TexturesDirForSession(settings_, paths_.game);   // Fragile's textures (read by the mod of the player who is Fragile; "" when not usable)
+        ini.boots_look = BootsLookFromSettings(settings_);             // her boots (the Fragile player's choice is sent to the partner)
+        ini.room_outfit = RoomOutfitFromSettings(settings_);           // Fragile in the private room (read by the Fragile player's mod)
+        ini.textures_defaults = ReadyMadeFromSettings(settings_);      // ready-made colours (read by the Fragile player's mod)
         return ini;
     }
 
@@ -2169,6 +2192,8 @@ private:
     bool test_use_ = false, test_seeded_ = false, local_host_pad_ = false;
     int local_fps_ = kLocalTestFpsDefault;                   // local test: "test_save" / "fps" (LocalTestFps)
     std::string my_character_ = kGuestCharacter;            // Join tab: "my_character" (the stored pick)
+    std::string host_character_ = kHostCharacter;           // Host tab: "host_character" (the stored pick)
+    std::string local_host_character_ = kHostCharacter;     // local test: "test_save" / "host_character"
     std::string local_guest_character_ = kGuestCharacter;   // local test: "test_save" / "guest_character"
     bool session_sandbox_ = false;   // the session started from here runs on a sandbox
     bool sandbox_unconfirmed_ = false;   // that game never wrote sandbox-active.txt
@@ -2240,9 +2265,9 @@ int RunWriteSession(const std::wstring& game_dir, const WriteSessionRequest& req
     json::Value settings;
     ReadSettings(paths, settings);
     ApplyDebugOptions(DebugOptionsFromSettings(settings), ini);   // the Debug page's options, one_shot=1
-    // The Join tab's choice as the launcher would write it (a host writes sam).
-    ini.my_character = GuestCharacter(GuestPickFromSettings(settings, settings.Str("my_character")),
-                                      DebugOptionsFromSettings(settings).allow_other_characters);
+    // The Join tab's choice as the launcher would write it (a host gets the Host tab's below).
+    ini.my_character = PickCharacter(GuestPickFromSettings(settings, settings.Str("my_character")),
+                                     DebugOptionsFromSettings(settings).allow_other_characters, kGuestCharacter);
     ini.transport = request.transport.empty() ? "steam" : request.transport;
     if (ini.transport == "udp") {
         ini.udp_peer = request.udp_peer.empty() ? std::string("127.0.0.1") : request.udp_peer;
@@ -2260,6 +2285,7 @@ int RunWriteSession(const std::wstring& game_dir, const WriteSessionRequest& req
     const std::uint32_t account = self_id > kSteamIdBase ? static_cast<std::uint32_t>(self_id - kSteamIdBase) : 0u;
     if (request.role == "host") {
         ini.role = "host";
+        ini.my_character = PickCharacter(settings.Str("host_character"), DebugOptionsFromSettings(settings).allow_other_characters, kHostCharacter);
         ini.secret = NewSecret();
         if (!self_id) return fail("Steam is not logged in (no ActiveUser): a host code needs your SteamID64");
         code = FormatJoinCode(ini.secret, self_id, JoinCodeVersion(ST_LAUNCHER_VERSION));
@@ -2323,6 +2349,7 @@ int RunWriteLocalTestIni(const std::wstring& game_dir, const std::wstring& out_d
     std::string stored_pick;
     if (const json::Value* t = settings.Find("test_save"); t && t->is_object()) {
         stored_pick = t->Str("guest_character");
+        choices.host_character = CharacterPickOrDefault(t->Str("host_character"), kHostCharacter);
         choices.host_pad = t->Bool("host_pad", false);
         choices.fps = LocalTestFps(static_cast<int>(t->Int("fps", kLocalTestFpsDefault)));
     }

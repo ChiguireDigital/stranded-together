@@ -296,6 +296,18 @@ void TestMarkers() {
     AreaText(-1, nullptr, area, sizeof(area));
     CHECK(std::strcmp(area, "an unknown area") == 0);
 }
+// Issue #2: the teleport check (run 20261207-093814: a snap from z 500 left Sam at z 502.59 and the check said ok).
+void TestTeleportCheck() {
+    CHECK(TeleportCheck(1, 0.1, 189.5, 188.08, 500) == TpCheck::ok);
+    CHECK(TeleportCheck(1, 0.8, 189.5, 186.66, 500) == TpCheck::ok);         // the shelter's floor 3.3 m below the aimed height
+    CHECK(TeleportCheck(1, 0.1, 187.6, 195.0, 500) == TpCheck::in_air);      // more than 5 m up
+    CHECK(TeleportCheck(1, 0.1, 187.6, 180.0, 500) == TpCheck::off_target);  // fell
+    CHECK(TeleportCheck(1, 5.3, 189.5, 187.1, 500) == TpCheck::off_target);  // walked off (a cutscene took him)
+    CHECK(TeleportCheck(2, 0.0, 500, 502.59, 500) == TpCheck::in_air);       // the snap found no ground
+    CHECK(TeleportCheck(2, 0.0, 500, 188.0, 500) == TpCheck::ok);
+    CHECK(TeleportCheck(2, 0.0, 200, 198.0, 500) == TpCheck::ok);            // a snap aimed from a known height: horizontal only
+    CHECK(std::strcmp(TpCheckName(TpCheck::in_air), "NOT AT TARGET (in the air)") == 0 && std::strcmp(TpCheckName(TpCheck::ok), "ok") == 0);
+}
 }  // namespace
 
 int main() {
@@ -308,6 +320,7 @@ int main() {
     TestGoto();
     TestLanding();
     TestMarkers();
+    TestTeleportCheck();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

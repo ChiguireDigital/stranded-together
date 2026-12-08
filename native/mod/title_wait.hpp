@@ -29,8 +29,15 @@ bool Install(char* why, std::size_t cap, bool skip_logos) noexcept;
 bool Installed() noexcept;
 // Hidden runs' quickstart (quickstart.cpp) in a game that is not a host-held save guest: only the title menu's Update hook, which
 // watches (nothing is written; Installed() stays false) for TitlePageUpMs, plus the boot-logo skip with skip_logos. True when
-// already in (Install or an earlier call). False with a one-line reason.
+// already in (Install or an earlier call). False with a one-line reason. The hook is shared with InstallHostWatch: whichever
+// comes first puts it in, and the boot-logo skip is still armed here when the host's watch went in first.
 bool InstallObserver(bool skip_logos, char* why, std::size_t cap) noexcept;
+// GitHub issue #5 (newgame_together.cpp, the host of a host-held save session; bootstrap thread): the title menu's Update hook reads,
+// read only, where the host is in the title's New Game pages (dialog, difficulty, confirm, text size, starting) and his chosen
+// difficulty. Its own byte checks (kHostSites); false with a one-line reason (only the HOST_TITLE progress is off then).
+bool InstallHostWatch(char* why, std::size_t cap) noexcept;
+// Game thread: the host's step (stx::NgtTitleStep; 0 when no title menu updated within 2 s) and chosen difficulty (-1 none).
+void HostStep(int* step, int* diff) noexcept;
 // How long the title page has been up without a pause (now_ms on link::NowMsPrecise's clock; another page in front restarts it),
 // -1 when no title page updated within the last 0.5 s (or neither Install nor InstallObserver ran).
 double TitlePageUpMs(double now_ms) noexcept;
@@ -53,8 +60,13 @@ unsigned Faults() noexcept;
 // the label is in the title page, the menu's next update opens the game's own "start a new game?" dialog (kind 1) once per invite
 // on the plain title, and NEW GAME opens it again when pressed (the start flow and the new world then pass the gate once:
 // coop_session.cpp). TakeInviteEvents: what happened since the last call (bits).
-inline constexpr unsigned kInviteOpened = 1, kInviteDeclined = 2;
-void SetInvite(std::uint32_t ng_id) noexcept;
+// GitHub issue #5: with the host's difficulty (diff 0..4, -1 none: a v1.0.2 host) and auto_key (newgame_together_auto=1) the menu's
+// next update on the plain title starts her new world at once instead (the text-size accept's own start with diff, her text size
+// kept, no dialog, no pages; kInviteAutoStarted), as does NEW GAME when pressed. Its byte checks failing (AutoStartOk false) or a
+// fault before the start leaves the v1.0.2 dialog.
+inline constexpr unsigned kInviteOpened = 1, kInviteDeclined = 2, kInviteAutoStarted = 4;
+void SetInvite(std::uint32_t ng_id, int diff, bool auto_key) noexcept;
+bool AutoStartOk() noexcept;
 unsigned TakeInviteEvents() noexcept;
 // One line for the log / the hidden tests: applied state, the items hidden, the presses ignored.
 void Describe(char* out, std::size_t cap) noexcept;

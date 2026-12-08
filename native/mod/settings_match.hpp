@@ -27,5 +27,8 @@ void Tick(game::Entity* local, bool local_ok, double now_ms) noexcept;
 // game's saves redirected) our profile difficulty set to d (0..4; -1 one that differs from the partner's, -2 the partner's, -3 back
 // to the value before the first test); 2 <0|1> (the same gate) difficulty_follow off / on for this process.
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// GitHub issue #5 (newgame_together.cpp, the host's INVITE): this game's profile difficulty 0..4, read only; -1 when the byte checks
+// failed or the byte is unreadable or out of range. It needs only the byte checks, not settings_match=1.
+int ProfileDifficulty() noexcept;
 
 }  // namespace st::setmatch

@@ -283,7 +283,8 @@ startup is unknown, so an inline hook is the safer choice [inferred].
 | Footsteps, cloth/gear foley, cargo creaks, ladder/rope, weapon fire, vehicles | Sam's own emitters | **Keep** (they fit any porter) | — |
 | BB (`lines_bb`, voice `vr0150_bb`), Odradek, radio/codec calls from other characters | Their own entities and routes | **Keep** | — |
 
-The host is Sam, so nothing changes on the host's own game. A new `session.ini` key, for example
+(Written when the host was always Sam; since the character choice, 2026-12-07, a host who picks Fragile is muted
+the same way, and a guest who picks Sam keeps his voice: the rule follows the character, not the role.) A new `session.ini` key, for example
 `self_voice=auto|sam|mute|fragile`, would be set by the launcher (`auto` = mute when `my_character` is not
 Sam). With the feature off, play is unchanged.
 
@@ -840,7 +841,7 @@ section 14; since the review the talk runs and only its voice post is silenced (
 
 - **Setting.** `session.ini self_voice=auto|sam|mute` (`native/mod/self_voice_setting.hpp`, pure, unit-tested in
   `st_net_tests` `TestSelfVoiceSetting` and `st_launcher_core_tests`). `auto` mutes when this player's character
-  (`bodies::ChooseOwn(role == host, my_character)`: the host is always Sam, an unknown key is Sam) is not Sam
+  (`bodies::ChooseOwn(my_character)`, the same for the host and the guest since the character choice; an unknown key is Sam) is not Sam
   (`sam`, `sam_*`); `sam` never; `mute` always. **A missing or malformed key is `sam`: nothing is hooked**, so play
   is unchanged with the key off. The launcher writes `self_voice=auto` (Debug > "Mute Sam's voice when you are not
   Sam", default on) or `self_voice=sam` (unticked), for every role.
@@ -970,8 +971,8 @@ subtitle would show). Not changed in Phase 1.
   up to 4 entries' `SentenceResource*` and their 16-byte GUID (`+0x08`, `ReadProcessMemory`), the first entry's
   delay and whether self_voice muted it. No allocation, no lock, no logging on the job threads. The game thread
   (`pvoice::Tick`) drains it and queues one STS1 per talk: **kind 0** with the GUIDs while this player's character
-  (`bodies::ChooseOwn`: the host is always Sam) is Sam, otherwise **kind 1 with no GUID**. So a Fragile guest never
-  sends Sam's lines, muted or not.
+  (`bodies::ChooseOwn`, either role) is Sam, otherwise **kind 1 with no GUID**. So a Fragile player (host or guest)
+  never sends Sam's lines, muted or not.
 - **Wire** (`pose_wire`, `link.cpp`). STS1 (`real-partner-body.md` section 18) on the link's reliable ordered channel
   2: `link.cpp` now drives `ReliableSender` / `ReliableReceiver` the way the link harness does (due first
   transmissions, resends within the 2,400-byte budget per 20 ms idle tick, RELACKs after 50 ms), resets them on every

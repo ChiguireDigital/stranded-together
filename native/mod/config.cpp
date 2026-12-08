@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -186,7 +187,10 @@ Config LoadConfig(const std::wstring& dir) {
         // Round 32 keys (section 43; roomoutfit::ParseSelfCutscene: unit-tested).
         if (k == "self_cutscene") {
             const int m = roomoutfit::ParseSelfCutscene(v.c_str(), -1);
-            if (m < 0) Log("[config] self_cutscene=%s is not 0 / 1 / 2: %d", v.c_str(), c.self_cutscene);
+            if (m < 0) Log("[config] self_cutscene=%s is not 1 / 2: %d", v.c_str(), c.self_cutscene);
+            else if (m != roomoutfit::ClampSelfCutscene(m))
+                // character choice D5 e: either player may be Fragile, and no cutscene shows her in place of Sam
+                Log("[config] self_cutscene=%s ignored: cutscenes always show Sam (the rule stays %d)", v.c_str(), c.self_cutscene);
             else c.self_cutscene = m;
             continue;
         }
@@ -346,6 +350,32 @@ Config LoadConfig(const std::wstring& dir) {
             if (c.cut_relay_wait_s > 600) c.cut_relay_wait_s = 600;
             continue;
         }
+        if (k == "cut_pull") {  // GitHub issue #2: cut_follow.cpp (the pull)
+            c.cut_pull = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_pull_fire_s") {
+            c.cut_pull_fire_s = std::atoi(v.c_str());
+            if (c.cut_pull_fire_s < 1) c.cut_pull_fire_s = 1;
+            if (c.cut_pull_fire_s > 20) c.cut_pull_fire_s = 20;
+            continue;
+        }
+        if (k == "cut_pull_lead_m") {
+            const double m = std::atof(v.c_str());
+            c.cut_pull_lead_m = std::isfinite(m) ? (m < 0 ? 0 : m > 3 ? 3 : m) : 0.75;
+            continue;
+        }
+        if (k == "cut_pull_max_m") {
+            const double m = std::atof(v.c_str());
+            c.cut_pull_max_m = std::isfinite(m) ? (m < 0 ? 0 : m > 20000 ? 20000 : m) : 0;
+            continue;
+        }
+        if (k == "cut_follow_stream_s") {
+            c.cut_follow_stream_s = std::atoi(v.c_str());
+            if (c.cut_follow_stream_s < 3) c.cut_follow_stream_s = 3;
+            if (c.cut_follow_stream_s > 60) c.cut_follow_stream_s = 60;
+            continue;
+        }
         if (k == "newgame_together") {  // GitHub issue #3: newgame_together.cpp
             c.newgame_together = ParseBool(v);
             continue;
@@ -358,6 +388,10 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "newgame_together_adopt") {
             c.newgame_together_adopt = ParseBool(v);
+            continue;
+        }
+        if (k == "newgame_together_auto") {  // GitHub issue #5: the guest starts with the host's difficulty, no pages
+            c.newgame_together_auto = ParseBool(v);
             continue;
         }
         if (k == "world_mirror_loaded") {  // round 39 G49: world_share.cpp (the guest's mirrors 'loaded', +0x644)
@@ -558,6 +592,17 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "overlay_banners") {  // round 40: the old banner box, a developer view (overlay.cpp DrawCoopBanner)
             c.overlay_banners = ParseBool(v);
+            continue;
+        }
+        // GitHub issue #6: Sam's story suit on both screens (docs/real-partner-body.md sections 9.4 and 27.2)
+        if (k == "partner_sam_variant") {
+            c.partner_sam_variant = ParseBool(v);
+            continue;
+        }
+        if (k == "fragile_start_colour") {
+            const int n = std::atoi(v.c_str());
+            if (!v.empty() && n >= -1 && n <= 16) c.fragile_start_colour = n;
+            else Log("[config] fragile_start_colour=%s is not -1..16: -1 (the measured light grey)", v.c_str());
             continue;
         }
         // GitHub issue #1: the self view's loads (self_load_rules.hpp, docs/real-partner-body.md section 8.8)
@@ -1124,6 +1169,7 @@ Config LoadConfig(const std::wstring& dir) {
         c.boots_own_porter ? 1 : 0, c.fragile_suit_colour ? 1 : 0, c.exo_carrier ? 1 : 0, c.room_outfit_black ? "black" : "suit",
         c.fragile_hood, c.hood_hair ? 1 : 0);
     Log("[config] hood_colour=%d hood_fold_hide=%d fragile_logo=%d", c.hood_colour ? 1 : 0, c.hood_fold_hide ? 1 : 0, c.fragile_logo ? 1 : 0);
+    Log("[config] partner_sam_variant=%d fragile_start_colour=%d", c.partner_sam_variant ? 1 : 0, c.fragile_start_colour);
     Log("[config] self_cutscene=%d (%s) partner_cutscene_hide=%d partner_room_hide=%d partner_activity_notice=%d npc_double_guard=%d", c.self_cutscene,
         roomoutfit::SelfCutsceneName(c.self_cutscene), c.partner_cutscene_hide ? 1 : 0, c.partner_room_hide ? 1 : 0,
         c.partner_activity_notice ? 1 : 0, c.npc_double_guard ? 1 : 0);
@@ -1139,8 +1185,10 @@ Config LoadConfig(const std::wstring& dir) {
         c.section_follow_area ? 1 : 0);
     Log("[config] cut_follow=%d", c.cut_follow ? 1 : 0);
     Log("[config] cut_relay=%d cut_relay_wait_s=%d", c.cut_relay ? 1 : 0, c.cut_relay_wait_s);
-    Log("[config] newgame_together=%d newgame_together_wait_s=%d newgame_together_adopt=%d", c.newgame_together ? 1 : 0, c.newgame_together_wait_s,
-        c.newgame_together_adopt ? 1 : 0);
+    Log("[config] cut_pull=%d cut_pull_max_m=%.0f cut_pull_fire_s=%d cut_pull_lead_m=%.2f cut_follow_stream_s=%d", c.cut_pull ? 1 : 0, c.cut_pull_max_m,
+        c.cut_pull_fire_s, c.cut_pull_lead_m, c.cut_follow_stream_s);
+    Log("[config] newgame_together=%d newgame_together_wait_s=%d newgame_together_adopt=%d newgame_together_auto=%d", c.newgame_together ? 1 : 0,
+        c.newgame_together_wait_s, c.newgame_together_adopt ? 1 : 0, c.newgame_together_auto ? 1 : 0);
     Log("[config] cut_diff=%d cut_diff_lock_s=%d", c.cut_diff ? 1 : 0, c.cut_diff_lock_s);
     Log("[config] section_intro_link=%d", c.section_intro_link ? 1 : 0);
     Log("[config] section_rescue=%d", c.section_rescue ? 1 : 0);

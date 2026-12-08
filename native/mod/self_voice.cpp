@@ -296,7 +296,9 @@ bool FilterTalk(void* comp, void* msg) noexcept {
         g_pass_other_branch.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    const bool mute = g_mute.load(std::memory_order_relaxed);
+    // Character choice D5 j: in a cutscene the game shows Sam on this screen (the self view's cutscene rule), so his own lines and
+    // subtitles play; the mute is for Fragile's screen time only. realbody::LocalCutscene is an atomic (this is a job thread).
+    const bool mute = g_mute.load(std::memory_order_relaxed) && !realbody::LocalCutscene();
     // The partner voice copy: the local player's own talks only (never the menu figure), muted or not.
     if (is_local && g_capture.load(std::memory_order_relaxed)) Capture(reinterpret_cast<std::uintptr_t>(msg), mute);
     if (!mute) {
@@ -331,7 +333,8 @@ bool SamVoiceEvent(std::uint32_t ev) noexcept {
 }
 
 bool PrePost(std::uint32_t ev, std::uint64_t obj, std::uint32_t n_ext) noexcept {
-    if (!n_ext || !g_silence.load(std::memory_order_relaxed) || !g_mute.load(std::memory_order_relaxed) || !obj || obj >= 0xFFFFFFFFFFFFFFE0ull)
+    if (!n_ext || !g_silence.load(std::memory_order_relaxed) || !g_mute.load(std::memory_order_relaxed) || !obj || obj >= 0xFFFFFFFFFFFFFFE0ull ||
+        realbody::LocalCutscene())  // D5 j: Sam is shown in a cutscene, his voice plays
         return false;
     bool other = false;
     for (std::uint32_t o : kOtherTalkerEvents) other |= o == ev;
@@ -456,9 +459,9 @@ void CaptureCounters(std::uint32_t* unreadable, std::uint32_t* dropped) noexcept
 
 const char* Character() noexcept { return g_character; }
 
-bool Install(Mode mode, bool is_host, const std::string& my_character, bool capture) noexcept {
+bool Install(Mode mode, const std::string& my_character, bool capture) noexcept {
     g_mode = mode;
-    const bodies::OwnChoice own = bodies::ChooseOwn(is_host, my_character.c_str());
+    const bodies::OwnChoice own = bodies::ChooseOwn(my_character.c_str());
     g_character = own.body ? own.body->key : "sam";
     const bool mute = ResolveMute(mode, g_character);
     g_resolved_mute = mute;

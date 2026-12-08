@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "game_api.hpp"
+#include "dev_rules.hpp"
 #include "anim_census.hpp"
 #include "holo_catalog.hpp"
 #include "real_body.hpp"
@@ -628,14 +629,19 @@ void RunVerify() {
         const double dx = s.wt.pos.x - g_verify.target[0], dy = s.wt.pos.y - g_verify.target[1];
         const double dh = std::sqrt(dx * dx + dy * dy);
         const double dz = s.wt.pos.z - g_verify.target[2];
-        const bool ok = dh < 3.0 && (g_verify.mode == 2 || std::fabs(dz) < 5.0);
+        // issue #2: a snap from the ray's centre that found no ground leaves Sam up there (run 20261207-093814: z 502.59 'ok')
+        const devrules::TpCheck c = devrules::TeleportCheck(g_verify.mode, dh, g_verify.target[2], s.wt.pos.z, kSnapRayCentreZ);
+        const bool ok = c == devrules::TpCheck::ok;
         Log("[game] teleport check %s: Sam%s at (%.2f, %.2f, %.2f), %.2f m from the target horizontally, dz %.2f; flags=0x%llX "
             "load mask=0x%X -> %s",
             label, s.e == g_verify.sam ? "" : " (NEW ENTITY)", s.wt.pos.x, s.wt.pos.y, s.wt.pos.z, dh, dz,
-            static_cast<unsigned long long>(s.flags), mask, ok ? "ok" : "NOT AT TARGET");
+            static_cast<unsigned long long>(s.flags), mask, devrules::TpCheckName(c));
+        if (c == devrules::TpCheck::in_air)
+            Log("[game] teleport: Sam is in the air %s (z %.2f; mode %d aimed at z %.2f): the ground under the target was not found", label, s.wt.pos.z,
+                g_verify.mode, g_verify.target[2]);
         if (g_verify.stage == 1)
             std::snprintf(g_last_teleport, sizeof(g_last_teleport), "%s mode %d: %s, %.1f m off horizontally, dz %.1f (z %.1f)",
-                          g_verify.what, g_verify.mode, ok ? "verified" : "NOT at target", dh, dz, s.wt.pos.z);
+                          g_verify.what, g_verify.mode, ok ? "verified" : c == devrules::TpCheck::in_air ? "IN THE AIR" : "NOT at target", dh, dz, s.wt.pos.z);
     }
     if (++g_verify.stage > 1) g_verify.active = false;
 }
@@ -1109,6 +1115,11 @@ bool LocalBoundToSequence(bool* bound) noexcept {
     const bool ok = CallIsBoundToSequence(s.e, bound);
     UnlockEntity(s.e);
     return ok;
+}
+
+bool BoundCheckAvailable() noexcept {
+    EnsureResolved();
+    return (g_features & kFeatTeleport) != 0;
 }
 
 bool ReadGameState(std::uint64_t* cur, std::uint64_t* req) noexcept {

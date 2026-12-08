@@ -8,6 +8,7 @@
 
 #include "room_outfit_rules.hpp"
 #include "save_xfer.hpp"
+#include "settings_rules.hpp"
 
 namespace st::coop::rules {
 
@@ -139,12 +140,38 @@ struct TitleLabelIn {
     stx::HostPhase host_phase = stx::HostPhase::title;
     bool new_game_pending = false;
     bool ngt_invited = false;        // GitHub issue #3: the host's New Game together invite is open (ngt::InviteLabel)
+    // GitHub issue #5: her new world is starting with the host's difficulty (no pages: newgame_together_auto=1).
+    bool ngt_autostarting = false;
+    std::uint8_t ngt_host_step = 0;  // stx::NgtTitleStep of the host's HOST_TITLE (0 none or stale)
+    int ngt_host_diff = -1;          // the host's chosen difficulty 0..4 (-1 not chosen yet)
 };
 // GitHub issue #3 (New Game together): the label while the host's invite is open: "<host> started a New Game: select to join",
 // or the shorter "New Game with <host>: select to join" when that would be longer than 46 characters.
 inline std::string InviteLabel(const std::string& host) {
     const std::string longer = host + " started a New Game: select to join";
     return longer.size() <= 46 ? longer : "New Game with " + host + ": select to join";
+}
+// GitHub issue #5: the label while her new world starts with the host's difficulty (no pages for her).
+inline std::string AutoStartLabel(const std::string& host) { return "Starting the New Game with " + host; }
+// GitHub issue #5: the label while the host walks the title's New Game pages (step = stx::NgtTitleStep, diff 0..4 or -1).
+// At most 46 characters for a SafeHostName (16 characters at most) and every difficulty.
+inline std::string HostStepLabel(const std::string& host, std::uint8_t step, int diff) {
+    const bool known = diff >= 0 && diff <= 4;
+    const std::string d = known ? setrules::DifficultyName(diff) : "";
+    std::string s;
+    switch (static_cast<stx::NgtTitleStep>(step)) {
+        case stx::NgtTitleStep::dialog: s = host + " is starting a New Game"; break;
+        case stx::NgtTitleStep::difficulty: s = host + " is choosing the difficulty"; break;
+        case stx::NgtTitleStep::confirm: s = known ? host + " chose " + d + ": confirming" : host + " is confirming a difficulty"; break;
+        case stx::NgtTitleStep::text_size:
+            s = known ? host + " chose " + d + "; text size..." : host + " is choosing the text size";
+            if (s.size() > 46 && known) s = d + ": " + host + " picks text size";
+            break;
+        case stx::NgtTitleStep::starting: s = AutoStartLabel(host); break;
+        case stx::NgtTitleStep::none: break;
+    }
+    if (s.size() > 46) s = "New Game: " + host;
+    return s;
 }
 inline std::string TitleLabel(const TitleLabelIn& in) {
     const std::string& h = in.host;
@@ -158,8 +185,11 @@ inline std::string TitleLabel(const TitleLabelIn& in) {
     }
     if (in.no_reply) return "No reply from " + h + "'s save session";
     if (!in.have_host_state) return "Waiting for " + h + "...";
+    if (in.ngt_autostarting) return AutoStartLabel(h);   // GitHub issue #5 (the invite is open during the fade too)
     if (in.ngt_invited) return InviteLabel(h);
     if (in.new_game_pending) return "Waiting for " + h + "'s first save";
+    if (in.ngt_host_step != 0 && in.ngt_host_step <= stx::kNgtTitleStepMax && in.host_phase == stx::HostPhase::title)
+        return HostStepLabel(h, in.ngt_host_step, in.ngt_host_diff);   // GitHub issue #5
     switch (in.host_phase) {
         case stx::HostPhase::loading: return "Waiting while " + h + " loads the game";
         case stx::HostPhase::world: return "Joining " + h + "'s game...";
@@ -831,6 +861,41 @@ inline bool Adopt(const AdoptIn& a) noexcept {
     return a.key && a.host_allows && a.same_id && a.released_together && a.world_unchanged && a.host_story_crc != 0 &&
            a.host_story_crc == a.my_story_crc && a.in_world_playable;
 }
+
+// GitHub issue #5: where the host is in the title's New Game pages, from the title menu's panels (each tag's visible byte), the
+// open dialog's kind (title state +0x83: 1 / 3 "start a new game?", 2 the difficulty's confirm; 4, 5, 7, 9, 10, 11 are other
+// dialogs) and the start type (+0x130: 1 once the text-size accept ran, 0xFF after Init, 0 Continue). The text-size panel wins over
+// the difficulty panel (the confirm's OK hides one and shows the other in the same call).
+inline stx::NgtTitleStep TitleStep(bool menu_vis, bool diff_vis, bool text_vis, bool dialog_vis, std::uint8_t kind,
+                                   std::uint8_t start_type) noexcept {
+    (void)menu_vis;
+    if (start_type == 1) return stx::NgtTitleStep::starting;
+    if (text_vis) return stx::NgtTitleStep::text_size;
+    if (diff_vis && dialog_vis && kind == 2) return stx::NgtTitleStep::confirm;
+    if (diff_vis) return stx::NgtTitleStep::difficulty;
+    if (dialog_vis && (kind == 1 || kind == 3)) return stx::NgtTitleStep::dialog;
+    return stx::NgtTitleStep::none;
+}
+
+// GitHub issue #5: the guest's new world starts at the INVITE with the host's difficulty, without her pages, when the INVITE
+// carries his difficulty (a v1.0.2 host's does not), newgame_together_auto=1, the start's byte checks passed, her title page
+// shows the plain title with our label, and it has not run for this invite yet. Anything false: the v1.0.2 dialog path.
+struct AutoStartIn {
+    bool invite_has_diff = false;
+    int diff = -1;
+    bool key = false;            // newgame_together_auto
+    bool sites_ok = false;       // title_wait's kAutoSites
+    int plain_title = 0;         // title_wait PlainTitle: 1 the plain title
+    bool label_on = false;       // our label is in the title page
+    bool done_for_id = false;    // the auto-start (or the dialog) already ran for this invite
+};
+inline bool AutoStart(const AutoStartIn& a) noexcept {
+    return a.invite_has_diff && a.diff >= 0 && a.diff <= 4 && a.key && a.sites_ok && a.plain_title == 1 && a.label_on && !a.done_for_id;
+}
+inline constexpr double kAutoClaimMs = 10000;   // after her auto-start the invite stays hers this long (H_flow / the ticket)
+inline constexpr double kAutoWaitMs = 5000;     // the "starting" label holds this long before the "select to join" fallback
+inline constexpr double kHostTitleRepeatMs = 5000;   // HOST_TITLE repeated this often while the host is on a page
+inline constexpr unsigned kHostTitleQuietAfter = 3;  // ... but not past this many to a partner that never sent NGT on this link
 }  // namespace ngt
 
 }  // namespace st::coop::rules

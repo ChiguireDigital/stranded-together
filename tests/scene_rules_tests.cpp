@@ -570,6 +570,19 @@ void TestDownMsg() {
     bad = DownMsg{}, bad.down_ms = 5;
     CHECK(!DownMsgOk(bad));
     CHECK(DownMsgOk(DownMsg{}));
+    {
+        // review fix (issue #2): an up DOWN names her area (the host's pull gate); valid, decoded, and a change is a change
+        DownMsg up;
+        up.area = 300;
+        CHECK(DownMsgOk(up));
+        std::uint8_t ub[kScnDownSize];
+        DownMsg ur;
+        const std::size_t un = EncodeDown(3, up, ub, sizeof(ub));
+        CHECK(un == kScnDownSize && DecodeDown(ub, un, ur) && ur.code == kDownUp && ur.area == 300);
+        DownMsg up2 = up;
+        up2.area = 200;
+        CHECK(DownChanged(up, up2) && !DownChanged(up, up));
+    }
     DownMsg plain;
     plain.code = kDownDied, plain.down_ms = 100;
     CHECK(DownMsgOk(plain));
@@ -2506,6 +2519,289 @@ void TestFastTravel() {
     CHECK(o.repat && !o.fast);
 }
 
+// Issue #2, the pull: the demo's mission, the gate, the place, the fallback's link, the watch, the landing, 3a's merge, 3e.
+void TestCutPull() {
+    // the mission of a demo's play fact (BossFightCutMission refuses 'ldf_'; story_catalogue.inc has 6 such rows)
+    CHECK(DemoMissionId("ldf_00010_Cs00S00200_play") == 10);
+    CHECK(DemoMissionId("ldfn_00615_demo_playing_Cs07s00800") == 615);
+    CHECK(DemoMissionId("ldfp_20615_x") == 20615);
+    CHECK(DemoMissionId("") == 0 && DemoMissionId(nullptr) == 0 && DemoMissionId("xyz") == 0 && DemoMissionId("ldfx_00010_a") == 0);
+    CHECK(DemoMissionId("ldf_0001_a") == 0 && DemoMissionId("ldf_000100a") == 0);
+    CHECK(BossFightCutMission("ldf_00010_Cs00S00200_play") == 0);
+    const std::uint64_t ids[3] = {10, 20, 30};
+    CHECK(MissionInProgress(10, true, ids, 3, 6) == 1);
+    CHECK(MissionInProgress(11, true, ids, 3, 6) == 0);
+    CHECK(MissionInProgress(11, true, ids, 6, 6) == -1);  // a full list may have cut it off
+    CHECK(MissionInProgress(0, true, ids, 3, 6) == -1 && MissionInProgress(10, false, ids, 3, 6) == -1);
+
+    // the partner's area (review fix): the guest takes the host's AREA; the host a CUTASK's area, else her up DOWN's, else unknown
+    CHECK(CutPullPartnerArea(2, 100, false, -1, 200) == 100);
+    CHECK(CutPullPartnerArea(2, kNoArea, true, 300, 200) == -1);
+    CHECK(CutPullPartnerArea(1, 100, true, 300, 200) == 300);
+    CHECK(CutPullPartnerArea(1, 100, true, -1, 200) == 200);   // an ask without an area: her DOWN's
+    CHECK(CutPullPartnerArea(1, 100, false, 300, 200) == 200); // her cut's begin: her DOWN's area
+    CHECK(CutPullPartnerArea(1, 100, false, -1, kNoArea) == -1); // an older guest while up: unknown, no refusal for it
+    {
+        // the host moved on (a fast travel) and her kind 2 began in her old area: he is not put at her coordinates in his area
+        CutPullIn a;
+        a.enabled = a.session = a.link_up = a.place_ok = true;
+        a.partner_kind = 2;
+        a.dist_m = 112;
+        a.local_area = 200;
+        a.partner_area = CutPullPartnerArea(1, kNoArea, false, -1, 100);
+        CHECK(CutPullGate(a).step == PullStep::no && std::strcmp(CutPullGate(a).why, "the partner is in another area") == 0);
+        a.partner_area = CutPullPartnerArea(1, kNoArea, false, -1, 200);
+        CHECK(CutPullGate(a).step == PullStep::go);
+    }
+
+    // the gate: the host-first prologue (the guest at the spawn ~112 m from the host's trigger, his kind 2 began)
+    CutPullIn in;
+    in.enabled = in.session = in.link_up = true;
+    in.partner_kind = 2;
+    in.place_ok = true;
+    in.dist_m = 112;
+    in.partner_area = in.local_area = 0;
+    CHECK(CutPullGate(in).step == PullStep::go);
+    in.partner_kind = 3;  // a movie
+    CHECK(CutPullGate(in).step == PullStep::no);
+    in.partner_kind = 1;  // a cutscene with no lead-in (her death's cut is kind 1 too; run 152803: the demo's runtime root is no catalogue GUID)
+    CHECK(CutPullGate(in).step == PullStep::no && std::strncmp(CutPullGate(in).why, "a cutscene with no in-game lead-in", 34) == 0);
+    in.partner_kind = 0;
+    CHECK(CutPullGate(in).step == PullStep::no);
+    in.partner_kind = 2;
+    in.partner_follows = true;  // the partner's cut is the follow of ours (run 152803: the guest's pulled cut began 0.16 s after his)
+    CHECK(CutPullGate(in).step == PullStep::no && std::strcmp(CutPullGate(in).why, "the partner's cutscene follows this game's own") == 0);
+    in.partner_kind = 1;  // her demo segment of the same pulled cut: still a follow of ours (the first reason)
+    CHECK(std::strcmp(CutPullGate(in).why, "the partner's cutscene follows this game's own") == 0);
+    in.partner_kind = 2;
+    in.partner_follows = false;
+    in.partner_down = true;
+    CHECK(CutPullGate(in).step == PullStep::no);
+    in.partner_down = false;
+    in.partner_boss = true;
+    CHECK(CutPullGate(in).step == PullStep::no);
+    in.partner_boss = false;
+    in.partner_room = true;
+    CHECK(CutPullGate(in).step == PullStep::no);
+    in.partner_room = false;
+    in.partner_area = 100;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strcmp(CutPullGate(in).why, "the partner is in another area") == 0);
+    in.partner_area = -1;  // unknown (the host never knows hers): no refusal
+    CHECK(CutPullGate(in).step == PullStep::go);
+    in.place_ok = false;
+    CHECK(CutPullGate(in).step == PullStep::no);
+    in.place_ok = true;
+    in.local_cut = true;
+    CHECK(CutPullGate(in).step == PullStep::no);
+    in.local_cut = false;
+    in.relay_held = true;  // she holds a trigger for him (guest-first: his pulled cut begins while she waits)
+    CHECK(CutPullGate(in).step == PullStep::no);
+    in.relay_held = false;
+    in.dist_m = 1.5;
+    CHECK(CutPullGate(in).step == PullStep::no);
+    in.dist_m = 112;
+    in.max_m = 100;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strcmp(CutPullGate(in).why, "the place is farther than cut_pull_max_m") == 0);
+    in.max_m = 0;
+    in.placement = 3;
+    CHECK(CutPullGate(in).step == PullStep::no);
+    // transient: tried again at 1 Hz until the partner's lead-in is over
+    in.placement = 1;
+    in.age_ms = 3000;
+    CHECK(CutPullGate(in).step == PullStep::wait && std::strcmp(CutPullGate(in).why, "Sam cannot be placed yet (a menu, asleep, or a save)") == 0);
+    in.age_ms = kCutPullRetryMs + 1;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strcmp(CutPullGate(in).why, "Sam cannot be placed yet (a menu, asleep, or a save)") == 0);
+    in.age_ms = 0;
+    in.placement = 2;
+    CHECK(CutPullGate(in).step == PullStep::wait);
+    in.placement = 0;
+    in.carried = true;
+    CHECK(CutPullGate(in).step == PullStep::wait);
+    in.carried = false;
+    in.local_down = true;
+    CHECK(CutPullGate(in).step == PullStep::wait);
+    in.local_down = false;
+    in.area_change = true;
+    CHECK(CutPullGate(in).step == PullStep::wait);
+    in.area_change = false;
+    in.dist_m = -1;
+    CHECK(CutPullGate(in).step == PullStep::wait);
+    in.dist_m = 112;
+    in.enabled = false;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strcmp(CutPullGate(in).why, "cut_pull is off") == 0);
+    in.enabled = true;
+    in.link_up = false;
+    CHECK(CutPullGate(in).step == PullStep::no);
+    in.link_up = true;
+    // the host's fallback (her CUTASK): no partner cut needed; her mission must not be known as not in progress here
+    CutPullIn a = in;
+    a.from_ask = true;
+    a.partner_kind = 0;
+    a.mission = 1;
+    CHECK(CutPullGate(a).step == PullStep::go);
+    a.mission = -1;  // unknown: passes
+    CHECK(CutPullGate(a).step == PullStep::go);
+    a.mission = 0;
+    CHECK(CutPullGate(a).step == PullStep::no);
+    a.mission = 1;
+    a.released = true;  // her demo began after the ask: she plays it alone
+    CHECK(CutPullGate(a).step == PullStep::no && std::strcmp(CutPullGate(a).why, "the partner plays it alone now (its hold ended)") == 0);
+    a.released = false;
+    a.give_up_ms = 105000;  // cut_relay_wait_s 120 less 15 s
+    a.placement = 1;
+    a.age_ms = 60000;
+    CHECK(CutPullGate(a).step == PullStep::wait);
+
+    // the place: her walk-in samples of run 20261207-110514 (host log): (203.88, 167.28) -> (202.05, 168.73) in 0.9 s
+    const double begin[3] = {202.05, 168.73, 188.2}, before[3] = {203.88, 167.28, 188.1};
+    CutPullPlaceOut pl = CutPullPlace(begin, before, true, 0.0f, 0.75);
+    CHECK(pl.from_move);
+    CHECK(std::fabs(pl.face[0] - (-0.7837)) < 0.01 && std::fabs(pl.face[1] - 0.6211) < 0.01);
+    CHECK(std::fabs(pl.pos[0] - (202.05 - 0.5878)) < 0.01 && std::fabs(pl.pos[1] - (168.73 + 0.4658)) < 0.01 && pl.pos[2] == 188.2);
+    // standing still: her facing (yaw is the right row's angle: right (0, 1) -> forward (-1, 0))
+    pl = CutPullPlace(begin, begin, true, static_cast<float>(1.5707963), 1.0);
+    CHECK(!pl.from_move && std::fabs(pl.face[0] + 1) < 1e-6 && std::fabs(pl.face[1]) < 1e-6 && std::fabs(pl.pos[0] - 201.05) < 1e-6);
+    pl = CutPullPlace(begin, before, false, 0.0f, -2);  // no earlier sample, a bad lead: her facing (right (1, 0): forward (0, 1)), no lead
+    CHECK(!pl.from_move && pl.pos[0] == 202.05 && pl.pos[1] == 168.73 && std::fabs(pl.face[1] - 1) < 1e-9);
+
+    // the fallback's link: run 110514's host clock: her cut began 46.250, CUTASK 52.813, her cut over 53.157
+    CHECK(CutPullLink(52813, 46250, 0, true));
+    CHECK(CutPullLink(52813, 46250, 51500, false));    // ended 1.3 s before the ask
+    CHECK(!CutPullLink(52813, 46250, 42813, false));   // ended 10 s before
+    CHECK(!CutPullLink(92813, 46250, 0, true));        // began more than 30 s before
+    CHECK(!CutPullLink(52813, 0, 0, false) && !CutPullLink(40000, 46250, 0, true));
+
+    // the watch: fired, back after cut_pull_fire_s (+10 s for a far pull), else wait
+    CHECK(CutPullWatch(1000, 0, 5, 112, true) == PullWatch::fired);
+    CHECK(CutPullWatch(4900, 0, 5, 112, false) == PullWatch::wait);
+    CHECK(CutPullWatch(5100, 0, 5, 112, false) == PullWatch::back);
+    CHECK(CutPullWatch(5100, 0, 5, 800, false) == PullWatch::wait && CutPullWatch(15100, 0, 5, 800, false) == PullWatch::back);
+
+    // the landing (run 20261207-093814: the snap left her at z 502.59)
+    CHECK(LandedOk(188.1, 186.66) && LandedOk(188.1, 193.0) && !LandedOk(187.6, 502.59) && !LandedOk(188.1, std::numeric_limits<double>::quiet_NaN()));
+
+    // 3a: her held set merges into the host's open plan
+    CutRelayMergeIn mi;
+    mi.plan = mi.same_net = true;
+    mi.plan_rx_ms = 84172;
+    mi.now = 86000;
+    CHECK(CutRelayMerge(mi));
+    mi.now = 84172 + 15001;  // older than cut_follow_stream_s
+    CHECK(!CutRelayMerge(mi));
+    mi.now = 86000;
+    mi.started = true;  // its follow runs already (its own set is the mod's)
+    CHECK(!CutRelayMerge(mi));
+    mi.started = false;
+    mi.same_net = false;
+    CHECK(!CutRelayMerge(mi));
+    mi.same_net = true;
+    mi.plan = false;
+    CHECK(!CutRelayMerge(mi));
+
+    // the start window: 3 s, or cut_follow_stream_s while her own copy's lead-in runs
+    CHECK(CutFollowExpired(1000, 0, 4001) && !CutFollowExpired(1000, 0, 4001, 15000) && CutFollowExpired(1000, 0, 16001, 15000));
+
+    // 3e: one plan per network per cut: after a sent plan, only a fact start of another network re-opens
+    PlanReopenIn r;
+    r.decided = r.cut_on = r.plan_sent = true;
+    r.decided_ms = 84172;
+    r.fact_at = 150000;
+    CHECK(PlanReopen(r).why == Reopen::none);  // the same network again (fact_new_net false)
+    r.fact_new_net = true;
+    PlanReopenOut ro = PlanReopen(r);
+    CHECK(ro.why == Reopen::fact && ro.begin_ms == 150000);
+    r.reopened = true;  // a re-open in the same segment does not block it (each network is planned once)
+    r.reopen_seg = r.seg_no;
+    CHECK(PlanReopen(r).why == Reopen::fact);
+    r.fact_at = 80000;  // before the decision
+    CHECK(PlanReopen(r).why == Reopen::none);
+    r.fact_at = 150000;
+    r.cut_on = false;
+    CHECK(PlanReopen(r).why == Reopen::none);
+}
+
+// issue #2, 3b / 3c / 3d: the host leads a network his own cut runs for; the hold kept while his cut runs; a followed network's
+// later set dropped.
+void TestCutRelayLead() {
+    // 3b: his copy runs ('never') for his own cut: 'wait (he leads)', never 'refused (his copy runs)'
+    CutAskIn a;
+    a.enabled = true;
+    a.row = 1;
+    a.host_area = a.ask_area = 0;
+    a.here = CutNetHere::never;
+    CHECK(CutAskVerdict(a, 3).verdict == kAnsRefused && CutAskVerdict(a, 3).reason == kAnsWhyPlayed);
+    a.leads = true;
+    CutAnsMsg v = CutAskVerdict(a, 3);
+    CHECK(v.verdict == kAnsWait && v.reason == kAnsWhyLeads && v.here == 2);
+    a.here = CutNetHere::absent;  // the pull put him in his lead-in: his network not made yet
+    CHECK(CutAskVerdict(a, 3).reason == kAnsWhyLeads);
+    // the refusals before it still win: another area, a boss row, not catalogued, off
+    a.host_area = 500;
+    CHECK(CutAskVerdict(a, 3).reason == kAnsWhyArea);
+    a.host_area = 0;
+    a.boss = true;
+    CHECK(CutAskVerdict(a, 3).reason == kAnsWhyBoss);
+    a.boss = false;
+    a.enabled = false;
+    CHECK(CutAskVerdict(a, 3).reason == kAnsWhyOff);
+    // the wire takes the new reason, and nothing past it
+    std::uint8_t b[kScnMax];
+    v.ask_no = 3;
+    CHECK(EncodeCutAns(1, v, b, sizeof(b)) == kScnCutAnsSize);
+    CutAnsMsg d;
+    CHECK(DecodeCutAns(b, kScnCutAnsSize, d) && d.reason == kAnsWhyLeads && d.verdict == kAnsWait);
+    v.reason = kAnsWhyLeads + 1;
+    CHECK(EncodeCutAns(1, v, b, sizeof(b)) == 0);
+    CHECK(std::strcmp(CutAnsReasonText(kAnsWhyLeads), "his copy runs for his own cutscene: he leads, his plan follows") == 0);
+
+    // 3b on the guest: his plan's cut still runs: merged whatever the plan's age
+    CutRelayMergeIn mi;
+    mi.plan = mi.same_net = true;
+    mi.plan_rx_ms = 50000;
+    mi.now = 50000 + 40000;  // 40 s old, past cut_follow_stream_s
+    CHECK(!CutRelayMerge(mi));
+    mi.plan_cut_on = true;
+    CHECK(CutRelayMerge(mi));
+    mi.started = true;
+    CHECK(!CutRelayMerge(mi));
+
+    // 3c: the timeout waits for the host's running cut, up to extra_s more (run 110514: his kind 2 ran 6.5 s before his plan)
+    CutRelayReleaseIn r;
+    r.held_at = 1000;
+    r.host_area = r.local_area = 0;
+    r.now = 1000 + 125000;  // past cut_relay_wait_s (120)
+    CHECK(CutRelayRelease(r).act == RelayAct::replay);
+    r.host_cut = true;
+    RelayOut o = CutRelayRelease(r);
+    CHECK(o.act == RelayAct::keep && std::strncmp(o.why, "held: the host's cutscene runs", 30) == 0);
+    r.now = 1000 + 180001;  // past wait_s + extra_s
+    o = CutRelayRelease(r);
+    CHECK(o.act == RelayAct::replay && std::strstr(o.why, "extra time") != nullptr);
+    r.extra_s = 0;
+    r.now = 1000 + 120001;
+    CHECK(CutRelayRelease(r).act == RelayAct::replay);
+    r.extra_s = 60;
+    r.now = 1000 + 60000;  // inside wait_s: a plain keep
+    CHECK(CutRelayRelease(r).act == RelayAct::keep && std::strcmp(CutRelayRelease(r).why, "held") == 0);
+    r.host_down = true;  // the other reasons are unchanged
+    CHECK(CutRelayRelease(r).act == RelayAct::replay);
+    r.host_down = false;
+
+    // 3d: a network she followed in this world is dropped, never made
+    r.followed_here = true;
+    o = CutRelayRelease(r);
+    CHECK(o.act == RelayAct::drop && std::strcmp(o.why, "she already watched it with the host in this world") == 0);
+    r.world_changed = true;  // a load first
+    CHECK(std::strncmp(CutRelayRelease(r).why, "her world changed", 17) == 0);
+    FollowedNets f;
+    f.Add(1, 7);
+    f.Add(1, 7);
+    f.Add(-1, 7);
+    CHECK(f.n == 1 && f.Has(1, 7) && !f.Has(1, 8) && !f.Has(2, 7));
+    for (int i = 10; i < 20; ++i) f.Add(i, 7);
+    CHECK(f.n == FollowedNets::kMax && !f.Has(1, 7) && f.Has(19, 7) && f.Has(12, 7) && !f.Has(11, 7));
+}
+
 int main() {
     TestKind();
     TestHello();
@@ -2538,6 +2834,8 @@ int main() {
     TestPlanReopen();
     TestCutRelayWire();
     TestCutRelayRules();
+    TestCutPull();
+    TestCutRelayLead();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

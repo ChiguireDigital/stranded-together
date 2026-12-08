@@ -358,16 +358,29 @@ void Characters() {
     CHECK(CharacterKeyOrSam("gandalf") == "sam");   // not in the table
     CHECK(CharacterKeyOrSam("nobody") == "sam" && CharacterKeyOrSam("") == "sam");
     CHECK(CharacterLabel("diehardman") == "Die-Hardman" && CharacterLabel("nobody") == "Sam (porter suit)");
-    // The guest plays Fragile (porter suit); others only with the Debug option "Allow other characters".
+    // Either player (host or guest) plays Sam or Fragile (porter suit); others only with the Debug option "Allow other
+    // characters". The defaults: the host Sam, the guest Fragile (porter suit).
     CHECK(std::string(kGuestCharacter) == "fragile_suit" && IsOfferedCharacter(kGuestCharacter) &&
           CharacterLabel(kGuestCharacter) == "Fragile (porter suit)");
-    CHECK(GuestPickOrDefault("Cliff") == "cliff" && GuestPickOrDefault("sam") == "sam" && GuestPickOrDefault("gandalf") == "fragile_suit" &&
-          GuestPickOrDefault("") == "fragile_suit");
-    CHECK(GuestCharacter("cliff", false) == "fragile_suit" && GuestCharacter("sam", false) == "fragile_suit" &&
-          GuestCharacter("cliff", true) == "cliff" && GuestCharacter("sam", true) == "sam" && GuestCharacter("gandalf", true) == "fragile_suit");
+    CHECK(std::string(kHostCharacter) == "sam" && IsOfferedCharacter(kHostCharacter) && CharacterLabel(kHostCharacter) == "Sam (porter suit)");
+    CHECK(IsBasicCharacter("sam") && IsBasicCharacter("fragile_suit") && !IsBasicCharacter("fragile") && !IsBasicCharacter("Sam") &&
+          !IsBasicCharacter("cliff") && !IsBasicCharacter(""));
+    CHECK(CharacterPickOrDefault("Cliff", kGuestCharacter) == "cliff" && CharacterPickOrDefault("sam", kGuestCharacter) == "sam" &&
+          CharacterPickOrDefault("gandalf", kGuestCharacter) == "fragile_suit" && CharacterPickOrDefault("", kGuestCharacter) == "fragile_suit");
+    CHECK(CharacterPickOrDefault("Fragile_Suit", kHostCharacter) == "fragile_suit" && CharacterPickOrDefault("", kHostCharacter) == "sam" &&
+          CharacterPickOrDefault("gandalf", kHostCharacter) == "sam");
+    // Sam and Fragile (porter suit) without the option, for either default; anything else falls back to the default.
+    CHECK(PickCharacter("sam", false, kGuestCharacter) == "sam" && PickCharacter("fragile_suit", false, kGuestCharacter) == "fragile_suit" &&
+          PickCharacter("cliff", false, kGuestCharacter) == "fragile_suit" && PickCharacter("gandalf", false, kGuestCharacter) == "fragile_suit");
+    CHECK(PickCharacter("fragile_suit", false, kHostCharacter) == "fragile_suit" && PickCharacter("sam", false, kHostCharacter) == "sam" &&
+          PickCharacter("cliff", false, kHostCharacter) == "sam" && PickCharacter("", false, kHostCharacter) == "sam" &&
+          PickCharacter("Fragile_suit", false, kHostCharacter) == "fragile_suit");
+    CHECK(PickCharacter("cliff", true, kGuestCharacter) == "cliff" && PickCharacter("cliff", true, kHostCharacter) == "cliff" &&
+          PickCharacter("sam", true, kGuestCharacter) == "sam" && PickCharacter("gandalf", true, kHostCharacter) == "sam");
     {
-        const std::vector<CharacterChoice> only = GuestCharacterChoices(false), all = GuestCharacterChoices(true);
-        CHECK(only.size() == 1 && only[0].key == "fragile_suit" && only[0].label == "Fragile (porter suit)");
+        const std::vector<CharacterChoice> basic = CharacterChoices(false), all = CharacterChoices(true);
+        CHECK(basic.size() == 2 && basic[0].key == "sam" && basic[0].label == "Sam (porter suit)" && basic[1].key == "fragile_suit" &&
+              basic[1].label == "Fragile (porter suit)");
         CHECK(all.size() == 16 && all[0].key == "sam");
     }
     {
@@ -384,17 +397,23 @@ void Characters() {
 
     std::string text, error;
     SessionIni back;
-    // The host is always Sam: written even when nothing (or another character) was asked for.
+    // The host's key: written for every host, sam when nothing was asked for, else his pick as chosen.
     SessionIni host;
     host.role = "host";
     host.secret = "K7RD3WQ9MP2XVB6TZHN4";
     CHECK(MakeSessionIniText(host, text, error) && text.find("my_character=sam\n") != std::string::npos);
     CHECK(text.find("partner_body") == std::string::npos);   // not set: the mod's default
-    host.my_character = "fragile";
+    host.my_character = "fragile_suit";   // a Fragile host
     host.partner_body = "real";
-    CHECK(MakeSessionIniText(host, text, error) && text.find("my_character=sam\n") != std::string::npos &&
-          text.find("fragile") == std::string::npos && text.find("partner_body=real\n") != std::string::npos);
-    CHECK(ParseSessionIniText(text, back, error) && back.my_character == "sam" && back.partner_body == "real");
+    CHECK(MakeSessionIniText(host, text, error) && text.find("my_character=fragile_suit\n") != std::string::npos &&
+          text.find("my_character=sam") == std::string::npos && text.find("partner_body=real\n") != std::string::npos);
+    CHECK(ParseSessionIniText(text, back, error) && back.my_character == "fragile_suit" && back.partner_body == "real");
+    // The host's key is checked like any other: only offered keys, exact spelling.
+    host.my_character = "gandalf";
+    CHECK(!MakeSessionIniText(host, text, error) && error.find("my_character") != std::string::npos);
+    host.my_character = "Fragile_suit";
+    CHECK(!MakeSessionIniText(host, text, error));
+    host.my_character = "fragile";
     // The guest's key goes out as chosen.
     SessionIni guest = host;
     guest.role = "guest";
@@ -424,7 +443,7 @@ void Characters() {
     echo.udp_port_peer = 27556;
     echo.my_character = "porter";
     CHECK(MakeSessionIniText(echo, text, error) && text.find("my_character=porter\n") != std::string::npos);
-    // Self view: written only for a non-host whose character is set and not sam; parsed back.
+    // Self view: written for any role whose character is set and not sam; parsed back.
     CHECK(text.find("self_character") == std::string::npos);   // off unless asked
     echo.self_character = true;
     CHECK(MakeSessionIniText(echo, text, error) && text.find("self_character=1\n") != std::string::npos);
@@ -436,9 +455,42 @@ void Characters() {
     CHECK(MakeSessionIniText(guest, text, error) && text.find("self_character") == std::string::npos);
     guest.my_character.clear();
     CHECK(MakeSessionIniText(guest, text, error) && text.find("self_character") == std::string::npos);
-    host.self_character = true;   // the host is always Sam
-    CHECK(MakeSessionIniText(host, text, error) && text.find("self_character") == std::string::npos);
-    CHECK(ParseSessionIniText(text, back, error) && !back.self_character);
+    // The host alike: a Fragile host gets the self view, a Sam host (picked or by default) none.
+    host.self_character = true;
+    host.my_character = "fragile_suit";
+    CHECK(MakeSessionIniText(host, text, error) && text.find("my_character=fragile_suit\n") != std::string::npos &&
+          text.find("self_character=1\n") != std::string::npos);
+    CHECK(ParseSessionIniText(text, back, error) && back.self_character && back.my_character == "fragile_suit");
+    host.self_character = false;   // the Debug option off (or Hologram): no self view, the pick still goes out
+    CHECK(MakeSessionIniText(host, text, error) && text.find("my_character=fragile_suit\n") != std::string::npos &&
+          text.find("self_character") == std::string::npos);
+    host.self_character = true;
+    host.my_character = "sam";   // a Sam host needs no self view
+    CHECK(MakeSessionIniText(host, text, error) && text.find("my_character=sam\n") != std::string::npos &&
+          text.find("self_character") == std::string::npos);
+    host.my_character.clear();   // nothing picked: sam
+    CHECK(MakeSessionIniText(host, text, error) && text.find("my_character=sam\n") != std::string::npos &&
+          text.find("self_character") == std::string::npos);
+    CHECK(ParseSessionIniText(text, back, error) && !back.self_character && back.my_character == "sam");
+    // A Sam guest: the pick goes out, no self view (the guest's default is Fragile, but Sam is always allowed).
+    guest.my_character = "sam";
+    guest.self_character = true;
+    CHECK(MakeSessionIniText(guest, text, error) && text.find("my_character=sam\n") != std::string::npos &&
+          text.find("self_character") == std::string::npos);
+    // Both the same: two Fragile players, each with the self view.
+    host.my_character = guest.my_character = "fragile_suit";
+    std::string host_text, guest_text;
+    CHECK(MakeSessionIniText(host, host_text, error) && MakeSessionIniText(guest, guest_text, error));
+    CHECK(host_text.find("my_character=fragile_suit\n") != std::string::npos && host_text.find("self_character=1\n") != std::string::npos &&
+          guest_text.find("my_character=fragile_suit\n") != std::string::npos && guest_text.find("self_character=1\n") != std::string::npos);
+    // ... or two Sams, neither with it.
+    host.my_character = guest.my_character = "sam";
+    CHECK(MakeSessionIniText(host, host_text, error) && MakeSessionIniText(guest, guest_text, error));
+    CHECK(host_text.find("my_character=sam\n") != std::string::npos && host_text.find("self_character") == std::string::npos &&
+          guest_text.find("my_character=sam\n") != std::string::npos && guest_text.find("self_character") == std::string::npos);
+    host.my_character.clear();
+    host.self_character = false;
+    CHECK(MakeSessionIniText(host, text, error) && ParseSessionIniText(text, back, error) && !back.self_character);
     // Name tags: the mod's default is on, so only name_tags=0 is written; parsed back either way.
     CHECK(text.find("name_tags") == std::string::npos && back.name_tags);
     host.name_tags = false;
@@ -1215,7 +1267,8 @@ void UiLogic() {
     CHECK(!ui::ParseCommandLine({L"--write-session", L"local-test"}).error.empty());
     CHECK(!ui::ParseCommandLine({L"--write-session", L"host", L"--out", L"C:\\x"}).error.empty());
     CHECK(!ui::ParseCommandLine({L"--out", L"C:\\x"}).error.empty());
-    CHECK(ui::SceneCount() == static_cast<int>(ui::Scene::count) && ui::SceneCount() == 46);
+    CHECK(ui::SceneCount() == static_cast<int>(ui::Scene::count) && ui::SceneCount() == 47);
+    CHECK(std::string(ui::SceneName(ui::Scene::play_host_fragile)) == "47-play-host-fragile");
     CHECK(std::string(ui::SceneName(ui::Scene::debug_options_coop)) == "41-debug-options-coop" &&
           std::string(ui::SceneName(ui::Scene::debug_local_test_off)) == "42-debug-local-test-off");
     CHECK(std::string(ui::SceneName(ui::Scene::debug_test_saves)) == "36-debug-test-saves" &&
@@ -1230,19 +1283,34 @@ void UiLogic() {
 void MockFlow() {
     MockModel m(MockOptions{});
     m.use_manual_clock(0.0);
+    // The defaults: the host Sam, the guest Fragile (porter suit), in both games of the local test too.
     CHECK(m.my_character() == "fragile_suit" && m.local_test().guest_character == "fragile_suit");
-    m.set_my_character("Fragile");   // fixed without "Allow other characters"
-    CHECK(m.my_character() == "fragile_suit");
+    CHECK(m.host_character() == "sam" && m.local_test().host_character == "sam");
+    m.set_my_character("Fragile");   // not taken without "Allow other characters"
+    m.set_host_character("cliff");
+    CHECK(m.my_character() == "fragile_suit" && m.host_character() == "sam");
+    // Sam and Fragile (porter suit) for either player without the option, the same one for both if they like.
+    m.set_my_character("sam");
+    m.set_host_character("fragile_suit");
+    m.set_local_test_host_character("Fragile_Suit");
+    m.set_local_test_guest_character("fragile_suit");
+    CHECK(m.my_character() == "sam" && m.host_character() == "fragile_suit" && m.local_test().host_character == "fragile_suit" &&
+          m.local_test().guest_character == "fragile_suit");
+    m.set_my_character(kGuestCharacter);
+    m.set_host_character(kHostCharacter);
+    m.set_local_test_host_character(kHostCharacter);
     {
         DebugOptions a;
         a.allow_other_characters = true;
         m.set_debug_options(a);
     }
     m.set_my_character("Fragile");
+    m.set_host_character("cliff");
     m.set_local_test_guest_character("gandalf");   // not a character
-    CHECK(m.my_character() == "fragile" && m.local_test().guest_character == "fragile_suit");
+    CHECK(m.my_character() == "fragile" && m.host_character() == "cliff" && m.local_test().guest_character == "fragile_suit");
     m.set_debug_options(DebugOptions{});
-    CHECK(m.my_character() == "fragile_suit");
+    CHECK(m.my_character() == "fragile_suit" && m.host_character() == "sam");
+    m.set_host_character(kHostCharacter);
     std::string code, error;
     CHECK(m.host(code, error));
     m.advance(15.0);
@@ -1389,7 +1457,9 @@ void RealModelFlow() {
     }
     CHECK(!m->new_code(error) && error.find("End the session") != std::string::npos);   // not while the game starts
     CHECK(ini.one_shot && ini.debug_menu && ini.debug_menu_key == 9);
-    CHECK(ini.my_character == "sam" && ini.partner_body == "real" && m->my_character() == "fragile_suit");   // the host is Sam
+    // The host's default pick is Sam (no self view); the Join pick is separate.
+    CHECK(ini.my_character == "sam" && ini.partner_body == "real" && m->my_character() == "fragile_suit" && m->host_character() == "sam");
+    CHECK(text.find("my_character=sam\n") != std::string::npos && text.find("self_character") == std::string::npos);
     CHECK(!m->check_code(code).ok);   // own code
 
     // The game starts; the mod consumes the one-shot session.ini (renames it) and reports in.
@@ -1429,7 +1499,7 @@ void RealModelFlow() {
     // Join, cancel; solo test; LAN mode.
     CHECK(!m->join("DST1-nonsense", error));
     const std::string partner = FormatJoinCode("7QK2MX9RT4PB8WZ3HCNA", kSteamIdBase + 7919ull, JoinCodeVersion(m->version()));
-    m->set_my_character("diehardman");   // fixed without "Allow other characters"
+    m->set_my_character("diehardman");   // not taken without "Allow other characters"
     CHECK(m->my_character() == "fragile_suit");
     {
         DebugOptions a;
@@ -1457,6 +1527,38 @@ void RealModelFlow() {
     CHECK(ReadTextShared(paths.session_ini, text) && ParseSessionIniText(text, ini, error) && ini.role == "echo" &&
           ini.transport == "udp" && ini.udp_peer == "127.0.0.1" && ini.secret.empty());
     CHECK(m->cancel_launch(error));
+    {
+        // A Fragile host: the Host tab's pick goes into his session.ini with the self view; it is saved
+        // (launcher-settings.json "host_character") and comes back in a new window.
+        m->set_debug_options(DebugOptions{});   // Sam and Fragile (porter suit) need no Debug option
+        m->set_host_character("fragile_suit");
+        CHECK(m->host_character() == "fragile_suit");
+        std::string fragile_code;
+        CHECK(m->host(fragile_code, error));
+        CHECK(ReadTextShared(paths.session_ini, text) && ParseSessionIniText(text, ini, error) && ini.role == "host");
+        CHECK(ini.my_character == "fragile_suit" && ini.self_character && text.find("my_character=fragile_suit\n") != std::string::npos &&
+              text.find("self_character=1\n") != std::string::npos);
+        CHECK(m->cancel_launch(error) && m->phase() == Phase::ready);
+        std::string settings_text;
+        json::Value saved;
+        CHECK(ReadTextShared(paths.settings, settings_text) && json::Parse(settings_text, saved) &&
+              saved.Str("host_character") == "fragile_suit");
+        auto reopened = MakeRealModelWithEnv(dir, env);
+        CHECK(reopened->host_character() == "fragile_suit" && reopened->my_character() == "fragile_suit");   // the Join pick apart
+        // Another body for the host only with "Allow other characters"; without it the pick reads as Sam.
+        m->set_host_character("cliff");
+        CHECK(m->host_character() == "fragile_suit");
+        {
+            DebugOptions a;
+            a.allow_other_characters = true;
+            m->set_debug_options(a);
+        }
+        m->set_host_character("cliff");
+        CHECK(m->host_character() == "cliff");
+        m->set_debug_options(DebugOptions{});
+        CHECK(m->host_character() == "sam");
+        m->set_host_character(kHostCharacter);
+    }
 
     // The Debug page: options go into session.ini; debug tools only = role solo.
     DebugOptions dbg;
@@ -1740,8 +1842,14 @@ void TestSaves() {
 
         // The local two-instance test.
         m->set_local_test_host_pad(true);
-        m->set_local_test_guest_character("cliff");   // fixed without "Allow other characters"
+        m->set_local_test_guest_character("cliff");   // not taken without "Allow other characters"
         CHECK(m->local_test().guest_character == "fragile_suit");
+        // The host game's character: Sam by default, Fragile (porter suit) without any Debug option.
+        CHECK(m->local_test().host_character == "sam");
+        m->set_local_test_host_character("deadman");   // not taken without "Allow other characters"
+        CHECK(m->local_test().host_character == "sam");
+        m->set_local_test_host_character("fragile_suit");
+        CHECK(m->local_test().host_character == "fragile_suit");
         {
             DebugOptions a = m->debug_options();
             a.allow_other_characters = true;
@@ -1768,7 +1876,9 @@ void TestSaves() {
         CHECK(ini.role == "host" && ini.transport == "udp" && ini.udp_port_local == 27555 && ini.udp_port_peer == 27556 &&
               ini.sandbox_saves == "local-host" && ini.appdir_settings && !ini.second_instance && ini.local_input == "host_pad" &&
               ini.frame_cap == 120 && ini.debug_menu && ini.local_window == "left");
-        CHECK(ini.my_character == "sam" && ini.partner_body == "real" && !ini.self_character);   // the host game is always Sam
+        // The host game plays Fragile (porter suit) with the self view (the default Debug options).
+        CHECK(ini.my_character == "fragile_suit" && ini.partner_body == "real" && ini.self_character &&
+              text.find("self_character=1\n") != std::string::npos);
         const std::string secret = ini.secret;
         CHECK(ReadTextShared(guest_ini, text) && ParseSessionIniText(text, ini, error));
         CHECK(ini.role == "guest" && ini.udp_port_local == 27556 && ini.udp_port_peer == 27555 && ini.sandbox_saves == "local-guest" &&
@@ -1816,8 +1926,13 @@ void TestSaves() {
         m->tick();
         CHECK(!m->local_test().running && m->local_test().tone == LinkView::Tone::good && !IsFile(host_ini) && !IsFile(guest_ini));
         {
-            auto reopened = MakeRealModelWithEnv(dir, env);   // the guest's character is remembered
-            CHECK(reopened->local_test().guest_character == "cliff");
+            auto reopened = MakeRealModelWithEnv(dir, env);   // both games' characters are remembered
+            CHECK(reopened->local_test().guest_character == "cliff" && reopened->local_test().host_character == "fragile_suit");
+            std::string settings_text;
+            json::Value saved;
+            CHECK(ReadTextShared(paths.settings, settings_text) && json::Parse(settings_text, saved));
+            const json::Value* ts = saved.Find("test_save");
+            CHECK(ts && ts->Str("host_character") == "fragile_suit" && ts->Str("guest_character") == "cliff");
         }
         // Debug > Host holds the save off: the old local test (each game on its own copy of the test save); the guest
         // folder the host-save test left without slots gets its copy back. The game window says what that costs.
@@ -2248,6 +2363,35 @@ void HostSaveSession() {
         MakeLocalTestInis(old_mode, ch, lh, lgu);
         CHECK(!lh.host_save && !lgu.host_save && MakeSessionIniText(lgu, gt, error) && gt.find("host_save=0\n") != std::string::npos);
         CHECK(MakeSessionIniText(lh, ht, error) && ht.find("host_save") == std::string::npos);
+    }
+    {
+        // The local test's host character: either game plays Sam or Fragile (porter suit), the same one for both if you
+        // like; any other body only with "Allow other characters" (else each game's default).
+        SessionIni lh, lgu;
+        LocalTestChoices ch;
+        ch.host_character = "fragile_suit";
+        ch.guest_character = "sam";   // swapped: a Fragile host and a Sam guest
+        MakeLocalTestInis(DebugOptions{}, ch, lh, lgu);
+        std::string ht, gt;
+        CHECK(MakeSessionIniText(lh, ht, error) && MakeSessionIniText(lgu, gt, error));
+        CHECK(ht.find("my_character=fragile_suit\n") != std::string::npos && ht.find("self_character=1\n") != std::string::npos);
+        CHECK(gt.find("my_character=sam\n") != std::string::npos && gt.find("self_character") == std::string::npos);
+        ch.guest_character = "fragile_suit";   // both Fragile
+        MakeLocalTestInis(DebugOptions{}, ch, lh, lgu);
+        CHECK(lh.my_character == "fragile_suit" && lgu.my_character == "fragile_suit" && lh.self_character && lgu.self_character);
+        ch.host_character = ch.guest_character = "cliff";
+        MakeLocalTestInis(DebugOptions{}, ch, lh, lgu);
+        CHECK(lh.my_character == "sam" && lgu.my_character == "fragile_suit");   // no Debug option: the defaults
+        DebugOptions others;
+        others.allow_other_characters = true;
+        MakeLocalTestInis(others, ch, lh, lgu);
+        CHECK(lh.my_character == "cliff" && lgu.my_character == "cliff");
+        DebugOptions holo;
+        holo.real_partner_body = false;   // Hologram: the pick is written, the self view is not
+        ch.host_character = "fragile_suit";
+        MakeLocalTestInis(holo, ch, lh, lgu);
+        CHECK(MakeSessionIniText(lh, ht, error) && ht.find("my_character=fragile_suit\n") != std::string::npos &&
+              ht.find("self_character") == std::string::npos);
     }
 
     // ---- NonSlotManifest ----

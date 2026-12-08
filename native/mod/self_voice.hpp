@@ -32,11 +32,11 @@
 
 namespace st::selfvoice {
 
-// Bootstrap thread, after MH_Initialize (and after audioprobe::Install). is_host: role=host;
-// my_character: session.ini (bodies::ChooseOwn decides the character). capture: the partner voice
+// Bootstrap thread, after MH_Initialize (and after audioprobe::Install).
+// my_character: session.ini, for either role (bodies::ChooseOwn decides the character). capture: the partner voice
 // (voice_sync=1, partner_voice.hpp) wants the local player's talks copied. Installs the hook only when the
 // setting resolves to mute or capture is asked. Logged either way.
-bool Install(Mode mode, bool is_host, const std::string& my_character, bool capture) noexcept;
+bool Install(Mode mode, const std::string& my_character, bool capture) noexcept;
 bool Armed() noexcept;      // a talk hook (ours or the probe's) asks FilterTalk and the setting resolved to mute
 bool Capturing() noexcept;  // a talk hook asks FilterTalk and copies the local player's talks
 const char* Character() noexcept;  // this player's character key as Install resolved it ("sam" before Install)

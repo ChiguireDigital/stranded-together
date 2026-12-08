@@ -17,6 +17,13 @@
 //                           Original pictures whose identity is H (suit_defaults.hpp OriginalsId). A host with the same
 //                           pictures makes them itself and checks the SHA-256; otherwise it asks for the blob (WANT).
 //                           Sent just before its LOOK, in the same tick; an older decoder ignores the kind.
+//   8 PAUSE  sender -> receiver  the RESULT body (32-byte blob id, u8 code = kBudget): the sender paused its pieces
+//                           (its budget). Character choice: either player may be Fragile, and with both Fragile each
+//                           game sends AND receives on the one asset queue, so RESULT (5) is kept for the receiver's
+//                           answers and the sender's pause got its own kind (Route says which side takes each kind).
+//                           v1.0.2 and older sent the pause as RESULT kBudget and ignore kind 8 (no pause line there);
+//                           a game that sends too tells that pause from a receiver's budget answer by its blob id (Route).
+//   "guest -> host" above is the v1.0.2 direction; since then the sender is whoever is Fragile (porter suit), host or guest.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -30,7 +37,7 @@ inline constexpr std::size_t kChunkData = 980;
 inline constexpr unsigned kMaxEntries = 8;
 inline constexpr std::uint32_t kMaxBlob = 6u * 1024u * 1024u;
 
-enum class Kind : std::uint8_t { none = 0, look = 1, have = 2, want = 3, chunk = 4, result = 5, cancel = 6, recipe = 7 };
+enum class Kind : std::uint8_t { none = 0, look = 1, have = 2, want = 3, chunk = 4, result = 5, cancel = 6, recipe = 7, pause = 8 };
 enum Code : std::uint8_t { kOk = 0, kHashMismatch = 1, kInvalid = 2, kTooLarge = 3, kRefused = 4, kUnknownSlot = 5, kBudget = 6 };
 const char* CodeName(std::uint8_t code);
 
@@ -82,6 +89,7 @@ std::size_t EncodeLook(const Look& m, std::uint8_t* out, std::size_t cap);
 std::size_t EncodeIds(Kind kind, const IdList& m, std::uint8_t* out, std::size_t cap);  // have / want
 std::size_t EncodeChunk(const Chunk& m, std::uint8_t* out, std::size_t cap);
 std::size_t EncodeResult(const Result& m, std::uint8_t* out, std::size_t cap);
+std::size_t EncodePause(const Result& m, std::uint8_t* out, std::size_t cap);  // code must be kBudget
 std::size_t EncodeCancel(std::uint32_t epoch, std::uint8_t* out, std::size_t cap);
 std::size_t EncodeRecipe(const Recipe& m, std::uint8_t* out, std::size_t cap);
 // Strict decoders: the exact length, every count and length in range.
@@ -89,9 +97,22 @@ bool DecodeLook(const std::uint8_t* p, std::size_t n, Look& out);
 bool DecodeIds(const std::uint8_t* p, std::size_t n, Kind kind, IdList& out);
 bool DecodeChunk(const std::uint8_t* p, std::size_t n, Chunk& out);
 bool DecodeResult(const std::uint8_t* p, std::size_t n, Result& out);
+bool DecodePause(const std::uint8_t* p, std::size_t n, Result& out);  // strict: code kBudget only
 bool DecodeCancel(const std::uint8_t* p, std::size_t n, std::uint32_t& epoch);
 // Strict: n 1..8, colour 1..16, variant below kMetalVariants, no slot twice, generator not 0.
 bool DecodeRecipe(const std::uint8_t* p, std::size_t n, Recipe& out);
+
+// The one dispatcher of the asset queue (texture_share pops it once per tick for both directions).
+// sending: this game's own body is Fragile (porter suit) and it sends its look; receiving: it shows the partner's look.
+// result_code: a RESULT's code (ignored for other kinds). partner_id: a RESULT's blob id is one of the partner's look (its
+// LOOK's entries or a blob being received) and none of ours (review fix: a v1.0.2 Fragile guest's pause, RESULT kBudget, to a
+// host that both sends and receives). Returns which side takes the message:
+//   receiver: LOOK, CHUNK, RECIPE, PAUSE, and a RESULT kBudget when this game does not send or its id is the partner's (a
+//             v1.0.2 sender's pause);
+//   sender:   HAVE, WANT, and every other RESULT (the receiver's answers);
+//   none:     anything else (CANCEL, unknown kinds), or a side this game does not run.
+enum class Side : std::uint8_t { none = 0, sender = 1, receiver = 2 };
+Side Route(Kind kind, std::uint8_t result_code, bool sending, bool receiving, bool partner_id = false);
 
 // A blob being received: fixed 980-byte pieces (the last one shorter), in any order, each once. Out-of-range, misaligned
 // or wrongly sized pieces are refused; duplicates are ignored.

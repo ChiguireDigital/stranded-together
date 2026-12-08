@@ -1,10 +1,11 @@
-# GitHub issue #2 A (docs/coop-session.md "Cutscenes together", "A late demo"): the prologue's rain. The host walks into the
-# shelter; his in-game cutscene 'wait out the rain' (kind 2) runs straight into the demo cs00_s00200 (kind 1) as ONE cut, and
-# the demo's play fact ldf_00010_Cs00S00200_play rises ~9 s after the cut began, after the cut follow's decision. The host
-# re-opens the decision at the demo segment (scenerules::PlanReopen) and sends the CUTPLAN; the guest, ~80 m away at the
-# spawn (her own trigger not entered), starts the same network. Seed: the story pack's point 15 (prologue-rain, the user's
-# Local test quicksave 00:01:35, Story-Library.ps1 -Add ... -Label prologue-rain; -Pack). Hidden:
-#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-follow-prologue -SeedSaves story-pack -GuestSeed profile-only -Id i2-prologue
+# GitHub issue #2 (docs/coop-session.md "Cutscenes together", "The pull"), host first: the prologue's rain. The host walks into
+# the shelter; his in-game cutscene 'wait out the rain' (kind 2) begins and runs straight into the demo cs00_s00200 (kind 1) as
+# ONE cut (the decision re-opens at the demo segment, scenerules::PlanReopen, and his CUTPLAN goes out). The guest stays at the
+# spawn, ~112 m away, and never walks: at his kind 2 begin she is PULLED to his trigger place (his pose at the begin + 0.75 m
+# along his heading, place mode; the step-0 probe, run 20261207-152347-cutscene-pull-probe, proved a placement inside the
+# volume fires it), her own trigger plays her own lead-in, her mission's play fact set is held and made into his plan at once
+# (3a: no CUTASK), both play the demo linked; his skip reaches her. Seed: the story pack's point 15 (prologue-rain). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-follow-prologue -SeedSaves story-pack -GuestSeed profile-only -Id i2-pull-host-first
 # covers: cut-follow cutscene story host-save
 role host
 graphics low
@@ -18,13 +19,18 @@ waitlog 60 \[vshare\] host: world ready
 waitlog 5 \[config\] cut_follow=1
 waitlog 5 \[config\] cut_relay=1 cut_relay_wait_s=120
 @guest waitlog 5 \[config\] cut_relay=1 cut_relay_wait_s=120
+waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=0 cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15
+@guest waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=0 cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15
 waitlog 5 \[scene\] cut follow on \(host: .*cut relay on
+waitlog 5 \[scene\] cut pull on \(host:
+@guest waitlog 5 \[scene\] cut pull on \(guest:
 @guest waitlog 5 \[scene\] cut relay on \(guest: the FactDatabase bool set detour in
 waitlog 5 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
 waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
 @guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
 @guest waitlog 60 \[scene\] partner caps \(caps2 0x[89A-F][0-9A-F]{7}\)
 waitlog 60 \[scene\] partner caps \(caps2 0x[89A-F][0-9A-F]{7}\)
+@guest waitlog 60 \[scene\] cut relay: her own demo triggers are held for the host \(open\)
 @guest waitplayer 60
 wait 3000
 @both action scene 1 1
@@ -32,24 +38,32 @@ action log_positions
 @guest action log_positions
 screenshot 01-host-start
 @guest screenshot 01-guest-start
-# ---- 1. the host walks into the shelter: his in-game cutscene, then the demo in the same cut
-# The trigger is a walk-in at the shelter: a goto there alone started nothing (run 20261207-093236), the order cargo by the
-# spawn would not pick up with pad Y or X, and two 1.5 s walks forward from the shelter place started the cutscene
-# (run 20261207-093814).
+# ---- 1. the host walks into the shelter (a goto there alone starts nothing, run 20261207-093236; the walk forward does)
 log HOST: TO THE SHELTER, WALK IN
 ?goto prologue-rain-cargo
 until 40 2500 \[mission\] cutscene start: cut #[0-9]+ kind 2 => pad none 1500 ly=32767
+# ---- 2. the guest is pulled to his trigger place at his kind 2 begin; her own trigger fires her own copy
+@guest waitlog 10 \[scene\] cut pull: the host's cut #[0-9]+ \(kind 2\) began at .*: its trigger place
+@guest waitlog 10 \[scene\] cut pull: the host's cut #[0-9]+: teleported to its trigger place \(.*from its cut's begin\)
+@guest waitlog 10 \[scene\] cut pull: the host's cut #[0-9]+: this game's own trigger fired at its place: cut #[0-9]+ kind 2 after
+@guest action log_positions
+wait 2000
+screenshot 02-host-lead-in
+@guest screenshot 02-guest-pulled
 waitlog 30 \[story\] play fact watch: cs00_s00200 \(row 1\): the mission set its play fact ldf_00010_Cs00S00200_play \(0 -> 1\)
 waitlog 15 \[scene\] cut follow: host cut #[0-9]+ re-opened \(
 waitlog 15 \[scene\] cut follow: host started network 37abf773-e1d8-7746-87a8-33417173ef24 \(play fact e894e017-.*CUTPLAN sent; demo scene cs00_s00200
 @guest waitlog 10 \[scene\] cut follow: the host plays network 37abf773-e1d8-7746-87a8-33417173ef24 \(play fact
-@guest waitlog 20 \[scene\] cut follow: this game starts the same network 37abf773-e1d8-7746-87a8-33417173ef24
+# ---- 3. her mission's set of the same play fact waits for his plan (she is in his cut already) or is made into it at once
+#      (3a, his plan came first): either way no CUTASK, linked
+@guest waitlog 20 \[scene\] cut relay: her mission set the play fact of cs00_s00200 \(row 1\): (held here for the host's plan \(the pull put her into his cut|the host's plan for it .*made into his plan at once \(no CUTASK\))
+@guest waitlog 20 \[scene\] cut follow: this game starts the same network 37abf773-e1d8-7746-87a8-33417173ef24 \(her held play fact set released at the host's plan\)
 waitlog 30 \[scene\] linked \(guid
 @guest waitlog 30 \[scene\] linked \(guid
 wait 5000
 screenshot 03-host-playing
 @guest screenshot 03-guest-playing
-# ---- 2. the host skips: both end
+# ---- 4. the host skips: the skip reaches her (cs00_s00200 runs on into the prologue's next demo as cut #2 on both, past this run)
 log HOST: SCENE 2 + SCENE 4 (THE SKIP)
 action scene 2
 waitlog 5 \[scene\] pause open \(mode 3\) called
@@ -58,11 +72,18 @@ action scene 4
 waitlog 5 \[scene\] pause skip \(OnSkip\) called
 waitlog 5 \[scene\] host skip \(cut #[0-9]+, guid [0-9a-f-]+.*\): SKIP sent
 @guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, guid [0-9a-f-]+.*\): skipping here too
-@guest waitlog 60 \[scene\] cut follow: the followed cutscene is over here
+@guest waitlog 30 \[scene\] host skipped: skipped here too
 wait 5000
 screenshot 04-host-after
 @guest screenshot 04-guest-after
 @both action scene 1 0
+# the host is never pulled here (her cut follows his), she sends no CUTASK, nobody is held or put back, no landing in the air
+nolog \[scene\] cut pull: .*teleported to its trigger place
+nolog \[scene\] cut relay: the guest waits at
+@guest nolog \[scene\] cut relay: .*CUTASK #[0-9]+ sent
+@guest nolog \[scene\] cut pull: .*no cutscene of this game's own began
+@guest nolog \[scene\] cut pull: .*did not land
+@guest nolog \[game\] teleport: Sam is in the air
 nolog \[scene\] cut follow: held:
 @guest nolog \[scene\] cut follow: held:
 @guest nolog \[scene\] cut relay: released

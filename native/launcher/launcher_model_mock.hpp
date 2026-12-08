@@ -56,6 +56,8 @@ public:
     void set_player_name(const std::string& name) override { name_ = name; }
     std::string my_character() const override;
     void set_my_character(const std::string& key) override;
+    std::string host_character() const override;
+    void set_host_character(const std::string& key) override;
 
     bool host(std::string& code_out, std::string& error_out) override;
     CodeCheck check_code(const std::string& code) const override;
@@ -141,6 +143,7 @@ public:
     LocalTestView local_test() const override;
     void set_local_test_host_pad(bool on) override { host_pad_ = on; }
     void set_local_test_fps(int fps) override { fps_ = fps; }
+    void set_local_test_host_character(const std::string& key) override;
     void set_local_test_guest_character(const std::string& key) override;
     bool start_local_test(std::string& error_out) override;
     // Tools > Fragile's textures: a simulated extraction (6 s on the mock clock) into a placeholder folder.
@@ -203,6 +206,7 @@ private:
     LanSettings lan_;
     std::string name_;
     std::string my_character_ = "fragile_suit";   // core::kGuestCharacter
+    std::string host_character_ = "sam";          // core::kHostCharacter
     std::string last_error_;
     LinkOverride link_override_ = LinkOverride::none;
     DebugOptions debug_;
@@ -218,6 +222,7 @@ private:
     }();
     bool host_pad_ = false;
     int fps_ = 60;
+    std::string local_host_character_ = "sam";       // core::kHostCharacter
     std::string guest_character_ = "fragile_suit";   // core::kGuestCharacter
     double local_start_ = -1.0;   // mock clock; < 0 when no local test runs
     std::string tex_folder_;          // "" = the default placeholder

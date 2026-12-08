@@ -65,7 +65,7 @@ struct DebugOptions {
     // copies their real animation; experimental), false = partner_body=holo (the hologram).
     bool real_partner_body = true;
     // Self view: on your own screen you appear as your chosen character too (session.ini
-    // self_character=1, written only with the real partner body and a character other than Sam).
+    // self_character=1, written only with the real partner body and a character other than Sam; host and guest alike).
     bool self_character = true;
     // Self voice: Sam's voice (lines, grunts, breathing) is muted on your own game when your character is not
     // Sam (session.ini self_voice=auto; off writes self_voice=sam). docs/audio-research.md section 9, Phase 1.
@@ -95,8 +95,8 @@ struct DebugOptions {
     // Gunfire: your partner's shots shown on your screen with the game's own muzzle flash, tracer and impacts, visual only
     // (session.ini shots_sync; the mod's default is on, so only shots_sync=0 is written; docs/enemy-sync.md 7.5).
     bool partner_gunfire = true;
-    // Guests play Fragile (porter suit) only; on, Join and the local test offer every character
-    // (core::GuestCharacter). Launcher-only: session.ini just gets the resulting my_character.
+    // Off: each player (Host, Join, both local-test games) picks Sam or Fragile (porter suit); on, every offered
+    // character (core::PickCharacter). Launcher-only: session.ini just gets the resulting my_character.
     bool allow_other_characters = false;
     // The host-held save (docs/coop-session.md, M1): Host writes host_save=1. The host plays on its own saves and its save
     // holds the co-op progress. Join always runs the guest on the host's save (round 33: the guest never has a save, this
@@ -227,7 +227,8 @@ struct LocalTestView {
     LinkView::Tone tone = LinkView::Tone::neutral;
     bool host_pad = false;         // the option: XInput pads on the host too (else keyboard + mouse only)
     int fps = 60;                  // the option "Frame rate": 30, 60, 120 or 0 = the game's maximum (240)
-    std::string guest_character = "sam";   // the guest game's my_character (the host game is always Sam)
+    std::string host_character = "sam";    // the host game's my_character
+    std::string guest_character = "sam";   // the guest game's my_character
     // What either game reports off (link-status.json "features_off"): "Host: ...", "Guest: ..." lines; "" = all on.
     std::string features_off;
 };
@@ -281,11 +282,16 @@ public:
     virtual void set_lan(const LanSettings& lan) = 0;
     virtual std::string player_name() const = 0;   // "" = the mod picks (Steam name)
     virtual void set_player_name(const std::string& name) = 0;
-    // Join: the character you appear as on the other player's screen (session.ini my_character,
-    // a key of core::OfferedCharacters(); anything else is stored as "sam"). The host is always Sam.
-    // On your own screen you appear as that character too (DebugOptions::self_character).
+    // Join: the character you appear as on the other player's screen (session.ini my_character, a
+    // key of core::OfferedCharacters(); default Fragile (porter suit)). Host: the same for the host
+    // (launcher-settings.json "host_character"; default Sam). Sam and Fragile (porter suit) are always
+    // accepted, any other offered body only with DebugOptions::allow_other_characters (else the
+    // setter keeps the pick it had). Both players may pick the same one. On your own screen you
+    // appear as it too (DebugOptions::self_character); cutscenes always show Sam on both screens.
     virtual std::string my_character() const = 0;
     virtual void set_my_character(const std::string& key) = 0;
+    virtual std::string host_character() const = 0;
+    virtual void set_host_character(const std::string& key) = 0;
 
     // Sessions: each writes session.ini and starts the game through Steam.
     virtual bool host(std::string& code_out, std::string& error_out) = 0;
@@ -370,6 +376,7 @@ public:
     virtual LocalTestView local_test() const = 0;
     virtual void set_local_test_host_pad(bool on) = 0;
     virtual void set_local_test_fps(int fps) = 0;   // persisted, like host_pad (30 / 60 / 120 / 0 = maximum)
+    virtual void set_local_test_host_character(const std::string& key) = 0;    // persisted, like host_pad
     virtual void set_local_test_guest_character(const std::string& key) = 0;   // persisted, like host_pad
     virtual bool start_local_test(std::string& error_out) = 0;
 

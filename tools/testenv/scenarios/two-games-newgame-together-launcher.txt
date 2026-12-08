@@ -10,6 +10,8 @@ role host
 graphics low
 timeout 480
 launcherini local-test
+# GitHub issue #5: the guest walks the v1.0.2 pages (two-games-newgame-together-auto has the default)
+@guest ini newgame_together_auto=0
 waitready 90
 @guest waitready 120
 waitlog 120 \[overlay\] input attached

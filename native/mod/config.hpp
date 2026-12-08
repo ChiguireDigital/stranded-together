@@ -52,10 +52,11 @@ struct Config {
     // partner instead of the one the peer sends (STJ1 body_id). "" = follow the peer (the normal case).
     std::string partner_character;
     // The character THIS player appears as on the other player's screen (body_table key), sent as
-    // STJ1 body_id. "" / unknown = sam; the host always sends sam (docs/real-partner-body.md).
+    // STJ1 body_id. "" / unknown = sam. The same for the host and the guest: the launcher offers
+    // Sam and Fragile (porter suit) to both, and both may pick the same (docs/real-partner-body.md).
     std::string my_character;
-    // Self view: on THIS player's own screen the local Sam is replaced by my_character too (a
-    // guest whose character is not sam; the host is always Sam). Written by the launcher
+    // Self view: on THIS player's own screen the local Sam is replaced by my_character too (any
+    // player, host or guest, whose character is not sam). Written by the launcher
     // (self_character=1, Debug option, default on); off when absent. Needs the pose hook
     // (partner_body=real or pose_hook=1). docs/real-partner-body.md section 8.
     bool self_character = false;
@@ -81,6 +82,13 @@ struct Config {
     // porter-suit colour: the palette, silver, gold), on both screens (docs/real-partner-body.md section 27). Round 6: the
     // fallback when that colour has no edited textures; default off (her own navy suit); 1 = the v0.23 tint.
     bool fragile_suit_colour = false;
+    // GitHub issue #6 (docs/real-partner-body.md sections 9.4 and 27.2): Sam's story suit on both screens.
+    // partner_sam_variant=1 (default): our Sam in the starting suit (variant 2, the prologue and Episode 1) is the sam_mule
+    // body on the other screen (STJ1 body_id 15); 0: always the porter-suit body (v1.0.2). fragile_start_colour: the row a
+    // fragile_suit player's Fragile wears while her Sam wears the starting suit (-1, the default: the measured light grey,
+    // suit_colour_math.hpp kStartSuitRow; 0..16 forces a row).
+    bool partner_sam_variant = true;
+    int fragile_start_colour = -1;
     // Fragile's textures (docs/textures.md): the folder of the player's edited PNGs, as the launcher writes it (UTF-8).
     // The mod only reads it (its built textures are cached in its own cache\built-textures). Hidden runs: only a folder inside the run's own folder.
     std::string textures_dir;
@@ -141,11 +149,12 @@ struct Config {
     bool fragile_logo = true;
     // Round 32 (docs/real-partner-body.md section 43): self_cutscene, what this screen shows of its own player in a cutscene
     // while the self view is on: 1 (default) Sam in every cutscene, in-game cutscene and movie (the game state; the playable
-    // private room keeps her), 2 the same or while Sam is bound to a sequence (ControlledEntity_ExportedIsBoundToSequence),
-    // 0 off (v0.45: Fragile acting out the cutscene in his place). partner_cutscene_hide=1 (default): the partner's body is
+    // private room keeps her), 2 the same or while Sam is bound to a sequence (ControlledEntity_ExportedIsBoundToSequence)
+    // for every body. 0 (v0.45: Fragile acting out the cutscene in his place) is refused with a log line since the character
+    // choice (D5: cutscenes never show Fragile in place of Sam). partner_cutscene_hide=1 (default): the partner's body is
     // taken away while either player is in a cutscene (or the partner's Sam sleeps 1 s: a load, knot space) and comes back
     // 1 s after; 0: as v0.45 (the partner body acts out the other player's cutscene, and stands frozen up to 10 s while
-    // that Sam sleeps).
+    // that Sam sleeps), for Sam only: with a body that is not Sam on either side it stays on (player_sync logs it).
     int self_cutscene = 1;
     bool partner_cutscene_hide = true;
     // Round 42 (M8 G65, room_rules.hpp): partner_room_hide=1 (default): while this player is in the private room its game
@@ -241,15 +250,32 @@ struct Config {
     // The host's copy is never started for her and nothing is written to his save. 0: she plays her own trigger alone as before.
     bool cut_relay = true;
     int cut_relay_wait_s = 120;
+    // GitHub issue #2, the pull (docs/coop-session.md "Cutscenes together", "The pull"; host and guest of a cut_follow session):
+    // cut_pull=1 (default): when the partner's story cutscene begins and this game plays none, this game's Sam is put where the
+    // partner's Sam crossed into its trigger (cut_pull_lead_m, default 0.75 m, 0..3, on along its heading) and this game's own
+    // trigger plays its own copy; the cut follow links the two. No cutscene of its own within cut_pull_fire_s (default 5, 1..20):
+    // Sam goes back. cut_pull_max_m (default 0 = no limit, 0..20000): no pull from farther. 0: nobody is moved for a cutscene.
+    // cut_follow_stream_s (default 15, 3..60): how long a plan of the host's stays open for this game's own copy (its lead-in
+    // runs first) and for a teleported follow's scene to stream in.
+    bool cut_pull = true;
+    int cut_pull_fire_s = 5;
+    double cut_pull_lead_m = 0.75;
+    double cut_pull_max_m = 0;
+    int cut_follow_stream_s = 15;
     // GitHub issue #3 (docs/coop-session.md "New Game together"; a host_save=1 session): newgame_together=1 (default): when the host
     // starts a New Game, a guest that takes it (CAPS kCap2NewGameTogether) is invited and starts her own New Game in her sandbox:
     // both games play the in-world first-run prompts, and whoever decides the birthday page first is held on the game's own decided
     // panel until the partner has too (newgame_together_wait_s, default 180, 30..600, at most). She loads the host's first save at
     // the story-follow gate as before; newgame_together_adopt=1 (default 0) adopts it without a load when both worlds are the same
     // New Game (ngt::Adopt). 0: the guest waits at her title for the host's first save as before.
+    // GitHub issue #5: newgame_together_auto=1 (default; the launcher writes no newgame_together key, so its ini gets this): the guest
+    // walks none of the title's New Game pages (dialog, difficulty, confirm, text size). Her NEW GAME label shows the host's progress
+    // through his pages, and the INVITE starts her new world with the host's difficulty (her own text size kept). 0: the v1.0.2 way,
+    // the game's own dialog opens on her title and she walks the pages herself.
     bool newgame_together = true;
     int newgame_together_wait_s = 180;
     bool newgame_together_adopt = false;
+    bool newgame_together_auto = true;
     // Round 39 (M5 G47, docs/coop-session.md "After a followed cutscene"; the guest of a cut_follow session): cut_diff=1
     // (default): her story, Sam's baggage and chiral crystals are read before each followed cutscene, at its end and 30 s
     // after, and the diff is logged. cut_diff_lock_s (default 30, 0..300; 0 off): for that long after a followed cutscene
@@ -1084,7 +1110,7 @@ struct Config {
     bool bt_test_real_save = false;
     // self_voice=auto|sam|mute (docs/audio-research.md section 9, Phase 1; self_voice.cpp): Sam's own voice (spoken
     // lines, grunts, efforts, breathing) on THIS player's game. auto = muted when this player's character
-    // (my_character; the host is always sam) is not Sam, and the cargo menu's figure while it shows that character;
+    // (my_character, host or guest) is not Sam, and the cargo menu's figure while it shows that character;
     // sam = as the game plays it; mute = always muted. Absent (or not understood) = sam: nothing is hooked. The
     // launcher writes auto (Debug option, default on) or sam.
     selfvoice::Mode self_voice = selfvoice::Mode::sam;

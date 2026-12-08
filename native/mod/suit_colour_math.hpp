@@ -19,6 +19,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "room_outfit_rules.hpp"
+
 namespace st::suitcol {
 
 struct Rgb {
@@ -186,9 +188,60 @@ struct GuestPick {
         if (menu_rule) return saved <= kGold ? saved : cur;
         return picked || saved > kGold ? cur : saved;
     }
-    // The value her Sam's byte should be given (her pick), 0xFF: leave it.
-    std::uint8_t Align(std::uint8_t cur) const { return menu_rule && saved <= kGold && cur <= kGold && cur != saved ? saved : std::uint8_t{0xFF}; }
+    // The value her Sam's byte should be given (her pick), 0xFF: leave it. GitHub issue #6: never while her Sam wears the
+    // starting suit (`start_suit`): the pick is for the porter suit, and the MULE suit is not where she chose it.
+    std::uint8_t Align(std::uint8_t cur, bool start_suit = false) const {
+        return menu_rule && !start_suit && saved <= kGold && cur <= kGold && cur != saved ? saved : std::uint8_t{0xFF};
+    }
+    // GitHub issue #6: the remembered pick dropped (a world in the starting suit, a New Game together). True when there was one.
+    bool Forget() {
+        const bool had = saved <= kGold;
+        saved = 0xFF;
+        return had;
+    }
 };
+
+// ---------------------------------------------------------------- GitHub issue #6: Fragile follows Sam's story suit
+// The palette row Fragile wears while her Sam wears the starting suit (variant 2, suit_mule): the user wants both in "the
+// gray starting suit". Measured once from the game data (docs/real-partner-body.md section 27.2): the MULE suit's Colour
+// texture (sam_body_suitmule) averages sRGB (106, 102, 98) over the whole map and (121, 117, 112) over its left three
+// quarters (the cloth; the right quarter is the straps' and buckles' atlas), a light warm grey; on her suit row 5 ("05 Light grey", LUT (146, 144, 144) scaled to her navy: (122, 115,
+// 111)) is the nearest neutral row (squared distance 6 to the cloth average; row 11 "Grey" gives (78, 74, 72), far darker).
+// session.ini fragile_start_colour (-1 = this row, 0..16 forces one).
+constexpr std::uint8_t kStartSuitRow = 5;
+constexpr std::uint8_t StartRow(int setting) { return setting >= 0 && setting <= kGold ? static_cast<std::uint8_t>(setting) : kStartSuitRow; }
+// The colour Fragile wears for the suit her Sam wears: the start row in the starting suit; Sam's own colour (or the
+// guest's remembered pick: `by_rule`, as GuestPick::Effective decides) in the porter suit; in another suit (the private
+// room's clothes, the casual wear, a switch not yet readable) what she wore last (`last_out`, 0xFF none: then by_rule), so
+// the private room and a clothes change do not flip her colour.
+constexpr std::uint8_t StoryColour(roomoutfit::SuitKind kind, std::uint8_t by_rule, std::uint8_t start_row, std::uint8_t last_out) {
+    if (kind == roomoutfit::SuitKind::start) return start_row;
+    if (kind == roomoutfit::SuitKind::porter) return by_rule;
+    return last_out <= kGold ? last_out : by_rule;
+}
+// GitHub issue #6 (review fix): when the guest's remembered pick is forgotten. Once per co-op session (this game's run): at
+// the first ready world where her Sam wears the starting suit (a new playthrough, or its Continue: the pick she made on
+// another save is not for it); a New Game together forgets it too and uses the session's one forget up. Not at every such
+// world: each host reload, death reload and story follow is a new world here, and a pick she made in Episode 1's starting
+// suit is kept for the porter suit.
+constexpr bool ForgetPickNow(bool fragile, bool pick_on, bool ready, roomoutfit::SuitKind kind, bool forgot_this_session) {
+    return fragile && pick_on && ready && kind == roomoutfit::SuitKind::start && !forgot_this_session;
+}
+
+// ---------------------------------------------------------------- GitHub issue #6: the colour row on a Sam body
+// Sam's silver / gold suit is an exos variation (a texture-set swap) taken from the receiver's own porter-suit variant
+// (partner_outfit.cpp ExosResource). When the receiver's Sam wears another suit there is none to take, and the game's own
+// rule (15 / 16 leave the shader variable as it was) would leave the hood untinted. Then a palette row stands in: silver ->
+// row 5 (light grey), gold -> row 9 (mustard), the rows nearest the metals' look.
+constexpr std::uint8_t MetalRow(std::uint8_t colour) { return colour == kSilver ? std::uint8_t{5} : colour == kGold ? std::uint8_t{9} : std::uint8_t{0xFF}; }
+// The suit colour row to set on a Sam body (outfit::Apply step 3): 0..14 that row; 15 / 16 nothing while their exos
+// variation is on or on its way (`metal_set`; the game's rule: the variable stays as it was under the metal set), else the
+// metal's stand-in row; 0xFF (anything else): nothing.
+constexpr std::uint8_t BodyColourRow(std::uint8_t suit_colour, bool metal_set) {
+    if (suit_colour <= 14) return suit_colour;
+    if (suit_colour == kSilver || suit_colour == kGold) return metal_set ? std::uint8_t{0xFF} : MetalRow(suit_colour);
+    return 0xFF;
+}
 
 // Round 15: the wardrobe's close, from the open flag polled every tick. `kind6` the subspace kind read this tick (1 kind 6,
 // 0 another kind, -1 not readable: then any close counts; a kind-7 close only writes back what is there). True once per close

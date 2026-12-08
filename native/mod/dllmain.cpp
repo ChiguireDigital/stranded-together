@@ -516,7 +516,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     // probe (which then owns the talk-handler hook and asks self_voice first); nothing is hooked for self_voice=sam.
     // Partner voice (section 15, Phase 2; voice_sync=1): the same talk hook copies the local player's talks, and the
     // subtitle hook drops the partner's subtitles (voice_subtitles=0).
-    st::selfvoice::Install(cfg.self_voice, cfg.role == st::Role::host, cfg.my_character, cfg.voice_sync);
+    st::selfvoice::Install(cfg.self_voice, cfg.my_character, cfg.voice_sync);
     st::pvoice::Install(cfg);
     // Round 39 (M5 G48, sub_relay=1, cutscene_sync=1): the host's subtitle lines in the guest's own subtitles: the byte checks, the
     // subtitle hook if pvoice did not install it (its observer), the host's removal hook. At start-up like the other hooks.

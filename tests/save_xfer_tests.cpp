@@ -195,6 +195,55 @@ void TestRoundTrips() {
     n = EncodeAbort(42, AbortCode::superseded, buf, sizeof(buf));
     CHECK(n == 10 && Decode(buf, n, m) && m.h.kind == Kind::abort && m.abort.code == AbortCode::superseded);
 
+    // GitHub issue #5: HOST_TITLE (op 5): stage 1 only, reason = the title step 0..5, story_crc = the difficulty with its flag.
+    {
+        Ngt ht;
+        ht.op = NgtOp::host_title;
+        ht.ng_id = 1;
+        ht.stage = 1;
+        ht.flags = kNgtFlagDifficulty;
+        ht.story_crc = 3;
+        for (std::uint8_t step = 0; step <= kNgtTitleStepMax; ++step) {
+            ht.reason = step;
+            n = EncodeNgt(ht, buf, sizeof(buf));
+            CHECK(n == 24 && buf[8] == 5 && Decode(buf, n, m) && m.ngt.op == NgtOp::host_title && m.ngt.reason == step && m.ngt.stage == 1 &&
+                  m.ngt.flags == kNgtFlagDifficulty && m.ngt.story_crc == 3 && m.ngt.ng_id == 1);
+        }
+        // a v1.0.2 peer's decode rule (op 1..4) refuses it: it is dropped there, nothing else changes
+        const auto old_rule_takes = [](const std::uint8_t* p) { return p[8] >= 1 && p[8] <= 4; };
+        CHECK(!old_rule_takes(buf));
+        Ngt bad = ht;
+        bad.reason = kNgtTitleStepMax + 1;
+        CHECK(EncodeNgt(bad, buf, sizeof(buf)) == 0);
+        for (std::uint8_t st = 0; st <= kNgtStageMax; ++st) {
+            bad = ht;
+            bad.reason = 2;
+            bad.stage = st;
+            CHECK((EncodeNgt(bad, buf, sizeof(buf)) != 0) == (st == 1));
+        }
+        ht.reason = 2;
+        n = EncodeNgt(ht, buf, sizeof(buf));
+        Bytes b(buf, buf + n);
+        b[14] = 6;   // reason (the step) 6: refused
+        CHECK(!Decode(b.data(), b.size(), m));
+        b[14] = 2;
+        b[13] = 2;   // stage 2: refused for HOST_TITLE
+        CHECK(!Decode(b.data(), b.size(), m));
+        CHECK(std::strcmp(NgtOpName(NgtOp::host_title), "HOST_TITLE") == 0 && std::strcmp(NgtTitleStepName(4), "text size") == 0 &&
+              std::strcmp(NgtTitleStepName(6), "?") == 0);
+        // INVITE with the difficulty flag: the v1.0.2 fields are unchanged, the difficulty rides in story_crc
+        Ngt iv;
+        iv.op = NgtOp::invite;
+        iv.ng_id = 7;
+        iv.stage = static_cast<std::uint8_t>(NgtStage::loading);
+        iv.load_counter = 12;
+        iv.flags = kNgtFlagDifficulty;
+        iv.story_crc = 3;
+        n = EncodeNgt(iv, buf, sizeof(buf));
+        CHECK(n == 24 && old_rule_takes(buf) && Decode(buf, n, m) && m.ngt.op == NgtOp::invite && m.ngt.ng_id == 7 && m.ngt.stage == 2 &&
+              m.ngt.load_counter == 12 && m.ngt.flags == kNgtFlagDifficulty && m.ngt.story_crc == 3 && m.ngt.reason == 0);
+    }
+
     // GitHub issue #3: NGT (kind 10), xfer_id 0, every op and stage.
     {
         Ngt ng;
@@ -226,7 +275,7 @@ void TestRoundTrips() {
         bad.ng_id = 0;
         CHECK(EncodeNgt(bad, buf, sizeof(buf)) == 0);
         bad = ng;
-        bad.op = static_cast<NgtOp>(5);
+        bad.op = static_cast<NgtOp>(6);
         CHECK(EncodeNgt(bad, buf, sizeof(buf)) == 0);
         bad.op = static_cast<NgtOp>(0);
         CHECK(EncodeNgt(bad, buf, sizeof(buf)) == 0);
@@ -234,7 +283,9 @@ void TestRoundTrips() {
         Bytes b(buf, buf + n);
         b[8] = 0;   // op 0
         CHECK(!Decode(b.data(), b.size(), m));
-        b[8] = 5;   // op 5
+        b[8] = 6;   // op 6
+        CHECK(!Decode(b.data(), b.size(), m));
+        b[8] = 5;   // op 5 (HOST_TITLE) with stage 5: only stage 1 is allowed
         CHECK(!Decode(b.data(), b.size(), m));
         b[8] = 2;
         b[13] = 8;  // stage 8
@@ -1269,6 +1320,55 @@ void TestTitleLabel() {
         CHECK(r::TitleLabel(iv) == "Reconnecting to sixteen-chars-xx...");
         for (int len = 1; len <= 16; ++len) CHECK(r::InviteLabel(std::string(static_cast<std::size_t>(len), 'x')).size() <= 46);
     }
+    // GitHub issue #5: the host's New Game pages on her label, and her start with his difficulty.
+    {
+        r::TitleLabelIn hs;
+        hs.host = "player";
+        hs.connected = hs.ever_connected = hs.have_host_state = true;
+        CHECK(r::TitleLabel(hs) == "Waiting for player to start the game");
+        hs.ngt_host_step = 1;
+        CHECK(r::TitleLabel(hs) == "player is starting a New Game");
+        hs.ngt_host_step = 2;
+        CHECK(r::TitleLabel(hs) == "player is choosing the difficulty");
+        hs.ngt_host_step = 3;
+        hs.ngt_host_diff = 3;
+        CHECK(r::TitleLabel(hs) == "player chose Hard: confirming");
+        hs.ngt_host_step = 4;
+        CHECK(r::TitleLabel(hs) == "player chose Hard; text size...");
+        hs.ngt_host_step = 5;
+        CHECK(r::TitleLabel(hs) == "Starting the New Game with player");
+        hs.ngt_host_diff = -1;
+        hs.ngt_host_step = 3;
+        CHECK(r::TitleLabel(hs) == "player is confirming a difficulty");
+        hs.ngt_host_step = 2;
+        hs.host_phase = HostPhase::loading;   // only while he is at his title
+        CHECK(r::TitleLabel(hs) == "Waiting while player loads the game");
+        hs.host_phase = HostPhase::title;
+        hs.new_game_pending = true;                // his first save pending wins
+        CHECK(r::TitleLabel(hs) == "Waiting for player's first save");
+        hs.ngt_invited = true;                     // the invite wins over the steps
+        CHECK(r::TitleLabel(hs) == "player started a New Game: select to join");
+        hs.ngt_autostarting = true;                // her start wins over the invite (the invite stays open during her fade)
+        CHECK(r::TitleLabel(hs) == "Starting the New Game with player");
+        hs.connected = false;                      // the link still wins
+        CHECK(r::TitleLabel(hs) == "Reconnecting to player...");
+        hs.connected = true;
+        hs.have_host_state = false;
+        CHECK(r::TitleLabel(hs) == "Waiting for player...");
+        hs.have_host_state = true;
+        hs.ngt_autostarting = hs.ngt_invited = hs.new_game_pending = false;
+        hs.ngt_host_step = 9;                      // not a step: the phase's label
+        CHECK(r::TitleLabel(hs) == "Waiting for player to start the game");
+        // every label fits the item (46) for every step, difficulty and a 16-character name
+        for (const char* name : {"x", "sixteen-chars-xx", "a-very-long-player-name-here"})
+            for (int step = 1; step <= 5; ++step)
+                for (int d = -1; d <= 4; ++d) {
+                    const std::string l = r::HostStepLabel(r::SafeHostName(name), static_cast<std::uint8_t>(step), d);
+                    CHECK(!l.empty() && l.size() <= 46);
+                }
+        CHECK(r::HostStepLabel("sixteen-chars-xx", 4, 4) == "sixteen-chars-xx chose Very Hard; text size...");
+        CHECK(r::HostStepLabel("x", 0, 2).empty());
+    }
     CHECK(r::TitleItemHidden("itm_config_menu") && r::TitleItemHidden("itm_update_info") && r::TitleItemHidden("itm_credit_menu"));
     CHECK(r::TitleItemHidden("itm_something_new"));
     CHECK(!r::TitleItemHidden("itm_new_game") && !r::TitleItemHidden("itm_exit_game_menu") && !r::TitleItemHidden("itm_continue") &&
@@ -1318,6 +1418,66 @@ void TestNewGameTogetherRules() {
         CHECK(!g::Adopt(b));
         b = a, b.host_story_crc = b.my_story_crc = 0;   // unknown story: never adopted
         CHECK(!g::Adopt(b));
+    }
+    // GitHub issue #5: TitleStep from the host's title menu panels, dialog kind and start type
+    using S = NgtTitleStep;
+    CHECK(g::TitleStep(true, false, false, false, 0, 0xFF) == S::none);       // the plain title
+    CHECK(g::TitleStep(true, false, false, true, 1, 0xFF) == S::dialog);      // "start a new game?" (no save)
+    CHECK(g::TitleStep(true, false, false, true, 3, 0xFF) == S::dialog);      // ... (with a save)
+    CHECK(g::TitleStep(false, true, false, false, 1, 0xFF) == S::difficulty); // the list (the old kind stays in +0x83)
+    CHECK(g::TitleStep(false, true, false, true, 2, 0xFF) == S::confirm);
+    CHECK(g::TitleStep(false, true, false, true, 1, 0xFF) == S::difficulty);  // a dialog over the list that is not the confirm
+    CHECK(g::TitleStep(false, false, true, false, 2, 0xFF) == S::text_size);
+    CHECK(g::TitleStep(false, true, true, true, 2, 0xFF) == S::text_size);    // the confirm's OK: text size wins
+    CHECK(g::TitleStep(false, false, true, false, 2, 1) == S::starting);
+    CHECK(g::TitleStep(true, false, false, false, 0, 1) == S::starting);
+    CHECK(g::TitleStep(true, false, false, false, 0, 0) == S::none);          // Continue's start type
+    for (int kind : {0, 2, 4, 5, 7, 9, 10, 11})                      // other dialogs on the plain title
+        CHECK(g::TitleStep(true, false, false, true, static_cast<std::uint8_t>(kind), 0xFF) == S::none);
+    for (int bits = 0; bits < 16; ++bits)
+        for (int kind = 0; kind <= 11; ++kind)
+            for (int st : {0, 1, 0xFF}) {
+                const bool mv = bits & 1, dv = bits & 2, tv = bits & 4, gv = bits & 8;
+                const S s = g::TitleStep(mv, dv, tv, gv, static_cast<std::uint8_t>(kind), static_cast<std::uint8_t>(st));
+                const S want = st == 1                       ? S::starting
+                               : tv                          ? S::text_size
+                               : dv && gv && kind == 2       ? S::confirm
+                               : dv                          ? S::difficulty
+                               : gv && (kind == 1 || kind == 3) ? S::dialog
+                                                             : S::none;
+                CHECK(s == want);
+            }
+    // AutoStart: every condition counts
+    g::AutoStartIn as;
+    as.invite_has_diff = as.key = as.sites_ok = as.label_on = true;
+    as.diff = 3;
+    as.plain_title = 1;
+    CHECK(g::AutoStart(as));
+    for (int d = 0; d <= 4; ++d) {
+        g::AutoStartIn x = as;
+        x.diff = d;
+        CHECK(g::AutoStart(x));
+    }
+    {
+        g::AutoStartIn x = as;
+        x.invite_has_diff = false;
+        CHECK(!g::AutoStart(x));
+        x = as, x.diff = 5;
+        CHECK(!g::AutoStart(x));
+        x = as, x.diff = -1;
+        CHECK(!g::AutoStart(x));
+        x = as, x.key = false;
+        CHECK(!g::AutoStart(x));
+        x = as, x.sites_ok = false;
+        CHECK(!g::AutoStart(x));
+        x = as, x.plain_title = 0;
+        CHECK(!g::AutoStart(x));
+        x = as, x.plain_title = -1;
+        CHECK(!g::AutoStart(x));
+        x = as, x.label_on = false;
+        CHECK(!g::AutoStart(x));
+        x = as, x.done_for_id = true;
+        CHECK(!g::AutoStart(x));
     }
 }
 

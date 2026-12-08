@@ -2729,8 +2729,14 @@ void RescueTick(double now, const Local& l, game::Entity* local) {
             R::AreaLabel(g_rs.section), secs);
     }
     // Round 38 (G31): her down state to the host (its banner; her ask). Round 38 (G35): else her faint, to a host that takes it.
+    // Review fix (issue #2): an up DOWN carries her last readable area too (DownChanged sends it at once when it changes), so
+    // the host's pull at her cut's begin is refused while she is in another area (cut_follow PullGateTick). An older host
+    // ignores the area of an up DOWN (DownMsgOk takes it; OnGuestDown logs nothing for it).
+    static std::uint16_t s_area = R::kNoArea;
+    if (l.area_ok) s_area = l.area;
     if (g_cfg.down_rejoin) {
         R::DownMsg dm;
+        dm.area = s_area;
         const bool fainted = g_cfg.faint_regroup && l.gs_ok && ((l.cur | l.req) & R::kGsFaint) != 0;
         const std::uint8_t send = R::DownCodeFor(code, fainted, PeerCan(R::kCapFaint));
         if (send != R::kDownUp) {
@@ -2903,13 +2909,23 @@ void RegroupBack(double now, const char* what, const double (&from)[3]) {
     g_ft.back_at = now, g_ft.back_until = now + kRegroupTryMs, g_ft.back_what = what;
     for (int i = 0; i < 3; ++i) g_ft.back_from[i] = from[i];
 }
+// "his Sam" / "her Fragile" in the logs: the pronoun follows the role (the host is "he", the guest
+// "she", as everywhere in the logs), the character word follows this player's pick (either role may
+// be Sam or Fragile). A solo game says just the character.
+void OwnWho(char* out, std::size_t cap) {
+    const char* word = sync::OwnCharacterWord();
+    if (g_cfg.role == 2) std::snprintf(out, cap, "her %s", word);
+    else if (g_cfg.role == 1) std::snprintf(out, cap, "his %s", word);
+    else std::snprintf(out, cap, "%s", word);
+}
 void FaintTick(double now, const Local& l, game::Entity* local) {
     g_faint_peer.store(g_cfg.faint_regroup && PeerCan(R::kCapFaint));
     g_ft.text[0] = 0;
     g_ft.event[0] = 0;
     if (!g_cfg.faint_regroup) return;
     const bool guest = g_cfg.role == 2;
-    const char* me = guest ? "her Fragile" : g_cfg.role == 1 ? "his Sam" : "Sam";
+    char me[32];
+    OwnWho(me, sizeof(me));
     double pos[3] = {};
     const bool pos_ok = SamPos(local, pos);
     // this game's own faint
@@ -3153,7 +3169,8 @@ void FastTick(double now, const Local& l, game::Entity* local) {
         return;
     }
     const bool guest = g_cfg.role == 2;
-    const char* me = guest ? "her Fragile" : "his Sam";
+    char me[32];
+    OwnWho(me, sizeof(me));
     double pos[3] = {};
     const bool pos_ok = SamPos(local, pos);
     const bool travel = l.gs_ok && ((l.cur | l.req) & R::kGsFastTravel) != 0;
@@ -3309,7 +3326,8 @@ void DownWatchTick(double now, const Local& l, game::Entity* local) {
     double pos[3] = {};
     const bool pos_ok = SamPos(local, pos);
     const std::uint64_t bits = l.gs_ok ? ((l.cur | l.req) & kDownWatchBits) : 0;
-    const char* me = g_cfg.role == 2 ? "her Fragile" : "his Sam";
+    char me[32];
+    OwnWho(me, sizeof(me));
     char t[96];
     {
         R::FaintIn in;
@@ -3654,6 +3672,10 @@ CutSync GetCutSync() noexcept {
     c.peer_relay = g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps && (g_ln.peer_caps2 & R::kCap2CutRelay) != 0;
     c.host_down = g_cfg.role == 2 && g_host_down;
     c.host_area = g_cfg.role == 2 && g_pa.have && now - g_pa.rx_ms <= R::kAreaStaleMs ? g_pa.msg.area : R::kNoArea;
+    c.partner_since_ms = c.partner_cut ? g_pc.since : 0;
+    c.host_gs = g_cfg.role == 2 && g_pa.have && now - g_pa.rx_ms <= R::kAreaStaleMs ? g_pa.msg.gs : 0;
+    c.guest_down = g_cfg.role == 1 && g_dn.have && g_dn.peer.code != R::kDownUp;
+    c.guest_area = g_cfg.role == 1 && g_dn.have ? g_dn.peer.area : R::kNoArea;
     return c;
 }
 

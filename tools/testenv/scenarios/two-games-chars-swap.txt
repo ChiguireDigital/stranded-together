@@ -1,0 +1,75 @@
+# Character choice (docs/real-partner-body.md section 5; docs/features.md "Who you play as"): the picks swapped. The host
+# plays Fragile in the porter suit with the self view, the guest plays Sam. The launcher's own Local test files; the
+# Local test's host and guest pickers live in the launcher's settings (test_save.host_character / guest_character),
+# which a hidden run only reads, so the picks are named here as the launcher writes them for these picks
+# (my_character on both, self_character=1 for the Fragile one). Story pack point 15 (prologue rain, the starting suit).
+# Checks:
+#   1. each game sends its pick (host 'fragile_suit' body_id 16, guest 'sam'), and no "ignored" line: the host is no
+#      longer forced to Sam; the host's self view is on, the guest's is not needed
+#   2. the textures go the other way round: the host sends his Fragile look (row 5, the starting suit), the guest shows
+#      it on her partner body; the guest sends none
+#   3. a Sam guest keeps her Sam's suit colour (no remembered Fragile pick); his Sam voice is muted, hers plays
+#   4. screenshots: the host's screen shows his own Fragile and the guest's Sam; the guest's screen her own Sam and the
+#      host's Fragile
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-chars-swap -SeedSaves story-pack -GuestSeed profile-only -Id chars
+# covers: self-view partner-body texture-share suit-colour voice host-save story
+role host
+graphics low
+timeout 480
+launcherini local-test
+textures extract
+@host ini my_character=fragile_suit
+@host ini self_character=1
+@guest ini my_character=sam
+start story 15 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitplayer 60
+# ---- 1. what each game plays and sends
+waitlog 5 \[sync\] my character: 'fragile_suit' \(body_id 16\); joint frames \(STJ1\) sent with every pose
+@guest waitlog 5 \[sync\] my character: 'sam' \(body_id 1\); joint frames \(STJ1\) sent with every pose
+waitlog 5 \[self\] self view on: 'fragile_suit'
+@guest waitlog 5 \[sync\] self view: not needed \(your character is sam\)
+waitlog 5 \[voice\] self_voice=auto, character 'fragile_suit'
+@guest waitlog 5 \[voice\] self_voice=auto, character 'sam': Sam's voice plays as usual
+waitlog 5 \[tex\] texture sharing \(host\): sends this game's Fragile look \(send on\); shows the partner's
+@guest waitlog 5 \[tex\] texture sharing \(guest\): this game's character is not Fragile
+@guest waitlog 5 \[suit\] guest: her character is 'sam', not Fragile: no remembered suit colour pick
+waitlog 60 \[self\] showing 'fragile_suit' in place of Sam
+waitlog 30 \[suit\] her Sam wears the starting suit: Fragile in row 5
+@guest waitlog 60 \[sync\] partner body: real 'fragile_suit'
+waitlog 60 \[sync\] (partner body: real 'sam_mule'|partner character now 'sam_mule')
+# ---- 2. the textures: from the host to the guest
+waitlog 90 \[tex\] look #[0-9]+ sent: colour 5,
+@guest waitlog 90 \[tex\] partner look #[0-9]+: colour 5,
+@guest waitlog 90 \[tex\] partner look .*complete for colour 5
+# ---- 4. the screens
+wait 3000
+action collision 3 2.5
+@guest action collision 3 2.5
+wait 2500
+screenshot 01-host-sees-self-fragile-and-guest-sam
+@guest screenshot 01-guest-sees-self-sam-and-host-fragile
+action collision 3 0
+@guest action collision 3 0
+wait 1500
+screenshot 02-host-self
+@guest screenshot 02-guest-self
+action real_stats
+@guest nolog \[tex\] look #[0-9]+ sent
+nolog \[tex\] partner look #
+nolog \[sync\] my_character=.* ignored
+@guest nolog \[sync\] my_character=.* ignored
+@guest nolog \[self\] (showing|self view on)
+@guest nolog \[suit\] guest: (no remembered suit colour pick yet|Fragile wears the remembered pick)
+nolog \[tex\] (guest|host) refused
+@guest nolog \[tex\] (guest|host) refused
+nolog \[tex\] .*FAULTED
+@guest nolog \[tex\] .*FAULTED
+nolog \[suit\] .*FAULTED
+@guest nolog \[suit\] .*FAULTED
+@guest quit
+wait 3000
+quit

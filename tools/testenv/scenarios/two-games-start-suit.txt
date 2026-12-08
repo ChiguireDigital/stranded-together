@@ -1,0 +1,123 @@
+# GitHub issue #6 (docs/real-partner-body.md sections 9.4, 27.2 and 37.5): suits in a new playthrough. The story pack's point
+# 15 (prologue-rain, the user's Local test quicksave 00:01:35): both Sams wear the starting suit (variant 2, suit_mule), on
+# the launcher's own Local test files (host Sam, guest Fragile, the defaults: partner_sam_variant=1,
+# fragile_start_colour=-1). Checks:
+#   1. the host sends 'sam_mule' and the guest shows him as it; the guest's Fragile wears the start row 5 (light grey) on
+#      both screens (her self body, her look, the host's copy of her); the raised hoods are tinted (row 5 on her carrier,
+#      row 0 on his).
+#   2. a gold pick in the starting suit is remembered for the porter suit, Fragile stays light grey, and her Sam's byte is
+#      not aligned to the pick (the guest.log:1099 case).
+#   3. gold on her (real_outfit 5 16, the shared look follows it) while the host's Sam has no porter suit to take the gold
+#      exos from: her hood on the host's screen in the stand-in row 9 (before: untinted).
+#   4. both Sams to the porter suit (self_view 19 0): the host sends 'sam' again, the guest's body follows; her Fragile now
+#      wears her pick 16 (gold) and the host's carrier of her hood gets the real gold exos. Then back (self_view 19 2).
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-start-suit -SeedSaves story-pack -GuestSeed profile-only -Id i6-start-suit
+# covers: outfit suit-colour partner-body hood texture-share self-view host-save story
+role host
+graphics low
+timeout 540
+launcherini local-test
+textures extract
+start story 15 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitplayer 60
+waitlog 5 \[config\] partner_sam_variant=1 fragile_start_colour=-1
+@guest waitlog 5 \[config\] partner_sam_variant=1 fragile_start_colour=-1
+@guest waitlog 5 \[suit\] Fragile follows Sam's story suit: row 5 while her Sam wears the starting suit
+# ---- 1. the defaults
+waitlog 30 \[outfit\] our Sam's suit: start
+waitlog 30 \[sync\] Sam's suit \(self view off\): sending 'sam_mule'
+@guest waitlog 60 \[sync\] (partner body: real 'sam_mule'|partner character now 'sam_mule')
+@guest waitlog 30 \[outfit\] our Sam's suit: start
+@guest waitlog 30 \[suit\] guest: her Sam wears the starting suit in this world: (no remembered pick|her remembered pick [0-9]+ forgotten)
+@guest waitlog 30 \[suit\] her Sam wears the starting suit: Fragile in row 5 \(no pick
+@guest waitlog 90 \[tex\] look #[0-9]+ sent: colour 5,
+waitlog 90 \[tex\] partner look #[0-9]+: colour 5,
+waitlog 60 \[sync\] partner body: real 'fragile_suit'
+wait 3000
+action collision 3 2.5
+@guest action collision 3 2.5
+wait 2500
+screenshot 01-host-sees-guest
+@guest screenshot 01-guest-sees-host-sam
+action collision 3 0
+@guest action collision 3 0
+wait 1500
+@guest screenshot 01-guest-self
+# the raised hoods (test override of what each game reads and sends): hers on the host's carrier in row 5, his on the
+# guest's carrier (on the sam_mule body) like his Sam, row 0
+@guest action gear 32 6 0
+action gear 32 6 0
+waitlog 30 \[exo\] carrier [0-9A-Fa-fx]+ dressed for her colour 5
+waitlog 30 \[outfit\] body [0-9A-Fa-fx]+: suit colour 5 set
+@guest waitlog 30 \[exo\] carrier [0-9A-Fa-fx]+ hood: up
+@guest waitlog 30 \[outfit\] body [0-9A-Fa-fx]+: suit colour 0 set
+action collision 3 2.5
+@guest action collision 3 2.5
+wait 2500
+screenshot 02-host-sees-guest-hood
+@guest screenshot 02-guest-sees-host-hood
+# ---- 2. a gold pick in the starting suit: remembered for the porter suit, Fragile stays in row 5
+@guest action real_outfit 4 16
+@guest waitlog 10 \[suit\] guest: picked suit colour 16 \(test action
+@guest waitlog 10 \[suit\] her Sam wears the starting suit: Fragile in row 5 \(pick 16 kept for the porter suit
+# her Sam's byte put back to 0 (as a load would): the alignment must not write her pick into the starting suit
+@guest action real_outfit 4 0 1
+wait 4000
+@guest nolog \[suit\] guest: her Sam's suit colour byte [0-9]+ -> 16 \(her pick\) written
+@guest screenshot 03-guest-sees-host-after-pick
+screenshot 03-host-sees-guest-after-pick
+# ---- 3. gold on her with no porter suit on the host's Sam: the stand-in row on her hood
+@guest action real_outfit 5 16
+waitlog 60 \[tex\] partner look #[0-9]+: colour 16,
+waitlog 30 \[outfit\] body [0-9A-Fa-fx]+: gold \(16\) has no exos here .*: palette row 9 instead
+waitlog 30 \[outfit\] body [0-9A-Fa-fx]+: suit colour 9 set
+wait 2000
+screenshot 04-host-sees-guest-gold-hood
+@guest action real_outfit 5 -1
+waitnew 60 \[tex\] partner look #[0-9]+: colour 5,
+action collision 3 0
+@guest action collision 3 0
+# ---- 4. both Sams to the porter suit and back
+@both action self_view 19 0
+waitlog 60 \[clothes\] Sam's clothes changed in .* variant [0-9]+ -> 0
+@guest waitlog 60 \[clothes\] Sam's clothes changed in .* variant [0-9]+ -> 0
+waitlog 15 \[outfit\] our Sam's suit: porter
+waitlog 15 \[sync\] Sam's suit \(self view off\): sending 'sam' \(was 'sam_mule'\)
+@guest waitlog 60 \[sync\] partner character now 'sam' \(was 'sam_mule'\)
+# (his new porter-suit body dressed like his Sam: row 0; the carrier on sam_mule went with that body)
+@guest waitnew 60 \[outfit\] body [0-9A-Fa-fx]+: suit colour 0 set
+@guest waitlog 30 \[suit\] her Sam wears the porter suit: Fragile in colour 16 \(her pick\)
+waitlog 60 \[outfit\] body [0-9A-Fa-fx]+: exos variation 29 .* added
+action collision 3 2.5
+@guest action collision 3 2.5
+wait 3000
+screenshot 05-host-sees-guest-porter
+@guest screenshot 05-guest-sees-host-porter
+action collision 3 0
+@guest action collision 3 0
+@both action self_view 19 2
+@guest waitnew 60 \[suit\] her Sam wears the starting suit: Fragile in row 5 \(pick 16 kept
+waitlog 60 \[clothes\] Sam's clothes changed in .* variant 0 -> 2
+@guest waitlog 60 \[clothes\] Sam's clothes changed in .* variant 0 -> 2
+waitlog 15 \[sync\] Sam's suit \(self view off\): sending 'sam_mule' \(was 'sam'\)
+@guest waitlog 60 \[sync\] partner character now 'sam_mule' \(was 'sam'\)
+action collision 3 2.5
+@guest action collision 3 2.5
+wait 4000
+screenshot 06-host-sees-guest-start-again
+@guest screenshot 06-guest-sees-host-start-again
+action collision 3 0
+@guest action collision 3 0
+@both action gear 32 -1
+@both action self_view 19 8
+nolog \[outfit\] .*FAULTED
+@guest nolog \[outfit\] .*FAULTED
+nolog \[suit\] .*FAULTED
+@guest nolog \[suit\] .*FAULTED
+@guest quit
+wait 3000
+quit

@@ -29,10 +29,15 @@
 //                          u16 sub_done, u32 done_crc                                                      (8 + 17)
 //             (round 32 D, story follow: sent right before the OFFER of a reason 6 story_follow offer, with that
 //             offer's xfer_id; the guest's verify after the load, and the host's world counter the guest keeps)
-//  10 NGT     either       u8 op (1 INVITE host->guest, 2 STAGE either, 3 ABORT either, 4 FIRST_SAVE host->guest), u32 ng_id,
-//                          u8 stage (0..7), u8 reason, u32 load_counter, u8 flags, u32 story_crc                 (8 + 16)
+//  10 NGT     either       u8 op (1 INVITE host->guest, 2 STAGE either, 3 ABORT either, 4 FIRST_SAVE host->guest,
+//                          5 HOST_TITLE host->guest), u32 ng_id, u8 stage (0..7), u8 reason, u32 load_counter, u8 flags,
+//                          u32 story_crc                                                                    (8 + 16)
 //             (GitHub issue #3, New Game together: sent only to a partner whose scene CAPS say kCap2NewGameTogether;
 //             xfer_id 0 like STATE / GSTATE; an older build's Decode refuses kind 10)
+//             (GitHub issue #5: HOST_TITLE = the host's progress through the title's New Game pages, stage 1 only,
+//             `reason` = NgtTitleStep, ng_id = the number his INVITE will carry. On INVITE and HOST_TITLE, flags
+//             kNgtFlagDifficulty says `story_crc` carries the difficulty 0..4. A v1.0.2 Decode accepts op 1..4 only, so
+//             it drops HOST_TITLE; its INVITE handler reads neither the flag nor story_crc.)
 // (The design's table gave STATE 8+80 and GSTATE 8+44; the fields as listed there add up to 74 and 43, which is what
 // is sent.) STATE, GSTATE and NGT carry xfer_id 0; every other kind a non-zero xfer_id. The strings are printable ASCII,
 // NUL padded (every byte after the first NUL is 0).
@@ -68,7 +73,8 @@ static_assert(kHeaderSize + kChunkHead + kMaxChunk + kSealRoom <= kMaxMessage, "
 
 enum class Kind : std::uint8_t { state = 1, gstate = 2, offer = 3, want = 4, chunk = 5, end = 6, result = 7, abort = 8, story = 9, ngt = 10 };
 // GitHub issue #3 (New Game together, newgame_together.hpp): NGT's op and the stages either game reports.
-enum class NgtOp : std::uint8_t { invite = 1, stage = 2, abort = 3, first_save = 4 };
+enum class NgtOp : std::uint8_t { invite = 1, stage = 2, abort = 3, first_save = 4, host_title = 5 };
+inline constexpr std::uint8_t kNgtOpMax = 5;
 enum class NgtStage : std::uint8_t {
     none = 0,        // nothing (no New Game together for this world)
     title = 1,       // the guest: the game's own "start a new game?" dialog / difficulty / text size pages
@@ -82,6 +88,18 @@ enum class NgtStage : std::uint8_t {
 inline constexpr std::uint8_t kNgtStageMax = 7;
 inline constexpr std::uint8_t kNgtFlagTogether = 1;   // STAGE 5: released on the partner's stage 4 / 5
 inline constexpr std::uint8_t kNgtFlagAdopt = 1;      // FIRST_SAVE: the guest may adopt the save without a load
+inline constexpr std::uint8_t kNgtFlagDifficulty = 2; // INVITE / HOST_TITLE (GitHub issue #5): story_crc is the host's difficulty 0..4
+// GitHub issue #5: where the host is in the title's New Game pages (HOST_TITLE's `reason`).
+enum class NgtTitleStep : std::uint8_t {
+    none = 0,        // the plain title (or no New Game page)
+    dialog = 1,      // the "start a new game?" dialog
+    difficulty = 2,  // the difficulty list
+    confirm = 3,     // the difficulty's confirm dialog (his choice is known)
+    text_size = 4,   // the text-size list
+    starting = 5,    // the text-size accept ran: the title fades into the new world
+};
+inline constexpr std::uint8_t kNgtTitleStepMax = 5;
+const char* NgtTitleStepName(std::uint8_t step) noexcept;
 const char* NgtOpName(NgtOp o) noexcept;
 const char* NgtStageName(std::uint8_t stage) noexcept;
 enum class HostPhase : std::uint8_t { title = 0, loading = 1, world = 2, quitting = 3 };
@@ -193,10 +211,11 @@ struct Ngt {
     NgtOp op = NgtOp::stage;
     std::uint32_t ng_id = 0;           // the host's New Game together number (1, 2, ...; never 0)
     std::uint8_t stage = 0;            // NgtStage (STAGE; the sender's own stage on every op)
-    std::uint8_t reason = 0;           // ABORT: why (free code for the log)
+    std::uint8_t reason = 0;           // ABORT: why (free code for the log); HOST_TITLE: NgtTitleStep
     std::uint32_t load_counter = 0;    // INVITE: the host's load counter; FIRST_SAVE: the first-save OFFER's
-    std::uint8_t flags = 0;            // kNgtFlagTogether (STAGE 5) / kNgtFlagAdopt (FIRST_SAVE)
-    std::uint32_t story_crc = 0;       // FIRST_SAVE: the host's story done crc (0 unknown: never adopted)
+    std::uint8_t flags = 0;            // kNgtFlagTogether (STAGE 5) / kNgtFlagAdopt (FIRST_SAVE) / kNgtFlagDifficulty (INVITE, HOST_TITLE)
+    std::uint32_t story_crc = 0;       // FIRST_SAVE: the host's story done crc (0 unknown: never adopted); INVITE / HOST_TITLE with
+                                       // kNgtFlagDifficulty: the host's difficulty 0..4
 };
 // One decoded message: `h.kind` says which member is filled.
 struct Message {
@@ -229,7 +248,8 @@ std::size_t EncodeEnd(std::uint32_t xfer_id, const End& e, std::uint8_t* out, st
 std::size_t EncodeResult(std::uint32_t xfer_id, const Result& r, std::uint8_t* out, std::size_t cap) noexcept;
 std::size_t EncodeAbort(std::uint32_t xfer_id, AbortCode code, std::uint8_t* out, std::size_t cap) noexcept;
 std::size_t EncodeStory(std::uint32_t xfer_id, const Story& s, std::uint8_t* out, std::size_t cap) noexcept;
-// GitHub issue #3: 0 when the op is not 1..4, the stage above kNgtStageMax or ng_id 0.
+// GitHub issue #3: 0 when the op is not 1..5, the stage above kNgtStageMax, ng_id 0, or a HOST_TITLE whose stage is not 1 or
+// whose reason is above kNgtTitleStepMax (GitHub issue #5).
 std::size_t EncodeNgt(const Ngt& n, std::uint8_t* out, std::size_t cap) noexcept;
 // Strict: magic, version, a known kind, flags 0, the exact length of the kind, xfer_id 0 for STATE / GSTATE and
 // non-zero otherwise (NGT: 0 too), every enum in range, every boolean 0 or 1, strings printable and NUL padded, slot names and

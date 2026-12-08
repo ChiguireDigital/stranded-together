@@ -22,14 +22,15 @@ bool Available() noexcept;          // byte checks (lazy, once, logged)
 const char* Why() noexcept;
 
 // session.ini: fragile_textures, textures_dir (already checked against the automation rule by the caller), hot reload,
-// the guest's role (only a guest builds a look from files; the host shows what the link brings).
+// and whether this player's own body is Fragile in the porter suit (only she builds a look from files; a Sam player
+// shows what the link brings). Either role may be Fragile (character choice).
 struct Settings {
     bool on = true;
     bool hot_reload = true;
     bool free_unused = true;  // textures_free: a texture of ours unused for 5 s is released (the game's own Texture release)
     bool send = true;
     bool receive = true;
-    bool guest = false;
+    bool own_fragile = false;  // this game's own body is fragile_suit (host or guest), or solo (the debug partner wears it)
     std::wstring dir;    // the textures folder ('' = none)
     // where the built textures are cached (<mod dir>\cache\built-textures; a hidden run: <run>\textures-cache). Never
     // inside the textures folder: that one may be synced to the cloud, and the folder watch would see our own writes.
